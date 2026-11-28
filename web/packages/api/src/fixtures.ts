@@ -49,6 +49,8 @@ export const fixtures = {
 			}
 		]
 	} satisfies components["schemas"]["ActionList"],
+	list_ai_models: {} satisfies components["schemas"]["AIModelList"],
+	list_ai_providers: {} satisfies components["schemas"]["AIProviderList"],
 	list_challenges: {
 		"challenges": [
 			{

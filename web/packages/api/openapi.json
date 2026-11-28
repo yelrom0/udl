@@ -1,6 +1,165 @@
 {
   "components": {
     "schemas": {
+      "AIModel": {
+        "additionalProperties": false,
+        "description": "A model a provider has, and which provider has it.",
+        "properties": {
+          "context_length": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How much text it takes at once, in tokens, when the provider says.",
+            "title": "Context Length"
+          },
+          "name": {
+            "description": "Its name (what a chat's `model` is set to).",
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider it is on, by name.",
+            "title": "Provider",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its size on disk, in bytes, when the provider says.",
+            "title": "Size"
+          },
+          "tools": {
+            "default": false,
+            "description": "Whether it can be given tools (a chat may call them).",
+            "title": "Tools",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "name"
+        ],
+        "title": "AIModel",
+        "type": "object"
+      },
+      "AIModelList": {
+        "additionalProperties": false,
+        "description": "The models the providers have, and the providers that could not be asked.",
+        "properties": {
+          "models": {
+            "description": "Every model, the providers' in name order, each provider's in its own order.",
+            "items": {
+              "$ref": "#/components/schemas/AIModel"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "problems": {
+            "description": "The providers that could not be asked, and what they said (`down: \u2026`).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          }
+        },
+        "title": "AIModelList",
+        "type": "object"
+      },
+      "AIProviderInfo": {
+        "additionalProperties": false,
+        "description": "An AI provider, as it is kept: its options hold where its key is, never the key.",
+        "properties": {
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model to answer with when one is not named.",
+            "title": "Default Model"
+          },
+          "description": {
+            "default": "",
+            "description": "What it is for.",
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "description": "Whether udl may use it.",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "health": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether it answers, as asking it found (None when udl did not ask: a set does not)."
+          },
+          "max_concurrent": {
+            "default": 1,
+            "description": "How many chats it may answer at once.",
+            "title": "Max Concurrent",
+            "type": "integer"
+          },
+          "name": {
+            "description": "Its name in udl.",
+            "title": "Name",
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/JsonObject",
+            "description": "Its plugin's options, with a secret as a reference into udl's secret store."
+          },
+          "plugin": {
+            "description": "Which provider plugin answers for it.",
+            "title": "Plugin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "plugin"
+        ],
+        "title": "AIProviderInfo",
+        "type": "object"
+      },
+      "AIProviderList": {
+        "additionalProperties": false,
+        "description": "The AI providers udl is set up with, each with its health.",
+        "properties": {
+          "providers": {
+            "description": "The providers, by name.",
+            "items": {
+              "$ref": "#/components/schemas/AIProviderInfo"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "title": "AIProviderList",
+        "type": "object"
+      },
       "AISettings": {
         "additionalProperties": false,
         "description": "The [ai] table: local AI's defaults (providers, prompts and guidance are records).",
@@ -7005,6 +7164,92 @@
         "type": "object"
       },
       "JsonValue": {},
+      "KeyStatus": {
+        "additionalProperties": false,
+        "description": "A provider key as its provider describes it (25.3, 27.14): what it is called, what it\nhas spent, its limit and what is left. Never the key itself.",
+        "properties": {
+          "free_model_daily_requests": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many free-model requests the account has sent today, when the provider counts them\n(OpenRouter's `free_model_daily_requests`); None when it does not say (27.15).",
+            "title": "Free Model Daily Requests"
+          },
+          "is_free_tier": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the account is on the free tier (OpenRouter's `is_free_tier`).",
+            "title": "Is Free Tier"
+          },
+          "label": {
+            "default": "",
+            "description": "The provider's own label for the key.",
+            "title": "Label",
+            "type": "string"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is left, in USD (the provider's `limit_remaining`, else `limit - spent`).",
+            "title": "Left"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it may spend, in USD (None: no limit).",
+            "title": "Limit"
+          },
+          "spent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it has spent, in USD, when the provider says.",
+            "title": "Spent"
+          },
+          "spent_today": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it has spent today, in USD, when the provider says (`usage_daily`).",
+            "title": "Spent Today"
+          }
+        },
+        "title": "KeyStatus",
+        "type": "object"
+      },
       "KeyUsage": {
         "additionalProperties": false,
         "description": "What a provider key has left, as its provider says (25.3's `ProviderHealth.key`).",
@@ -9372,6 +9617,64 @@
         },
         "title": "PromotionRequest",
         "type": "object"
+      },
+      "ProviderHealth": {
+        "additionalProperties": false,
+        "description": "Whether a provider answers, as checking it found.",
+        "properties": {
+          "credit_left": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is left to spend, in USD, when the provider says (OpenRouter's key does).",
+            "title": "Credit Left"
+          },
+          "detail": {
+            "default": "",
+            "description": "What it says of itself (its version, its key's label and limit), shown as it is.",
+            "title": "Detail",
+            "type": "string"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KeyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its key's own fields (label, spent, limit, left, spent_today, free_tier), when it says\nthem; None for a provider that has no key to describe (27.14)."
+          },
+          "ok": {
+            "description": "Whether it answers.",
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "problems": {
+            "description": "What is wrong with it.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "ProviderHealth",
+        "type": "object"
+      },
+      "ProviderName": {
+        "maxLength": 100,
+        "minLength": 1,
+        "type": "string"
       },
       "PullDetail": {
         "additionalProperties": false,
@@ -12648,6 +12951,107 @@
         ],
         "title": "SessionState",
         "type": "string"
+      },
+      "SetAIProviderRequest": {
+        "additionalProperties": false,
+        "description": "Add an AI provider, or change the one there with the same name.",
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its key, when its plugin has one: kept in udl's secret store (a reference in its place).\nGiven here rather than in `options`, it is never in a command line.",
+            "title": "Api Key",
+            "x-udl-ui": {
+              "help": "Its key, for a provider that has one: given here it is never in a command line (the CLI asks for it hidden), and kept in udl's secret store \u2014 or, given as an `op://` reference, kept as the reference and read from 1Password when it is used.",
+              "label": "API key",
+              "widget": "password"
+            }
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model to answer with when one is not named.",
+            "title": "Default Model",
+            "x-udl-ui": {
+              "help": "The model to answer with when a chat names none.",
+              "label": "Default model"
+            }
+          },
+          "description": {
+            "default": "",
+            "description": "What it is for.",
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "description": "Whether udl may use it.",
+            "title": "Enabled",
+            "type": "boolean",
+            "x-udl-ui": {
+              "help": "Whether udl may use it.",
+              "label": "Enabled"
+            }
+          },
+          "max_concurrent": {
+            "default": 1,
+            "description": "How many chats it may answer at once.",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Concurrent",
+            "type": "integer",
+            "x-udl-ui": {
+              "help": "How many chats it may answer at once (one GPU runs one model at a time).",
+              "label": "Chats at once"
+            }
+          },
+          "name": {
+            "$ref": "#/components/schemas/ProviderName",
+            "description": "Its name in udl.",
+            "x-udl-ui": {
+              "help": "What udl calls it (local, openrouter-main): the name a chat's model prefix and the providers that ask udl for a key use.",
+              "label": "Name"
+            }
+          },
+          "options": {
+            "$ref": "#/components/schemas/JsonObject",
+            "description": "Its plugin's options, with a secret given as a secret (udl keeps a reference to it).",
+            "x-udl-ui": {
+              "help": "Its plugin's options: its url, and its API key (given as a secret, or as an op:// reference read when it is used and never kept).",
+              "label": "Options",
+              "widget": "json"
+            }
+          },
+          "plugin": {
+            "description": "Which provider plugin answers for it (its name, e.g. openrouter).",
+            "minLength": 1,
+            "title": "Plugin",
+            "type": "string",
+            "x-udl-ui": {
+              "help": "Which provider plugin answers for it (openrouter, openai, ollama).",
+              "label": "Provider"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "plugin"
+        ],
+        "title": "SetAIProviderRequest",
+        "type": "object"
       },
       "SetAccountRequestBody": {
         "additionalProperties": false,
@@ -17357,6 +17761,388 @@
           }
         ],
         "summary": "Run an action now, in this udl (for an event, if one is given), and give its run as",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/ai/models": {
+      "get": {
+        "description": "The models a provider has (its name, size, how much text it takes at once and whether\nit takes tools), or every provider udl is set up with when none is named. A provider that\ncannot be asked is listed with what it said.",
+        "operationId": "list_ai_models",
+        "parameters": [
+          {
+            "description": "The provider to ask, by name (None: every one udl is set up with).",
+            "in": "query",
+            "name": "provider",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ProviderName"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The provider to ask, by name (None: every one udl is set up with).",
+              "title": "Provider",
+              "x-udl-ui": {
+                "help": "The provider to ask (none: every one udl is set up with).",
+                "label": "Provider"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIModelList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The models a provider has (its name, size, how much text it takes at once and whether",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/ai/providers": {
+      "get": {
+        "description": "The AI providers udl is set up with, each with its health: whether it answers, and\nwhat it says of itself (a local model server, or a hosted API and its key). Never a\nkey.",
+        "operationId": "list_ai_providers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIProviderList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The AI providers udl is set up with, each with its health: whether it answers, and",
+        "tags": [
+          "udl"
+        ]
+      },
+      "put": {
+        "description": "Add an AI provider (its name, plugin, options, default model and how many chats it may\nanswer at once), or change the one that is there. Its key is kept in udl's secret store\n\u2014 or, given as an `op://` reference, read from 1Password when it is used and never kept\n\u2014 and is never in the answer.",
+        "operationId": "set_ai_provider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAIProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIProviderInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Add an AI provider (its name, plugin, options, default model and how many chats it may",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/ai/providers/{provider}": {
+      "delete": {
+        "description": "Delete an AI provider, and forget the key udl kept for it. The chats and agents that\nnamed it are not deleted: they answer through another provider, or say they cannot.",
+        "operationId": "delete_ai_provider",
+        "parameters": [
+          {
+            "description": "The provider, by its name in udl.",
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProviderName",
+              "description": "The provider, by its name in udl."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete an AI provider, and forget the key udl kept for it. The chats and agents that",
         "tags": [
           "udl"
         ]

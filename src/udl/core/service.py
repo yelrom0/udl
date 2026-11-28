@@ -196,7 +196,17 @@ from udl.integrations.models import (
 )
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.security import Principal, current_principal
+from udl.plugins.ai.models import (
+    AIModelList,
+    AIProviderInfo,
+    AIProviderList,
+    AIProviderRequest,
+    ListAIModelsRequest,
+    ListAIProvidersRequest,
+    SetAIProviderRequest,
+)
 from udl.plugins.ai.process import close_default_pool
+from udl.plugins.ai.providers import AIProviders
 from udl.plugins.downloaders.auth import AuthCookies
 from udl.plugins.downloaders.base import Cookie, ProbeContext, ProbeResult
 from udl.plugins.integrations.base import AccountHealth
@@ -297,6 +307,8 @@ class UDLService:
         self.accounts = AccountManager(self)
         self.hosts = Hosts(self)
         """The machines agents run on (udl.hosts.manager.Hosts)."""
+        self.ai = AIProviders(self)
+        """The AI providers udl is set up with (udl.plugins.ai.providers.AIProviders)."""
         self.watchers = WatcherSupervisor(self)
         """The accounts' watchers (which the runtime runs)."""
         self.bus = EventBus(
@@ -1622,6 +1634,64 @@ class UDLService:
         """Check a host: run `uname -a` there, and look for the tools the runners need (git,
         gh, claude, opencode), so a bad host is found before an agent is sent to it."""
         return await self.hosts.check(request.host)
+
+    # -- ai providers (17.9a) ------------------------------------------------------------------
+
+    @operation(
+        "list_ai_providers",
+        title="List the AI providers",
+        hints=OperationHints(read_only=True, open_world=True),
+        cli=CLISpec(path=("ai", "providers", "list")),
+        api=APISpec(method="GET", path="/ai/providers"),
+        ui=UISpec(group="AI providers", order=0),
+    )
+    async def list_ai_providers(self, request: ListAIProvidersRequest) -> AIProviderList:
+        """The AI providers udl is set up with, each with its health: whether it answers, and
+        what it says of itself (a local model server, or a hosted API and its key). Never a
+        key."""
+        return await self.ai.listed()
+
+    @operation(
+        "set_ai_provider",
+        title="Add or change an AI provider",
+        hints=OperationHints(idempotent=True, admin=True),
+        cli=CLISpec(path=("ai", "providers", "set"), arguments=("name",)),
+        api=APISpec(method="PUT", path="/ai/providers"),
+        ui=UISpec(group="AI providers", order=1),
+    )
+    async def set_ai_provider(self, request: SetAIProviderRequest) -> AIProviderInfo:
+        """Add an AI provider (its name, plugin, options, default model and how many chats it may
+        answer at once), or change the one that is there. Its key is kept in udl's secret store
+        — or, given as an `op://` reference, read from 1Password when it is used and never kept
+        — and is never in the answer."""
+        return await self.ai.set(request)
+
+    @operation(
+        "delete_ai_provider",
+        title="Delete an AI provider",
+        hints=OperationHints(destructive=True, idempotent=True, admin=True),
+        cli=CLISpec(path=("ai", "providers", "rm"), arguments=("provider",)),
+        api=APISpec(method="DELETE", path="/ai/providers/{provider}"),
+        ui=UISpec(group="AI providers", order=3),
+    )
+    async def delete_ai_provider(self, request: AIProviderRequest) -> Deleted:
+        """Delete an AI provider, and forget the key udl kept for it. The chats and agents that
+        named it are not deleted: they answer through another provider, or say they cannot."""
+        return Deleted(deleted=await self.ai.delete(request.provider))
+
+    @operation(
+        "list_ai_models",
+        title="List an AI provider's models",
+        hints=OperationHints(read_only=True, open_world=True),
+        cli=CLISpec(path=("ai", "models")),
+        api=APISpec(method="GET", path="/ai/models"),
+        ui=UISpec(group="AI providers", order=2),
+    )
+    async def list_ai_models(self, request: ListAIModelsRequest) -> AIModelList:
+        """The models a provider has (its name, size, how much text it takes at once and whether
+        it takes tools), or every provider udl is set up with when none is named. A provider that
+        cannot be asked is listed with what it said."""
+        return await self.ai.models(request)
 
     # -- secrets -------------------------------------------------------------------------------
 
