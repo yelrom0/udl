@@ -3,98 +3,64 @@
 - test_security_access.py -
 ------------------------
 
-30.1, the access half: the refusals that keep a model from reaching what is not its own. Each
-item of the card names the test that proves it; what this file adds is the check that the sets
-those tests stand on are read off the app, so a new admin operation or a new `orch_chat_*` one
-cannot be added without a test naming it.
+30.1's access half: the refusals that keep a model from reaching what is not its own, checked over
+the operations the app really offers rather than a list written here — so a new admin operation, or
+a new `orch_chat_*` one, cannot slip past them. The card's note in
+`planning/02-agent-orchastrator.md` carries the item-to-test map; this file is the part that reads
+the sets.
 
-The card's items, and where each is proved:
-
-- an agent's token cannot reach an admin operation —
-  `test_no_agent_role_may_call_an_admin_operation` here, over the admin set read from `plugin.py`'s
-  own hints (27.2's table is `tokens.py`'s `ROLE_OPERATIONS`), and
-  `test_tokens.py::test_a_reviewer_may_not_call_an_admin_one` and
-  `::test_no_role_may_call_an_operation_that_is_not_orchs` for the table itself;
-- ...nor another agent's work —
-  `test_transitions.py::test_an_implementer_cannot_move_another_agents_task`,
-  `::test_a_role_does_not_make_another_agents_task_yours` and
-  `::test_an_implementer_saying_assign_is_still_refused_another_agents_task` (a caller says what it
-  is doing, not what it may touch), and
-  `test_tasks_operations.py::test_an_agent_does_not_move_a_task_itself` for the operation the table
-  does not give an implementer at all;
-- an agent merges only under `merge = agent`, its own ready PR, on the bot's clean verdict, and
-  never another project's —
-  `test_merge_operations.py::test_an_agent_merges_its_own_task_where_the_project_says_agent`,
-  `::test_an_agent_may_not_merge_its_task_when_a_person_merges`,
-  `::test_a_task_that_is_not_ready_is_not_merged`,
-  `::test_a_pull_that_moved_since_it_was_listed_is_refused`, and
-  `test_auto_merge.py::test_the_merger_s_own_task_needs_a_review_bot` and
-  `::test_the_merger_does_not_merge_another_project_s_task`;
-- no model turns auto merge on or names itself the merger through any write (Q-8, O-C13) —
-  `test_auto_merge.py::test_set_auto_merge_is_the_owner_s_alone`,
-  `::test_an_agent_cannot_turn_it_on`, `::test_set_project_cannot_turn_auto_merge_on` and
-  `::test_set_project_cannot_change_the_merger` (`set_auto_merge` is the only writer of both
-  fields; `set_project` refuses them);
-- a chat never gets a skip-permissions flag, its token cannot make tokens, open chats or change auto
-  merge, and is gone when the chat ends (O-C15) —
-  `test_chat.py::test_the_owner_starts_a_chat_and_sends_it_a_turn` (`own_settings` set, no
-  permission mode), `tests/unit/plugins/runners/test_codex.py::
-  test_a_chat_s_turn_passes_none_of_udl_s_own_settings` (codex's `approval_policy="never"` and its
-  sandbox were passed to a chat too, until this card: the finding below), `test_tokens.py`'s
-  `_CHAT_ALWAYS` tests, `test_auto_merge.py::test_a_chat_s_token_cannot_turn_it_on` and
-  `test_tokens.py::test_a_chat_s_token_goes_when_its_chat_does`;
-- udl never opens `~/.codex/auth.json` (25.12) —
-  `tests/unit/plugins/runners/test_codex.py::test_udl_never_opens_codexs_own_credentials`.
-
-**Finding (fixed here, test first):** the codex runner ignored `SessionSpec.own_settings`, so a chat
-on codex ran every turn with `--sandbox workspace-write -c approval_policy="never"` — udl's own
-settings, never the person's, and never a prompt. `codex.py` now passes none of them when
-`own_settings` is set, as the Claude Code runner already did with `--permission-mode`.
+**Finding (fixed in this PR, test first):** the codex runner ignored `SessionSpec.own_settings`, so
+a chat on codex ran every turn with `--sandbox workspace-write -c approval_policy="never"` — udl's
+settings, never the person's, and never a prompt. See
+`tests/unit/plugins/runners/test_codex.py::test_a_chat_s_turn_passes_none_of_udl_s_own_settings`.
 """
 
 # System Imports
-import re
+from collections.abc import AsyncIterator
 from pathlib import Path
+from uuid import uuid4
 
 # Package Imports
-from udl.errors import NotAllowed
+import pytest
 
 # Local Imports
-from udl.interfaces.security import Principal, PrincipalKind
+from support.engine import registry, settings
+from udl.core.service import UDLService
+from udl.errors import NotAllowed
+from udl.interfaces.security import Principal as Caller
+from udl.interfaces.security import PrincipalKind, current_principal
 from udl.plugins.apps.orch import tokens as orch_tokens
 from udl.plugins.apps.orch.models import AgentRole
-from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, allowed, refused
+from udl.plugins.apps.orch.plugin import Orch
+from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, allowed, refused, refused_for
+from udl.plugins.registry import APPS, PluginRegistry
 
-# (The repo root: this file is tests/unit/plugins/apps/orch/test_security_access.py.)
-ROOT = Path(__file__).resolve().parents[5]
+
+@pytest.fixture
+async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
+    """A service with the orch app and nothing else: the gate refuses before an operation runs."""
+    plugins: PluginRegistry = registry()
+    plugins.register(APPS, Orch)
+    async with UDLService(settings(tmp_path), registry=plugins) as running:
+        yield running
 
 
-def _admin_operations() -> set[str]:
-    """The names of the operations whose hints say `admin=True`."""
-    source = (ROOT / "src" / "udl" / "plugins" / "apps" / "orch" / "plugin.py").read_text()
-    names: set[str] = set()
-    for chunk in source.split("cls.operation(")[1:]:
-        head = chunk.split("),")[0]
-        if "admin=True" not in head:
-            continue
-        named = re.search(r'"(\w+)"', head)
-        if named:
-            names.add(f"orch_{named.group(1)}")
-    return names
+def _operations() -> dict[str, bool]:
+    """Every operation the app offers, and whether its hints say `admin=True`."""
+    return {f"orch_{op.name}": op.hints.admin for op in Orch.operations()}
 
 
 def test_the_admin_operations_are_read_off_the_app() -> None:
-    """(The reader this file's refusals stand on: two operations that are admin by their hints.)"""
-    found = _admin_operations()
+    """(The reader these refusals stand on: two operations that are admin by their own hints.)"""
+    admin = {name for name, is_admin in _operations().items() if is_admin}
 
-    assert "orch_issue_token" in found
-    assert "orch_set_auto_merge" in found
-    assert all(name.startswith("orch_") for name in found)
+    assert "orch_issue_token" in admin
+    assert "orch_set_auto_merge" in admin
 
 
 def test_no_agent_role_may_call_an_admin_operation() -> None:
     """(27.2: whatever the role, an admin operation is the owner's.)"""
-    admin = _admin_operations()
+    admin = [name for name, is_admin in _operations().items() if is_admin]
     assert admin
 
     for role in AgentRole:
@@ -103,8 +69,8 @@ def test_no_agent_role_may_call_an_admin_operation() -> None:
 
 
 def test_an_implementer_is_not_given_another_agents_operations() -> None:
-    """(Whose task it is is `transitions.py`'s refusal, cited above: the table's part is that an
-    implementer is not given the operations that would move someone else's work at all.)"""
+    """(Whose task it is is `transitions.py`'s refusal; the table's part is that an implementer is
+    not given the operations that would move someone else's work at all.)"""
     for name in ("orch_set_task", "orch_move_task", "orch_assign", "orch_review_task"):
         assert not allowed(AgentRole.IMPLEMENTER, name, admin=False), f"an implementer may {name}"
 
@@ -112,46 +78,59 @@ def test_an_implementer_is_not_given_another_agents_operations() -> None:
 def test_the_role_table_and_the_refusal_agree() -> None:
     """(`refused` is the only caller of `allowed`: a role that may call it is not refused.)"""
     for role in AgentRole:
-        who = Principal(kind=PrincipalKind.AGENT, name="x", role=role.value)
+        who = Caller(kind=PrincipalKind.AGENT, name="x", role=role.value)
         for name in ROLE_OPERATIONS[role]:
             assert allowed(role, name, admin=False)
             refused(who, name, admin=False)
 
 
-def test_a_chat_s_token_reaches_only_its_own_prompt() -> None:
-    """(O-C15: a chat cannot make tokens, open or close chats, or change auto merge.)"""
-    always: frozenset[str] = vars(orch_tokens)["_CHAT_ALWAYS"]
-    assert always == {"orch_chat_ask_permission"}
+async def test_a_chat_s_token_may_ask_its_own_person_and_nothing_else(
+    service: UDLService,
+) -> None:
+    """(O-C15: a chat does the person's work through udl, and the one thing it may call is the
+    prompt its own harness asks — not tokens, not chats, not the merge, not a switch.)"""
+    chat = Caller(kind=PrincipalKind.CHAT, name="human:owner", chat=uuid4())
+    offered = _operations()
+    assert "orch_chat_ask_permission" in offered
 
-    who = Principal(kind=PrincipalKind.CHAT, name="human:owner")
-    for name in (
-        "orch_issue_token",
-        "orch_chat_start",
-        "orch_chat_stop",
-        "orch_set_auto_merge",
-        "orch_merge",
-    ):
-        with_refusal = False
-        try:
-            refused(who, name, admin=True)
-        except NotAllowed:
-            with_refusal = True
-        assert with_refusal, f"a chat's token reached {name}"
+    await refused_for(service, chat, "orch_chat_ask_permission", admin=False)
+
+    # (What a chat is refused: every admin operation, every `orch_chat_*` but the prompt, and the
+    # ones the token's own list names.)
+    must_refuse = {name for name, admin in offered.items() if admin}
+    must_refuse |= {name for name in offered if name.startswith("orch_chat_")}
+    must_refuse |= set(orch_tokens.CHAT_REFUSED)
+    must_refuse.discard("orch_chat_ask_permission")
+    assert {"orch_issue_token", "orch_set_auto_merge", "orch_chat_start"} <= must_refuse
+
+    for name in sorted(must_refuse):
+        with pytest.raises(NotAllowed, match="not one of the operations"):
+            await refused_for(service, chat, name, admin=offered.get(name, False))
+
+    # (And everything else is the person's work, which the chat does.)
+    for name, admin in offered.items():
+        if name in must_refuse:
+            continue
+        await refused_for(service, chat, name, admin=admin)
 
 
-def test_the_operations_a_chat_may_call_are_tested() -> None:
-    """(The one name in `_CHAT_ALWAYS` has a test that says so, so none slips in unnoticed.)"""
-    chat = (
-        ROOT / "tests" / "integration" / "plugins" / "apps" / "orch" / "test_chat.py"
-    ).read_text()
+async def test_the_gate_refuses_an_agent_and_a_chat_through_the_service(
+    service: UDLService,
+) -> None:
+    """(Every interface goes through `UDLService.call`, whose gate is `_refuse_an_agent` ->
+    `refused_for`: an agent's role table and a chat's own set, before the operation runs.)"""
+    agent = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="deepseek-a", role=AgentRole.IMPLEMENTER.value)
+    )
+    try:
+        with pytest.raises(NotAllowed, match="not one of the operations"):
+            await service.call("orch_issue_token", {"agent": "deepseek-a"})
+    finally:
+        current_principal.reset(agent)
 
-    assert "orch_chat_ask_permission" in chat
-    assert "for its own chat only" in chat
-
-
-def test_the_gate_is_the_one_operation_call() -> None:
-    """(Every interface goes through `Operation.call`, whose one gate is `refused()`: a new
-    interface that skipped it would be the only way round the table.)"""
-    source = (ROOT / "src" / "udl" / "core" / "operations.py").read_text()
-
-    assert "refused(who, name, admin=hints.admin)" in source
+    chat = current_principal.set(Caller(kind=PrincipalKind.CHAT, name="human:owner", chat=uuid4()))
+    try:
+        with pytest.raises(NotAllowed, match="not one of the operations"):
+            await service.call("orch_set_auto_merge", {"on": True, "merger": "claude"})
+    finally:
+        current_principal.reset(chat)
