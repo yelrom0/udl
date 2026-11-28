@@ -328,13 +328,18 @@ def test_a_host_that_only_says_a_metadata_ratio_says_no_metadata_sizes(tmp_path:
     assert (disk.metadata_used, disk.metadata_total) == (None, None)
 
 
-def test_a_path_the_host_cannot_read_is_no_disk_of_its_own(tmp_path: Path) -> None:
-    """(df says nothing for a path that is not there, and nothing is not a disk with 0 B free:
-    the dispatcher's host is read before its work dir is made.)"""
+def test_a_work_dir_that_is_not_there_yet_is_measured_at_its_parent(tmp_path: Path) -> None:
+    """(A host's work dir is made by its first worktree, and the dispatcher's host is read
+    before that: the disk udl will write to is the one its nearest parent is on, and the path
+    stays the one udl asked about.)"""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    _fake(bin_dir, "df", "exit 1")
-    work = tmp_path / "work"
+    # (df answers for the parent, and nothing else: the script has to walk up to it.)
+    _fake(
+        bin_dir, "df", f'case "$*" in *"{tmp_path}") cat <<\'EOF\'\n{DF}EOF\n ;; *) exit 1 ;; esac'
+    )
+    _fake(bin_dir, "stat", "echo ext4")
+    work = tmp_path / "work" / "deeper"
 
     ran = subprocess.run(  # noqa: S603
         ["sh", "-c", MEASURES, "udl-health", "1", str(work)],  # noqa: S607
@@ -344,7 +349,35 @@ def test_a_path_the_host_cannot_read_is_no_disk_of_its_own(tmp_path: Path) -> No
         check=True,
     )
 
-    assert parse(ran.stdout).disks == []
+    (disk,) = parse(ran.stdout).disks
+    # (The path is the one udl asked about; the numbers, the filesystem and the mount are the
+    # parent's — where udl will really write.)
+    assert disk.path == str(work)
+    assert (disk.free, disk.size) == (121640516 * 1024, 975712964 * 1024)
+    assert (disk.filesystem, disk.mount) == ("ext4", "/home")
+
+
+def test_a_path_that_is_there_is_measured_where_it_is(tmp_path: Path) -> None:
+    """(An existing path is not walked up from: its own disk is the one it is on.)"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    # (df answers for the path itself; a parent's answer is not the one to take.)
+    _fake(bin_dir, "df", f'case "$*" in *"{work}") cat <<\'EOF\'\n{DF}EOF\n ;; *) exit 1 ;; esac')
+    _fake(bin_dir, "stat", "echo ext4")
+
+    ran = subprocess.run(  # noqa: S603
+        ["sh", "-c", MEASURES, "udl-health", "1", str(work)],  # noqa: S607
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    (disk,) = parse(ran.stdout).disks
+    assert disk.path == str(work)
+    assert (disk.free, disk.size) == (121640516 * 1024, 975712964 * 1024)
 
 
 def test_the_script_reads_what_a_host_s_commands_print(tmp_path: Path) -> None:

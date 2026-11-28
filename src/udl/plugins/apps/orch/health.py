@@ -84,15 +84,22 @@ seen=0
 while [ "$seen" -lt "$count" ]; do
   path=$1; shift
   seen=$((seen + 1))
+  # (A path that is not there yet — a host's work dir, before its first worktree — is measured
+  # at its nearest parent that is: the disk udl will write to. The path stays the one asked
+  # about, so the answer names the directory a person named.)
+  asked=$path
+  while [ ! -e "$path" ] && [ "$path" != "/" ] && [ -n "$path" ]; do
+    path=$(dirname -- "$path")
+  done
   said=$(df -Pk -- "$path" 2>/dev/null | tail -n 1)
   [ -z "$said" ] && continue  # (a path df cannot read is no disk of this host's)
   sizes=$(printf '%s\n' "$said" | awk '{printf "%d\t%d", $4 * 1024, $2 * 1024}')
   mount=$(printf '%s\n' "$said" |
           awk '{mount = $6; for (i = 7; i <= NF; i++) mount = mount " " $i; print mount}')
   filesystem=$(stat -f -c %T -- "$path" 2>/dev/null)
-  printf 'disk\t%s\t%s\t%s\t%s\n' "$path" "$sizes" "$filesystem" "$mount"
+  printf 'disk\t%s\t%s\t%s\t%s\n' "$asked" "$sizes" "$filesystem" "$mount"
   if [ "$filesystem" = btrfs ] && command -v btrfs >/dev/null 2>&1; then
-    btrfs filesystem usage -b -- "$path" 2>/dev/null | awk -v path="$path" '
+    btrfs filesystem usage -b -- "$path" 2>/dev/null | awk -v path="$asked" '
       {line = $0; sub(/^[ \t]+/, "", line)
        if (line ~ /^Device unallocated:/) {
          split(line, part, ":"); held = part[2]; gsub(/[ \t]/, "", held)}
