@@ -84,6 +84,10 @@ seen=0
 while [ "$seen" -lt "$count" ]; do
   path=$1; shift
   seen=$((seen + 1))
+  # (A path the host would read as relative — `work`, `~/work` — has no parent udl can know:
+  # walking up from it lands on the shell's own directory, which would be a wrong number wearing
+  # the work dir's name. Only an absolute path is measured.)
+  case "$path" in /*) ;; *) continue ;; esac
   # (A path that is not there yet — a host's work dir, before its first worktree — is measured
   # at its nearest parent that is: the disk udl will write to. The path stays the one asked
   # about, so the answer names the directory a person named.)

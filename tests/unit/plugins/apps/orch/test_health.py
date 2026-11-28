@@ -357,6 +357,55 @@ def test_a_work_dir_that_is_not_there_yet_is_measured_at_its_parent(tmp_path: Pa
     assert (disk.filesystem, disk.mount) == ("ext4", "/home")
 
 
+def test_a_path_that_is_not_absolute_is_no_disk_at_all(tmp_path: Path) -> None:
+    """(A work dir the host would read as relative — `work`, `~/work` — has no parent udl can
+    know: walking up from it would land on the shell's own directory and report its numbers under
+    the work dir's name, which is a wrong number looking like a real one.)"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _fake(bin_dir, "df", f"cat <<'EOF'\n{DF}EOF")
+    _fake(bin_dir, "stat", "echo ext4")
+
+    for path in ("work", "~/work"):
+        ran = subprocess.run(  # noqa: S603
+            ["sh", "-c", MEASURES, "udl-health", "1", path],  # noqa: S607
+            env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert parse(ran.stdout).disks == []
+
+
+def test_a_work_dir_that_is_not_there_yet_keeps_its_btrfs_figures(tmp_path: Path) -> None:
+    """(The btrfs figures are printed under the path udl asked about, so the parser can attach
+    them to its disk: without that, a new host's btrfs disk silently loses the unallocated and
+    metadata checks — the numbers the 23 Nov incident was about.)"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _fake(
+        bin_dir, "df", f'case "$*" in *"{tmp_path}") cat <<\'EOF\'\n{DF}EOF\n ;; *) exit 1 ;; esac'
+    )
+    _fake(bin_dir, "stat", "echo btrfs")
+    _fake(bin_dir, "btrfs", f"cat <<'EOF'\n{BTRFS_SAID}EOF")
+    work = tmp_path / "work"
+
+    ran = subprocess.run(  # noqa: S603
+        ["sh", "-c", MEASURES, "udl-health", "1", str(work)],  # noqa: S607
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    (disk,) = parse(ran.stdout).disks
+    assert disk.path == str(work)
+    assert disk.filesystem == "btrfs"
+    assert disk.unallocated == 112743944192
+    assert (disk.metadata_used, disk.metadata_total) == (4902109184, 7516192768)
+
+
 def test_a_path_that_is_there_is_measured_where_it_is(tmp_path: Path) -> None:
     """(An existing path is not walked up from: its own disk is the one it is on.)"""
     bin_dir = tmp_path / "bin"
