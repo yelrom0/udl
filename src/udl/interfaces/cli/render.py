@@ -94,6 +94,7 @@ from udl.fetch.models import (
 from udl.hosts.models import HostCheck, HostInfo, HostList
 from udl.integrations.models import AccountInfo, AccountList, Disconnected
 from udl.integrations.watchers import WatcherState, WatcherStatus
+from udl.plugins.ai.models import AIModelList, AIProviderInfo, AIProviderList
 from udl.plugins.apps.orch.models import (
     Action,
     AgentLine,
@@ -1184,6 +1185,81 @@ def cookies(console: Console, listed: CookieList) -> None:
 def deleted(console: Console, done: Deleted) -> None:
     """Whether something was deleted."""
     console.print("Deleted." if done.deleted else "There was nothing to delete.")
+
+
+# ---------------------------------------------------------------------------------------------
+# The AI providers (17.9a)
+# ---------------------------------------------------------------------------------------------
+
+
+def ai_providers(console: Console, listed: AIProviderList) -> None:
+    """The AI providers udl is set up with: which plugin answers for each, whether it answers,
+    its default model and whether it is used. Never a key."""
+    if not listed.providers:
+        console.print("No AI provider is set up.")
+        return
+    table = Table("Provider", "Plugin", "Answers", "Default model", "Enabled")
+    for one in listed.providers:
+        table.add_row(
+            escape(one.name),
+            escape(one.plugin),
+            _health(one),
+            escape(one.default_model or "-"),
+            _yes(one.enabled),
+        )
+    console.print(table)
+
+
+def _health(one: AIProviderInfo) -> str:
+    """Whether a provider answers, as the list's health says (`-` when it was not asked)."""
+    if one.health is None:
+        return "-"
+    if one.health.ok:
+        return "[green]yes[/]"
+    return "[red]no[/]"
+
+
+def ai_provider(console: Console, info: AIProviderInfo) -> None:
+    """An AI provider in full: its plugin, its options (its key as where udl keeps it), its
+    default model and whether it is used."""
+    rows = [
+        ("Provider", escape(info.name)),
+        ("Plugin", escape(info.plugin)),
+        ("Enabled", _yes(info.enabled)),
+        ("Default model", escape(info.default_model or "-")),
+        ("Chats at once", str(info.max_concurrent)),
+    ]
+    if info.description:
+        rows.append(("Description", escape(info.description)))
+    if info.options:
+        rows.append(("Options", escape(json.dumps(info.options, indent=2, sort_keys=True))))
+    if info.health is not None:
+        rows.append(("Answers", _health(info)))
+        if info.health.detail:
+            rows.append(("It says", escape(info.health.detail)))
+        for problem in info.health.problems:
+            rows.append(("Problem", escape(problem)))
+    _lines(console, rows)
+
+
+def ai_models(console: Console, listed: AIModelList) -> None:
+    """The models the providers have: each one's provider, size, context length and whether it
+    takes tools, then the providers that could not be asked."""
+    if listed.models:
+        table = Table("Provider", "Model", "Size", "Context", "Tools")
+        for one in listed.models:
+            table.add_row(
+                escape(one.provider),
+                escape(one.name),
+                "-" if one.size is None else decimal(one.size),
+                "-" if one.context_length is None else f"{one.context_length:,}",
+                _yes(one.tools),
+            )
+        console.print(table)
+    for problem in listed.problems:
+        console.print(f"[yellow]{escape(problem)}[/]")
+    if not listed.models and not listed.problems:
+        console.print("No provider has any model.")
 
 
 # ---------------------------------------------------------------------------------------------

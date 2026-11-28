@@ -322,6 +322,7 @@ The user's (18 Nov 2026): udl becomes the shared data layer people and AI agents
   - [ ] 17.7 `Prompt` and `Guidance` records; how a prompt is put together (guidance by scope, the prompt, then the event as untrusted data)
   - [ ] 17.8 The `ai` action
   - [ ] 17.9 Operations (providers, models, prompts, guidance, `try_prompt`) via CLI, API and MCP
+    - [~] 17.9a AI providers on every interface (pulled forward from 17.9, Q-23)
   - [ ] 17.10 The `vision` solver: image challenges (reCAPTCHA's and hCaptcha's grids) answered by a local vision model
 
 - [ ] **Phase 18: Web UI foundations & UI plugins**: pulled forward and built now as **24.1** (see "Next to build")
@@ -4051,6 +4052,16 @@ the wizard. Examples for `docs/automations.md`:
   reference, from the web alone. It moves to **17.9a** (the user pulled these provider operations forward,
   Q-23, 28 Nov 2026). 29.9's other legs (a 1Password token, a GitHub account, a host, a project with a
   repo) are proved in `web/e2e/setup-from-the-web.spec.ts` (29.9-done-when, deepseek-a).
+- **17.9a (deepseek-a, 28 Nov 2026, PR #131):** the four provider rows are built there — `list_ai_providers`,
+  `set_ai_provider`, `delete_ai_provider` and `list_ai_models`, on the CLI (`udl ai providers list|set|rm`,
+  `udl ai models`), the API (`/ai/providers`, `/ai/models`) and MCP, over 17.1's `AIProviderConnection`
+  records, with `UISpec(group="AI providers")` and `ui_field()` hints for the generated page; 29.9's
+  `op://` leg is proved by `web/e2e/ai-providers.spec.ts`, both themes. A key is given by its own field
+  (`api_key`, a password box on the web, a hidden prompt on the CLI) or in `options`, is kept in the
+  secret store and never answered back; `set` calls the provider's `check()` first; a provider that cannot
+  be asked is listed with what it said. Left for the rest of 17.9: prompts, guidance, `try_prompt`,
+  `pull_ai_model` and the SSE playground. `InUse` on delete waits for 17.8's `ask` actions, the first
+  records to name a provider; a detected Ollama waits for 17.2's provider (there is none to detect yet).
 
 **17.10 The `vision` solver** · needs 17.2, 13.5
 - Build: `udl/plugins/solvers/vision.py`: image challenges (reCAPTCHA's and hCaptcha's grids: "select

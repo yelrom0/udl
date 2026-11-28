@@ -1856,6 +1856,11 @@ Pages that only show and edit records (connections, projects, repos, hosts, the 
   OpenRouter key by `op://` reference is **not** here: `set_ai_provider` is not built,
   so that leg is **17.9a**'s Done when (the user pulled 17.9's provider operations forward, Q-23, 28 Nov;
   noted under both cards).
+- **Done when whole (deepseek-a, 28 Nov 2026, PR #131):** the last leg is proved: 17.9a built
+  `set_ai_provider`, and `web/e2e/ai-providers.spec.ts`, both themes, sets an OpenRouter provider from
+  udl's own generated page — its key typed into the card's password box as an `op://` reference — and
+  reads it back as set up, the reference's text nowhere in udl's answer, the list, the address or the
+  page. 29.9's Done when has no open leg now.
 - **Screens (29.1, Google Stitch):** **Connections: a generated page**: desktop [light](https://stitch.withgoogle.com/projects/15107434053989671605?node-id=126785af99b04553983316310fb2fd68) / [dark](https://stitch.withgoogle.com/projects/15107434053989671605?node-id=b4193d88b702431088fb00a576accdd4), phone [light](https://stitch.withgoogle.com/projects/15107434053989671605?node-id=7272b669d4e243529dc6dd6406ee8579) / [dark](https://stitch.withgoogle.com/projects/15107434053989671605?node-id=80b6bb3f19c449829bd03c30c808b326); `web/plugins/orch/design/connections-{light,dark}-{desktop,phone}.png`.
 
 **29.10 End to end** · needs 29.3–29.9, 29.11, 29.12

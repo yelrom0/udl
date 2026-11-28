@@ -192,6 +192,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ai/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The models a provider has (its name, size, how much text it takes at once and whether
+         * @description The models a provider has (its name, size, how much text it takes at once and whether
+         *     it takes tools), or every provider udl is set up with when none is named. A provider that
+         *     cannot be asked is listed with what it said.
+         */
+        get: operations["list_ai_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The AI providers udl is set up with, each with its health: whether it answers, and
+         * @description The AI providers udl is set up with, each with its health: whether it answers, and
+         *     what it says of itself (a local model server, or a hosted API and its key). Never a
+         *     key.
+         */
+        get: operations["list_ai_providers"];
+        /**
+         * Add an AI provider (its name, plugin, options, default model and how many chats it may
+         * @description Add an AI provider (its name, plugin, options, default model and how many chats it may
+         *     answer at once), or change the one that is there. Its key is kept in udl's secret store —
+         *     or, given as an `op://` reference, the reference is kept there and the key itself is read
+         *     from 1Password when it is used — and is never in the answer.
+         */
+        put: operations["set_ai_provider"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/providers/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete an AI provider, and forget the key udl kept for it. The chats and agents that
+         * @description Delete an AI provider, and forget the key udl kept for it. The chats and agents that
+         *     named it are not deleted: they answer through another provider, or say they cannot.
+         */
+        delete: operations["delete_ai_provider"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/browser/cookies": {
         parameters: {
             query?: never;
@@ -3136,6 +3208,108 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AIModel
+         * @description A model a provider has, and which provider has it.
+         */
+        AIModel: {
+            /**
+             * Context Length
+             * @description How much text it takes at once, in tokens, when the provider says.
+             */
+            context_length?: number | null;
+            /**
+             * Name
+             * @description Its name (what a chat's `model` is set to).
+             */
+            name: string;
+            /**
+             * Provider
+             * @description The provider it is on, by name.
+             */
+            provider: string;
+            /**
+             * Size
+             * @description Its size on disk, in bytes, when the provider says.
+             */
+            size?: number | null;
+            /**
+             * Tools
+             * @description Whether it can be given tools (a chat may call them).
+             * @default false
+             */
+            tools: boolean;
+        };
+        /**
+         * AIModelList
+         * @description The models the providers have, and the providers that could not be asked.
+         */
+        AIModelList: {
+            /**
+             * Models
+             * @description Every model, the providers' in name order, each provider's in its own order.
+             */
+            models?: components["schemas"]["AIModel"][];
+            /**
+             * Problems
+             * @description The providers that could not be asked, and what they said (`down: …`).
+             */
+            problems?: string[];
+        };
+        /**
+         * AIProviderInfo
+         * @description An AI provider, as it is kept: its options hold where its key is, never the key.
+         */
+        AIProviderInfo: {
+            /**
+             * Default Model
+             * @description The model to answer with when one is not named.
+             */
+            default_model?: string | null;
+            /**
+             * Description
+             * @description What it is for.
+             * @default
+             */
+            description: string;
+            /**
+             * Enabled
+             * @description Whether udl may use it.
+             * @default true
+             */
+            enabled: boolean;
+            /** @description Whether it answers, as asking it found (None when udl did not ask: a set does not). */
+            health?: components["schemas"]["ProviderHealth"] | null;
+            /**
+             * Max Concurrent
+             * @description How many chats it may answer at once.
+             * @default 1
+             */
+            max_concurrent: number;
+            /**
+             * Name
+             * @description Its name in udl.
+             */
+            name: string;
+            /** @description Its plugin's options, with a secret as a reference into udl's secret store. */
+            options?: components["schemas"]["JsonObject"];
+            /**
+             * Plugin
+             * @description Which provider plugin answers for it.
+             */
+            plugin: string;
+        };
+        /**
+         * AIProviderList
+         * @description The AI providers udl is set up with, each with its health.
+         */
+        AIProviderList: {
+            /**
+             * Providers
+             * @description The providers, by name.
+             */
+            providers?: components["schemas"]["AIProviderInfo"][];
+        };
         /**
          * AISettings
          * @description The [ai] table: local AI's defaults (providers, prompts and guidance are records).
@@ -7031,6 +7205,50 @@ export interface components {
         };
         JsonValue: unknown;
         /**
+         * KeyStatus
+         * @description A provider key as its provider describes it (25.3, 27.14): what it is called, what it
+         *     has spent, its limit and what is left. Never the key itself.
+         */
+        KeyStatus: {
+            /**
+             * Free Model Daily Requests
+             * @description How many free-model requests the account has sent today, when the provider counts them
+             *     (OpenRouter's `free_model_daily_requests`); None when it does not say (27.15).
+             */
+            free_model_daily_requests?: number | null;
+            /**
+             * Is Free Tier
+             * @description Whether the account is on the free tier (OpenRouter's `is_free_tier`).
+             */
+            is_free_tier?: boolean | null;
+            /**
+             * Label
+             * @description The provider's own label for the key.
+             * @default
+             */
+            label: string;
+            /**
+             * Left
+             * @description What is left, in USD (the provider's `limit_remaining`, else `limit - spent`).
+             */
+            left?: string | null;
+            /**
+             * Limit
+             * @description What it may spend, in USD (None: no limit).
+             */
+            limit?: string | null;
+            /**
+             * Spent
+             * @description What it has spent, in USD, when the provider says.
+             */
+            spent?: string | null;
+            /**
+             * Spent Today
+             * @description What it has spent today, in USD, when the provider says (`usage_daily`).
+             */
+            spent_today?: string | null;
+        };
+        /**
          * KeyUsage
          * @description What a provider key has left, as its provider says (25.3's `ProviderHealth.key`).
          */
@@ -8400,6 +8618,39 @@ export interface components {
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
         };
+        /**
+         * ProviderHealth
+         * @description Whether a provider answers, as checking it found.
+         */
+        ProviderHealth: {
+            /**
+             * Credit Left
+             * @description What is left to spend, in USD, when the provider says (OpenRouter's key does).
+             */
+            credit_left?: string | null;
+            /**
+             * Detail
+             * @description What it says of itself (its version, its key's label and limit), shown as it is.
+             * @default
+             */
+            detail: string;
+            /**
+             * @description Its key's own fields (label, spent, limit, left, spent_today, free_tier), when it says
+             *     them; None for a provider that has no key to describe (27.14).
+             */
+            key?: components["schemas"]["KeyStatus"] | null;
+            /**
+             * Ok
+             * @description Whether it answers.
+             */
+            ok: boolean;
+            /**
+             * Problems
+             * @description What is wrong with it.
+             */
+            problems?: string[];
+        };
+        ProviderName: string;
         /**
          * PullDetail
          * @description A pull request, with what its page shows.
@@ -10317,6 +10568,50 @@ export interface components {
          * @enum {string}
          */
         SessionState: "starting" | "running" | "idle" | "limited" | "failed" | "ended";
+        /**
+         * SetAIProviderRequest
+         * @description Add an AI provider, or change the one there with the same name.
+         */
+        SetAIProviderRequest: {
+            /**
+             * Api Key
+             * @description Its key, when its plugin has one: kept in udl's secret store (a reference in its place).
+             *     Given here rather than in `options`, it is never in a command line.
+             */
+            api_key?: string | null;
+            /**
+             * Default Model
+             * @description The model to answer with when one is not named.
+             */
+            default_model?: string | null;
+            /**
+             * Description
+             * @description What it is for.
+             * @default
+             */
+            description: string;
+            /**
+             * Enabled
+             * @description Whether udl may use it.
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Max Concurrent
+             * @description How many chats it may answer at once.
+             * @default 1
+             */
+            max_concurrent: number;
+            /** @description Its name in udl. */
+            name: components["schemas"]["ProviderName"];
+            /** @description Its plugin's options, with a secret given as a secret (udl keeps a reference to it). */
+            options?: components["schemas"]["JsonObject"];
+            /**
+             * Plugin
+             * @description Which provider plugin answers for it (its name, e.g. openrouter).
+             */
+            plugin: string;
+        };
         /** SetAccountRequestBody */
         SetAccountRequestBody: {
             /**
@@ -13031,6 +13326,303 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunActionResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_ai_models: {
+        parameters: {
+            query?: {
+                /** @description The provider to ask, by name (None: every one udl is set up with). */
+                provider?: components["schemas"]["ProviderName"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIModelList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_ai_providers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIProviderList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_ai_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAIProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIProviderInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    delete_ai_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The provider, by its name in udl. */
+                provider: components["schemas"]["ProviderName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Deleted"];
                 };
             };
             /** @description Bad Request */
