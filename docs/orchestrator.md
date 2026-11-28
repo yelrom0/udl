@@ -159,7 +159,7 @@ as an `op://` reference: the API's own key is read from the file, not from the s
 
 ```toml
 [api]
-api_key = "<a long random string>"   # the key an agent sends; not a reference (see below)
+api_key = "<a long random string>"   # the key an agent sends; not a reference (see above)
 
 [apps.orch]
 max_agents_running = 2              # two agents mid-turn at once
