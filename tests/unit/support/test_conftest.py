@@ -12,17 +12,21 @@ collected, which on a busy worker was often inside a later, unrelated test (Q-22
 UDL_REQUIRE_SLOT is set (the build agents' service, on jeff-wiggle), a whole suite runs only in one
 of rule 9's full-suite slots: one run by hand beside the others' made a fourth on 28 Nov. And the
 pytest-xdist workers of a run share its database servers (Q-25): the run is the controller's, and
-the controller clears it up as it ends.
+the controller clears it up as it ends. And Hypothesis never times a test: a loaded machine's
+slowness is not what any of them checks.
 """
 
 # System Imports
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # Package Imports
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 # Local Imports
 from udl.hosts.shell import REPO_VARIABLES
@@ -158,3 +162,21 @@ def test_the_workers_of_a_run_are_in_their_controller_s_run(tmp_path: Path) -> N
     assert len(workers) == 2
     assert owner not in workers
     assert not Path(directory).exists()
+
+
+def _slowly(drawn: int) -> int:
+    """A draw as slow as one on a machine that swaps (29 Nov: 1.1 s for a chain's)."""
+    time.sleep(0.6)
+    return drawn
+
+
+@settings(max_examples=2)
+@given(st.integers().map(_slowly))
+def test_hypothesis_never_holds_the_machine_s_speed_against_a_test(drawn: int) -> None:
+    """(Hypothesis times each draw and each example by the clock, and on 29 Nov a docs-only
+    commit's gate failed `test_chains_written_and_read_back_are_the_same` because one draw took
+    1.1 s while the machine swapped. So the settings every test starts from time neither: this
+    one's draws are too slow for the health check, and its body is well past the deadline (200 ms,
+    and Hypothesis's 250 ms of slack while it generates).)"""
+    time.sleep(0.4)
+    assert isinstance(drawn, int)
