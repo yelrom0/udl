@@ -230,6 +230,10 @@ def test_the_operations_are_the_feature_matrix_s() -> None:
         "set_host",
         "delete_host",
         "check_host",
+        "list_ai_providers",
+        "set_ai_provider",
+        "delete_ai_provider",
+        "list_ai_models",
         "get_secrets_status",
         "set_onepassword_token",
     }
