@@ -124,7 +124,7 @@ limit, closed. The answer is delivered into the session that asked, which carrie
 
 ```sh
 udl orch list-questions                     # what is asked, and who it waits on
-udl orch answer 12 --answer "Use the CSV."  # answer it, and wake the agent
+udl orch answer --key 12 --answer "Use the CSV."  # answer it, and wake the agent
 udl orch inbox                              # everything that waits on a person
 ```
 
@@ -153,11 +153,13 @@ manager; a smaller project is the same, with fewer rows.
 ### 1. What it needs
 
 The dispatcher needs an API key (it is how an agent calls udl), and the settings below are the ones
-worth setting before anything else (see [Settings](#settings) for all of them):
+worth setting before anything else (see [Settings](#settings) for all of them). The key is compared
+against what the agent sends, byte for byte, so it is written here as a long random string and not
+as an `op://` reference: the API's own key is read from the file, not from the secret store.
 
 ```toml
 [api]
-api_key = "op://Liively/udl/api key"
+api_key = "<a long random string>"   # the key an agent sends; not a reference (see below)
 
 [apps.orch]
 max_agents_running = 2              # two agents mid-turn at once
@@ -171,7 +173,7 @@ on_breach = "act_and_tell"          # hold the host, and say why
 
 ```sh
 udl secrets onepassword login                       # a service account token, for op:// references
-udl ai providers set openrouter --plugin openrouter --api-key 'op://Liively/openrouter/key'
+udl ai providers set openrouter --plugin openrouter --api-key   # asks for the key, hidden
 udl accounts add github work -O repos=yelrom0/udl   # the account udl reaches the repo through
 udl hosts list                                      # `local` is always there; SSH hosts are added here
 udl orch runners                                    # which harnesses each host has, and how they are
@@ -237,7 +239,7 @@ reference, never the value.
 
 ```sh
 udl orch queue add 12.1 --agent deepseek-a
-udl orch queue show --agent deepseek-a
+udl orch queue show deepseek-a        # that agent's queue, in order
 ```
 
 On the web this is a drag on the board; behind it is the same operation.
@@ -253,20 +255,21 @@ on this head, the tasks it needed, and its manager's review. A pull found ready 
 
 ```sh
 udl orch inbox                    # Ready to merge: 12.1 — yelrom0/udl#42
-udl orch readiness 12.1           # ready, or the first thing in its way
-udl orch agents session deepseek-a   # what it said, in order
+udl orch readiness --key 12.1     # ready, or the first thing in its way
+udl orch agents session 6f3a1c2e  # what it said, in order (a session's id, from the agent's page)
 ```
 
 ### 8. Merge it
 
 ```sh
-udl orch merge-list                                  # what is ready, and each pull's head
-udl orch merge 12.1 --confirm yelrom0/udl#42         # a person's merge (or the merger's)
+udl orch merge-list                                   # what is ready, and each pull's head
+udl orch merge --key 12.1 --confirm yelrom0/udl#42 \
+    --sha 4f1c2ab                                     # a person's merge (or the merger's)
 ```
 
 The merge publishes `orch.task.merged`, takes the worktree away when the session ends, and moves the
 next task that needed it a step closer. A task merged into a promotion branch waits there for
-`udl orch promote 12.1`.
+`udl orch promote --tasks 12.1`.
 
 ### 9. The web
 
@@ -301,7 +304,7 @@ Every change is an event, so a subscription or an action can answer it:
 | `orch.action.needed`, `orch.link.changed`, `orch.project.changed`, `orch.checkout.behind`, `orch.usage.low`, `orch.usage.out` | The rest: what a person has to do, and what udl noticed |
 
 ```sh
-udl events list orch.task.ready       # what udl published, newest first
+udl events list --type orch.task.ready   # what udl published, newest first
 udl subs set notify --on orch.task.ready --action notify
 ```
 
@@ -320,8 +323,27 @@ trouble.
 | `session_memory` | 20 GiB | One agent turn's memory cap (`null`: none) |
 | `session_days` | 30 | How long a session's transcript is kept |
 | `chat_idle` | 24 | Hours a chat's token keeps working, untouched |
-| `max_nudges` | 3 | Nudges before a task is blocked as stalled (each agent has its own) |
-| `check_minutes` | 10 | How often a host's health is read |
+| `chat_permission_minutes` | 10 | How long a chat's harness waits for a person's answer |
+| `poll_seconds` | 20 | How often `orch_pr_status`'s wait looks at the pull |
+| `hub_url` | none | Where agents on other hosts reach udl's MCP server (file-only) |
+| `deny` | udl's list | Commands a session's harness must refuse (file-only) |
+| `allowances` | `{}` | A per-account free allowance, keyed `provider:model-glob` |
+
+`[apps.orch.health]`:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `memory_min` | 2 GiB | The memory a host needs available |
+| `swap_max_ratio` | 0.9 | How much of a host's swap may be in use |
+| `disk_min` | 10 GiB | The space every disk udl uses needs free |
+| `btrfs_unallocated_min` | 1 GiB | The space a btrfs disk must be able to allocate |
+| `btrfs_metadata_max_ratio` | 0.9 | How much of a btrfs disk's metadata may be used |
+| `io_pressure_max` | 40 | `/proc/pressure/io`'s `some avg60` a host may reach, in percent |
+| `check_minutes` | 10 | How often the dispatcher reads the hosts |
+| `on_breach` | `act_and_tell` | `act`, `tell`, or both: hold the host, and say why |
+
+A task's `max_nudges` is not one of these: it belongs to an agent, so it is `udl orch agents set
+--name deepseek-a --max-nudges 5`.
 
 A setting is udl's config, so it is `udl plugins configure orch -O KEY=VALUE` when udl is running:
 `udl plugins settings orch` shows them all, and `udl plugins configure orch -O max_agents_running=6`

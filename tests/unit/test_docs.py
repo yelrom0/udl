@@ -4,7 +4,8 @@
 ------------------
 
 The docs are udl's own: every TOML block in README.md and docs/*.md loads into the settings it is
-an example of, and every `udl` command a page shows is one the CLI has.
+an example of, and every `udl` command a page shows is one the CLI has — and takes the options,
+values and arguments the page gives it.
 
 A block that is a package's pyproject.toml (a plugin's entry points) is read as one, and its entry
 point groups must be udl's plugin kinds. A block's `[apps.<name>]`, `[integrations.<name>]` and
@@ -19,11 +20,11 @@ import shlex
 import tomllib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
 
 # Package Imports
-from pydantic import BaseModel, ConfigDict, Field
-from typer.core import TyperGroup
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
 
 # Local Imports
 from udl.config import Settings
@@ -126,7 +127,7 @@ def _problems(where: str, body: str, registry: PluginRegistry) -> list[str]:
     if "project" in data:
         try:
             package = _Package.model_validate(data)
-        except Exception as error:  # noqa: BLE001  (any pydantic refusal is the page's)
+        except ValidationError as error:
             return [f"{where}: not a package's entry points: {error}"]
         groups = {kind.group for kind in PLUGIN_KINDS}
         return [
@@ -136,7 +137,7 @@ def _problems(where: str, body: str, registry: PluginRegistry) -> list[str]:
         ]
     try:
         settings = Settings.model_validate(data)
-    except Exception as error:  # noqa: BLE001  (any pydantic refusal is the page's)
+    except ValidationError as error:
         return [f"{where}: not udl's config: {error}"]
     models = _models(registry)
     found: list[str] = []
@@ -147,7 +148,7 @@ def _problems(where: str, body: str, registry: PluginRegistry) -> list[str]:
                 continue  # (an example of a plugin udl does not have, which its page explains)
             try:
                 model.model_validate(table)
-            except Exception as error:  # noqa: BLE001  (the plugin's own model is the judge)
+            except ValidationError as error:  # (the plugin's own model is the judge)
                 found.append(f"{where}: [{section}.{name}] is not what {name} takes: {error}")
     return found
 
@@ -169,16 +170,19 @@ def test_every_config_example_loads() -> None:
 # ---------------------------------------------------------------------------------------------
 
 
-def _tree(command: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], Any]]:
+def _tree(
+    command: TyperCommand | TyperGroup, path: tuple[str, ...] = ()
+) -> Iterator[tuple[tuple[str, ...], TyperCommand | TyperGroup]]:
     """Every command under `command` (as tests/interface/test_parity.py walks them), and every
     group above one, with the command itself."""
     yield path, command
     if isinstance(command, TyperGroup):
         for name, sub in command.commands.items():
+            assert isinstance(sub, TyperCommand | TyperGroup)  # (what a group holds)
             yield from _tree(sub, (*path, name))
 
 
-def _commands() -> dict[tuple[str, ...], Any]:
+def _commands() -> dict[tuple[str, ...], TyperCommand | TyperGroup]:
     """Every command the CLI has — udl's own, and the ones its plugins' operations add — by its
     path, with the groups above them (`udl orch` is a group; `udl orch inbox` is a command)."""
     import typer.main
@@ -187,17 +191,84 @@ def _commands() -> dict[tuple[str, ...], Any]:
     from udl.interfaces.cli.app import PLUGIN_COMMANDS, app
 
     service = UDLService(Settings(), registry=_registry())
-    found = dict(_tree(typer.main.get_command(app)))
+    root = typer.main.get_command(app)
+    assert isinstance(root, TyperGroup)  # (udl's own app is a group; typer makes it one)
+    found = dict(_tree(root))
     for name, group in cli_groups(service.operations, written=PLUGIN_COMMANDS).items():
         found |= {(name, *path): sub for path, sub in _tree(group)}
         found[(name,)] = group
     return found
 
 
-def _takes_arguments(command: Any) -> bool:
-    """Whether `command` takes arguments of its own: a command does (its options and its words),
-    and a group does not — its own words are the ones `_a_value` allows it (`udl fetch <url>`)."""
-    return not isinstance(command, TyperGroup)
+def _refused(command: TyperCommand, args: list[str]) -> str | None:
+    """What `command` makes of `args`, when it would refuse them: an option it has not got, a word
+    where it takes none, or a value it will not take (a choice outside its list). None when the
+    line is one it would run.
+
+    (It reads the command's options and arguments rather than parsing the line, so that a file
+    option's default is not opened, and nothing runs.)"""
+    options: dict[str, TyperOption] = {}
+    arguments: list[TyperArgument] = []
+    for parameter in command.params:
+        name = parameter.name
+        assert name is not None  # (every option and argument of a command is named)
+        if isinstance(parameter, TyperOption):
+            for one in (*parameter.opts, *parameter.secondary_opts):
+                options[one] = parameter
+        elif isinstance(parameter, TyperArgument):
+            arguments.append(parameter)
+    given: dict[TyperOption | TyperArgument, str] = {}
+    words: list[str] = []
+    waiting: TyperOption | None = None
+    for token in args:
+        if waiting is not None:
+            given[waiting] = token
+            waiting = None
+            continue
+        name = token.split("=", 1)[0]
+        if name in options:
+            parameter = options[name]
+            if parameter.is_flag or parameter.count:
+                given[parameter] = "1"
+            elif "=" in token:
+                given[parameter] = token.split("=", 1)[1]
+            else:
+                waiting = parameter
+            continue
+        if token.startswith("-"):
+            return f"no such option: {name}"
+        words.append(token)
+    if waiting is not None:
+        return f"option {waiting.opts[0]} needs a value"
+    # (An argument of `nargs=-1` takes as many words as a line gives it.)
+    if not any(one.nargs == -1 for one in arguments) and len(words) > len(arguments):
+        return f"it takes {len(arguments)} argument(s), not {len(words)}"
+    for argument, word in zip(arguments, words, strict=False):
+        given[argument] = word
+    for argument in arguments:
+        if argument.required and argument not in given:
+            return f"{argument.name or 'an argument'} is needed"
+    for parameter in options.values():
+        if parameter.required and parameter not in given:
+            return f"option {parameter.opts[0]} is needed"
+        choices = getattr(parameter.type, "choices", None)
+        value = given.get(parameter)
+        if choices and value is not None and value not in choices:
+            return f"{value!r} is not one of {', '.join(choices)}"
+    return None
+
+
+SHELL: Final = (">", ">>", "2>", "|", "||", "&&", ";")
+"""What ends a command in a shell: a redirect's file, or the next command of a pipe."""
+
+
+def _before_redirection(tokens: list[str]) -> list[str]:
+    """The words of one command: `udl chain export example.com > example.yaml` runs udl with three
+    words, and the file it writes is the shell's."""
+    for found, token in enumerate(tokens):
+        if token in SHELL or token.startswith((">", "2>")):
+            return tokens[:found]
+    return tokens
 
 
 def _a_value(token: str) -> bool:
@@ -208,7 +279,9 @@ def _a_value(token: str) -> bool:
     )
 
 
-def _named(tokens: list[str], commands: Mapping[tuple[str, ...], Any]) -> tuple[str, ...]:
+def _named(
+    tokens: list[str], commands: Mapping[tuple[str, ...], TyperCommand | TyperGroup]
+) -> tuple[str, ...]:
     """The command `tokens` runs: as many of its first words as lead to one (a word that does not
     is an argument, like a task's key or a URL)."""
     path: tuple[str, ...] = ()
@@ -235,9 +308,15 @@ def test_every_command_shown_is_one_udl_has() -> None:
                 except ValueError as error:
                     problems.append(f"{where}:{line}: cannot read the line: {error}")
                     continue
+                tokens = _before_redirection(tokens)
                 path = _named(tokens, commands)
-                if path and _takes_arguments(commands[path]):
-                    continue  # (a command, and then its arguments)
+                command = commands[path] if path else None
+                if isinstance(command, TyperCommand):
+                    # (A command, and then its arguments: they must be ones it takes.)
+                    problem = _refused(command, tokens[len(path) :])
+                    if problem is not None:
+                        problems.append(f"{where}:{line}: `udl {' '.join(tokens)}`: {problem}")
+                    continue
                 if path and all(_a_value(token) for token in tokens[len(path) :]):
                     # (`udl orch runners`, or `udl fetch <url>`: a group's own arguments.)
                     continue

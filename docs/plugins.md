@@ -8,7 +8,7 @@ udl has eleven kinds of plugin:
 | **downloader** | `udl.plugins.downloaders.base.Downloader` | a tool that downloads URLs, like yt-dlp or gallery-dl | `udl.downloaders` |
 | **database** | `udl.plugins.databases.base.DatabasePlugin` | where udl keeps its records: sites, strategies, downloads, and the rest | `udl.databases` |
 | **secret store** | `udl.plugins.secrets.base.SecretStore` | where udl keeps its secrets (the keyring, a file) | `udl.secrets` |
-| **secret resolver** | `udl.plugins.secrets.base.SecretResolver` | a reference udl reads at use and never stores (`op://`, 1Password) | `udl.secret_resolvers` |
+| **secret resolver** | `udl.plugins.secrets.resolvers.SecretResolver` | a reference udl reads at use and never stores (`op://`, 1Password) | `udl.secret_resolvers` |
 | **action** | `udl.plugins.actions.base.ActionPlugin` | what a subscription runs when its event comes (a script, an operation, a webhook, a notification) | `udl.actions` |
 | **integration** | `udl.plugins.integrations.base.Integration` | a service udl connects to: accounts, operations, event types, a watcher | `udl.integrations` |
 | **app** | `udl.plugins.apps.base.AppPlugin` | operations, record kinds, event types, a runtime service and a page, with no account: the orchestrator is one | `udl.apps` |
@@ -415,7 +415,7 @@ happens back, and stops it. udl's are `claude-code`, `opencode`, `codex`, and `c
 command, for a harness of your own).
 
 **What a runner is given** (`SessionSpec`): the folder it works in, its model, the text it is told
-first, udl's MCP endpoint, the commands the harness must refuse (`git push`, `gh merge`), its own
+first, udl's MCP endpoint, the commands the harness must refuse (`git push`, `gh pr merge`, `gh pr create`, `gh pr close`), its own
 `RunnerOptions`, its environment and secrets, and the memory cap of a turn. **What it answers** with
 is a stream of `AgentEvent`s — `TextDelta`, `ToolStarted`, `ToolFinished`, `Usage`, `TurnEnded` —
 and, when it cannot go on, `RunnerFailed` (a failure) or `RunnerLimited` (its harness is out of
@@ -434,7 +434,7 @@ its key's state. Its key is a secret in udl's store, or a reference (`op://`) it
 provider's contract suite is `tests/contract/test_ai_provider_contract.py`.
 
 ```sh
-udl ai providers set openrouter --plugin openrouter --api-key 'op://Liively/openrouter/key'
+udl ai providers set openrouter --plugin openrouter --api-key   # it asks for the key, hidden
 udl ai providers list
 udl ai models --provider openrouter
 ```

@@ -96,7 +96,7 @@ udl is open source, and it stays self-hostable.
 | **Works today** | Downloading anything (yt-dlp, gallery-dl, HTTP, the page's HTML, a browser), learning what works per site, and tag chains for sites nothing handles; several databases at once (SQLite, PostgreSQL, MongoDB) with sync; events, subscriptions and actions; schedules; integrations and accounts, with GitHub; a page fetcher that reads what a plain fetch can't; secret stores, and 1Password references; hosts reached over SSH, with memory caps and health checks; OpenRouter, OpenAI and OpenAI-compatible models; agent runners (Claude Code, OpenCode, Codex, a plain command); **the orchestrator**: projects, features and tasks, agents and managers, the dispatcher, questions, readiness, merging and auto merge, chats ([docs/orchestrator.md](docs/orchestrator.md)); the web UI, with a generated page for every plugin, and pages for the board, the agents, chat and progress; CI with a review bot and a locked `main` |
 | **Being built** | Gmail, Slack and watching web pages; the Codex half of a chat; the web UI's remaining pages |
 | **Planned next** | Workspaces and hubs, people and sign-in, the audit trail, clients on every machine, macOS, the data bank, pages, analytics, hosting a hub for others, browser-driven integrations, sandboxed agents ([planning/04-shared-data-layer.md](planning/04-shared-data-layer.md)) |
-| **After that** | A browser that passes for a person's and solves anti-bot checks, Gmail, Slack, a web-page watcher, local AI, the rest of the web UI, Proxmox ([planning.md](planning.md)) |
+| **After that** | A browser that passes for a person's and solves anti-bot checks, local AI, Proxmox, and the rest of [planning.md](planning.md)'s phases |
 
 ## Install
 
@@ -484,7 +484,7 @@ udl serve                                  # the dispatcher runs here (it needs 
 udl orch import planning.md                # features and tasks, read from a plan file
 udl orch inbox                             # what waits on you, and what the agents are doing
 udl orch queue add 12.1 --agent claude     # assign a task (or drag it on the board)
-udl orch merge 12.1 --confirm yelrom0/udl#12
+udl orch merge --key 12.1 --confirm yelrom0/udl#12 --sha <head>
 udl orch progress udl                      # the burn-up, the forecast, what a point costs
 ```
 
@@ -496,7 +496,7 @@ file to a merged pull request, on the command line and on the web.
 | | What it is for | How it is set up |
 | --- | --- | --- |
 | **1Password** | Secrets udl reads but never keeps: an `op://vault/item/field` reference works wherever a secret does | `udl secrets onepassword login` with a service account token, and `[secrets.onepassword]` naming the vaults udl may read |
-| **OpenRouter, OpenAI** | The models agents run on, and udl's own AI features | `udl ai providers set openrouter --plugin openrouter --api-key …` (an `op://` reference works here too) |
+| **OpenRouter, OpenAI** | The models agents run on, and udl's own AI features | `udl ai providers set openrouter --plugin openrouter --api-key` (it asks for the key, and an `op://` reference works) |
 | **GitHub** | A task's pull request: its checks, the review bot's verdict, merging | an account of the `github` integration: `udl accounts add github work -O repos=yelrom0/udl` |
 | **Hosts** | The machines agents run on | `udl hosts set`: this one is `local`; others are reached over SSH, by a name in your `~/.ssh/config` |
 | **Runners** | The harnesses agents work in: `claude-code`, `opencode`, `codex`, and a plain `command` | `udl orch runners` per host: `install`, `setup`, `login` |
