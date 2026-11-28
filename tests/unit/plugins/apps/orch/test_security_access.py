@@ -103,8 +103,10 @@ async def test_a_chat_s_token_may_ask_its_own_person_and_nothing_else(
     must_refuse.discard("orch_chat_ask_permission")
     assert {"orch_issue_token", "orch_set_auto_merge", "orch_chat_start"} <= must_refuse
 
+    # (A chat's own refusal, not the agent one: were the chat's branch gone, it would fall
+    # through to `refused()` with no role and say "not one of the operations a agent may call".)
     for name in sorted(must_refuse):
-        with pytest.raises(NotAllowed, match="not one of the operations"):
+        with pytest.raises(NotAllowed, match="chat's token"):
             await refused_for(service, chat, name, admin=offered.get(name, False))
 
     # (And everything else is the person's work, which the chat does.)
@@ -130,7 +132,7 @@ async def test_the_gate_refuses_an_agent_and_a_chat_through_the_service(
 
     chat = current_principal.set(Caller(kind=PrincipalKind.CHAT, name="human:owner", chat=uuid4()))
     try:
-        with pytest.raises(NotAllowed, match="not one of the operations"):
+        with pytest.raises(NotAllowed, match="chat's token"):
             await service.call("orch_set_auto_merge", {"on": True, "merger": "claude"})
     finally:
         current_principal.reset(chat)
