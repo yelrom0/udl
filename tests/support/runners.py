@@ -33,6 +33,7 @@ from pydantic import Field
 from udl.clock import Clock
 from udl.core.models import SiteList
 from udl.db.models import SiteQuery
+from udl.errors import PluginFailed
 from udl.hosts.shell import Host, HostShell, Interaction, ResourceLimits
 from udl.plugins.requirements import Requirement
 from udl.plugins.runners.base import (
@@ -95,6 +96,8 @@ class Sessions:
     """The secret environment each session was started with (what reached the harness)."""
     seq: dict[str, int] = field(default_factory=dict[str, int])
     """The log sequence each session was read up to (a harness with a durable log has one)."""
+    stops_failing: bool = False
+    """Whether `stop` raises, as a harness udl cannot reach does (the session may still run)."""
 
     def gate(self, session: SessionRef) -> asyncio.Event:
         """The gate a session's waiting turn holds on to (made on first use)."""
@@ -271,6 +274,8 @@ class FakeRunner(AgentRunner[FakeRunnerOptions]):
         return session
 
     async def stop(self, session: SessionRef) -> None:
+        if self._store.stops_failing:
+            raise PluginFailed("the harness is gone")
         self._store.stopped.add(session.id)
         self._store.gate(session).set()  # (a turn that is waiting for it is let go)
 

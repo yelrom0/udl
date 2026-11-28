@@ -26960,7 +26960,7 @@
     },
     "/plugins/orch/ready": {
       "post": {
-        "description": "Mark the task `key`'s pull ready: it moves to `ready`, with `note` as its progress\nnote, and `orch.task.ready` is published.\n\nRaises NotAllowed with the blockers unless it is ready (27.6): not a draft, cleanly\nmergeable, its checks passed, the review bot's latest comment for this head clean, every\ntask it needs merged, and no hold. A task with a hold is not ready however clean it is\n(it is built now and merged later, 28.3).",
+        "description": "Mark the task `key`'s pull ready: it moves to `ready` (or stays there, when it is\nalready), with `note` as its progress note, and `orch.task.ready` is published for the\nhead.\n\nRaises NotAllowed with the blockers unless it is ready (27.6): not a draft, cleanly\nmergeable, its checks passed, the review bot's latest comment for this head clean, every\ntask it needs merged, and no hold. A task with a hold is not ready however clean it is\n(it is built now and merged later, 28.3).",
         "operationId": "orch_ready",
         "requestBody": {
           "content": {
@@ -27049,7 +27049,7 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "Mark the task `key`'s pull ready: it moves to `ready`, with `note` as its progress",
+        "summary": "Mark the task `key`'s pull ready: it moves to `ready` (or stays there, when it is",
         "tags": [
           "orch"
         ]

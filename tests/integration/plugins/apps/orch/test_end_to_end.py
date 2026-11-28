@@ -383,6 +383,26 @@ def _list(value: object) -> list[object]:
     return value
 
 
+INBOX_SECTIONS: Final = ("Ready to merge", "Questions", "To action", "Agents")
+
+
+def _inbox(served: Served) -> dict[str, str]:
+    """`udl orch inbox`, as a person reads it: what each of its four sections says."""
+    shown = served.cli("orch", "inbox")
+    found: dict[str, str] = {}
+    section = ""
+    for line in shown.splitlines():
+        name = next((one for one in INBOX_SECTIONS if line.startswith(one)), None)
+        if name is not None and set(line[len(name) :].strip()) <= set("─"):
+            section = name
+            found[section] = ""
+            continue
+        if section:
+            found[section] += f"{line}\n"
+    assert set(found) == set(INBOX_SECTIONS), shown
+    return found
+
+
 def _the_questions(served: Served) -> list[dict[str, object]]:
     """The open questions, once there is one (an empty list is not a question yet)."""
     found = _list(_dict(served.json("orch", "list-questions", "--json"))["questions"])
@@ -531,6 +551,16 @@ def test_the_whole_run(served: Served, github: tuple[FakeGitHub, str], tmp_path:
     blocked = _dict(_dict(served.json("orch", "tasks", "show", "1.1", "--json"))["task"])
     assert blocked["state"] == "blocked"
 
+    # The inbox, read while it waits: the question is in Questions, blocking, with its task —
+    # and nothing is waiting for a merge yet.
+    waiting = _inbox(served)
+    asked = waiting["Questions"]
+    assert "blocking" in asked
+    assert str(question["key"]) in asked
+    assert "Which way?" in asked
+    assert "(1.1)" in asked
+    assert "Nothing waits for a merge." in waiting["Ready to merge"]
+
     # The person answers it.
     served.cli("orch", "answer", "--key", str(question["key"]), "--answer", "The right way.")
 
@@ -563,6 +593,14 @@ def test_the_whole_run(served: Served, github: tuple[FakeGitHub, str], tmp_path:
     assert before["worktree"]
     assert before["branch"]
 
+    # The inbox, read at that point: it is under Ready to merge, with its pull. (What is asked is
+    # not asserted here: the dispatcher asks how long to wait whenever only time stands in the
+    # way of the pull, and that is this moment.)
+    listed = _inbox(served)["Ready to merge"]
+    assert "1.1" in listed
+    assert "https://github.com/yelrom0/udl/pull/1" in listed
+    assert "Nothing waits for a merge." not in listed
+
     # Ready to merge lists it at that head, and a person merges it.
     row = served.wait_for("listed for merging", lambda: _the_listed(served, "1.1"))
     assert row["sha"] == _the_head(served, origin, "1.1")
@@ -587,3 +625,10 @@ def test_the_whole_run(served: Served, github: tuple[FakeGitHub, str], tmp_path:
     assert not Path(str(before["worktree"])).exists()
     assert git("branch", "--list", str(before["branch"]), cwd=checkout) == ""
     assert any("The right way." in str(_dict(note)["text"]) for note in _list(shown["notes"]))
+
+    # The inbox, read after the merge: it is among the merged, its pull is no longer waiting, and
+    # the question it waited on is no longer asked.
+    done = _inbox(served)
+    assert "Merged lately: 1.1" in done["Ready to merge"]
+    assert "https://github.com/yelrom0/udl/pull/1" not in done["Ready to merge"]
+    assert str(question["key"]) not in done["Questions"]

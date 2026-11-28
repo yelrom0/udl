@@ -2206,9 +2206,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Mark the task `key`'s pull ready: it moves to `ready`, with `note` as its progress
-         * @description Mark the task `key`'s pull ready: it moves to `ready`, with `note` as its progress
-         *     note, and `orch.task.ready` is published.
+         * Mark the task `key`'s pull ready: it moves to `ready` (or stays there, when it is
+         * @description Mark the task `key`'s pull ready: it moves to `ready` (or stays there, when it is
+         *     already), with `note` as its progress note, and `orch.task.ready` is published for the
+         *     head.
          *
          *     Raises NotAllowed with the blockers unless it is ready (27.6): not a draft, cleanly
          *     mergeable, its checks passed, the review bot's latest comment for this head clean, every
