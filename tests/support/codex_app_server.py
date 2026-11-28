@@ -209,7 +209,7 @@ def main(argv: list[str]) -> int:
                     }
                 )
             if mode in APPROVALS:
-                sent = 1 if mode == "file-twice" else 0
+                sent = 0
                 send(
                     {
                         "jsonrpc": "2.0",

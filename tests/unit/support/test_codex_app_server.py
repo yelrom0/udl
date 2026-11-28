@@ -91,22 +91,16 @@ def check(document: dict[str, Any], name: str, message: dict[str, Any]) -> None:
 
 
 def said(mode: str, *requests: object) -> list[dict[str, Any]]:
-    """What the fake says for `mode`, given the requests udl would send it (a trailing string is
-    where it keeps the answers udl wrote)."""
-    argv = [sys.executable, str(FAKE), mode]
-    rest: list[object] = list(requests)
-    if rest and isinstance(rest[-1], str):
-        argv.append(rest[-1])
-        rest = rest[:-1]
+    """What the fake says for `mode`, given the requests udl would send it."""
     process = subprocess.Popen(  # noqa: S603 - the fake is the program under test
-        argv,
+        [sys.executable, str(FAKE), mode],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )
     assert process.stdin is not None
     assert process.stdout is not None
-    for request in rest:
+    for request in requests:
         process.stdin.write(json.dumps(request) + "\n")
         process.stdin.flush()
     process.stdin.close()
