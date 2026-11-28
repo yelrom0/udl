@@ -971,7 +971,10 @@ async def test_a_self_merged_task_s_worktree_goes_through_the_service_it_serves(
     serving = asyncio.ensure_future(app.serve(ctx))
     try:
         for _ in range(200):
-            if (await tasks_of(service))["F-1.1"].state in (MERGED, DONE):
+            # (Merged is not enough: the worktree goes at the session's end, which is the next
+            # thing the loop does after the turn that merged it.)
+            found = (await tasks_of(service))["F-1.1"]
+            if found.state in (MERGED, DONE) and found.worktree is None:
                 break
             await clock.advance(timedelta(seconds=31))
             await asyncio.sleep(0.05)  # (the loop's own work — a worktree, a check — is real)

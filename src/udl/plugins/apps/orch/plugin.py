@@ -2657,8 +2657,9 @@ class Orch(AppPlugin[OrchSettings]):
         return await self._assess(task, pull, project)
 
     async def ready(self, request: ReadyRequest, *, service: UDLService) -> Readiness:
-        """Mark the task `key`'s pull ready: it moves to `ready`, with `note` as its progress
-        note, and `orch.task.ready` is published.
+        """Mark the task `key`'s pull ready: it moves to `ready` (or stays there, when it is
+        already), with `note` as its progress note, and `orch.task.ready` is published for the
+        head.
 
         Raises NotAllowed with the blockers unless it is ready (27.6): not a draft, cleanly
         mergeable, its checks passed, the review bot's latest comment for this head clean, every
@@ -2681,32 +2682,36 @@ class Orch(AppPlugin[OrchSettings]):
 
         who = current_principal.get()
         merging = await stored.ProjectRecords(self.records).project(project)
+        # (Asked again — a new push, a retried turn — a task already `ready` is not moved again,
+        # but the call still says it: the note names the head, and a new head is a new event.)
+        note = stored.Note(
+            owner_kind=OwnerKind.TASK,
+            owner=task.id,
+            note_kind=NoteKind.PROGRESS,
+            text=request.note or f"Ready to merge: {pull.head_sha[:7]}.",
+            author="udl",
+        )
         moved = task
-        if task.state != READY:  # (asked again: it is where it was, and nothing is said twice)
+        if task.state != READY:
             moved = transitions.move(task, READY, by=_UDL)
-            note = stored.Note(
-                owner_kind=OwnerKind.TASK,
-                owner=task.id,
-                note_kind=NoteKind.PROGRESS,
-                text=request.note or f"Ready to merge: {pull.head_sha[:7]}.",
-                author="udl",
-            )
             # (The app's clock: this move ends a working stretch, and a stretch's hours are what
             # 27.10 learns a model's rate from.)
             await stored.TaskRecords(self.records, clock=self.clock).save_all(
                 [moved], also=[note, stored.move_note(task, moved, _UDL)]
             )
-            events = AppEvents(service.bus, self.name, self.event_types())
-            await events.emit(
-                TASK_READY.name,
-                TaskReady(
-                    project=project,
-                    task=request.key,
-                    pull=await self._pull_url(project, request.key),
-                    sha=pull.head_sha,
-                ),
-                dedupe_key=f"{project}:{request.key}:{pull.head_sha}",
-            )
+        else:
+            await stored.NoteRecords(self.records).add(note)
+        events = AppEvents(service.bus, self.name, self.event_types())
+        await events.emit(
+            TASK_READY.name,
+            TaskReady(
+                project=project,
+                task=request.key,
+                pull=await self._pull_url(project, request.key),
+                sha=pull.head_sha,
+            ),
+            dedupe_key=f"{project}:{request.key}:{pull.head_sha}",
+        )
         if (
             merging is not None
             and merging.merge == MergePolicy.AGENT
@@ -3317,8 +3322,12 @@ class Orch(AppPlugin[OrchSettings]):
         return let_go
 
     async def _left(self, task: stored.Task, why: str) -> stored.Task:
-        """`task` as it is, with `why` its worktree is still there on its notes."""
-        await stored.NoteRecords(self.records).system(OwnerKind.TASK, task.id, why)
+        """`task` as it is, with `why` its worktree is still there on its notes — once: an end
+        that keeps failing says the same thing each time, and a note per end would bury the task's
+        history in it."""
+        notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, task.id)
+        if not any(one.text == why for one in notes):
+            await stored.NoteRecords(self.records).system(OwnerKind.TASK, task.id, why)
         return task
 
     async def promotion(self, request: PromotionRequest) -> PromotionList:
