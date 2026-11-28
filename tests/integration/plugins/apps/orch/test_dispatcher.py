@@ -29,6 +29,7 @@ from pydantic import BaseModel, SecretStr
 # Local Imports
 from support.clock import FakeClock
 from support.engine import registry, settings
+from support.git import git
 from support.runners import FakeRunner, FakeRunnerOptions, Sessions, Turn
 from udl.automations.models import EventInfo, EventList
 from udl.clock import Clock
@@ -72,6 +73,7 @@ from udl.plugins.apps.orch.models import (
     READY,
     HostHealth,
     MergeList,
+    MergePolicy,
     OwnerKind,
     Principal,
     PullState,
@@ -577,11 +579,24 @@ async def ask(name: str, request: dict[str, object]) -> object:
         raise AssertionError(f"{name} failed: {error}") from error
 
 
-def ready_turn(key: str) -> Turn:
-    """A scripted turn that does the task and says it is ready, as an agent's tool calls do."""
+def ready_turn(key: str, *, as_agent: str | None = None) -> Turn:
+    """A scripted turn that does the task and says it is ready, as an agent's tool calls do —
+    `as_agent` making the call as that agent, which is what a project's `merge = agent` lets it
+    merge its own pull (28.7)."""
 
     async def turn(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
-        await ask("orch_ready", {"key": key})
+        caller = (
+            current_principal.set(
+                Caller(kind=PrincipalKind.AGENT, name=as_agent, role="implementer")
+            )
+            if as_agent is not None
+            else None
+        )
+        try:
+            await ask("orch_ready", {"key": key})
+        finally:
+            if caller is not None:
+                current_principal.reset(caller)
         yield TextDelta(text=f"{key} is ready.")
 
     return turn
@@ -847,41 +862,6 @@ async def test_a_merged_tasks_worktree_is_let_go_when_its_session_ends(
     assert left.state is SessionState.ENDED
 
 
-async def test_a_session_that_did_not_merge_keeps_its_worktree(service: UDLService) -> None:
-    """(A session ends for many reasons — a person stopped it, the task moved on — and only a
-    merged task's worktree is done with.)"""
-    tasks = TaskRecords(AppRecords(service.db))
-    found_task = await tasks.task("udl", "F-1.1")
-    assert found_task is not None
-    started = await tasks.move(found_task, IN_PROGRESS, by=Principal(kind="system", role="start"))
-    await tasks.save_task(started.model_copy(update={"worktree": "/work/F-1.1"}))
-    sessions = SessionRecords(AppRecords(service.db))
-    made = await sessions.save_session(
-        AgentSession(
-            agent=AGENT,
-            task="F-1.1",
-            ref=SessionRef(runner="fake", id="fake-9", cwd="/work/F-1.1", host="local"),
-            state=SessionState.RUNNING,
-            turns=1,
-        )
-    )
-    let_go: list[str] = []
-
-    async def released(found: Task) -> Task:
-        let_go.append(found.key)
-        return found
-
-    found, _ = await dispatcher(service, release=released)
-    agent = await AgentRecords(AppRecords(service.db)).agent(AGENT)
-    assert agent is not None
-    await found._end(agent, made)  # pyright: ignore[reportPrivateUsage]
-
-    assert let_go == []
-    left = await sessions.session(made.id)
-    assert left is not None
-    assert left.state is SessionState.ENDED
-
-
 async def test_a_release_that_fails_still_ends_the_session(service: UDLService) -> None:
     """(The session's end is the dispatcher's business, not the release's: whatever goes wrong
     letting the worktree go, the session has ended and the loop takes the next task.)"""
@@ -908,6 +888,126 @@ async def test_a_release_that_fails_still_ends_the_session(service: UDLService) 
     left = await sessions.session(made.id)
     assert left is not None
     assert left.state is SessionState.ENDED
+
+
+async def test_a_session_its_harness_cannot_stop_keeps_its_worktree(service: UDLService) -> None:
+    """(28.6a: a harness udl cannot stop may still be running in the folder, so the worktree is
+    not taken away from under it — the same reason a self-merge leaves it — and the session is
+    ended here all the same.)"""
+    task = await a_merged_task(service)
+    sessions = SessionRecords(AppRecords(service.db))
+    made = await sessions.save_session(
+        AgentSession(
+            agent=AGENT,
+            task=task.key,
+            ref=SessionRef(runner="fake", id="fake-9", cwd="/work/F-1.1", host="local"),
+            state=SessionState.RUNNING,
+            turns=1,
+        )
+    )
+    STORE.stops_failing = True
+    let_go: list[str] = []
+
+    async def released(found: Task) -> Task:
+        let_go.append(found.key)
+        return found
+
+    found, _ = await dispatcher(service, release=released)
+    agent = await AgentRecords(AppRecords(service.db)).agent(AGENT)
+    assert agent is not None
+    try:
+        await found._end(agent, made)  # pyright: ignore[reportPrivateUsage]
+    finally:
+        STORE.stops_failing = False
+
+    assert let_go == []
+    left = await sessions.session(made.id)
+    assert left is not None
+    assert left.state is SessionState.ENDED
+
+
+async def test_a_self_merged_task_s_worktree_goes_through_the_service_it_serves(
+    service: UDLService, a_repo: Path
+) -> None:
+    """(28.6a through the real thing: `merge = agent`, the agent merges its own pull from inside
+    its worktree, its session ends, and the worktree goes — with the release `Orch.serve()` wires
+    in, so removing that wiring fails here.)"""
+    records = AppRecords(service.db)
+    projects = ProjectRecords(records)
+    project = await projects.project("udl")
+    assert project is not None
+    await projects.save_project(project.model_copy(update={"merge": MergePolicy.AGENT}))
+    await service.db.upsert_record(Host.local(str(a_repo / "work")))
+    await RepoRecords(records).save_repo(
+        Repo(
+            project="udl",
+            name="udl",
+            github="yelrom0/udl",
+            account="github:yelrom0",
+            base_branch="main",
+            gate=["true"],
+            checkouts={"local": str(a_repo / "checkout")},
+        )
+    )
+    SCRIPT[first_prompt_of("F-1.1")] = ready_turn("F-1.1", as_agent=AGENT)
+    clock = FakeClock()
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    app.service = service  # (what the supervisor sets when automations run the app's service)
+    # (This machine's own disks are not what the test is about: a breach tells, and holds nothing.)
+    app.settings = app.settings.model_copy(
+        update={"health": app.settings.health.model_copy(update={"on_breach": "tell"})}
+    )
+    ctx = AppContext(
+        app=app,
+        service=service,
+        records=records,
+        events=AppEvents(service.bus, "orch", Orch.event_types()),
+        secrets=service.secrets,
+        clock=clock,
+        settings=OrchSettings(),
+        stop=asyncio.Event(),
+    )
+    serving = asyncio.ensure_future(app.serve(ctx))
+    try:
+        for _ in range(200):
+            if (await tasks_of(service))["F-1.1"].state in (MERGED, DONE):
+                break
+            await clock.advance(timedelta(seconds=31))
+            await asyncio.sleep(0.05)  # (the loop's own work — a worktree, a check — is real)
+    finally:
+        ctx.stop.set()
+        await asyncio.wait_for(serving, timeout=30)
+
+    done = await tasks_of(service)
+    assert done["F-1.1"].state in (MERGED, DONE)
+    assert done["F-1.1"].worktree is None
+    assert not (a_repo / "work" / "F-1.1").exists()
+    assert git("branch", "--list", "feat/F-1.1-It_1", cwd=a_repo / "checkout") == ""
+    notes = [
+        one.text for one in await NoteRecords(records).for_owner(OwnerKind.TASK, done["F-1.1"].id)
+    ]
+    assert any("when its session ended" in one for one in notes)
+
+
+@pytest.fixture
+def a_repo(tmp_path: Path) -> Path:
+    """A bare `origin` and a checkout of it, as 27.5's pushes have."""
+    (tmp_path / "work").mkdir()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    bare = tmp_path / "origin.git"
+    git("init", "--bare", "-b", "main", str(bare), cwd=tmp_path)
+    git("init", "-b", "main", cwd=checkout)
+    (checkout / "README.md").write_text("udl\n")
+    git("add", "README.md", cwd=checkout)
+    git("commit", "-m", "the first commit", cwd=checkout)
+    git("config", "user.name", "udl", cwd=checkout)
+    git("config", "user.email", "udl@example.com", cwd=checkout)
+    git("config", "commit.gpgsign", "false", cwd=checkout)
+    git("remote", "add", "origin", str(bare), cwd=checkout)
+    git("push", "-u", "origin", "main", cwd=checkout)
+    return tmp_path
 
 
 async def a_merged_task(service: UDLService) -> Task:

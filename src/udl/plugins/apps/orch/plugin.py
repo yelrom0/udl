@@ -2681,6 +2681,32 @@ class Orch(AppPlugin[OrchSettings]):
 
         who = current_principal.get()
         merging = await stored.ProjectRecords(self.records).project(project)
+        moved = task
+        if task.state != READY:  # (asked again: it is where it was, and nothing is said twice)
+            moved = transitions.move(task, READY, by=_UDL)
+            note = stored.Note(
+                owner_kind=OwnerKind.TASK,
+                owner=task.id,
+                note_kind=NoteKind.PROGRESS,
+                text=request.note or f"Ready to merge: {pull.head_sha[:7]}.",
+                author="udl",
+            )
+            # (The app's clock: this move ends a working stretch, and a stretch's hours are what
+            # 27.10 learns a model's rate from.)
+            await stored.TaskRecords(self.records, clock=self.clock).save_all(
+                [moved], also=[note, stored.move_note(task, moved, _UDL)]
+            )
+            events = AppEvents(service.bus, self.name, self.event_types())
+            await events.emit(
+                TASK_READY.name,
+                TaskReady(
+                    project=project,
+                    task=request.key,
+                    pull=await self._pull_url(project, request.key),
+                    sha=pull.head_sha,
+                ),
+                dedupe_key=f"{project}:{request.key}:{pull.head_sha}",
+            )
         if (
             merging is not None
             and merging.merge == MergePolicy.AGENT
@@ -2689,7 +2715,9 @@ class Orch(AppPlugin[OrchSettings]):
             and task.assignee == who.name
         ):
             # (27.6's deferred branch: where a project lets its own agent merge, an agent that
-            # marks its pull ready merges it, through the same merge `orch_merge` makes.)
+            # marks its pull ready merges it, through the same merge `orch_merge` makes. It goes
+            # to `ready` first — a task is merged from `ready`, never from `in_progress`, and
+            # 28.5's `orch.task.ready` is true of it either way.)
             link = await self._pull_url(project, request.key)
             ref = pull_ref(link)
             if ref is None:
@@ -2698,38 +2726,13 @@ class Orch(AppPlugin[OrchSettings]):
             await self._merge_now(
                 service,
                 project=project,
-                task=task,
+                task=moved,
                 pull=pull,
                 confirm=f"{repo}#{number}",
                 by=who.name,
                 reviewed=False,
                 promoted=bool(merging.promotion),
             )
-            return found
-        moved = transitions.move(task, READY, by=_UDL)
-        note = stored.Note(
-            owner_kind=OwnerKind.TASK,
-            owner=task.id,
-            note_kind=NoteKind.PROGRESS,
-            text=request.note or f"Ready to merge: {pull.head_sha[:7]}.",
-            author="udl",
-        )
-        # (The app's clock: this move ends a working stretch, and a stretch's hours are what
-        # 27.10 learns a model's rate from.)
-        await stored.TaskRecords(self.records, clock=self.clock).save_all(
-            [moved], also=[note, stored.move_note(task, moved, _UDL)]
-        )
-        events = AppEvents(service.bus, self.name, self.event_types())
-        await events.emit(
-            TASK_READY.name,
-            TaskReady(
-                project=project,
-                task=request.key,
-                pull=await self._pull_url(project, request.key),
-                sha=pull.head_sha,
-            ),
-            dedupe_key=f"{project}:{request.key}:{pull.head_sha}",
-        )
         return found
 
     # -- merging (28.3) ------------------------------------------------------------------------
@@ -3301,12 +3304,16 @@ class Orch(AppPlugin[OrchSettings]):
         if task.state not in (MERGED, DONE):
             return task
         let_go = await self._removed(service, task, by=None)
-        if let_go.worktree is None:
-            await stored.NoteRecords(self.records).system(
-                OwnerKind.TASK,
-                task.id,
-                "its worktree and branch were taken away when its session ended",
-            )
+        # (A release that failed leaves the worktree, so a later end of the task's session tries
+        # again: it says so only when what it has to say is not on the notes already.)
+        said = (
+            "its worktree and branch were taken away when its session ended"
+            if let_go.worktree is None
+            else ""
+        )
+        notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, task.id)
+        if said and not any(one.text == said for one in notes):
+            await stored.NoteRecords(self.records).system(OwnerKind.TASK, task.id, said)
         return let_go
 
     async def _left(self, task: stored.Task, why: str) -> stored.Task:

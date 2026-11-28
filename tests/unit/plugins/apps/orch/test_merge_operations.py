@@ -731,6 +731,33 @@ async def test_ready_merges_where_the_project_says_agent_and_the_caller_holds_it
     assert [(one.number, one.sha) for one in app.merged] == [(1, HEAD)]
 
 
+async def test_ready_merges_its_own_task_from_in_progress_too(service: UDLService) -> None:
+    """(28.6a: the way an agent actually reaches a self-merge — its task is `in_progress` when
+    its turn calls `orch_ready`. A task is merged from `ready`, never from `in_progress`, so the
+    call moves it to `ready` first and merges from there.)"""
+    await set_project(service, merge=MergePolicy.AGENT)
+    await add_task(service, "F-1.3", number=3)
+    app = await service.apps.get("github")
+    assert isinstance(app, FakeGitHub)
+    app.pull(3)
+    tasks = TaskRecords(AppRecords(service.db))
+    found = await tasks.task("udl", "F-1.3")
+    assert found is not None
+    await tasks.save_task(found.model_copy(update={"assignee": "deepseek-b"}))
+    caller = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="deepseek-b", role="implementer")
+    )
+    try:
+        await service.call("orch_ready", {"key": "F-1.3"})
+    finally:
+        current_principal.reset(caller)
+
+    moved = await tasks.task("udl", "F-1.3")
+    assert moved is not None
+    assert moved.state == MERGED
+    assert [(one.number, one.sha) for one in app.merged] == [(3, HEAD)]
+
+
 async def test_ready_only_marks_ready_where_a_person_merges(service: UDLService) -> None:
     """(The other side: a project where a person merges leaves the task at `ready`.)"""
     await add_task(service, "F-1.2", number=2)

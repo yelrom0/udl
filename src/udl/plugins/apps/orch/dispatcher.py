@@ -120,10 +120,10 @@ PRUNE_EVERY: Final = timedelta(hours=6)
 """How often the transcripts older than `session_days` are forgotten (and once at start-up)."""
 
 type Preparing = Callable[[stored.Task, stored.Agent], Awaitable[stored.Task]]
+"""What makes a task's worktree: the task, with its branch and path, or a refusal."""
 type Releasing = Callable[[stored.Task], Awaitable[stored.Task]]
 """A merged task's worktree and branch, taken away now that its session has ended (28.6a): the
 app's own `released`, so the dispatcher needs no repo of its own."""
-"""What makes a task's worktree: the task, with its branch and path, or a refusal."""
 
 
 class Outcome(StrEnum):
@@ -1444,9 +1444,6 @@ class Dispatcher:
             ended = await sessions.save_session(
                 session.model_copy(update={"state": SessionState.ENDED})
             )
-            with contextlib.suppress(PluginError, UDLError):
-                runner = await self._harnesses.runner(agent.host, agent.runner)
-                await runner.stop(session.ref)
             await self._live(
                 "orch.session.ended",
                 {
@@ -1457,8 +1454,24 @@ class Dispatcher:
                 },
                 dedupe=f"{ended.id}:{ended.turns}",
             )
-        await self._let_go(session)
+        # (The harness is told whichever ended it — a stop already made is one it answers at
+        # once — and only its answer frees the folder: a harness udl cannot stop may still be
+        # running in it, so the worktree stays where it is.)
+        stopped = await self._stopped(agent, session)
+        if stopped:
+            await self._let_go(session)
         self._harnesses.ended(agent.host, agent.runner, session.ref.id)
+
+    async def _stopped(self, agent: stored.Agent, session: stored.AgentSession) -> bool:
+        """Whether the session's harness has stopped it: a runner udl cannot reach, or a stop it
+        refuses, is logged and answered `False` (the next turn's end tries again)."""
+        try:
+            runner = await self._harnesses.runner(agent.host, agent.runner)
+            await runner.stop(session.ref)
+        except PluginError, UDLError:
+            log.warning("stopping %s's session failed", agent.name, exc_info=True)
+            return False
+        return True
 
     async def _let_go(self, session: stored.AgentSession) -> None:
         """A merged task's worktree and branch, taken away now that its session has ended
@@ -1468,7 +1481,7 @@ class Dispatcher:
         if self._release is None:
             return
         task = await self._task_of(session)
-        if task is None or task.state not in (MERGED, DONE) or not task.worktree:
+        if task is None:
             return
         try:
             await self._release(task)
