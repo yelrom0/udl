@@ -13030,7 +13030,7 @@
             "$ref": "#/components/schemas/JsonObject",
             "description": "Its plugin's options, with a secret given as a secret (udl keeps a reference to it).",
             "x-udl-ui": {
-              "help": "Its plugin's options: its url, and its API key (given as a secret, or as an op:// reference read when it is used and never kept).",
+              "help": "Its plugin's options: its url, and its API key (given as a secret, or as an `op://` reference: the reference is kept in udl's secret store, and the key itself is read from 1Password when it is used).",
               "label": "Options",
               "widget": "json"
             }
@@ -17954,7 +17954,7 @@
         ]
       },
       "put": {
-        "description": "Add an AI provider (its name, plugin, options, default model and how many chats it may\nanswer at once), or change the one that is there. Its key is kept in udl's secret store\n\u2014 or, given as an `op://` reference, read from 1Password when it is used and never kept\n\u2014 and is never in the answer.",
+        "description": "Add an AI provider (its name, plugin, options, default model and how many chats it may\nanswer at once), or change the one that is there. Its key is kept in udl's secret store \u2014\nor, given as an `op://` reference, the reference is kept there and the key itself is read\nfrom 1Password when it is used \u2014 and is never in the answer.",
         "operationId": "set_ai_provider",
         "requestBody": {
           "content": {

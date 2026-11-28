@@ -18,7 +18,7 @@ from pydantic import SecretStr
 # Local Imports
 from support.ai import DEFAULT_URL, FAKE_MODELS, FakeAI, FakeProviderOptions
 from support.interfaces import Harness
-from udl.errors import ConfigError, DoesNotExist
+from udl.errors import ConfigError, DoesNotExist, SecretStoreError
 from udl.plugins.ai.base import (
     AIProvider,
     AIProviderConnection,
@@ -181,6 +181,63 @@ async def test_a_provider_is_changed_by_setting_it_again(harness: Harness) -> No
 
     assert changed.enabled is False
     assert [one.name for one in listed.providers] == ["local"]
+
+
+async def test_the_models_are_asked_with_the_key_it_was_set_up_with(harness: Harness) -> None:
+    # (A real provider reads its key: `_headers()` refuses a reference that was not read from the
+    # store, so a list of models must be asked with the key itself.)
+    FakeAI.asked_with.clear()
+    async with harness.service() as service:
+        await service.set_ai_provider(
+            SetAIProviderRequest(
+                name="local", plugin="fake", options={"url": DEFAULT_URL}, api_key=SecretStr("sk-1")
+            )
+        )
+        listed = await service.list_ai_models(ListAIModelsRequest(provider="local"))
+
+    assert not listed.problems
+    assert [one.name for one in listed.models] == [one.name for one in FAKE_MODELS]
+    [asked] = FakeAI.asked_with
+    assert isinstance(asked, SecretStr)
+    assert asked.get_secret_value() == "sk-1"
+
+
+async def test_a_key_the_store_cannot_read_is_a_problem_in_the_models(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with harness.service() as service:
+        await service.set_ai_provider(
+            SetAIProviderRequest(
+                name="local", plugin="fake", options={"url": DEFAULT_URL}, api_key=SecretStr("sk-1")
+            )
+        )
+
+        async def refuse(model: object, store: object) -> object:
+            raise SecretStoreError("the store is locked")
+
+        monkeypatch.setattr("udl.plugins.ai.providers.load_secrets", refuse)
+        listed = await service.list_ai_models(ListAIModelsRequest(provider="local"))
+
+    assert listed.models == []
+    assert listed.problems
+    assert "locked" in listed.problems[0]
+
+
+async def test_a_provider_set_again_without_a_key_keeps_no_key(harness: Harness) -> None:
+    async with harness.service() as service:
+        await service.set_ai_provider(
+            SetAIProviderRequest(
+                name="local", plugin="fake", options={"url": DEFAULT_URL}, api_key=SecretStr("sk-1")
+            )
+        )
+        info = await service.set_ai_provider(
+            SetAIProviderRequest(name="local", plugin="fake", options={"url": DEFAULT_URL})
+        )
+        kept = await service.secrets.get(SecretRef.of("ai", "providers", "local", "api_key"))
+
+    # (A set replaces the provider, its key included: nothing is left in the store for it.)
+    assert info.options.get("api_key") is None
+    assert kept is None
 
 
 async def test_a_provider_whose_plugin_is_gone_is_listed_with_what_udl_found(

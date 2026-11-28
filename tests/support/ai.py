@@ -16,6 +16,7 @@ a call to go on with), else with a line of text; a script or a responder replace
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from typing import ClassVar
 
 # Package Imports
 from pydantic import JsonValue
@@ -40,6 +41,7 @@ from udl.plugins.ai.base import (
     ToolCall,
     Usage,
 )
+from udl.plugins.secrets.base import SecretField
 
 DEFAULT_URL = "http://fake.ai/v1"
 """Where a fake provider is, unless its options say otherwise."""
@@ -103,9 +105,14 @@ class FakeAI(AIProvider[FakeProviderOptions]):
             )
         return ProviderHealth(ok=True, detail="the fake is up")
 
+    asked_with: ClassVar[list[SecretField | None]] = []
+    """The key it was asked for its models with, each time (a real provider reads it; this one
+    only says what it got)."""
+
     async def models(self) -> list[ModelInfo]:
         """The models a fake provider has. Raises ProviderUnavailable when it is down."""
         self._refuse_when_down()
+        FakeAI.asked_with.append(self.options.api_key)
         return list(FAKE_MODELS)
 
     async def chat(self, request: ChatRequest) -> ChatResponse:

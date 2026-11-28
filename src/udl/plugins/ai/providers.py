@@ -12,6 +12,7 @@ makes a provider out of one.
 """
 
 # System Imports
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -56,8 +57,14 @@ class AIProviders:
         """Every provider, by name, each with its health (a provider that cannot be asked is
         listed with what it said, never left out)."""
         found = await self._service.db.list_records(AIProviderConnection, RecordQuery())
+        # (One at a time they would wait for the sum of their timeouts: a provider that is down
+        # would hold up every row after it. `_health` never raises, so they can be asked together.)
+        healths = await asyncio.gather(*(self._health(one) for one in found))
         return AIProviderList(
-            providers=[AIProviderInfo.of(one, health=await self._health(one)) for one in found]
+            providers=[
+                AIProviderInfo.of(one, health=health)
+                for one, health in zip(found, healths, strict=True)
+            ]
         )
 
     async def set(self, request: SetAIProviderRequest) -> AIProviderInfo:
@@ -88,6 +95,10 @@ class AIProviders:
         if found:
             connection = connection.model_copy(update={"id": found[0].id})
         saved = await self._service.db.upsert_record(connection)
+        if "api_key" not in kept.model_dump(mode="json", exclude_none=True):
+            # (A set replaces the provider, its key included: a key it had is not left behind in
+            # the store with nothing pointing at it.)
+            await self._service.secrets.delete_prefix(_ref(request.name))
         log.info("Saved the AI provider %s (%s)", saved.name, saved.plugin)
         return AIProviderInfo.of(saved)
 
@@ -114,8 +125,8 @@ class AIProviders:
         problems: list[str] = []
         for connection in found:
             try:
-                models = await self._provider_of(connection).models()
-            except (UDLError, PluginError, ValidationError) as error:
+                models = await (await self._ready(connection)).models()
+            except (UDLError, PluginError, ValidationError, SecretStoreError) as error:
                 log.warning("The AI provider %s could not be asked: %s", connection.name, error)
                 problems.append(f"{connection.name}: {error}")
                 continue
@@ -148,21 +159,19 @@ class AIProviders:
         clock."""
         return provider(options, http=self._service.http, clock=self._service.clock)
 
-    def _provider_of(self, connection: AIProviderConnection) -> AnAI:
-        """The provider `connection` names, made with its options (its key read from the store,
-        or resolved, as it is used). Raises ConfigError when its options are not its plugin's."""
+    async def _ready(self, connection: AIProviderConnection) -> AnAI:
+        """The provider `connection` names, made with its options as it is used: its key read
+        from the store (or resolved), never the reference. Raises ConfigError when its options
+        are not its plugin's."""
         provider = self._plugin(connection.plugin)
-        options = provider.options_of(connection.options)
+        options = await load_secrets(provider.options_of(connection.options), self._service.secrets)
         return self._make(provider, options)
 
     async def _health(self, connection: AIProviderConnection) -> ProviderHealth | None:
         """Whether `connection` answers, or None when udl cannot even make it (its plugin is
         gone, or its options are not its plugin's: the list says so, and never fails)."""
         try:
-            provider = self._provider_of(connection)
-            options = await load_secrets(provider.options, self._service.secrets)
-            made = self._make(type(provider), options)
-            return await made.health()
+            return await (await self._ready(connection)).health()
         except (UDLError, PluginError, ValidationError, SecretStoreError) as error:
             log.warning("The AI provider %s could not be asked: %s", connection.name, error)
             return ProviderHealth(ok=False, problems=[str(error)])

@@ -4051,7 +4051,7 @@ the wizard. Examples for `docs/automations.md`:
   reference, from the web alone. It moves to **17.9a** (the user pulled these provider operations forward,
   Q-23, 28 Nov 2026). 29.9's other legs (a 1Password token, a GitHub account, a host, a project with a
   repo) are proved in `web/e2e/setup-from-the-web.spec.ts` (29.9-done-when, deepseek-a).
-- **17.9a (deepseek-a, 29 Nov, PR #N):** the four provider rows are built there — `list_ai_providers`,
+- **17.9a (deepseek-a, 28 Nov 2026, PR #131):** the four provider rows are built there — `list_ai_providers`,
   `set_ai_provider`, `delete_ai_provider` and `list_ai_models`, on the CLI (`udl ai providers list|set|rm`,
   `udl ai models`), the API (`/ai/providers`, `/ai/models`) and MCP, over 17.1's `AIProviderConnection`
   records, with `UISpec(group="AI providers")` and `ui_field()` hints for the generated page; 29.9's

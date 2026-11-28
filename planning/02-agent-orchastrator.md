@@ -1853,7 +1853,7 @@ Pages that only show and edit records (connections, projects, repos, hosts, the 
   OpenRouter key by `op://` reference is **not** here: `set_ai_provider` is not built,
   so that leg is **17.9a**'s Done when (the user pulled 17.9's provider operations forward, Q-23, 28 Nov;
   noted under both cards).
-- **Done when whole (deepseek-a, 29 Nov 2026, PR #N):** the last leg is proved: 17.9a built
+- **Done when whole (deepseek-a, 28 Nov 2026, PR #131):** the last leg is proved: 17.9a built
   `set_ai_provider`, and `web/e2e/ai-providers.spec.ts`, both themes, sets an OpenRouter provider from
   udl's own generated page — its key typed into the card's password box as an `op://` reference — and
   reads it back as set up, the reference's text nowhere in udl's answer, the list, the address or the

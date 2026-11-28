@@ -59,7 +59,8 @@ class SetAIProviderRequest(_Model):
             label="Options",
             widget="json",
             help="Its plugin's options: its url, and its API key (given as a secret, or as an "
-            "op:// reference read when it is used and never kept).",
+            "`op://` reference: the reference is kept in udl's secret store, and the key itself is "
+            "read from 1Password when it is used).",
         ),
     )
     """Its plugin's options, with a secret given as a secret (udl keeps a reference to it)."""

@@ -1661,9 +1661,9 @@ class UDLService:
     )
     async def set_ai_provider(self, request: SetAIProviderRequest) -> AIProviderInfo:
         """Add an AI provider (its name, plugin, options, default model and how many chats it may
-        answer at once), or change the one that is there. Its key is kept in udl's secret store
-        — or, given as an `op://` reference, read from 1Password when it is used and never kept
-        — and is never in the answer."""
+        answer at once), or change the one that is there. Its key is kept in udl's secret store —
+        or, given as an `op://` reference, the reference is kept there and the key itself is read
+        from 1Password when it is used — and is never in the answer."""
         return await self.ai.set(request)
 
     @operation(
