@@ -228,7 +228,7 @@ async def test_an_error_answer_is_raised_and_the_session_is_gone() -> None:
     started thread.)"""
     driver_ = driver(mode="error")
 
-    with pytest.raises(PluginFailed, match="refused"):
+    with pytest.raises(PluginFailed, match="the thread was refused"):
         await driver_.start(SessionSpec(cwd=str(ROOT)))
 
     assert vars(driver_)["_sessions"] == {}

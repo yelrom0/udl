@@ -153,25 +153,11 @@ def main(argv: list[str]) -> int:
     if len(argv) > 2:
         _SAID.append(argv[2])
         Path(argv[2]).touch()
-    if mode == "error":
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": "2",
-                    "error": {"code": -32000, "message": "the thread was refused"},
-                }
-            )
-            + "\n"
-        )
-        sys.stdout.flush()
-        return 0
-    if mode == "dies":
-        return 0
     if mode == "no-server":
         sys.stderr.write("this codex has no app-server\n")
         return 1
     twice = False
+    sent = 0
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -180,6 +166,16 @@ def main(argv: list[str]) -> int:
         if method == "initialize":
             answer(message, {"userAgent": "codex-cli 0.171.0"})
         elif method == "thread/start":
+            if mode == "error":
+                # (An error answers the request it was sent, whatever id the driver gave it.)
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message.get("id"),
+                        "error": {"code": -32000, "message": "the thread was refused"},
+                    }
+                )
+                continue
             if mode == "dies":
                 return 0
             answer(message, {"thread": {"id": THREAD, "cliVersion": "0.171.0"}})
@@ -212,10 +208,11 @@ def main(argv: list[str]) -> int:
                     }
                 )
             if mode in APPROVALS:
+                sent = 1 if mode == "file-twice" else 0
                 send(
                     {
                         "jsonrpc": "2.0",
-                        "id": 0,
+                        "id": sent,
                         "method": APPROVALS[mode],
                         "params": _approval(mode),
                     }
@@ -287,6 +284,7 @@ def main(argv: list[str]) -> int:
                 say("hello from codex")
         elif message.get("id") == 0 and mode == "file-twice" and not twice:
             twice = True
+            sent = 1
             send(
                 {
                     "jsonrpc": "2.0",
@@ -295,8 +293,9 @@ def main(argv: list[str]) -> int:
                     "params": _approval("file"),
                 }
             )
-        elif message.get("id") in (0, 1):
-            # (What udl answered, kept for the test that validates it against the schema.)
+        elif message.get("id") == sent:
+            # (What udl answered, kept for the test that validates it against the schema: the id
+            # is the one this fake sent, so a real answer is recorded and nothing else is.)
             with Path(said_file()).open("a") as out:
                 out.write(json.dumps(message) + "\n")
             answered: Json | None = message.get("result")

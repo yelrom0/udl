@@ -15,6 +15,7 @@ on shapes the real Codex never sends (the first review's own finding).
 import json
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,9 @@ from pydantic import TypeAdapter
 
 # Local Imports
 from udl.db.models import JsonObject
+from udl.hosts.shell import Host, LocalShell
+from udl.plugins.apps.orch.codex_chat import CodexChat, CodexQuestion
+from udl.plugins.runners.base import SessionSpec
 
 # (The repo root: this file is tests/unit/support/test_codex_app_server.py.)
 ROOT = Path(__file__).resolve().parents[3]
@@ -149,74 +153,41 @@ def test_the_fake_asks_each_approval_in_its_own_shape() -> None:
     assert asked["legacy-patch"]["params"]["fileChanges"]
 
 
-OUT: list[dict[str, Any]] = [
-    {
-        "jsonrpc": "2.0",
-        "id": "1",
-        "method": "initialize",
-        "params": {"clientInfo": {"name": "udl", "version": "1"}},
-    },
-    {
-        "jsonrpc": "2.0",
-        "id": "2",
-        "method": "thread/start",
-        "params": {"cwd": str(ROOT), "model": None, "approvalPolicy": "on-request", "config": {}},
-    },
-    {
-        "jsonrpc": "2.0",
-        "id": "3",
-        "method": "turn/start",
-        "params": {"threadId": "thread-1", "input": [{"type": "text", "text": "go"}]},
-    },
-    {"jsonrpc": "2.0", "id": 0, "result": {"decision": "accept"}},
-    {"jsonrpc": "2.0", "id": 1, "result": {"decision": "acceptForSession"}},
-    {"jsonrpc": "2.0", "id": 2, "result": {"decision": "decline"}},
-]
-"""What udl writes: its three requests, and its three answers to an approval (v2's words)."""
-
-OLD_OUT: list[dict[str, Any]] = [
-    {"jsonrpc": "2.0", "id": 0, "result": {"decision": "approved"}},
-    {"jsonrpc": "2.0", "id": 1, "result": {"decision": "approved_for_session"}},
-    {"jsonrpc": "2.0", "id": 2, "result": {"decision": {"denied": {"rejection": "no"}}}},
-]
-"""The same, in the older vocabulary (`ReviewDecision`)."""
-
-
-def test_udls_own_messages_are_the_protocol(tmp_path: Path) -> None:
-    """(What the driver *actually writes*: the fake keeps every answer udl sent, and each is
-    validated against the response its own request names — v2's and the older vocabulary.)"""
-    client = V2["definitions"]["ClientRequest"]["oneOf"]
-    for message in OUT:
-        method = message.get("method")
-        if method is None:
-            continue
-        check(V2, "ClientRequest", message)
-        assert method in [one["properties"]["method"]["enum"][0] for one in client]
+async def test_udls_own_answers_are_the_protocol(tmp_path: Path) -> None:
+    """(Not hand-written literals: `CodexChat` itself, against the fake, for each mode and each
+    decision — the answers it writes are the ones validated.)"""
     for mode, name in (
         ("command", "CommandExecutionRequestApprovalResponse"),
         ("file", "FileChangeRequestApprovalResponse"),
         ("legacy-exec", "ExecCommandApprovalResponse"),
         ("legacy-patch", "ApplyPatchApprovalResponse"),
     ):
-        kept = tmp_path / f"{mode}.jsonl"
-        process = subprocess.Popen(  # noqa: S603 - the fake is the program under test
-            [sys.executable, str(FAKE), mode, str(kept)],
-            cwd=str(ROOT),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-        )
-        assert process.stdin is not None
-        for request in (START, THREAD, TURN, ANSWER):
-            process.stdin.write(json.dumps(request) + "\n")
-            process.stdin.flush()
-        process.stdin.close()
-        process.communicate(timeout=30)
-        assert process.returncode == 0, f"{mode} exited {process.returncode}"
-        assert kept.exists(), f"{mode} wrote no answers"
+        for decision, allowed, for_chat in (
+            ("allow_once", True, False),
+            ("allow_chat", True, True),
+            ("deny", False, False),
+        ):
+            kept = tmp_path / f"driver-{mode}-{decision}.jsonl"
+            driver = CodexChat(
+                cli=[sys.executable, str(FAKE), mode, str(kept)],
+                shell=LocalShell(Host.local(str(ROOT))),
+                ask=lambda tool, given, call, a=allowed, f=for_chat: _answer(a, f),
+                within=timedelta(minutes=5),
+            )
+            ref = await driver.start(SessionSpec(cwd=str(ROOT)))
+            try:
+                async for _ in driver.send(ref, "go"):
+                    pass
+            finally:
+                await driver.stop(ref)
+            lines = kept.read_text().splitlines() if kept.exists() else []
+            assert lines, f"{mode}/{decision} recorded no answer"
+            for line in lines:
+                check(V1, name, _OBJECT.validate_python(json.loads(line).get("result")))
 
-        for line in kept.read_text().splitlines():
-            check(V1, name, _OBJECT.validate_python(json.loads(line).get("result")))
+
+async def _answer(allowed: bool, for_chat: bool) -> CodexQuestion:
+    return CodexQuestion(allowed=allowed, for_chat=for_chat, message="no")
 
 
 def test_the_schema_has_the_requests_the_driver_writes() -> None:
