@@ -156,7 +156,7 @@ def test_a_host_is_looked_up_by_its_name() -> None:
     cwd=folders(),
     env=st.dictionaries(st.sampled_from(["A", "B", "LONG_NAME"]), awkward_text(), max_size=3),
 )
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=100)
 def test_any_argv_and_folder_round_trip_through_the_remote_sh(
     argv: tuple[str, ...], cwd: str, env: dict[str, str]
 ) -> None:

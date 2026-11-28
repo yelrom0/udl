@@ -44,8 +44,8 @@ for _name in REPO_VARIABLES:
 
 # Hypothesis times each draw and each example by the clock, and the build agents' machine runs
 # three suites at once and swaps: on 29 Nov a property test failed a docs-only commit's gate because
-# one draw took 1.1 s. How fast a test runs is not what any of them checks, so none is timed (as
-# three of them had already asked for, one by one).
+# one draw took 1.1 s. How fast a test runs is not what any of them checks, so none is timed (four
+# of them had asked for it one by one, and now ask only for their number of examples).
 settings.register_profile("udl", deadline=None, suppress_health_check=[HealthCheck.too_slow])
 settings.load_profile("udl")
 

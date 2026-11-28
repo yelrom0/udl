@@ -300,7 +300,7 @@ _GROWTH = st.sampled_from(
 )
 
 
-@settings(max_examples=60, deadline=None)
+@settings(max_examples=60)
 @given(growth=_GROWTH, rounds=st.integers(1, 60))
 @example(growth="s | replace('a', s)", rounds=60)  # (udl's own filter, whatever is drawn)
 def test_output_and_what_is_made_on_the_way_are_capped(growth: str, rounds: int) -> None:

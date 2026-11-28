@@ -176,6 +176,7 @@ def test_hypothesis_never_holds_the_machine_s_speed_against_a_test(drawn: int) -
     """(Hypothesis times each draw and each example by the clock, and on 29 Nov a docs-only
     commit's gate failed `test_chains_written_and_read_back_are_the_same` because one draw took
     1.1 s while the machine swapped. So the settings every test starts from time neither: this
-    one's draws are too slow for the health check, and its body is past the 200 ms deadline.)"""
-    time.sleep(0.25)
+    one's draws are too slow for the health check, and its body is well past the deadline (200 ms,
+    and Hypothesis's 250 ms of slack while it generates).)"""
+    time.sleep(0.4)
     assert isinstance(drawn, int)

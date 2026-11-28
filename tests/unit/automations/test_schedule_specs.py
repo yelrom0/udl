@@ -343,7 +343,7 @@ def _near_a_change(draw: st.DrawFn) -> tuple[str, datetime]:
     return zone, change + timedelta(seconds=seconds, microseconds=draw(st.integers(0, 999_999)))
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=300)
 @given(expression=_crons, near=_near_a_change())
 def test_next_times_agree_with_the_oracle_near_every_change(
     expression: Cron, near: tuple[str, datetime]
