@@ -383,6 +383,11 @@ def _list(value: object) -> list[object]:
     return value
 
 
+def _inbox(served: Served) -> str:
+    """`udl orch inbox`, as a person reads it: the three sections and what each holds."""
+    return served.cli("orch", "inbox")
+
+
 def _the_questions(served: Served) -> list[dict[str, object]]:
     """The open questions, once there is one (an empty list is not a question yet)."""
     found = _list(_dict(served.json("orch", "list-questions", "--json"))["questions"])
@@ -531,6 +536,14 @@ def test_the_whole_run(served: Served, github: tuple[FakeGitHub, str], tmp_path:
     blocked = _dict(_dict(served.json("orch", "tasks", "show", "1.1", "--json"))["task"])
     assert blocked["state"] == "blocked"
 
+    # The inbox, read while it waits: the question is there, blocking, with its task — and no
+    # pull is waiting for a merge yet.
+    waiting = _inbox(served)
+    assert f"blocking  {question['key']}" in waiting
+    assert "Which way?" in waiting
+    assert "(1.1)" in waiting
+    assert "Nothing waits for a merge." in waiting
+
     # The person answers it.
     served.cli("orch", "answer", "--key", str(question["key"]), "--answer", "The right way.")
 
@@ -563,6 +576,13 @@ def test_the_whole_run(served: Served, github: tuple[FakeGitHub, str], tmp_path:
     assert before["worktree"]
     assert before["branch"]
 
+    # The inbox, read at that point: it is ready to merge, under its task and its pull. (What is
+    # asked is not asserted here: the dispatcher asks how long to wait whenever only time stands
+    # in the way of the pull, and that is this moment.)
+    listed = _inbox(served)
+    assert "1.1" in listed
+    assert "https://github.com/yelrom0/udl/pull/1" in listed
+
     # Ready to merge lists it at that head, and a person merges it.
     row = served.wait_for("listed for merging", lambda: _the_listed(served, "1.1"))
     assert row["sha"] == _the_head(served, origin, "1.1")
@@ -587,3 +607,10 @@ def test_the_whole_run(served: Served, github: tuple[FakeGitHub, str], tmp_path:
     assert not Path(str(before["worktree"])).exists()
     assert git("branch", "--list", str(before["branch"]), cwd=checkout) == ""
     assert any("The right way." in str(_dict(note)["text"]) for note in _list(shown["notes"]))
+
+    # The inbox, read after the merge: it is among the merged, its pull is no longer waiting, and
+    # the question it waited on is no longer asked.
+    done = _inbox(served)
+    assert "Merged lately: 1.1" in done
+    assert "https://github.com/yelrom0/udl/pull/1" not in done
+    assert str(question["key"]) not in done

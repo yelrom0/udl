@@ -1077,6 +1077,96 @@ async def test_a_three_pr_stack_leaves_the_checkout_at_the_last_merge(
         assert git("rev-parse", "HEAD", cwd=checkout) == last
 
 
+async def test_the_worktree_of_a_self_merged_task_goes_when_its_session_ends(
+    working: UDLService, a_repo: Path
+) -> None:
+    """(28.6a: where `merge = agent`, the agent merges from inside its own worktree, so the merge
+    leaves it there — the end of that session is what takes it away, and the notes say so.)"""
+    await set_project(working, merge=MergePolicy.AGENT)
+    task = await the_task(working)
+    assert task.worktree is not None
+    assert task.branch is not None
+    path, branch = Path(task.worktree), task.branch
+    caller = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="deepseek-b", role="implementer")
+    )
+    try:
+        await working.call("orch_ready", ReadyRequest(key="F-1.1", note="done"))
+    finally:
+        current_principal.reset(caller)
+    merged_task = await the_task(working)
+    assert merged_task.state == MERGED
+    assert await asyncio.to_thread(path.exists)
+
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    let_go = await app.released(merged_task)
+
+    assert let_go.worktree is None
+    assert let_go.branch is None
+    assert not await asyncio.to_thread(path.exists)
+    assert git("branch", "--list", branch, cwd=a_repo / "checkout") == ""
+    assert any("when its session ended" in one for one in await notes_of(working))
+
+
+async def test_a_task_that_is_not_merged_keeps_its_worktree(working: UDLService) -> None:
+    """(A session ends for many reasons — a person stopping it, a task moved on — and only a
+    merged task's worktree is done with.)"""
+    task = await the_task(working)
+    assert task.worktree is not None
+    path = Path(task.worktree)
+
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    let_go = await app.released(task)
+
+    assert let_go.worktree == task.worktree
+    assert await asyncio.to_thread(path.exists)
+    assert not any("session ended" in one for one in await notes_of(working))
+
+
+async def test_a_task_with_no_worktree_has_nothing_to_let_go(working: UDLService) -> None:
+    """(A task a person started, or one whose worktree is already gone: nothing to do, and no
+    note about it.)"""
+    tasks = TaskRecords(AppRecords(working.db))
+    task = await the_task(working)
+    await tasks.save_task(task.model_copy(update={"worktree": None, "branch": None}))
+    bare = await the_task(working)
+
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    let_go = await app.released(bare)
+
+    assert (let_go.worktree, let_go.branch) == (None, None)
+    assert not any("session ended" in one for one in await notes_of(working))
+
+
+async def test_a_worktree_that_cannot_be_let_go_says_so_and_keeps_the_task(
+    working: UDLService,
+) -> None:
+    """(It never fails anything: what stopped it is on the notes, and the task comes back as it
+    was — the same rules a merge's removal keeps.)"""
+    await set_project(working, merge=MergePolicy.AGENT)
+    caller = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="deepseek-b", role="implementer")
+    )
+    try:
+        await working.call("orch_ready", ReadyRequest(key="F-1.1", note="done"))
+    finally:
+        current_principal.reset(caller)
+    repos = RepoRecords(AppRecords(working.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(repo.model_copy(update={"checkouts": {}}))
+
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    let_go = await app.released(await the_task(working))
+
+    assert let_go.worktree is not None
+    assert any("could not be taken away" in one for one in await notes_of(working))
+
+
 async def test_a_follow_that_raises_still_leaves_the_merge(
     working: UDLService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1140,7 +1230,7 @@ async def test_an_agent_s_own_ready_leaves_the_worktree_its_session_is_in(
 ) -> None:
     """(Where `merge = agent`, `orch_ready` is how the agent merges its own task — from inside
     that worktree, so taking it away in the call would take away the folder its session runs in.
-    It stays, with a note, until a person takes it away.)"""
+    It stays, with a note, until that session ends: `released` is what takes it away then.)"""
     await set_project(working, merge=MergePolicy.AGENT)
     task = await the_task(working)
     assert task.worktree is not None
@@ -1155,4 +1245,4 @@ async def test_an_agent_s_own_ready_leaves_the_worktree_its_session_is_in(
 
     assert (await the_task(working)).state == MERGED
     assert await asyncio.to_thread(path.exists)
-    assert any("until a person takes it away" in one for one in await notes_of(working))
+    assert any("it goes when the session ends" in one for one in await notes_of(working))

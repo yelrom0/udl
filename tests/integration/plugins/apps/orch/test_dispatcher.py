@@ -58,6 +58,7 @@ from udl.plugins.apps.orch.dispatcher import (
     PRUNE_EVERY,
     RULES,
     Dispatcher,
+    Releasing,
     fenced,
     first_prompt,
 )
@@ -332,6 +333,7 @@ async def dispatcher(
     settings: OrchSettings | None = None,
     records: AppRecords | None = None,
     health: Health | None = None,
+    release: Releasing | None = None,
 ) -> tuple[Dispatcher, AppContext]:
     """A dispatcher for `service`, with a test's own `prepare()` (a path, no git), and a test's
     own records when it needs a store that fails."""
@@ -356,6 +358,7 @@ async def dispatcher(
         prepare=fake_prepare,
         tick=tick if tick is not None else timedelta(seconds=30),
         health=health,
+        release=release,
     )
     return found, ctx
 
@@ -809,6 +812,113 @@ async def test_a_session_udl_restarted_is_resumed_with_continue(service: UDLServ
     again = await sessions.session(made.id)
     assert again is not None
     assert again.turns == 3
+
+
+async def test_a_merged_tasks_worktree_is_let_go_when_its_session_ends(
+    service: UDLService,
+) -> None:
+    """(28.6a: where `merge = agent`, the agent merged from inside its own worktree, and the
+    merge leaves it there because the session is in it. Its end is what takes it away.)"""
+    task = await a_merged_task(service)
+    sessions = SessionRecords(AppRecords(service.db))
+    made = await sessions.save_session(
+        AgentSession(
+            agent=AGENT,
+            task=task.key,
+            ref=SessionRef(runner="fake", id="fake-9", cwd="/work/F-1.1", host="local"),
+            state=SessionState.RUNNING,
+            turns=1,
+        )
+    )
+    let_go: list[str] = []
+
+    async def released(found: Task) -> Task:
+        let_go.append(found.key)
+        return found
+
+    found, _ = await dispatcher(service, release=released)
+    agent = await AgentRecords(AppRecords(service.db)).agent(AGENT)
+    assert agent is not None
+    await found._end(agent, made)  # pyright: ignore[reportPrivateUsage]
+
+    assert let_go == [task.key]
+    left = await sessions.session(made.id)
+    assert left is not None
+    assert left.state is SessionState.ENDED
+
+
+async def test_a_session_that_did_not_merge_keeps_its_worktree(service: UDLService) -> None:
+    """(A session ends for many reasons — a person stopped it, the task moved on — and only a
+    merged task's worktree is done with.)"""
+    tasks = TaskRecords(AppRecords(service.db))
+    found_task = await tasks.task("udl", "F-1.1")
+    assert found_task is not None
+    started = await tasks.move(found_task, IN_PROGRESS, by=Principal(kind="system", role="start"))
+    await tasks.save_task(started.model_copy(update={"worktree": "/work/F-1.1"}))
+    sessions = SessionRecords(AppRecords(service.db))
+    made = await sessions.save_session(
+        AgentSession(
+            agent=AGENT,
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="fake-9", cwd="/work/F-1.1", host="local"),
+            state=SessionState.RUNNING,
+            turns=1,
+        )
+    )
+    let_go: list[str] = []
+
+    async def released(found: Task) -> Task:
+        let_go.append(found.key)
+        return found
+
+    found, _ = await dispatcher(service, release=released)
+    agent = await AgentRecords(AppRecords(service.db)).agent(AGENT)
+    assert agent is not None
+    await found._end(agent, made)  # pyright: ignore[reportPrivateUsage]
+
+    assert let_go == []
+    left = await sessions.session(made.id)
+    assert left is not None
+    assert left.state is SessionState.ENDED
+
+
+async def test_a_release_that_fails_still_ends_the_session(service: UDLService) -> None:
+    """(The session's end is the dispatcher's business, not the release's: whatever goes wrong
+    letting the worktree go, the session has ended and the loop takes the next task.)"""
+    task = await a_merged_task(service)
+    sessions = SessionRecords(AppRecords(service.db))
+    made = await sessions.save_session(
+        AgentSession(
+            agent=AGENT,
+            task=task.key,
+            ref=SessionRef(runner="fake", id="fake-9", cwd="/work/F-1.1", host="local"),
+            state=SessionState.RUNNING,
+            turns=1,
+        )
+    )
+
+    async def boom(found: Task) -> Task:
+        raise PluginError("the host is gone")
+
+    found, _ = await dispatcher(service, release=boom)
+    agent = await AgentRecords(AppRecords(service.db)).agent(AGENT)
+    assert agent is not None
+    await found._end(agent, made)  # pyright: ignore[reportPrivateUsage]
+
+    left = await sessions.session(made.id)
+    assert left is not None
+    assert left.state is SessionState.ENDED
+
+
+async def a_merged_task(service: UDLService) -> Task:
+    """`F-1.1` merged, its worktree still there: what a self-merge leaves (28.7)."""
+    tasks = TaskRecords(AppRecords(service.db))
+    found = await tasks.task("udl", "F-1.1")
+    assert found is not None
+    started = await tasks.move(found, IN_PROGRESS, by=Principal(kind="system", role="start"))
+    ready = await tasks.move(started, READY, by=Principal(kind="system", role="ready"))
+    merged = await tasks.move(ready, MERGED, by=Principal(kind="system", role="merge"))
+    return await tasks.save_task(merged.model_copy(update={"worktree": "/work/F-1.1"}))
 
 
 async def test_a_paused_agent_is_given_nothing(service: UDLService) -> None:

@@ -2257,7 +2257,12 @@ class Orch(AppPlugin[OrchSettings]):
             return
         await asyncio.gather(
             keeping,
-            Dispatcher(ctx, harnesses=self.harnesses, health=self.monitor(ctx.service)).run(),
+            Dispatcher(
+                ctx,
+                harnesses=self.harnesses,
+                health=self.monitor(ctx.service),
+                release=self.released,
+            ).run(),
         )
 
     async def _keep_links(
@@ -3238,7 +3243,9 @@ class Orch(AppPlugin[OrchSettings]):
                     )
                 )
 
-    async def _removed(self, service: UDLService, task: stored.Task, *, by: str) -> stored.Task:
+    async def _removed(
+        self, service: UDLService, task: stored.Task, *, by: str | None
+    ) -> stored.Task:
         """`task` with its worktree and its branch taken away, now that it is merged (27.5's
         `remove()`), and its record saying it has neither.
 
@@ -3249,14 +3256,13 @@ class Orch(AppPlugin[OrchSettings]):
         Nor does it take away the worktree of the agent that made the merge itself — with
         `merge = agent`, `orch_ready` merges from inside that worktree, and its own session is
         running in the folder a removal would take away. That worktree stays, with a note saying
-        so, until a person takes it away (`git worktree remove` and `git branch -D` in the repo's
-        checkout); nothing in udl does it when the session ends (left out of 28.6, as its card
-        says)."""
+        so, and goes when the session ends (`released`, 28.6a) — by which time nothing runs in
+        it. `by=None` is that end: nobody's session is in it then."""
         if not task.worktree or not task.branch:
             return task
-        if by == task.assignee:
+        if by is not None and by == task.assignee:
             return await self._left(
-                task, "its worktree stays until a person takes it away: its session is in it"
+                task, "its worktree stays while its session is in it: it goes when the session ends"
             )
         try:
             agent = await stored.AgentRecords(self.records).agent(task.assignee or "")
@@ -3280,6 +3286,28 @@ class Orch(AppPlugin[OrchSettings]):
         return await stored.TaskRecords(self.records).save_task(
             task.model_copy(update={"worktree": None, "branch": None})
         )
+
+    async def released(self, task: stored.Task) -> stored.Task:
+        """`task`'s worktree and its branch, taken away now that its session has ended (28.6a).
+
+        Where `merge = agent`, an agent merges its own task from inside its worktree, so the
+        merge leaves that worktree there: the dispatcher calls this when the session ends, and
+        nothing is running in the folder by then. The removal is a merge's own (`_removed`), with
+        its rules: it never fails anything, and what it did, or why not, is on the task's notes.
+        A task that is not merged, or has no worktree, is left as it is."""
+        service = self.service
+        if service is None or not task.worktree or not task.branch:
+            return task
+        if task.state not in (MERGED, DONE):
+            return task
+        let_go = await self._removed(service, task, by=None)
+        if let_go.worktree is None:
+            await stored.NoteRecords(self.records).system(
+                OwnerKind.TASK,
+                task.id,
+                "its worktree and branch were taken away when its session ended",
+            )
+        return let_go
 
     async def _left(self, task: stored.Task, why: str) -> stored.Task:
         """`task` as it is, with `why` its worktree is still there on its notes."""

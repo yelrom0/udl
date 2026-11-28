@@ -147,6 +147,7 @@ Marks: `- [ ]` open · `- [r]` the agent's PR is green and the bot has nothing o
   - [x] 28.4 `orch_inbox`: the three sections in one call; `udl orch inbox`
   - [x] 28.5 Events for all of it, and a `notify` example
   - [x] 28.6 End to end on fakes: task → agent → question → answer → PR → ready → merged
+  - [~] 28.6a A self-merged task's worktree goes when its session ends, and 28.6's story reads `udl orch inbox` at each stage
   - [x] 28.7 Auto merge: a project's merger (a reviewer or manager agent) merges its ready PRs after its own review
   - [x] 28.8 The checkout follows `main`: after a merge, each host's checkout of the repo fast-forwards to it
 - [ ] **Phase 29: Screens (Google Stitch) and the `orch` UI plugin**
