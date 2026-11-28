@@ -153,6 +153,7 @@ def main(argv: list[str]) -> int:
     if len(argv) > 2:
         _SAID.append(argv[2])
         Path(argv[2]).touch()
+
     if mode == "no-server":
         sys.stderr.write("this codex has no app-server\n")
         return 1

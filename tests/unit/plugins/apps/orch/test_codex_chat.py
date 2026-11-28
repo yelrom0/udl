@@ -49,9 +49,10 @@ def tmp() -> Path:
 
 
 def driver(ask: Ask | None = None, *, mode: str = "turn") -> CodexChat:
-    """A driver whose harness is the fake, on this machine, in a folder of its own."""
+    """A driver whose harness is the fake, on this machine, in a folder of its own (the fake is
+    told where to keep what udl answers, so nothing is written into the checkout)."""
     return CodexChat(
-        cli=[sys.executable, str(FAKE), mode],
+        cli=[sys.executable, str(FAKE), mode, str(tmp() / "answers.jsonl")],
         shell=LocalShell(Host.local(str(tmp()))),
         ask=ask or (lambda tool, given, call: _allowed()),
         within=timedelta(minutes=5),
@@ -116,7 +117,7 @@ async def test_allow_for_the_chat_is_the_harness_s_own_word_for_it() -> None:
 
 async def test_a_codex_without_app_server_cannot_be_a_chat() -> None:
     plain = CodexChat(
-        cli=[sys.executable, str(FAKE), "no-server"],
+        cli=[sys.executable, str(FAKE), "no-server", str(tmp() / "answers.jsonl")],
         shell=LocalShell(Host.local(str(tmp()))),
         ask=lambda tool, given, call: _allowed(),
         within=timedelta(minutes=5),
