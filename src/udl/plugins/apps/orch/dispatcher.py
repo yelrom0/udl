@@ -317,8 +317,8 @@ class Dispatcher:
         on the next read (a person's make, enable or un-pause needs no restart)."""
         self._checks: dict[tuple[str, str], asyncio.Task[None]] = {}
         """The host check of each agent, by its name and its host: started with its loop, and
-        kept for the run — an agent edited to another host needs a check of that one, since a
-        check is one host's answer for one agent, and ends when the agent leaves that host."""
+        ended when the agent is deleted, disabled or moved to another host — a check is one
+        host's answer for one agent, so a new host needs one of its own."""
         self._listening = asyncio.Event()
         """Set once `orch.agent.changed` is subscribed to: what a test waits for before making an
         agent, so that only the event — not the watcher's next read — can dispatch to it."""
