@@ -38,6 +38,7 @@ $ udl https://youtu.be/jNQXAC9IVRw
 - [Schedules](#schedules)
 - [Accounts](#accounts)
 - [Hosts](#hosts)
+- [Work](#work)
 - [Plugins](#plugins)
 - [The HTTP API](#the-http-api)
 - [The MCP server](#the-mcp-server)
@@ -92,9 +93,9 @@ udl is open source, and it stays self-hostable.
 
 | | What |
 |---|---|
-| **Works today** | Downloading anything (yt-dlp, gallery-dl, HTTP, the page's HTML, a browser), learning what works per site, and tag chains for sites nothing handles; several databases at once (SQLite, PostgreSQL, MongoDB) with sync; events, subscriptions and actions; schedules; the framework for integrations and accounts; a page fetcher that reads what a plain fetch can't; secret stores; hosts reached over SSH; CI with a review bot and a locked `main` |
-| **Being built** | The web UI, with a generated page for every plugin; 1Password references, OpenRouter, GitHub; agent runners (Claude Code, OpenCode); the orchestrator: projects, features, tasks, agents and managers, the dispatcher, Q&A, ready to merge ([planning/02-agent-orchastrator.md](planning/02-agent-orchastrator.md)) |
-| **Planned next** | Workspaces and hubs, people and sign-in, the audit trail, clients on every machine, macOS and a Codex runner, the data bank, pages, analytics, hosting a hub for others, browser-driven integrations, sandboxed agents ([planning/04-shared-data-layer.md](planning/04-shared-data-layer.md)) |
+| **Works today** | Downloading anything (yt-dlp, gallery-dl, HTTP, the page's HTML, a browser), learning what works per site, and tag chains for sites nothing handles; several databases at once (SQLite, PostgreSQL, MongoDB) with sync; events, subscriptions and actions; schedules; integrations and accounts, with GitHub; a page fetcher that reads what a plain fetch can't; secret stores, and 1Password references; hosts reached over SSH, with memory caps and health checks; OpenRouter, OpenAI and OpenAI-compatible models; agent runners (Claude Code, OpenCode, Codex, a plain command); **the orchestrator**: projects, features and tasks, agents and managers, the dispatcher, questions, readiness, merging and auto merge, chats ([docs/orchestrator.md](docs/orchestrator.md)); the web UI, with a generated page for every plugin, and pages for the board, the agents, chat and progress; CI with a review bot and a locked `main` |
+| **Being built** | Gmail, Slack and watching web pages; the Codex half of a chat; the web UI's remaining pages |
+| **Planned next** | Workspaces and hubs, people and sign-in, the audit trail, clients on every machine, macOS, the data bank, pages, analytics, hosting a hub for others, browser-driven integrations, sandboxed agents ([planning/04-shared-data-layer.md](planning/04-shared-data-layer.md)) |
 | **After that** | A browser that passes for a person's and solves anti-bot checks, Gmail, Slack, a web-page watcher, local AI, the rest of the web UI, Proxmox ([planning.md](planning.md)) |
 
 ## Install
@@ -426,8 +427,8 @@ command's stdin, never in its arguments.
 A runaway is stopped before it takes the machine with it, and what is stopped is the thing that ran
 away: a gate is `udl-gate-<project>-<key>-<8 hex>`, a turn is `udl-session-<agent>-<8 hex>`, each
 its own transient user scope under `systemd-run --user --scope`, with `MemoryMax` and no swap. The
-cap is a setting: `[orch] gate_memory`, `session_memory` and `gates_per_host` (4 GiB, 20 GiB and 1
-by default; `null` turns a cap off), and a repo says how to clean up after a gate that was stopped
+cap is a setting: `[apps.orch] gate_memory`, `session_memory` and `gates_per_host` (4 GiB, 20 GiB
+and 1 by default; `null` turns a cap off), and a repo says how to clean up after a gate that was stopped
 (`Repo.gate_cleanup`: the containers, the temp files, whatever a suite leaves behind).
 
 | What runs it | Its cap | Why |
@@ -470,11 +471,44 @@ What a breach does is `on_breach`, `act_and_tell` by default:
 Either way, `orch.host.unhealthy` and `orch.host.healthy` say what changed, and the inbox's host
 strip says which hosts are held.
 
+## Work
+
+udl runs a team's work. A **project** holds **features**, a feature holds **tasks**, and a task is
+assigned to a person or to an agent. An agent works its task in a worktree of its own, pushes a
+branch, opens a pull request and says when it is ready; a person — or a merger agent — merges it.
+Everything that waits on a person is in one inbox: the pulls to merge, the questions an agent asked,
+what only a person can do, and what every agent is doing.
+
+```sh
+udl serve                                  # the dispatcher runs here (it needs api.api_key)
+udl orch import planning.md                # features and tasks, read from a plan file
+udl orch inbox                             # what waits on you, and what the agents are doing
+udl orch queue add 12.1 --agent claude     # assign a task (or drag it on the board)
+udl orch merge 12.1 --confirm yelrom0/udl#12
+udl orch progress udl                      # the burn-up, the forecast, what a point costs
+```
+
+[**docs/orchestrator.md**](docs/orchestrator.md) has the parts of it, and a walkthrough from a plan
+file to a merged pull request, on the command line and on the web.
+
+### What it connects to
+
+| | What it is for | How it is set up |
+| --- | --- | --- |
+| **1Password** | Secrets udl reads but never keeps: an `op://vault/item/field` reference works wherever a secret does | `udl secrets onepassword login` with a service account token, and `[secrets.onepassword]` naming the vaults udl may read |
+| **OpenRouter, OpenAI** | The models agents run on, and udl's own AI features | `udl ai providers set openrouter --plugin openrouter --api-key …` (an `op://` reference works here too) |
+| **GitHub** | A task's pull request: its checks, the review bot's verdict, merging | an account of the `github` integration: `udl accounts add github work -O repos=yelrom0/udl` |
+| **Hosts** | The machines agents run on | `udl hosts set`: this one is `local`; others are reached over SSH, by a name in your `~/.ssh/config` |
+| **Runners** | The harnesses agents work in: `claude-code`, `opencode`, `codex`, and a plain `command` | `udl orch runners` per host: `install`, `setup`, `login` |
+
+None of them is needed for the rest of udl.
+
 ## Plugins
 
-udl has six kinds of plugin: databases, downloaders, site plugins, secret stores, kinds of action, and
-integrations. `udl plugins list` shows each one with its type, its source (`builtin`, `installed` or
-`local`), and whether it can run.
+udl has eleven kinds of plugin: databases, downloaders, site plugins, secret stores and their
+resolvers, kinds of action, integrations, apps, agent runners, AI providers, and UI plugins.
+`udl plugins list` shows each one with its type, its source (`builtin`, `installed` or `local`), and
+whether it can run.
 
 - **Site plugins** are code for a particular site's behaviour. They can rewrite its URLs (for
   example short links to their usual form), choose its downloader, add the headers or cookies it
@@ -482,6 +516,13 @@ integrations. `udl plugins list` shows each one with its type, its source (`buil
   is an example.
 - **Integrations** connect accounts (by OAuth, tokens, or nothing for a source that needs no login),
   and bring operations, event types and a watcher. See [Accounts](#accounts).
+- **App plugins** bring operations, record kinds, event types, a runtime service and a page, with no
+  account of their own: the orchestrator is one ([docs/orchestrator.md](docs/orchestrator.md)).
+- **Agent runners** start, drive and stop one harness's sessions: `claude-code`, `opencode`, `codex`,
+  and a plain `command`. See [Work](#work).
+- **AI providers** answer chat and model requests: `openrouter`, `openai` and `openai-compatible`.
+- **UI plugins** are the web shell's pages and panels, and how one guides the page udl generates for
+  its plugin: [docs/ui-plugins.md](docs/ui-plugins.md).
 - **Secret stores** keep udl's secrets (account tokens, secret settings), never in a database or
   the config: the system's keyring when it has one (`keyring`), else a file only you can read
   (`file`). `[secrets] store` picks one.
@@ -495,9 +536,8 @@ integrations. `udl plugins list` shows each one with its type, its source (`buil
   loaded, with no packaging needed. A local plugin with the same name as a built-in one replaces
   it.
 
-Being built: app plugins (the orchestrator is one), agent runners, AI providers, and UI plugins that guide
-the page the web UI generates for every plugin. See **[docs/plugins.md](docs/plugins.md)** to write your
-own.
+See **[docs/plugins.md](docs/plugins.md)** to write your own: a site plugin, a downloader, a
+database, an app, a runner, or a UI plugin.
 
 ## The HTTP API
 
@@ -620,11 +660,30 @@ max_event_depth = 8                 # events caused by runs, caused by events...
 event_retention_days = 30
 scripts_dir = "~/.config/udl/scripts"   # script actions run programs from here only
 
-[integrations.gmail]                # a plugin's settings (under what udl plugins configure sets)
-poll_interval = "60s"               # durations: 30s, 5m, 24h, 1h30m
+[integrations.github]               # a plugin's settings (under what udl plugins configure sets)
+poll_every = "60s"                  # durations: 30s, 5m, 24h, 1h30m
 
-# [db] and [[db.connections]]: see Databases. [ai], [web], [apps.*] and [hub] are for what the
-# plans' later phases build.
+[apps.orch]                         # the orchestrator (see Work)
+max_agents_running = 4              # agents mid-turn at once
+gate_minutes = 60                   # how long one push's gate run gets
+wait_minutes = 60                   # how long `udl orch pr-status --wait` holds
+gates_per_host = 1                  # gate runs at once on one host
+gate_memory = "4GiB"                # a gate's memory cap (null: none)
+session_memory = "20GiB"            # one agent turn's memory cap (null: none)
+session_days = 30                   # how long a session's transcript is kept
+chat_idle = 24                      # hours a chat's token keeps working, untouched
+
+[apps.orch.health]                  # what counts as a host in trouble
+memory_min = "2GiB"                 # memory a program needs available
+disk_min = "10GiB"                  # free space every disk udl uses needs
+on_breach = "act_and_tell"          # act | tell | act_and_tell
+
+[secrets.onepassword]               # op:// references (see Work)
+enabled = true
+vaults = ["Liively"]                # the vaults udl may read (none: it reads none)
+cache_ttl = "5m"                    # how long a value it read is kept
+
+# [db] and [[db.connections]]: see Databases. [ai], [web] and [hub] are in their own sections.
 ```
 
 ## Security
