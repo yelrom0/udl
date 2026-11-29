@@ -21,11 +21,11 @@ home, since the harnesses they run read their sign-ins from it.
 
 # System Imports
 import os
-import pwd
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Final
 
 # Package Imports
 import pytest
@@ -37,6 +37,8 @@ from udl.hosts.shell import REPO_VARIABLES
 
 ROOT = Path(__file__).resolve().parents[3]
 """The repo, where a child pytest finds tests/conftest.py."""
+STARTED_HOME: Final = Path(os.environ["HOME"])
+"""The `$HOME` the run started with, read as this module is collected: before any fixture runs."""
 PROBE = "tests/unit/support/test_conftest.py::test_no_hook_variable_reaches_a_test"
 """The test that says no hook variable is in its environment."""
 LEAKS = "tests/unit/support/probes/leaks.py"
@@ -81,19 +83,26 @@ def test_no_hook_variable_reaches_a_test() -> None:
 def test_no_test_reaches_the_person_s_own_home() -> None:
     """(`$HOME`, and so `~` and `Path.home()`, and a shell's `$HOME`, are the temporary home: a path
     a host shell builds from `$HOME` can never reach the person's own files.)"""
-    real = Path(pwd.getpwuid(os.getuid()).pw_dir)
     said = subprocess.run(
         ["/bin/sh", "-c", 'printf %s "$HOME"'], capture_output=True, text=True, check=True
     )
 
-    assert Path.home() != real
+    assert Path.home() != STARTED_HOME
     assert Path(said.stdout) == Path.home()
+
+
+@pytest.mark.parametrize("case", ["one"], ids=["network"])
+def test_only_the_marker_keeps_the_real_home(case: str) -> None:
+    """(A test whose id, module or class is called `network` is not a smoke test: only the marker
+    keeps the real home.)"""
+    assert case == "one"
+    assert Path.home() != STARTED_HOME
 
 
 @pytest.mark.network
 def test_a_smoke_test_keeps_the_person_s_own_home() -> None:
     """(A smoke test runs the real harnesses, which read their sign-ins from the real home.)"""
-    assert Path.home() == Path(pwd.getpwuid(os.getuid()).pw_dir)
+    assert Path.home() == STARTED_HOME
 
 
 def test_a_suite_run_under_a_git_hook_gives_no_test_its_variables(tmp_path: Path) -> None:

@@ -684,7 +684,10 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
         except ValidationError as failure:
             raise ConfigError(
                 f"{_POLICIES} on this host is not a JSON object udl can merge its policies into",
-                hint="Make it plain JSON (no comments), or add udl's deny policies to it by hand.",
+                hint=(
+                    "Make it plain JSON, with no comments: udl reads it as JSON, to merge into it "
+                    "and to check its guards."
+                ),
             ) from failure
         merged: dict[str, object] = dict(config)
         merged.setdefault("$schema", "https://opencode.ai/config.json")
