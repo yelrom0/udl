@@ -420,14 +420,11 @@ class Harnesses:
         routed to the object it began on, not to the new one."""
         key = (host, name)
         async with self._lock(key):
-            await self._runner(key, host, name)
-            mine = self._sessions.get(key)
-            if mine is not None and session in mine:
-                for made in self._retired.get(key, ()):
-                    if session in made.sessions:
-                        return made.runner
-            kept = self._runners.get(key)
-            return kept.runner if kept is not None else await self._runner(key, host, name)
+            current = await self._runner(key, host, name)
+            for made in self._retired.get(key, ()):
+                if session in made.sessions:
+                    return made.runner
+            return current
 
     async def _health(self, host: str, name: str, runner: AnAgentRunner) -> RunnerHealth:
         """The runner's health, with what the dispatcher last saw of its quota (27.7)."""
@@ -442,11 +439,19 @@ class Harnesses:
         else:
             self._limited[(host, runner)] = until
 
-    def started(self, host: str, runner: str, session: str) -> None:
+    def started(
+        self, host: str, runner: str, session: str, *, on: AnAgentRunner | None = None
+    ) -> None:
         """Note that a session is running there (an update waits for it to end) and which object
-        it is on — the current one, which its turns and its stop go to (27.7)."""
+        it is on — the one that started it, when the caller names it (27.7): a change settled
+        between the start and this call must not move the session to the new object."""
         key = (host, runner)
         self._sessions.setdefault(key, set()).add(session)
+        if on is not None:
+            for made in (self._runners.get(key), *self._retired.get(key, ())):
+                if made is not None and made.runner is on:
+                    made.sessions.add(session)
+                    return
         kept = self._runners.get(key)
         if kept is not None:
             kept.sessions.add(session)

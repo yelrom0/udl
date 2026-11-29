@@ -1382,7 +1382,9 @@ class Orch(AppPlugin[OrchSettings]):
             )
         if found.state is not SessionState.ENDED:
             try:
-                runner = await self.harnesses.runner(found.ref.host, found.ref.runner)
+                runner = await self.harnesses.runner_for(
+                    found.ref.host, found.ref.runner, found.ref.id
+                )
                 await runner.stop(found.ref)
             except UDLError as error:
                 # (A harness that is gone, or a session it no longer has: what is left to do is

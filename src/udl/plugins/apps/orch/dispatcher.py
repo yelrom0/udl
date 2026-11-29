@@ -1034,7 +1034,7 @@ class Dispatcher:
         )
         runner = await self._harnesses.runner(agent.host, agent.runner)
         ref = await runner.start(spec)
-        self._harnesses.started(agent.host, agent.runner, ref.id)
+        self._harnesses.started(agent.host, agent.runner, ref.id, on=runner)
         made = await sessions.save_session(
             stored.AgentSession(agent=agent.name, project=task.project, task=task.key, ref=ref)
         )

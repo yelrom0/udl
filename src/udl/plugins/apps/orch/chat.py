@@ -423,9 +423,9 @@ class Chats:
         chat = await self._records.save(
             chat.model_copy(update={"ref": ref, "state": SessionState.IDLE})
         )
-        # (The harnesses know the chat's session, so its turns and its stop go to the object it
-        # was started on (27.7).)
-        self._harnesses.started(chat.host, chat.runner, ref.id)
+        # (The harnesses know the chat's session, on the object that started it, so its turn and
+        # its stop go to that one even if the settings change next (27.7).)
+        self._harnesses.started(chat.host, chat.runner, ref.id, on=runner)
         await self._live(chat, "orch.chat.started", {"chat": str(chat.id), "runner": chat.runner})
         if request.text.strip():
             return await self.send(chat, request.text)
@@ -454,9 +454,7 @@ class Chats:
         chat = await self._records.save(
             chat.model_copy(update={"ref": ref, "state": SessionState.IDLE})
         )
-        # (The harnesses know the chat's session, so its turns and its stop go to the object it
-        # was started on (27.7).)
-        self._harnesses.started(chat.host, chat.runner, ref.id)
+        # (A Codex chat's session is the driver's, not a runner object's (27.7).)
         await self._live(chat, "orch.chat.started", {"chat": str(chat.id), "runner": chat.runner})
         if text.strip():
             return await self.send(chat, text)

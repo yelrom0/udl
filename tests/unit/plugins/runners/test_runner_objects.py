@@ -163,6 +163,31 @@ async def test_a_retired_object_lives_until_its_sessions_end(hosts: Hosts) -> No
     assert hosts.harnesses.retired("local", "per-object") is False
 
 
+async def test_a_chat_s_turn_after_a_change_reaches_its_own_object(hosts: Hosts) -> None:
+    """(A chat's session is recorded on the object that started it, so its turn after a change
+    still finds it — the chat never calls `runner()` in between.)"""
+    started = await hosts.service.call(
+        "orch_chat_start", {"runner": "per-object", "directory": "/w", "text": "go"}
+    )
+    assert isinstance(started, ChatInfo)
+
+    await hosts.service.set_plugin_settings(
+        SetPluginSettingsRequest(name="per-object", values={"answer": "changed"})
+    )
+
+    found = started
+    for _ in range(200):
+        read = await hosts.service.call("orch_chat_get", {"chat": started.id})
+        assert isinstance(read, ChatInfo)
+        found = read
+        if read.turns >= 1:
+            break
+        await asyncio.sleep(0.01)
+
+    assert found.last_text == "Done.", found
+    assert found.state is not SessionState.FAILED, found
+
+
 async def test_a_second_change_keeps_both_retired_objects(hosts: Hosts) -> None:
     """(Two edits while sessions run: each session's object is kept, not only the last one's.)"""
     first = await hosts.harnesses.runner("local", "per-object")
