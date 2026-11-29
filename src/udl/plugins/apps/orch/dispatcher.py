@@ -1474,7 +1474,7 @@ class Dispatcher:
         """Whether the session's harness has stopped it: a runner udl cannot reach, or a stop it
         refuses, is logged and answered `False` (the next turn's end tries again)."""
         try:
-            runner = await self._harnesses.runner(agent.host, agent.runner)
+            runner = await self._harnesses.runner_for(agent.host, agent.runner, session.ref.id)
             await runner.stop(session.ref)
         except PluginError, UDLError:
             log.warning("stopping %s's session failed", agent.name, exc_info=True)
@@ -1734,7 +1734,7 @@ class Turns:
         session = await sessions.save_session(
             current.model_copy(update={"state": SessionState.RUNNING})
         )
-        runner = await self._harnesses.runner(agent.host, agent.runner)
+        runner = await self._harnesses.runner_for(agent.host, agent.runner, session.ref.id)
         ended: TurnEnded | None = None
         limited: RunnerLimited | None = None
         failed: RunnerFailed | None = None

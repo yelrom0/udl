@@ -18,7 +18,7 @@ the program is here or on another machine.
 import asyncio
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Final, Literal
 from uuid import uuid4
@@ -71,13 +71,14 @@ LOGIN_TIMEOUT = timedelta(minutes=10)
 """How long a relayed sign-in gets before it is ended."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Made:
-    """One runner object, and what it was made from: when either changes, it is made again."""
+    """One runner object, what it was made from, and the sessions it is on (27.7)."""
 
     runner: AnAgentRunner
     options: RunnerOptions
     host: Host
+    sessions: set[str] = field(default_factory=set[str])
 
 
 class _Model(BaseModel):
@@ -296,10 +297,15 @@ class Harnesses:
         self._sessions: dict[tuple[str, str], set[str]] = {}
         """The sessions running on each (host, runner): an update waits for them to end."""
         self._runners: dict[tuple[str, str], _Made] = {}
-        self._retired: dict[tuple[str, str], _Made] = {}
-        """The object a change replaced, kept while its sessions run (27.7)."""
+        """One runner object per (host, runner), with the options and host it was made from
+        (27.7): a real runner keeps each session's spec on the object, so a turn sent through a
+        second object would not find the session the first one started."""
+        self._retired: dict[tuple[str, str], list[_Made]] = {}
+        """The objects a change replaced, in order, each kept while its sessions run (27.7)."""
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         """One lock per (host, runner): two callers that arrive together make one object."""
+        self._mine: dict[tuple[str, str], set[str]] = {}
+        """Which object each running session is on: a turn or a stop goes to that one (27.7)."""
         """One runner object per (host, runner), with the options and host it was made from
         (27.7): a real runner keeps each session's spec on the object, so a turn sent through a
         second object would not find the session the first one started. A runner whose settings
@@ -401,14 +407,26 @@ class Harnesses:
         if kept is not None and kept.options == made and kept.host == found:
             return kept.runner
         # (A runner whose settings or host changed is made again. Its sessions may still be
-        # running on the old object, so that one is kept until they end (`_retired`): a turn sent
-        # through it still finds its session, and the next start is on the new one.)
+        # running on the old object, so that one goes to `_retired` and `runner_for` hands it
+        # back for their turns and their stop: a session started before the change ends on the
+        # object it began on, and a new session begins on the new one.)
         if kept is not None:
-            self._retired[key] = kept
-        shell = await self._service.hosts.shell(host)
-        runner = cls(made, shell=shell, clock=self._service.clock)
+            self._retired.setdefault(key, []).append(kept)
+        runner = cls(made, shell=await self._service.hosts.shell(host), clock=self._service.clock)
         self._runners[key] = _Made(runner=runner, options=made, host=found)
         return runner
+
+    async def runner_for(self, host: str, name: str, session: str) -> AnAgentRunner:
+        """The runner a session belongs to: the object it was started on, when that one was
+        replaced (27.7). A session udl does not know gets the current one."""
+        key = (host, name)
+        async with self._lock(key):
+            mine = self._mine.get(key)
+            if mine is not None and session in mine:
+                for made in self._retired.get(key, ()):
+                    if session in made.sessions:
+                        return made.runner
+            return await self._runner(key, host, name)
 
     async def _health(self, host: str, name: str, runner: AnAgentRunner) -> RunnerHealth:
         """The runner's health, with what the dispatcher last saw of its quota (27.7)."""
@@ -424,8 +442,14 @@ class Harnesses:
             self._limited[(host, runner)] = until
 
     def started(self, host: str, runner: str, session: str) -> None:
-        """Note that a session is running there (an update waits for it to end)."""
-        self._sessions.setdefault((host, runner), set()).add(session)
+        """Note that a session is running there (an update waits for it to end) and which object
+        it is on — the current one, which its turns and its stop go to (27.7)."""
+        key = (host, runner)
+        self._sessions.setdefault(key, set()).add(session)
+        self._mine.setdefault(key, set()).add(session)
+        kept = self._runners.get(key)
+        if kept is not None:
+            kept.sessions.add(session)
 
     def ended(self, host: str, runner: str, session: str) -> None:
         """Note that a session has ended, and let a replaced object go when its last one does."""
@@ -433,7 +457,15 @@ class Harnesses:
         running = self._sessions.get(key)
         if running is not None:
             running.discard(session)
+        mine = self._mine.get(key)
+        if mine is not None:
+            mine.discard(session)
+        for made in self._retired.get(key, ()):
+            made.sessions.discard(session)
         if not self._sessions.get(key):
+            self._retired.pop(key, None)
+            self._mine.pop(key, None)
+        elif not any(made.sessions for made in self._retired.get(key, ())):
             self._retired.pop(key, None)
 
     def retired(self, host: str, runner: str) -> bool:

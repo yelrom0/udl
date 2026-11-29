@@ -569,7 +569,7 @@ class Chats:
         events, and what its end says into the chat."""
         if chat.ref is None:  # (a chat with a turn is a chat whose harness started)
             return
-        runner = await self._harnesses.runner(chat.host, chat.runner)
+        runner = await self._harnesses.runner_for(chat.host, chat.runner, chat.ref.id)
         driver = self._codex.get(chat.id)
         if chat.runner == "codex" and driver is None:
             # (A Codex chat whose server is gone is not handed to the `codex exec` runner: that
@@ -721,7 +721,9 @@ class Chats:
                 with contextlib.suppress(PluginError, UDLError):
                     await driver.stop(current.ref)
             else:
-                runner = await self._harnesses.runner(current.host, current.runner)
+                runner = await self._harnesses.runner_for(
+                    current.host, current.runner, current.ref.id
+                )
                 with contextlib.suppress(PluginError, UDLError):
                     await runner.stop(current.ref)
         await self._forget_files(current)

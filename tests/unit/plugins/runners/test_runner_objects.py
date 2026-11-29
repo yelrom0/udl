@@ -5,8 +5,8 @@
 
 One runner object per host and runner (27.7): the real runners keep each session's spec in
 per-object state, so a turn sent through a second object cannot find the session the first one
-started. These tests fail before the fix: the second `runner()` call makes a new object, and the
-turn says `No session`.
+started. Five of the seven fail before the fix (the settings-change, host-record, gather and
+retired-object ones pass on `main`, which makes a new object every call).
 """
 
 # System Imports
@@ -144,20 +144,49 @@ async def test_a_changed_host_record_makes_a_new_object(hosts: Hosts) -> None:
 
 
 async def test_a_retired_object_lives_until_its_sessions_end(hosts: Hosts) -> None:
-    """(A change does not break a running session: the old object is kept until its last session
-    ends, so the turn still finds it.)"""
+    """(A change does not break a running session: the turn and the stop go to the object it was
+    started on, which is kept until its last session ends.)"""
     first = await hosts.harnesses.runner("local", "per-object")
     ref = await first.start(SessionSpec(cwd="/w"))
+    hosts.harnesses.started("local", "per-object", ref.id)
 
     await hosts.service.set_plugin_settings(
         SetPluginSettingsRequest(name="per-object", values={"answer": "changed"})
     )
     second = await hosts.harnesses.runner("local", "per-object")
     assert second is not first
+    assert hosts.harnesses.retired("local", "per-object") is True
 
-    said = [event async for event in first.send(ref, "go")]
+    # (The turn goes through `runner_for`, as the dispatcher and the chat do — not the kept
+    # reference: it is the routing that has to hold.)
+    mine = await hosts.harnesses.runner_for("local", "per-object", ref.id)
+    said = [event async for event in mine.send(ref, "go")]
     assert any(isinstance(event, TurnEnded) and event.text == "Done." for event in said), said
 
-    await first.stop(ref)
     hosts.harnesses.ended("local", "per-object", ref.id)
     assert hosts.harnesses.retired("local", "per-object") is False
+
+
+async def test_a_second_change_keeps_both_retired_objects(hosts: Hosts) -> None:
+    """(Two edits while sessions run: each session's object is kept, not only the last one's.)"""
+    first = await hosts.harnesses.runner("local", "per-object")
+    one = await first.start(SessionSpec(cwd="/w"))
+    hosts.harnesses.started("local", "per-object", one.id)
+
+    await hosts.service.set_plugin_settings(
+        SetPluginSettingsRequest(name="per-object", values={"answer": "changed"})
+    )
+    second = await hosts.harnesses.runner("local", "per-object")
+    two = await second.start(SessionSpec(cwd="/w"))
+    hosts.harnesses.started("local", "per-object", two.id)
+
+    await hosts.service.set_plugin_settings(
+        SetPluginSettingsRequest(name="per-object", values={"answer": "changed again"})
+    )
+    third = await hosts.harnesses.runner("local", "per-object")
+    assert third is not second
+
+    for ref in (one, two):
+        mine = await hosts.harnesses.runner_for("local", "per-object", ref.id)
+        said = [event async for event in mine.send(ref, "go")]
+        assert any(isinstance(event, TurnEnded) for event in said), said
