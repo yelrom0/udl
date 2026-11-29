@@ -66,8 +66,32 @@ def read_settings(path: Path) -> JsonValue:
 
 
 def user_settings(home: Path | None = None) -> JsonValue:
-    """The person's own settings: `settings.json`, then `settings.local.json` (the local one wins,
-    as Claude Code reads them)."""
+    """The person's own settings, as Claude Code reads them: `settings.json` and
+    `settings.local.json` are **merged**, the local file's rules added to the main one's (a local
+    file without `Bash(ls)` does not hide one the main file has)."""
     folder = home or Path.home() / ".claude"
+    main = read_settings(folder / "settings.json")
     local = read_settings(folder / "settings.local.json")
-    return local if local is not None else read_settings(folder / "settings.json")
+    if main is None:
+        return local
+    if local is None:
+        return main
+    return _merged(main, local)
+
+
+def _merged(main: JsonValue, local: JsonValue) -> JsonValue:
+    """Two settings documents merged: each `permissions.allow` list is the other's, added."""
+    one, two = as_object(main), as_object(local)
+    if one is None or two is None:
+        return main
+    permissions = as_object(one.get("permissions"))
+    other = as_object(two.get("permissions"))
+    allow: list[JsonValue] = _list(permissions.get("allow")) if permissions is not None else []
+    if other is not None:
+        allow += _list(other.get("allow"))
+    return {**one, "permissions": {**(permissions or {}), "allow": allow}}
+
+
+def _list(value: JsonValue) -> list[JsonValue]:
+    """`value` as a JSON array (an empty one when it is not)."""
+    return list(value) if isinstance(value, list) else []

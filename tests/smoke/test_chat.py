@@ -197,11 +197,13 @@ def wait_for(
     ready: Callable[[dict[str, JsonValue]], bool],
     seconds: float = 60,
 ) -> dict[str, JsonValue]:
-    """The chat, once `ready` says it is there (`orch_chat_get` every half second)."""
+    """The chat, once `ready` says it is there (`chat_get` every half second)."""
     limit = time.monotonic() + seconds
     found: dict[str, JsonValue] = {}
     while time.monotonic() < limit:
-        found = call(port, key, "orch_chat_get", {"chat": chat})
+        found = call(port, key, "chat_get", {"chat": chat})
+        if found.get("state") in ("failed", "ended"):
+            raise AssertionError(f"the chat {found.get('state')}: {found.get('last_error')}")
         if ready(found):
             return found
         time.sleep(0.5)

@@ -11,16 +11,16 @@ all. Written first: each case is a settings document, and the answer is whether 
 # System Imports
 import json
 from pathlib import Path
-from typing import Any
 
 # Package Imports
 import pytest
+from pydantic import JsonValue
 
 # Local Imports
 from support.claude_settings import allows_ls, ls_is_allowed, user_settings
 
 
-def said(allow: list[Any]) -> dict[str, Any]:
+def said(allow: list[JsonValue]) -> dict[str, JsonValue]:
     """A settings document with `permissions.allow` as given."""
     return {"permissions": {"allow": allow}}
 
@@ -41,7 +41,7 @@ def said(allow: list[Any]) -> dict[str, Any]:
         ([3], False),
     ],
 )
-def test_what_lets_ls_run_without_asking(allow: list[Any], expected: bool) -> None:
+def test_what_lets_ls_run_without_asking(allow: list[JsonValue], expected: bool) -> None:
     assert ls_is_allowed(said(allow)) is expected
 
 
@@ -56,12 +56,17 @@ def test_a_settings_document_that_is_not_one() -> None:
     assert allows_ls(None) is False
 
 
-def test_the_local_settings_file_wins(tmp_path: Path) -> None:
-    """(Claude Code reads `settings.local.json` over `settings.json`.)"""
+def test_the_settings_files_are_merged(tmp_path: Path) -> None:
+    """(Claude Code merges the allow rules: a local file does not hide the main one's.)"""
     (tmp_path / "settings.json").write_text(json.dumps(said(["Bash(ls)"])))
+    (tmp_path / "settings.local.json").write_text(json.dumps(said([])))
     assert ls_is_allowed(user_settings(tmp_path)) is True
 
-    (tmp_path / "settings.local.json").write_text(json.dumps(said([])))
+    (tmp_path / "settings.json").write_text(json.dumps(said([])))
+    (tmp_path / "settings.local.json").write_text(json.dumps(said(["Bash(ls)"])))
+    assert ls_is_allowed(user_settings(tmp_path)) is True
+
+    (tmp_path / "settings.local.json").write_text(json.dumps(said(["Bash(git)"])))
     assert ls_is_allowed(user_settings(tmp_path)) is False
 
 
