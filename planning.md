@@ -140,14 +140,14 @@ Marks: `- [ ]` open · `- [r]` the agent's PR is green and the bot has nothing o
   - [x] 27.13 Host health (memory, swap, disk and btrfs, I/O pressure, harness services) and what udl does about it (`on_breach`, default act and tell)
   - [x] 27.14 Usage left per agent: a paid key's money left, a free tier's requests left (counted), on the CLI, API, MCP and web
   - [x] 27.15 Usage left, the rest: the `orch.usage.low`/`orch.usage.out` events, the To action a low paid key raises, `[apps.orch] allowances` (a per-account allowance override), the test that the key never reaches a log or an event, `AgentLine.usage`, the "in all" totals and `source = "counted"` (follow-up to 27.14, which built the operation and the counting)
-- [ ] **Phase 28: Human comms: Q&A, Ready to merge, To action**
+- [x] **Phase 28: Human comms: Q&A, Ready to merge, To action**
   - [x] 28.1 `Question` records and their thread; an answer reaches the agent and is written into the tasks it concerns
   - [x] 28.2 `HumanAction` records ("To action") with a result
   - [x] 28.3 Ready to merge: ready now (in merge order), coming soon, held, done; merging and what follows a merge
   - [x] 28.4 `orch_inbox`: the three sections in one call; `udl orch inbox`
   - [x] 28.5 Events for all of it, and a `notify` example
   - [x] 28.6 End to end on fakes: task → agent → question → answer → PR → ready → merged
-  - [~] 28.6a A self-merged task's worktree goes when its session ends, and 28.6's story reads `udl orch inbox` at each stage
+  - [x] 28.6a A self-merged task's worktree goes when its session ends, and 28.6's story reads `udl orch inbox` at each stage
   - [x] 28.7 Auto merge: a project's merger (a reviewer or manager agent) merges its ready PRs after its own review
   - [x] 28.8 The checkout follows `main`: after a merge, each host's checkout of the repo fast-forwards to it
 - [ ] **Phase 29: Screens (Google Stitch) and the `orch` UI plugin**
@@ -156,7 +156,7 @@ Marks: `- [ ]` open · `- [r]` the agent's PR is green and the bot has nothing o
   - [x] 29.3 Inbox (home)
   - [x] 29.4 Board: features and tasks, agents' queues, the suggested list, drag to assign
   - [x] 29.5 Feature and task pages (specs, notes, links)
-  - [~] 29.6 Agents: the hierarchy, assigning models to models, an agent's page with its live session (its usage left drawn: 29.6-usage)
+  - [x] 29.6 Agents: the hierarchy, assigning models to models, an agent's page with its live session (its usage left drawn: 29.6-usage)
   - [x] 29.7 Q&A
   - [x] 29.8 Ready to merge and To action
   - [x] 29.9 Connections and import (generated pages, guided by the manifest)
@@ -164,8 +164,8 @@ Marks: `- [ ]` open · `- [r]` the agent's PR is green and the bot has nothing o
   - [x] 29.11 Progress: the burn-up, the forecast, hours per point
   - [x] 29.12 The chat sidebar: a `panels` point in the shell, and the chat
 - [ ] **Phase 30: Moving in, docs and the live check**
-  - [~] 30.1 Security review of Phases 24–29
-  - [~] 30.2 Docs: README, `docs/orchestrator.md`, `docs/plugins.md` (apps, runners, generated UIs)
+  - [x] 30.1 Security review of Phases 24–29
+  - [x] 30.2 Docs: README, `docs/orchestrator.md`, `docs/plugins.md` (apps, runners, generated UIs)
   - [ ] 30.3 **(Claude)** udl's own plans imported (planning.md's open phases, 03-proxmox.md); the markdown retired
   - [ ] 30.4 **(Claude + user)** Live check: a real task done by a real agent, on jeff-wiggle and on thevault
 
