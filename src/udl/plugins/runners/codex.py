@@ -441,17 +441,21 @@ class Codex(AgentRunner[CodexOptions]):
     def _argv(self, session: SessionRef, spec: SessionSpec, *, first: bool) -> list[str]:
         """The one process a turn is (never a shell: each argument is one argument)."""
         cli = [*self.options.cli]
+        # (A chat runs as the person would (27.11's `own_settings`): their own config decides, so
+        # udl passes no sandbox and no approval policy — codex's own, never a `never` that would
+        # leave the person out of the loop. The Claude Code runner does the same with its mode.)
         if first:
             argv = [*cli, "exec", "--json"]
             argv += ["--model", spec.model] if spec.model else []
             argv += ["--cd", spec.cwd]
-            argv += ["--sandbox", self.options.sandbox]
-            argv += [
-                "-c",
-                f"approval_policy={json.dumps(self.options.approval_policy)}",
-                "-c",
-                f"sandbox_workspace_write.network_access={str(self.options.network).lower()}",
-            ]
+            if not spec.own_settings:
+                argv += ["--sandbox", self.options.sandbox]
+                argv += [
+                    "-c",
+                    f"approval_policy={json.dumps(self.options.approval_policy)}",
+                    "-c",
+                    f"sandbox_workspace_write.network_access={str(self.options.network).lower()}",
+                ]
         else:
             thread = self._thread(session.id)
             if thread is None:
@@ -462,15 +466,17 @@ class Codex(AgentRunner[CodexOptions]):
                 )
             argv = [*cli, "exec", "resume", thread, "--json"]
             # (0.171's resume has no --sandbox/--cd, so the same policy is given as -c keys:
-            # every turn runs under it, not only the first.)
-            argv += [
-                "-c",
-                f"sandbox_mode={json.dumps(self.options.sandbox)}",
-                "-c",
-                f"approval_policy={json.dumps(self.options.approval_policy)}",
-                "-c",
-                f"sandbox_workspace_write.network_access={str(self.options.network).lower()}",
-            ]
+            # every turn runs under it, not only the first — and a chat's turns, like its first,
+            # carry none of it.)
+            if not spec.own_settings:
+                argv += [
+                    "-c",
+                    f"sandbox_mode={json.dumps(self.options.sandbox)}",
+                    "-c",
+                    f"approval_policy={json.dumps(self.options.approval_policy)}",
+                    "-c",
+                    f"sandbox_workspace_write.network_access={str(self.options.network).lower()}",
+                ]
         if self.options.provider is not None:
             argv += ["-c", f"model_provider={json.dumps(self.options.provider)}"]
         if not first and spec.model:

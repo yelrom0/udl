@@ -113,7 +113,9 @@ beforeEach(() => {
 	// (The page's own pages, as `main.tsx` registers them before the first route is drawn.)
 	registerPlugins([]);
 	setGenerated(null, null);
-	plugins.setState({ counts: {} });
+	// (udl's plugin list has answered: `main.tsx` loads it before the routes draw, and a route
+	// that waited for it would otherwise never draw. A test about that wait says so itself.)
+	plugins.setState({ counts: {}, loaded: true });
 });
 
 afterEach(() => {
