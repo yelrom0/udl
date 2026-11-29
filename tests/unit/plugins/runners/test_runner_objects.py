@@ -21,6 +21,7 @@ import pytest
 from support.clock import FakeClock
 from support.engine import settings
 from support.harnesses import ScriptedShell
+from support.per_object import PerObjectRunner
 from udl.core.models import SetPluginSettingsRequest
 from udl.core.service import UDLService
 from udl.hosts.shell import Host
@@ -28,22 +29,20 @@ from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.chat import ChatInfo
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.registry import APPS, RUNNERS, PluginRegistry
-from udl.plugins.runners.base import SessionSpec
+from udl.plugins.runners.base import SessionSpec, TurnEnded
 from udl.plugins.runners.manage import Harnesses
-from udl.plugins.runners.per_object import PerObjectRunner
 
 
 class Hosts:
-    """A started service whose `local` host answers through a script."""
+    """A started service whose `local` host answers through a script, and one `Harnesses` (a
+    second would keep its own runners, which is not what the app does)."""
 
-    def __init__(self, service: UDLService, shell: ScriptedShell) -> None:
+    def __init__(self, service: UDLService) -> None:
         self.service = service
-        self.shell = shell
         self._harnesses = Harnesses(service)
 
     @property
     def harnesses(self) -> Harnesses:
-        """The one manager the app would use (a second one would keep its own runners)."""
         return self._harnesses
 
 
@@ -65,7 +64,7 @@ async def hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
     )
     async with service:
         await service.db.upsert_record(Host.local(str(tmp_path)))
-        yield Hosts(service, shell)
+        yield Hosts(service)
 
 
 async def test_the_same_host_and_runner_give_the_same_object(hosts: Hosts) -> None:
@@ -77,8 +76,8 @@ async def test_the_same_host_and_runner_give_the_same_object(hosts: Hosts) -> No
 
 
 async def test_a_new_object_after_the_settings_change(hosts: Hosts) -> None:
-    """(A runner whose settings changed is a runner made again: its sessions are not the old
-    one's, and the old object is not handed out.)"""
+    """(A runner whose settings changed is a runner made again, and the old object is not handed
+    out for a new session.)"""
     one = await hosts.harnesses.runner("local", "per-object")
 
     await hosts.service.set_plugin_settings(
@@ -110,11 +109,55 @@ async def test_a_chats_first_turn_reaches_the_session_it_started(hosts: Hosts) -
     assert found.state is not SessionState.FAILED, found
 
 
-async def test_a_session_started_and_sent_by_the_harnesses_itself(hosts: Hosts) -> None:
-    """(The dispatcher's path: the harnesses start a session, then send its turn.)"""
-    runner = await hosts.harnesses.runner("local", "per-object")
+async def test_a_session_started_and_sent_through_two_calls(hosts: Hosts) -> None:
+    """(The dispatcher's path: a session started on one call, its turn sent through the next —
+    which must be the same object.)"""
+    first = await hosts.harnesses.runner("local", "per-object")
 
-    ref = await runner.start(SessionSpec(cwd="/w"))
-    said = [event async for event in runner.send(ref, "go")]
+    ref = await first.start(SessionSpec(cwd="/w"))
+    second = await hosts.harnesses.runner("local", "per-object")
+    said = [event async for event in second.send(ref, "go")]
 
-    assert any("Done." in getattr(event, "text", "") for event in said), said
+    assert any(isinstance(event, TurnEnded) and event.text == "Done." for event in said), said
+
+
+async def test_two_callers_that_arrive_together_make_one_object(hosts: Hosts) -> None:
+    """(The race: two first calls, one object — else a session started on the first is unknown to
+    the second.)"""
+    one, two = await asyncio.gather(
+        hosts.harnesses.runner("local", "per-object"),
+        hosts.harnesses.runner("local", "per-object"),
+    )
+
+    assert one is two
+
+
+async def test_a_changed_host_record_makes_a_new_object(hosts: Hosts) -> None:
+    """(The other half of the key: the host's record, not only the options.)"""
+    one = await hosts.harnesses.runner("local", "per-object")
+
+    found = await hosts.service.hosts.get("local")
+    await hosts.service.db.upsert_record(found.model_copy(update={"work_dir": "/other"}))
+
+    two = await hosts.harnesses.runner("local", "per-object")
+    assert two is not one
+
+
+async def test_a_retired_object_lives_until_its_sessions_end(hosts: Hosts) -> None:
+    """(A change does not break a running session: the old object is kept until its last session
+    ends, so the turn still finds it.)"""
+    first = await hosts.harnesses.runner("local", "per-object")
+    ref = await first.start(SessionSpec(cwd="/w"))
+
+    await hosts.service.set_plugin_settings(
+        SetPluginSettingsRequest(name="per-object", values={"answer": "changed"})
+    )
+    second = await hosts.harnesses.runner("local", "per-object")
+    assert second is not first
+
+    said = [event async for event in first.send(ref, "go")]
+    assert any(isinstance(event, TurnEnded) and event.text == "Done." for event in said), said
+
+    await first.stop(ref)
+    hosts.harnesses.ended("local", "per-object", ref.id)
+    assert hosts.harnesses.retired("local", "per-object") is False

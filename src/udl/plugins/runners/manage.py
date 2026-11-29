@@ -18,6 +18,7 @@ the program is here or on another machine.
 import asyncio
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Final, Literal
 from uuid import uuid4
@@ -27,9 +28,15 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 
 # Local Imports
 from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginError, ToolUnavailable
-from udl.hosts.shell import DEFAULT_TIMEOUT
+from udl.hosts.shell import DEFAULT_TIMEOUT, Host
 from udl.plugins.registry import RUNNERS
-from udl.plugins.runners.base import AnAgentRunner, LoginByHand, RunnerHealth, RunnerModel
+from udl.plugins.runners.base import (
+    AnAgentRunner,
+    LoginByHand,
+    RunnerHealth,
+    RunnerModel,
+    RunnerOptions,
+)
 
 if TYPE_CHECKING:
     from udl.core.service import UDLService
@@ -64,13 +71,13 @@ LOGIN_TIMEOUT = timedelta(minutes=10)
 """How long a relayed sign-in gets before it is ended."""
 
 
+@dataclass(frozen=True)
 class _Made:
     """One runner object, and what it was made from: when either changes, it is made again."""
 
-    def __init__(self, *, runner: AnAgentRunner, options: BaseModel, host: object) -> None:
-        self.runner = runner
-        self.options = options
-        self.host = host
+    runner: AnAgentRunner
+    options: RunnerOptions
+    host: Host
 
 
 class _Model(BaseModel):
@@ -289,6 +296,10 @@ class Harnesses:
         self._sessions: dict[tuple[str, str], set[str]] = {}
         """The sessions running on each (host, runner): an update waits for them to end."""
         self._runners: dict[tuple[str, str], _Made] = {}
+        self._retired: dict[tuple[str, str], _Made] = {}
+        """The object a change replaced, kept while its sessions run (27.7)."""
+        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        """One lock per (host, runner): two callers that arrive together make one object."""
         """One runner object per (host, runner), with the options and host it was made from
         (27.7): a real runner keeps each session's spec on the object, so a turn sent through a
         second object would not find the session the first one started. A runner whose settings
@@ -348,7 +359,25 @@ class Harnesses:
     async def runner(self, host: str, name: str) -> AnAgentRunner:
         """The runner called `name`, on the host called `host`, made from its settings. Raises
         DoesNotExist for a host or runner there is not, ConfigError for settings that do not fit
-        it."""
+        it.
+
+        One object per (host, runner), kept for as long as its options and its host's record say
+        the same (27.7): a real runner keeps each session's spec on the object, so a second object
+        would not know the session the first one started. The lock is per (host, runner), so two
+        callers that arrive together do not each make one."""
+        key = (host, name)
+        async with self._lock(key):
+            return await self._runner(key, host, name)
+
+    def _lock(self, key: tuple[str, str]) -> asyncio.Lock:
+        """The lock for `key` (made the first time it is asked for)."""
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = self._locks[key] = asyncio.Lock()
+        return lock
+
+    async def _runner(self, key: tuple[str, str], host: str, name: str) -> AnAgentRunner:
+        """The object for `key`, made once and kept while its options and host say the same."""
         cls = self._service.registry.get(RUNNERS, name)
         try:
             made = await self._service.plugin_settings(name)
@@ -367,21 +396,18 @@ class Harnesses:
                 f"The {name} runner's settings are {type(made).__qualname__}, not its "
                 f"options_model's ({cls.options_model.__qualname__})"
             )
-        key = (host, name)
+        found = await self._service.hosts.get(host)
         kept = self._runners.get(key)
-        # (The shell is the host's own, remade on each call and equal by `is` only when it is the
-        # same object: what says the host changed is its record, so compare that.)
-        if (
-            kept is not None
-            and kept.options == made
-            and kept.host == await self._service.hosts.get(host)
-        ):
+        if kept is not None and kept.options == made and kept.host == found:
             return kept.runner
+        # (A runner whose settings or host changed is made again. Its sessions may still be
+        # running on the old object, so that one is kept until they end (`_retired`): a turn sent
+        # through it still finds its session, and the next start is on the new one.)
+        if kept is not None:
+            self._retired[key] = kept
         shell = await self._service.hosts.shell(host)
         runner = cls(made, shell=shell, clock=self._service.clock)
-        self._runners[key] = _Made(
-            runner=runner, options=made, host=await self._service.hosts.get(host)
-        )
+        self._runners[key] = _Made(runner=runner, options=made, host=found)
         return runner
 
     async def _health(self, host: str, name: str, runner: AnAgentRunner) -> RunnerHealth:
@@ -402,10 +428,17 @@ class Harnesses:
         self._sessions.setdefault((host, runner), set()).add(session)
 
     def ended(self, host: str, runner: str, session: str) -> None:
-        """Note that a session has ended."""
-        running = self._sessions.get((host, runner))
+        """Note that a session has ended, and let a replaced object go when its last one does."""
+        key = (host, runner)
+        running = self._sessions.get(key)
         if running is not None:
             running.discard(session)
+        if not self._sessions.get(key):
+            self._retired.pop(key, None)
+
+    def retired(self, host: str, runner: str) -> bool:
+        """Whether a replaced object is still kept for its running sessions (27.7)."""
+        return (host, runner) in self._retired
 
     def running(self, host: str, runner: str) -> int:
         """How many sessions are running there."""

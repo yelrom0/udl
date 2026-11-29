@@ -4,7 +4,8 @@
 -------------------
 
 A runner whose sessions live on the object, as the real ones do (27.7's test): a session started
-on one object is unknown to the next, which is the bug `Harnesses` sharing one object fixes.
+on one object is unknown to the next, which is the bug `Harnesses` sharing one object fixes. It is
+a test's runner, not part of udl.
 """
 
 # System Imports
