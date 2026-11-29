@@ -64,6 +64,15 @@ LOGIN_TIMEOUT = timedelta(minutes=10)
 """How long a relayed sign-in gets before it is ended."""
 
 
+class _Made:
+    """One runner object, and what it was made from: when either changes, it is made again."""
+
+    def __init__(self, *, runner: AnAgentRunner, options: BaseModel, host: object) -> None:
+        self.runner = runner
+        self.options = options
+        self.host = host
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
@@ -279,6 +288,11 @@ class Harnesses:
         """When each (host, runner)'s quota is back, as the dispatcher last saw it (27.7)."""
         self._sessions: dict[tuple[str, str], set[str]] = {}
         """The sessions running on each (host, runner): an update waits for them to end."""
+        self._runners: dict[tuple[str, str], _Made] = {}
+        """One runner object per (host, runner), with the options and host it was made from
+        (27.7): a real runner keeps each session's spec on the object, so a turn sent through a
+        second object would not find the session the first one started. A runner whose settings
+        (or whose host's shell) changed is made again, and the old object goes."""
 
     # -- reading -------------------------------------------------------------------------------
 
@@ -353,7 +367,22 @@ class Harnesses:
                 f"The {name} runner's settings are {type(made).__qualname__}, not its "
                 f"options_model's ({cls.options_model.__qualname__})"
             )
-        return cls(made, shell=await self._service.hosts.shell(host), clock=self._service.clock)
+        key = (host, name)
+        kept = self._runners.get(key)
+        # (The shell is the host's own, remade on each call and equal by `is` only when it is the
+        # same object: what says the host changed is its record, so compare that.)
+        if (
+            kept is not None
+            and kept.options == made
+            and kept.host == await self._service.hosts.get(host)
+        ):
+            return kept.runner
+        shell = await self._service.hosts.shell(host)
+        runner = cls(made, shell=shell, clock=self._service.clock)
+        self._runners[key] = _Made(
+            runner=runner, options=made, host=await self._service.hosts.get(host)
+        )
+        return runner
 
     async def _health(self, host: str, name: str, runner: AnAgentRunner) -> RunnerHealth:
         """The runner's health, with what the dispatcher last saw of its quota (27.7)."""
