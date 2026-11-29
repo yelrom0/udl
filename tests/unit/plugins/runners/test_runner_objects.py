@@ -5,8 +5,8 @@
 
 One runner object per host and runner (27.7): the real runners keep each session's spec in
 per-object state, so a turn sent through a second object cannot find the session the first one
-started. Five of the seven fail before the fix (the settings-change, host-record, gather and
-retired-object ones pass on `main`, which makes a new object every call).
+started. Six of the eight fail before the fix; the settings-change and host-record ones pass on
+`main`, which makes a new object every call.
 """
 
 # System Imports
@@ -29,7 +29,7 @@ from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.chat import ChatInfo
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.registry import APPS, RUNNERS, PluginRegistry
-from udl.plugins.runners.base import SessionSpec, TurnEnded
+from udl.plugins.runners.base import SessionSpec, TurnEnded, TurnReason
 from udl.plugins.runners.manage import Harnesses
 
 
@@ -144,8 +144,8 @@ async def test_a_changed_host_record_makes_a_new_object(hosts: Hosts) -> None:
 
 
 async def test_a_retired_object_lives_until_its_sessions_end(hosts: Hosts) -> None:
-    """(A change does not break a running session: the turn and the stop go to the object it was
-    started on, which is kept until its last session ends.)"""
+    """(A change does not break a running session: the turn goes to the object it was started on,
+    even when that turn is the first call after the change.)"""
     first = await hosts.harnesses.runner("local", "per-object")
     ref = await first.start(SessionSpec(cwd="/w"))
     hosts.harnesses.started("local", "per-object", ref.id)
@@ -153,12 +153,8 @@ async def test_a_retired_object_lives_until_its_sessions_end(hosts: Hosts) -> No
     await hosts.service.set_plugin_settings(
         SetPluginSettingsRequest(name="per-object", values={"answer": "changed"})
     )
-    second = await hosts.harnesses.runner("local", "per-object")
-    assert second is not first
-    assert hosts.harnesses.retired("local", "per-object") is True
 
-    # (The turn goes through `runner_for`, as the dispatcher and the chat do — not the kept
-    # reference: it is the routing that has to hold.)
+    # (No `runner()` call in between: the turn itself is what settles the change.)
     mine = await hosts.harnesses.runner_for("local", "per-object", ref.id)
     said = [event async for event in mine.send(ref, "go")]
     assert any(isinstance(event, TurnEnded) and event.text == "Done." for event in said), said
@@ -189,4 +185,6 @@ async def test_a_second_change_keeps_both_retired_objects(hosts: Hosts) -> None:
     for ref in (one, two):
         mine = await hosts.harnesses.runner_for("local", "per-object", ref.id)
         said = [event async for event in mine.send(ref, "go")]
-        assert any(isinstance(event, TurnEnded) for event in said), said
+        assert any(
+            isinstance(event, TurnEnded) and event.reason is TurnReason.DONE for event in said
+        ), (ref, said)

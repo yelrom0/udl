@@ -11,6 +11,7 @@ a test's runner, not part of udl.
 # System Imports
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from itertools import count
 from typing import ClassVar
 
 # Local Imports
@@ -28,6 +29,9 @@ from udl.plugins.runners.base import (
     TurnEnded,
     TurnReason,
 )
+
+_MADE = count()
+"""How many objects have been made: each numbers its sessions with it."""
 
 
 @dataclass
@@ -55,6 +59,8 @@ class PerObjectRunner(AgentRunner[PerObjectOptions]):
     def __init__(self, options: PerObjectOptions, *, shell: HostShell, clock: Clock) -> None:
         super().__init__(options, shell=shell, clock=clock)
         self._sessions = PerObjectSessions()
+        self._made = next(_MADE)
+        """A number of its own, so two objects' session ids never collide."""
 
     async def health(self) -> RunnerHealth:
         return RunnerHealth(installed=True, signed_in=True, version="per-object-1.0")
@@ -64,7 +70,10 @@ class PerObjectRunner(AgentRunner[PerObjectOptions]):
 
     async def start(self, spec: SessionSpec) -> SessionRef:
         ref = SessionRef(
-            runner=self.name, id=f"s{len(self._sessions.specs)}", cwd=spec.cwd, host="local"
+            runner=self.name,
+            id=f"s{len(self._sessions.specs)}-{self._made}",
+            cwd=spec.cwd,
+            host="local",
         )
         self._sessions.specs[ref.id] = spec
         return ref

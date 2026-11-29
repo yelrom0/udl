@@ -423,6 +423,9 @@ class Chats:
         chat = await self._records.save(
             chat.model_copy(update={"ref": ref, "state": SessionState.IDLE})
         )
+        # (The harnesses know the chat's session, so its turns and its stop go to the object it
+        # was started on (27.7).)
+        self._harnesses.started(chat.host, chat.runner, ref.id)
         await self._live(chat, "orch.chat.started", {"chat": str(chat.id), "runner": chat.runner})
         if request.text.strip():
             return await self.send(chat, request.text)
@@ -451,6 +454,9 @@ class Chats:
         chat = await self._records.save(
             chat.model_copy(update={"ref": ref, "state": SessionState.IDLE})
         )
+        # (The harnesses know the chat's session, so its turns and its stop go to the object it
+        # was started on (27.7).)
+        self._harnesses.started(chat.host, chat.runner, ref.id)
         await self._live(chat, "orch.chat.started", {"chat": str(chat.id), "runner": chat.runner})
         if text.strip():
             return await self.send(chat, text)
@@ -726,6 +732,7 @@ class Chats:
                 )
                 with contextlib.suppress(PluginError, UDLError):
                     await runner.stop(current.ref)
+                self._harnesses.ended(current.host, current.runner, current.ref.id)
         await self._forget_files(current)
         await self._live(current, "orch.chat.ended", {"chat": str(current.id)})
         return await self.info(current)
