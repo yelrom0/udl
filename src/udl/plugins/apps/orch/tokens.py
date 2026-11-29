@@ -112,7 +112,7 @@ _MANAGER: Final = _IMPLEMENTER | frozenset(
 """What a manager may call: an implementer's work, and what it does for its reports (27.8 adds
 the powers it switches on)."""
 
-_CHAT_REFUSED: Final = frozenset(
+CHAT_REFUSED: Final = frozenset(
     {
         # (A chat is the person's own work, done through udl: it may do what they may, but not
         # hand out tokens, change auto merge, or write the secret store. Every admin operation
@@ -125,7 +125,7 @@ _CHAT_REFUSED: Final = frozenset(
 )
 """What a chat's token is refused, whatever else it may do (27.11)."""
 
-_CHAT_ALWAYS: Final = frozenset({"orch_chat_ask_permission"})
+CHAT_ALWAYS: Final = frozenset({"orch_chat_ask_permission"})
 """The one chat operation a chat's token may call: its harness's own permission prompt (27.11).
 Every other `orch_chat_*` is the person's, so a chat cannot start, read, stop or answer one —
 its own included: it cannot answer its own prompts."""
@@ -179,9 +179,9 @@ async def refused_for(service: UDLService, principal: Principal, name: str, *, a
     request is the price of a power that changes without a restart. If agents ever get chatty
     enough for it to show, cache the record per request (the service's principal is the key)."""
     if principal.is_chat:
-        if name in _CHAT_ALWAYS:
+        if name in CHAT_ALWAYS:
             return
-        if admin or name in _CHAT_REFUSED or name.startswith("orch_chat_"):
+        if admin or name in CHAT_REFUSED or name.startswith("orch_chat_"):
             raise NotAllowed(
                 f"{name} is not one of the operations a chat's token may call",
                 hint="A chat's token does the person's work through udl; it cannot hand out "

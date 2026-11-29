@@ -21,7 +21,7 @@ from typing import Any, cast
 # Package Imports
 import httpx
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from mcp import Client
 from pydantic import BaseModel, ConfigDict, JsonValue
@@ -622,7 +622,7 @@ async def _through_mcp(harness: Harness, raw: dict[str, Any]) -> JsonValue:
     return result.structured_content
 
 
-@settings(max_examples=25, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@settings(max_examples=25)
 @given(raw=_requests)
 def test_the_same_request_gives_the_same_response_through_each_interface(
     tmp_path_factory: pytest.TempPathFactory, raw: dict[str, Any]

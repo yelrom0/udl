@@ -2258,7 +2258,12 @@ class Orch(AppPlugin[OrchSettings]):
             return
         await asyncio.gather(
             keeping,
-            Dispatcher(ctx, harnesses=self.harnesses, health=self.monitor(ctx.service)).run(),
+            Dispatcher(
+                ctx,
+                harnesses=self.harnesses,
+                health=self.monitor(ctx.service),
+                release=self.released,
+            ).run(),
         )
 
     async def _keep_links(
@@ -2653,8 +2658,9 @@ class Orch(AppPlugin[OrchSettings]):
         return await self._assess(task, pull, project)
 
     async def ready(self, request: ReadyRequest, *, service: UDLService) -> Readiness:
-        """Mark the task `key`'s pull ready: it moves to `ready`, with `note` as its progress
-        note, and `orch.task.ready` is published.
+        """Mark the task `key`'s pull ready: it moves to `ready` (or stays there, when it is
+        already), with `note` as its progress note, and `orch.task.ready` is published for the
+        head.
 
         Raises NotAllowed with the blockers unless it is ready (27.6): not a draft, cleanly
         mergeable, its checks passed, the review bot's latest comment for this head clean, every
@@ -2677,32 +2683,8 @@ class Orch(AppPlugin[OrchSettings]):
 
         who = current_principal.get()
         merging = await stored.ProjectRecords(self.records).project(project)
-        if (
-            merging is not None
-            and merging.merge == MergePolicy.AGENT
-            and who is not None
-            and who.is_agent
-            and task.assignee == who.name
-        ):
-            # (27.6's deferred branch: where a project lets its own agent merge, an agent that
-            # marks its pull ready merges it, through the same merge `orch_merge` makes.)
-            link = await self._pull_url(project, request.key)
-            ref = pull_ref(link)
-            if ref is None:
-                raise NotAllowed(f"{request.key!r} has no pull to merge")
-            repo, number = ref
-            await self._merge_now(
-                service,
-                project=project,
-                task=task,
-                pull=pull,
-                confirm=f"{repo}#{number}",
-                by=who.name,
-                reviewed=False,
-                promoted=bool(merging.promotion),
-            )
-            return found
-        moved = transitions.move(task, READY, by=_UDL)
+        # (Asked again — a new push, a retried turn — a task already `ready` is not moved again,
+        # but the call still says it: the note names the head, and a new head is a new event.)
         note = stored.Note(
             owner_kind=OwnerKind.TASK,
             owner=task.id,
@@ -2710,11 +2692,16 @@ class Orch(AppPlugin[OrchSettings]):
             text=request.note or f"Ready to merge: {pull.head_sha[:7]}.",
             author="udl",
         )
-        # (The app's clock: this move ends a working stretch, and a stretch's hours are what
-        # 27.10 learns a model's rate from.)
-        await stored.TaskRecords(self.records, clock=self.clock).save_all(
-            [moved], also=[note, stored.move_note(task, moved, _UDL)]
-        )
+        moved = task
+        if task.state != READY:
+            moved = transitions.move(task, READY, by=_UDL)
+            # (The app's clock: this move ends a working stretch, and a stretch's hours are what
+            # 27.10 learns a model's rate from.)
+            await stored.TaskRecords(self.records, clock=self.clock).save_all(
+                [moved], also=[note, stored.move_note(task, moved, _UDL)]
+            )
+        else:
+            await stored.NoteRecords(self.records).add(note)
         events = AppEvents(service.bus, self.name, self.event_types())
         await events.emit(
             TASK_READY.name,
@@ -2726,6 +2713,32 @@ class Orch(AppPlugin[OrchSettings]):
             ),
             dedupe_key=f"{project}:{request.key}:{pull.head_sha}",
         )
+        if (
+            merging is not None
+            and merging.merge == MergePolicy.AGENT
+            and who is not None
+            and who.is_agent
+            and task.assignee == who.name
+        ):
+            # (27.6's deferred branch: where a project lets its own agent merge, an agent that
+            # marks its pull ready merges it, through the same merge `orch_merge` makes. It goes
+            # to `ready` first — a task is merged from `ready`, never from `in_progress`, and
+            # 28.5's `orch.task.ready` is true of it either way.)
+            link = await self._pull_url(project, request.key)
+            ref = pull_ref(link)
+            if ref is None:
+                raise NotAllowed(f"{request.key!r} has no pull to merge")
+            repo, number = ref
+            await self._merge_now(
+                service,
+                project=project,
+                task=moved,
+                pull=pull,
+                confirm=f"{repo}#{number}",
+                by=who.name,
+                reviewed=False,
+                promoted=bool(merging.promotion),
+            )
         return found
 
     # -- merging (28.3) ------------------------------------------------------------------------
@@ -3239,7 +3252,9 @@ class Orch(AppPlugin[OrchSettings]):
                     )
                 )
 
-    async def _removed(self, service: UDLService, task: stored.Task, *, by: str) -> stored.Task:
+    async def _removed(
+        self, service: UDLService, task: stored.Task, *, by: str | None
+    ) -> stored.Task:
         """`task` with its worktree and its branch taken away, now that it is merged (27.5's
         `remove()`), and its record saying it has neither.
 
@@ -3250,14 +3265,13 @@ class Orch(AppPlugin[OrchSettings]):
         Nor does it take away the worktree of the agent that made the merge itself — with
         `merge = agent`, `orch_ready` merges from inside that worktree, and its own session is
         running in the folder a removal would take away. That worktree stays, with a note saying
-        so, until a person takes it away (`git worktree remove` and `git branch -D` in the repo's
-        checkout); nothing in udl does it when the session ends (left out of 28.6, as its card
-        says)."""
+        so, and goes when the session ends (`released`, 28.6a) — by which time nothing runs in
+        it. `by=None` is that end: nobody's session is in it then."""
         if not task.worktree or not task.branch:
             return task
-        if by == task.assignee:
+        if by is not None and by == task.assignee:
             return await self._left(
-                task, "its worktree stays until a person takes it away: its session is in it"
+                task, "its worktree stays while its session is in it: it goes when the session ends"
             )
         try:
             agent = await stored.AgentRecords(self.records).agent(task.assignee or "")
@@ -3282,9 +3296,39 @@ class Orch(AppPlugin[OrchSettings]):
             task.model_copy(update={"worktree": None, "branch": None})
         )
 
+    async def released(self, task: stored.Task) -> stored.Task:
+        """`task`'s worktree and its branch, taken away now that its session has ended (28.6a).
+
+        Where `merge = agent`, an agent merges its own task from inside its worktree, so the
+        merge leaves that worktree there: the dispatcher calls this when the session ends, and
+        nothing is running in the folder by then. The removal is a merge's own (`_removed`), with
+        its rules: it never fails anything, and what it did, or why not, is on the task's notes.
+        A task that is not merged, or has no worktree, is left as it is."""
+        service = self.service
+        if service is None or not task.worktree or not task.branch:
+            return task
+        if task.state not in (MERGED, DONE):
+            return task
+        let_go = await self._removed(service, task, by=None)
+        # (A release that failed leaves the worktree, so a later end of the task's session tries
+        # again: it says so only when what it has to say is not on the notes already.)
+        said = (
+            "its worktree and branch were taken away when its session ended"
+            if let_go.worktree is None
+            else ""
+        )
+        notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, task.id)
+        if said and not any(one.text == said for one in notes):
+            await stored.NoteRecords(self.records).system(OwnerKind.TASK, task.id, said)
+        return let_go
+
     async def _left(self, task: stored.Task, why: str) -> stored.Task:
-        """`task` as it is, with `why` its worktree is still there on its notes."""
-        await stored.NoteRecords(self.records).system(OwnerKind.TASK, task.id, why)
+        """`task` as it is, with `why` its worktree is still there on its notes — once: an end
+        that keeps failing says the same thing each time, and a note per end would bury the task's
+        history in it."""
+        notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, task.id)
+        if not any(one.text == why for one in notes):
+            await stored.NoteRecords(self.records).system(OwnerKind.TASK, task.id, why)
         return task
 
     async def promotion(self, request: PromotionRequest) -> PromotionList:

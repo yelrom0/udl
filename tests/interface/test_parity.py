@@ -91,6 +91,10 @@ MATRIX: dict[str, tuple[str, str]] = {
     "set_host": ("hosts set", "PUT /hosts"),
     "delete_host": ("hosts rm", "DELETE /hosts/{host}"),
     "check_host": ("hosts check", "POST /hosts/{host}/check"),
+    "list_ai_providers": ("ai providers list", "GET /ai/providers"),
+    "set_ai_provider": ("ai providers set", "PUT /ai/providers"),
+    "delete_ai_provider": ("ai providers rm", "DELETE /ai/providers/{provider}"),
+    "list_ai_models": ("ai models", "GET /ai/models"),
     "get_secrets_status": ("secrets status", "GET /secrets"),
     "set_onepassword_token": ("secrets onepassword login", "PUT /secrets/onepassword"),
 }

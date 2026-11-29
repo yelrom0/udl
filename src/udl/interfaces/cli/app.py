@@ -28,6 +28,7 @@ from udl.interfaces.adapters import add_commands, cli_groups
 from udl.interfaces.cli import render
 from udl.interfaces.cli.commands import (
     accounts,
+    ai,
     automations,
     browser,
     chains,
@@ -226,12 +227,13 @@ add_commands(
     app,
     operations().values(),
     renderers={
+        **ai.RENDERERS,
         **automations.RENDERERS,
         **fetch.RENDERERS,
         **hosts.RENDERERS,
         **secrets.RENDERERS,
     },
-    helps={**automations.HELPS, **hosts.HELPS, **secrets.HELPS},
+    helps={**ai.HELPS, **automations.HELPS, **hosts.HELPS, **secrets.HELPS},
     groups={
         ("accounts",): accounts.app,
         ("fetch",): fetch.app,

@@ -472,6 +472,34 @@ async def test_a_first_turn_is_one_process_with_the_worktree_and_the_sandbox() -
     assert stdin.decode().startswith("Be brief.")
 
 
+async def test_a_chat_s_turn_passes_none_of_udl_s_own_settings() -> None:
+    """(O-C15: a chat runs as the person would. The Claude Code runner already passes no
+    `--permission-mode` when `own_settings` is set; codex's passed `approval_policy="never"` and
+    its sandbox anyway, so a chat on codex never asked its person for anything.)"""
+    shell = FakeShell(output=said(thread(), item("agent_message", text="hi"), turn_done()))
+    given, _ = runner(shell)
+    started = await given.start(
+        session(SessionSpec(cwd="/w", model="fake-model", own_settings=True))
+    )
+
+    await turn_of(given, started)
+
+    [argv, _, _] = shell.streams[-1]
+    assert "--sandbox" not in argv
+    assert not any(part.startswith("approval_policy=") for part in argv)
+    assert not any(part.startswith("sandbox_mode=") for part in argv)
+    assert not any(part.startswith("sandbox_workspace_write.") for part in argv)
+    assert argv[argv.index("--cd") + 1] == "/w", "the folder and the model are still udl's"
+
+    await turn_of(given, started)  # (a chat's later turns carry none of it either)
+
+    [resumed, _, _] = shell.streams[-1]
+    assert "resume" in resumed
+    assert not any(part.startswith("sandbox_mode=") for part in resumed)
+    assert not any(part.startswith("approval_policy=") for part in resumed)
+    assert not any(part.startswith("sandbox_workspace_write.") for part in resumed)
+
+
 async def test_a_later_turn_resumes_the_thread_it_started() -> None:
     shell = FakeShell(output=said(thread("thread-9"), turn_done()))
     given, _ = runner(shell)

@@ -121,7 +121,7 @@ Marks: `- [ ]` open · `- [r]` the agent's PR is green and the bot has nothing o
   - [x] 26.4 `Link` records: everything linked, both ways; GitHub links kept current by the watcher
   - [x] 26.5 `Note` records: what was done, decisions, findings, on a task or feature
   - [x] 26.6 Operations (projects, repos, features, tasks, links, notes) via CLI, API and MCP
-  - [~] 26.7 Markdown import: a planning file's tracker, cards and spec sections become features and tasks
+  - [x] 26.7 Markdown import: a planning file's tracker, cards and spec sections become features and tasks
   - [x] 26.8 Task sizes: S, M, L, XL (1, 3, 5, 8 points), set by whoever plans the task; points per feature and project
 - [ ] **Phase 27: Agents, assignment and the dispatcher**
   - [x] 27.1 `Agent` records: runner, model, host, role, manager (the hierarchy), permissions
@@ -147,6 +147,7 @@ Marks: `- [ ]` open · `- [r]` the agent's PR is green and the bot has nothing o
   - [x] 28.4 `orch_inbox`: the three sections in one call; `udl orch inbox`
   - [x] 28.5 Events for all of it, and a `notify` example
   - [x] 28.6 End to end on fakes: task → agent → question → answer → PR → ready → merged
+  - [~] 28.6a A self-merged task's worktree goes when its session ends, and 28.6's story reads `udl orch inbox` at each stage
   - [x] 28.7 Auto merge: a project's merger (a reviewer or manager agent) merges its ready PRs after its own review
   - [x] 28.8 The checkout follows `main`: after a merge, each host's checkout of the repo fast-forwards to it
 - [ ] **Phase 29: Screens (Google Stitch) and the `orch` UI plugin**
@@ -158,7 +159,7 @@ Marks: `- [ ]` open · `- [r]` the agent's PR is green and the bot has nothing o
   - [~] 29.6 Agents: the hierarchy, assigning models to models, an agent's page with its live session
   - [x] 29.7 Q&A
   - [x] 29.8 Ready to merge and To action
-  - [~] 29.9 Connections and import (generated pages, guided by the manifest)
+  - [x] 29.9 Connections and import (generated pages, guided by the manifest)
   - [x] 29.10 End to end (Playwright) on fakes, both themes
   - [x] 29.11 Progress: the burn-up, the forecast, hours per point
   - [x] 29.12 The chat sidebar: a `panels` point in the shell, and the chat
@@ -321,6 +322,7 @@ The user's (18 Nov 2026): udl becomes the shared data layer people and AI agents
   - [ ] 17.7 `Prompt` and `Guidance` records; how a prompt is put together (guidance by scope, the prompt, then the event as untrusted data)
   - [ ] 17.8 The `ai` action
   - [ ] 17.9 Operations (providers, models, prompts, guidance, `try_prompt`) via CLI, API and MCP
+  - [x] 17.9a AI providers on every interface (pulled forward from 17.9, Q-23)
   - [ ] 17.10 The `vision` solver: image challenges (reCAPTCHA's and hCaptcha's grids) answered by a local vision model
 
 - [ ] **Phase 18: Web UI foundations & UI plugins**: pulled forward and built now as **24.1** (see "Next to build")
@@ -4050,6 +4052,17 @@ the wizard. Examples for `docs/automations.md`:
   reference, from the web alone. It moves to **17.9a** (the user pulled these provider operations forward,
   Q-23, 28 Nov 2026). 29.9's other legs (a 1Password token, a GitHub account, a host, a project with a
   repo) are proved in `web/e2e/setup-from-the-web.spec.ts` (29.9-done-when, deepseek-a).
+- **17.9a (deepseek-a, 28 Nov 2026, PR #131):** the four provider rows are built there — `list_ai_providers`,
+  `set_ai_provider`, `delete_ai_provider` and `list_ai_models`, on the CLI (`udl ai providers list|set|rm`,
+  `udl ai models`), the API (`/ai/providers`, `/ai/models`) and MCP, over 17.1's `AIProviderConnection`
+  records, with `UISpec(group="AI providers")` and `ui_field()` hints for the generated page; 29.9's
+  `op://` leg is proved by `web/e2e/ai-providers.spec.ts`, both themes. A key is given by its own field
+  (`api_key`, a password box on the web, a hidden prompt on the CLI) or in `options`, is kept in the
+  secret store and never answered back; `set` calls the provider's `check()` first; a provider that cannot
+  be asked is listed with what it said. Left for the rest of 17.9: prompts, guidance, `try_prompt`,
+  `pull_ai_model` and the SSE playground. `InUse` on delete waits for 17.8's `ask` actions, the first
+  records to name a provider; a detected Ollama waits for 17.2's provider (there is none to detect yet).
+- **17.9a ticked (Claude, 29 Nov 2026, on `41049ba`):** each of its four operations has an interface test and its `MATRIX` row. 29.9's last leg is `web/e2e/ai-providers.spec.ts`, in both themes, green in `main`'s CI on `41049ba` (run 46168253174). Claude's review of #131 found the key in no command line, record or answer, a reference kept as one, and the key forgotten on delete. Its tracker line moved to the two-space indent of the others: nested under 17.9, the importer (26.7) reported it as a line it could not place.
 
 **17.10 The `vision` solver** · needs 17.2, 13.5
 - Build: `udl/plugins/solvers/vision.py`: image challenges (reCAPTCHA's and hCaptcha's grids: "select

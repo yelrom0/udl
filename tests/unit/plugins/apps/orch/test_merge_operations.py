@@ -731,6 +731,33 @@ async def test_ready_merges_where_the_project_says_agent_and_the_caller_holds_it
     assert [(one.number, one.sha) for one in app.merged] == [(1, HEAD)]
 
 
+async def test_ready_merges_its_own_task_from_in_progress_too(service: UDLService) -> None:
+    """(28.6a: the way an agent actually reaches a self-merge — its task is `in_progress` when
+    its turn calls `orch_ready`. A task is merged from `ready`, never from `in_progress`, so the
+    call moves it to `ready` first and merges from there.)"""
+    await set_project(service, merge=MergePolicy.AGENT)
+    await add_task(service, "F-1.3", number=3)
+    app = await service.apps.get("github")
+    assert isinstance(app, FakeGitHub)
+    app.pull(3)
+    tasks = TaskRecords(AppRecords(service.db))
+    found = await tasks.task("udl", "F-1.3")
+    assert found is not None
+    await tasks.save_task(found.model_copy(update={"assignee": "deepseek-b"}))
+    caller = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="deepseek-b", role="implementer")
+    )
+    try:
+        await service.call("orch_ready", {"key": "F-1.3"})
+    finally:
+        current_principal.reset(caller)
+
+    moved = await tasks.task("udl", "F-1.3")
+    assert moved is not None
+    assert moved.state == MERGED
+    assert [(one.number, one.sha) for one in app.merged] == [(3, HEAD)]
+
+
 async def test_ready_only_marks_ready_where_a_person_merges(service: UDLService) -> None:
     """(The other side: a project where a person merges leaves the task at `ready`.)"""
     await add_task(service, "F-1.2", number=2)
@@ -752,6 +779,51 @@ async def test_ready_only_marks_ready_where_a_person_merges(service: UDLService)
     moved = await tasks.task("udl", "F-1.2")
     assert moved is not None
     assert moved.state == READY
+
+
+async def test_ready_again_on_a_ready_task_says_it_again(service: UDLService) -> None:
+    """(An agent calls `orch_ready` more than once — a new push, a retried turn. A task already
+    `ready` is not moved again, but each call still says it, and a new head is published.)"""
+    await add_task(service, "F-1.2", number=2, state=READY)
+    app = await service.apps.get("github")
+    assert isinstance(app, FakeGitHub)
+    app.pull(2, head_sha=HEAD)
+    tasks = TaskRecords(AppRecords(service.db))
+    found = await tasks.task("udl", "F-1.2")
+    assert found is not None
+    await tasks.save_task(found.model_copy(update={"assignee": "deepseek-b"}))
+    caller = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="deepseek-b", role="implementer")
+    )
+    try:
+        await service.call("orch_ready", {"key": "F-1.2"})
+        pushed = "abc9999" + "b" * 33  # (the turn pushed again, and the bot reviewed it)
+        app.pull(
+            2,
+            head_sha=pushed,
+            comments=[
+                {
+                    "author": "claude[bot]",
+                    "body": (
+                        "## Follow-up review: it (#2), after abc9999\n\n**Verdict: all clear**\n"
+                    ),
+                    "created_at": "2026-11-20T11:00:00Z",
+                }
+            ],
+        )
+        await service.call("orch_ready", {"key": "F-1.2"})
+    finally:
+        current_principal.reset(caller)
+
+    again = await tasks.task("udl", "F-1.2")
+    assert again is not None
+    assert again.state == READY
+    notes = [
+        one.text
+        for one in await NoteRecords(AppRecords(service.db)).for_owner(OwnerKind.TASK, again.id)
+    ]
+    assert sum("Ready to merge" in one for one in notes) == 2
+    assert len(await ready_events(service)) == 2
 
 
 # ---------------------------------------------------------------------------------------------
@@ -931,6 +1003,13 @@ async def notes_of(service: UDLService) -> list[str]:
     return [one.text for one in notes]
 
 
+async def ready_events(service: UDLService) -> list[EventRecord]:
+    """The `orch.task.ready` events stored so far."""
+    return await service.db.list_records(
+        EventRecord, RecordQuery(where={"type": "orch.task.ready"})
+    )
+
+
 async def merged_events(service: UDLService) -> list[EventRecord]:
     """The `orch.task.merged` events stored so far."""
     return await service.db.list_records(
@@ -1077,6 +1156,171 @@ async def test_a_three_pr_stack_leaves_the_checkout_at_the_last_merge(
         assert git("rev-parse", "HEAD", cwd=checkout) == last
 
 
+async def test_the_worktree_of_a_self_merged_task_goes_when_its_session_ends(
+    working: UDLService, a_repo: Path
+) -> None:
+    """(28.6a: where `merge = agent`, the agent merges from inside its own worktree, so the merge
+    leaves it there — the end of that session is what takes it away, and the notes say so.)"""
+    await set_project(working, merge=MergePolicy.AGENT)
+    task = await the_task(working)
+    assert task.worktree is not None
+    assert task.branch is not None
+    path, branch = Path(task.worktree), task.branch
+    caller = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="deepseek-b", role="implementer")
+    )
+    try:
+        await working.call("orch_ready", ReadyRequest(key="F-1.1", note="done"))
+    finally:
+        current_principal.reset(caller)
+    merged_task = await the_task(working)
+    assert merged_task.state == MERGED
+    assert await asyncio.to_thread(path.exists)
+
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    let_go = await app.released(merged_task)
+
+    assert let_go.worktree is None
+    assert let_go.branch is None
+    assert not await asyncio.to_thread(path.exists)
+    assert git("branch", "--list", branch, cwd=a_repo / "checkout") == ""
+    assert any("when its session ended" in one for one in await notes_of(working))
+
+
+async def test_a_task_that_is_not_merged_keeps_its_worktree(working: UDLService) -> None:
+    """(A session ends for many reasons — a person stopping it, a task moved on — and only a
+    merged task's worktree is done with.)"""
+    task = await the_task(working)
+    assert task.worktree is not None
+    path = Path(task.worktree)
+
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    let_go = await app.released(task)
+
+    assert let_go.worktree == task.worktree
+    assert await asyncio.to_thread(path.exists)
+    assert not any("session ended" in one for one in await notes_of(working))
+
+
+async def test_a_task_with_no_worktree_has_nothing_to_let_go(working: UDLService) -> None:
+    """(A task a person started, or one whose worktree is already gone: nothing to do, and no
+    note about it.)"""
+    tasks = TaskRecords(AppRecords(working.db))
+    task = await the_task(working)
+    await tasks.save_task(task.model_copy(update={"worktree": None, "branch": None}))
+    bare = await the_task(working)
+
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    let_go = await app.released(bare)
+
+    assert (let_go.worktree, let_go.branch) == (None, None)
+    assert not any("session ended" in one for one in await notes_of(working))
+
+
+async def test_a_worktree_with_no_branch_has_nothing_to_let_go(working: UDLService) -> None:
+    """(A worktree recorded without its branch: there is no pair to take away, and nothing is
+    said about it.)"""
+    tasks = TaskRecords(AppRecords(working.db))
+    task = await the_task(working)
+    await tasks.save_task(task.model_copy(update={"branch": None}))
+
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    let_go = await app.released(await the_task(working))
+
+    assert let_go.branch is None
+    assert let_go.worktree == task.worktree
+    assert not any("session ended" in one for one in await notes_of(working))
+
+
+async def test_a_done_task_s_worktree_goes_too(working: UDLService) -> None:
+    """(A task a person merged and then marked done is as finished with its worktree as a merged
+    one: nothing more will run in it.)"""
+    tasks = TaskRecords(AppRecords(working.db))
+    task = await the_task(working)
+    assert task.worktree is not None
+    path = Path(task.worktree)
+    await tasks.move(task, DONE, by=Principal(kind="human", name="human:owner"))
+
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    let_go = await app.released(await the_task(working))
+
+    assert let_go.worktree is None
+    assert not await asyncio.to_thread(path.exists)
+    assert any("when its session ended" in one for one in await notes_of(working))
+
+
+async def test_a_release_without_the_app_s_service_does_nothing(working: UDLService) -> None:
+    """(The release reaches the hosts through the service a supervisor sets: with none, there is
+    nowhere to remove a worktree, and nothing is touched.)"""
+    task = await the_task(working)
+    assert task.worktree is not None
+    path = Path(task.worktree)
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    app.service = None
+
+    let_go = await app.released(task)
+
+    assert let_go.worktree == task.worktree
+    assert await asyncio.to_thread(path.exists)
+    assert not any("session ended" in one for one in await notes_of(working))
+
+
+async def test_a_release_that_keeps_failing_says_it_once(working: UDLService) -> None:
+    """(A session end that keeps failing says the same thing each time: once is enough, or the
+    note buries the task's history.)"""
+    await set_project(working, merge=MergePolicy.AGENT)
+    caller = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="deepseek-b", role="implementer")
+    )
+    try:
+        await working.call("orch_ready", ReadyRequest(key="F-1.1", note="done"))
+    finally:
+        current_principal.reset(caller)
+    repos = RepoRecords(AppRecords(working.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(repo.model_copy(update={"checkouts": {}}))
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+
+    await app.released(await the_task(working))
+    await app.released(await the_task(working))
+
+    assert sum("could not be taken away" in one for one in await notes_of(working)) == 1
+
+
+async def test_a_worktree_that_cannot_be_let_go_says_so_and_keeps_the_task(
+    working: UDLService,
+) -> None:
+    """(It never fails anything: what stopped it is on the notes, and the task comes back as it
+    was — the same rules a merge's removal keeps.)"""
+    await set_project(working, merge=MergePolicy.AGENT)
+    caller = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="deepseek-b", role="implementer")
+    )
+    try:
+        await working.call("orch_ready", ReadyRequest(key="F-1.1", note="done"))
+    finally:
+        current_principal.reset(caller)
+    repos = RepoRecords(AppRecords(working.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(repo.model_copy(update={"checkouts": {}}))
+
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    let_go = await app.released(await the_task(working))
+
+    assert let_go.worktree is not None
+    assert any("could not be taken away" in one for one in await notes_of(working))
+
+
 async def test_a_follow_that_raises_still_leaves_the_merge(
     working: UDLService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1140,7 +1384,7 @@ async def test_an_agent_s_own_ready_leaves_the_worktree_its_session_is_in(
 ) -> None:
     """(Where `merge = agent`, `orch_ready` is how the agent merges its own task — from inside
     that worktree, so taking it away in the call would take away the folder its session runs in.
-    It stays, with a note, until a person takes it away.)"""
+    It stays, with a note, until that session ends: `released` is what takes it away then.)"""
     await set_project(working, merge=MergePolicy.AGENT)
     task = await the_task(working)
     assert task.worktree is not None
@@ -1155,4 +1399,4 @@ async def test_an_agent_s_own_ready_leaves_the_worktree_its_session_is_in(
 
     assert (await the_task(working)).state == MERGED
     assert await asyncio.to_thread(path.exists)
-    assert any("until a person takes it away" in one for one in await notes_of(working))
+    assert any("it goes when the session ends" in one for one in await notes_of(working))
