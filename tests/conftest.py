@@ -99,14 +99,23 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 @pytest.fixture(autouse=True)
 def isolated_user_dirs(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> Path:
-    """Point the XDG user dirs (and so platformdirs) at a temporary home, and clear UDL_* env vars.
+    """Point `$HOME` and the XDG user dirs (and so platformdirs) at a temporary home, and clear
+    UDL_* env vars.
 
-    Tests can never read or write the real user's config, data or downloads.
+    Tests can never read or write the real user's config, data or downloads, and a path a host
+    shell builds from `$HOME` (`$HOME/.config/opencode/…`) is the temporary home's too. A smoke
+    test (`network`) keeps the real `$HOME`: the harnesses it runs read their sign-ins there.
     """
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", _PLAYWRIGHT_BROWSERS_PATH)
+    # (The marker itself, not any keyword called `network`: a node name or a parametrize id is a
+    # keyword too, and must not keep the real home.)
+    if not isinstance(request.keywords.get("network"), pytest.Mark):
+        monkeypatch.setenv("HOME", str(home))
     for var, sub in {
         "XDG_CONFIG_HOME": ".config",
         "XDG_DATA_HOME": ".local/share",
