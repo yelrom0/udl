@@ -1,17 +1,30 @@
 # Writing udl plugins
 
-udl has three kinds of plugin:
+udl has eleven kinds of plugin:
 
 | Kind | Base class | What it is for | Entry point group |
 |---|---|---|---|
 | **site plugin** | `udl.plugins.sites.base.SitePlugin` | one site's behaviour: its URLs, its downloader, the headers it needs, its folder, work on its files | `udl.sites` |
 | **downloader** | `udl.plugins.downloaders.base.Downloader` | a tool that downloads URLs, like yt-dlp or gallery-dl | `udl.downloaders` |
-| **database** | `udl.plugins.databases.base.DatabasePlugin` | where udl keeps sites, strategies and download history | `udl.databases` |
+| **database** | `udl.plugins.databases.base.DatabasePlugin` | where udl keeps its records: sites, strategies, downloads, and the rest | `udl.databases` |
+| **secret store** | `udl.plugins.secrets.base.SecretStore` | where udl keeps its secrets (the keyring, a file) | `udl.secrets` |
+| **secret resolver** | `udl.plugins.secrets.resolvers.SecretResolver` | a reference udl reads at use and never stores (`op://`, 1Password) | `udl.secret_resolvers` |
+| **action** | `udl.plugins.actions.base.ActionPlugin` | what a subscription runs when its event comes (a script, an operation, a webhook, a notification) | `udl.actions` |
+| **integration** | `udl.plugins.integrations.base.Integration` | a service udl connects to: accounts, operations, event types, a watcher | `udl.integrations` |
+| **app** | `udl.plugins.apps.base.AppPlugin` | operations, record kinds, event types, a runtime service and a page, with no account: the orchestrator is one | `udl.apps` |
+| **runner** | `udl.plugins.runners.base.AgentRunner` | one AI harness's sessions: start, prompt, stream, stop | `udl.runners` |
+| **AI provider** | `udl.plugins.ai.base.AIProvider` | chat and model requests to a model service (OpenRouter, OpenAI) | `udl.ai` |
+| **UI plugin** | `udl.plugins.ui.base.UIPlugin` | the web shell's pages, widgets and panels, and how one guides the page udl generates for its plugin | `udl.ui` |
 
 Most needs are met without code. A tool or options for a site is a strategy (`udl sites set`),
 and the way from a page to its media is a tag chain (`udl chain wizard`). Write a plugin when a
 site needs behaviour (a site plugin), when udl lacks a tool (a downloader), or when you want to
 keep udl's data somewhere new (a database).
+
+The rest of this page is for the three kinds a plugin is most often: a site plugin, a downloader, a
+database. An integration is [Accounts](../README.md#accounts), an app is
+[the orchestrator](orchestrator.md), a runner is [Work](../README.md#work), and a UI plugin is
+[docs/ui-plugins.md](ui-plugins.md).
 
 ## Contents
 
@@ -19,6 +32,10 @@ keep udl's data somewhere new (a database).
 - [Site plugins](#site-plugins)
 - [Downloader plugins](#downloader-plugins)
 - [Database plugins](#database-plugins)
+- [App plugins](#app-plugins)
+- [Agent runners](#agent-runners)
+- [AI providers](#ai-providers)
+- [The page udl generates](#the-page-udl-generates)
 - [Testing a plugin](#testing-a-plugin)
 
 UI plugins — the shell's pages, widgets and panels, and how one guides the page udl generates for
@@ -369,6 +386,76 @@ ask the deployment (`hello` failed), the first batch finds out instead: it falls
 in order, logs the same warning once, and `transactions` is `False` from then on. A plugin of
 another kind that cannot make a batch atomic says so the same way.
 
+## App plugins
+
+An app is a plugin with no account of its own that brings a body of work: operations, record kinds,
+event types, a runtime service that starts with `udl serve`, and a page. The orchestrator
+(`udl.plugins.apps.orch`) is udl's one app, and the reference for the kind.
+
+**What an app is given** (`AppContext`): the service it runs in, its own settings (the `[apps.<name>]`
+table, validated by its `settings_model`), its records (a store of its own kinds), its events, the
+secret store, a clock, and the event that stops it. What it returns from `operations()` becomes
+commands, routes and MCP tools; what it declares in `event_types()` becomes events a subscription can
+name; and what `record_kinds()` names are its own tables.
+
+**What it runs**: `serve(ctx)` starts its runtime service (the orchestrator's dispatcher, which drives
+agents), and returns when the context's `stop` is set; `udl serve` calls it. A long thing it runs
+belongs in a task it owns, so stopping udl stops it, and what it needs capped runs through udl's own
+shells and runners (the service it is given), never in udl's process.
+
+**What it must keep**: its settings in its own table (`[apps.<name>]`, never a new top-level one), its
+records behind its own store (so the API's schema is udl's own), its long work out of udl's process,
+and its events' data JSON (a subscription's filter reads it by dotted path). Its contract suite is
+`tests/contract/test_app_contract.py`.
+
+## Agent runners
+
+A runner drives one AI harness: it starts a session in a directory, sends it prompts, streams what
+happens back, and stops it. udl's are `claude-code`, `opencode`, `codex`, and `command` (a plain
+command, for a harness of your own).
+
+**What a runner is given** (`SessionSpec`): the folder it works in, its model, the text it is told
+first, udl's MCP endpoint, the commands the harness must refuse (`git push`, `gh pr merge`, `gh pr create`, `gh pr close`), its own
+`RunnerOptions`, its environment and secrets, and the memory cap of a turn. **What it answers** with
+is a stream of `AgentEvent`s — `TextDelta`, `ToolStarted`, `ToolFinished`, `Usage`, `TurnEnded` —
+and, when it cannot go on, `RunnerFailed` (a failure) or `RunnerLimited` (its harness is out of
+quota). A session changes nothing outside its worktree except through udl's MCP: what it may do there
+is its token's role.
+
+`health()` says how a host's harness is (installed, signed in, its version, its memory cap), and
+`install()`, `setup()`, `login()` and `logout()` manage it on a host, which `udl orch runners` calls.
+A runner's contract suite is `tests/contract/test_runner_contract.py`.
+
+## AI providers
+
+An AI provider answers chat and model requests: `openrouter`, `openai` and `openai-compatible`.
+It lists its models and their prices, answers a `ChatRequest` (or streams `ChatChunk`s), and reports
+its key's state. Its key is a secret in udl's store, or a reference (`op://`) it reads at use; a
+provider's contract suite is `tests/contract/test_ai_provider_contract.py`.
+
+```sh
+udl ai providers set openrouter --plugin openrouter --api-key   # it asks for the key, hidden
+udl ai providers list
+udl ai models --provider openrouter
+```
+
+An agent's runner uses the provider its model names (`deepseek/…` through `openrouter`); udl's own
+AI features (`udl ai`) use the default one.
+
+## The page udl generates
+
+A plugin with no UI plugin of its own still gets a page: udl generates it from what it already
+knows — its operations (each operation's request and response models make the form, the table and
+the errors), its settings model (`udl plugins settings <name>`), an integration's accounts, and its
+events. It is at `/ui/p/<plugin>` in the web UI, and it is why a plugin that brings no JavaScript is
+usable the day it is installed.
+
+A UI plugin may take over parts of it, or guide it, without replacing it: `docs/ui-plugins.md` has
+the manifest's `generated` block, which sets a page's title and icon, its tabs, what it hides and
+what it shows, and the `operationViews`, `resultViews`, `settings` and `accountSetup` that replace one
+part of it. What it does not replace stays generated. A manifest with `"plugin": null` guides every
+generated page.
+
 ## Testing a plugin
 
 udl's tests include a **contract suite** for each kind of plugin: one set of tests that every
@@ -381,6 +468,10 @@ suite and watching it fail:
 | downloader | `tests/contract/test_downloader_contract.py` | `CASES`, with the fixture site's pages it handles |
 | database | `tests/contract/test_database_contract.py` | `CONNECTIONS`, with the URL of a fresh, empty database |
 | runner | `tests/contract/test_runner_contract.py` | `CASES`, with its shell and its harness (or service) |
+| app | `tests/contract/test_app_contract.py` | `CASES`, with a case that starts it, calls its operations and stops it |
+| AI provider | `tests/contract/test_ai_provider_contract.py` | `CASES`, with a fake transport's answers |
+| integration | `tests/contract/test_integration_contract.py` | `CASES`, with an account it can connect |
+| action | `tests/contract/test_action_contract.py` | `CASES`, with what it runs |
 
 The downloader suite runs against a local fixture site (`tests/support/fixture_site.py`), never
 the internet. The PostgreSQL and MongoDB plugins get a server from fixtures in
