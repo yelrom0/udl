@@ -1,0 +1,330 @@
+"""
+------------------
+- test_docs.py -
+------------------
+
+The docs are udl's own: every TOML block in README.md and docs/*.md loads into the settings it is
+an example of, and every `udl` command a page shows is one the CLI has — and takes the options,
+values and arguments the page gives it.
+
+A block that is a package's pyproject.toml (a plugin's entry points) is read as one, and its entry
+point groups must be udl's plugin kinds. A block's `[apps.<name>]`, `[integrations.<name>]` and
+`[tools.<name>]` tables are checked by that plugin's own model, so a typo in an example is caught
+here rather than by whoever copies it. A table for a plugin udl does not have (an example of a
+plugin someone writes) is left to its page's prose.
+"""
+
+# System Imports
+import re
+import shlex
+import tomllib
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Final
+
+# Package Imports
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
+
+# Local Imports
+from udl.config import Settings
+from udl.core.service import UDLService
+from udl.plugins.registry import (
+    APPS,
+    DOWNLOADERS,
+    INTEGRATIONS,
+    PLUGIN_KINDS,
+    PluginRegistry,
+)
+from udl.plugins.settings import settings_model_of
+
+ROOT: Final = Path(__file__).resolve().parents[2]
+"""The repository's root, from tests/unit/test_docs.py."""
+
+README: Final = ROOT / "README.md"
+ORCHESTRATOR: Final = ROOT / "docs" / "orchestrator.md"
+
+PAGES: Final[tuple[Path, ...]] = (README, *sorted((ROOT / "docs").glob("*.md")))
+"""Every page whose config examples are checked: the README and the docs."""
+
+COMMAND_PAGES: Final[tuple[Path, ...]] = (README, ORCHESTRATOR)
+"""The pages whose commands are checked: the README's, and the orchestrator's (which is written
+for this task, and says what every part of it runs)."""
+
+BLOCK: Final = re.compile(r"^```(?P<lang>[\w-]*)\n(?P<body>.*?)^```$", re.M | re.S)
+"""A fenced code block: its language, and its body."""
+
+PROSE: Final = frozenset({"", "text", "console", "sh", "bash", "shell", "zsh"})
+"""The languages a page writes commands in (a table or a JSON block holds none)."""
+
+COMMAND: Final = re.compile(r"^\s*\$?\s*udl\b(?P<rest>.*)$", re.M)
+"""A line that runs udl: `$ udl …`, or `udl …`."""
+
+COMMENT: Final = re.compile(r"\s+#.*$")
+"""A command's trailing comment (`udl orch inbox   # what it shows`)."""
+
+
+def _blocks(page: Path, *, lang: str | None = None) -> Iterator[tuple[int, str]]:
+    """Every fenced block of `page`, with the line it starts on — of one language, or of any (and
+    with `lang=None`, only the ones commands are written in)."""
+    text = page.read_text(encoding="utf-8")
+    for found in BLOCK.finditer(text):
+        found_lang = found["lang"]
+        if lang is not None and found_lang != lang:
+            continue
+        if lang is None and found_lang not in PROSE:
+            continue
+        yield text.count("\n", 0, found.start()) + 1, found["body"]
+
+
+class _Project(BaseModel):
+    """Its `[project]` table: the entry points udl finds a plugin by."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry_points: dict[str, dict[str, str]] = Field(alias="entry-points")
+
+
+class _Package(BaseModel):
+    """A package's pyproject.toml, as docs/plugins.md shows a plugin publishing itself."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project: _Project
+
+
+def _registry() -> PluginRegistry:
+    """udl's own plugins (a checkout's local ones are not what a doc example is about)."""
+    return PluginRegistry.discover(builtin_only=True)
+
+
+def _models(registry: PluginRegistry) -> dict[tuple[str, str], type[BaseModel]]:
+    """Every plugin's settings model, by its kind's group and its name (a downloader's options
+    model is its settings): what a doc's table for it is checked by."""
+    found: dict[tuple[str, str], type[BaseModel]] = {}
+    for info, plugin in registry.entries():
+        model = settings_model_of(plugin)
+        if model is not None:
+            found[(info.kind, info.name)] = model
+    return found
+
+
+TABLES: Final = (
+    ("apps", APPS.group),
+    ("integrations", INTEGRATIONS.group),
+    ("tools", DOWNLOADERS.group),
+)
+"""The config's tables of plugin settings, and the kind of plugin each is for."""
+
+
+def _problems(where: str, body: str, registry: PluginRegistry) -> list[str]:
+    """What is wrong with one TOML block, as the page would have to fix it: nothing when it is
+    udl's config, a package's entry points, or a plugin's table its own model accepts."""
+    try:
+        data = tomllib.loads(body)
+    except tomllib.TOMLDecodeError as error:
+        return [f"{where}: not TOML: {error}"]
+    if "project" in data:
+        try:
+            package = _Package.model_validate(data)
+        except ValidationError as error:
+            return [f"{where}: not a package's entry points: {error}"]
+        groups = {kind.group for kind in PLUGIN_KINDS}
+        return [
+            f"{where}: {group!r} is not an entry point group udl loads"
+            for group in package.project.entry_points
+            if group not in groups
+        ]
+    try:
+        settings = Settings.model_validate(data)
+    except ValidationError as error:
+        return [f"{where}: not udl's config: {error}"]
+    models = _models(registry)
+    found: list[str] = []
+    for section, group in TABLES:
+        for name, table in getattr(settings, section).items():
+            model = models.get((group, name))
+            if model is None:
+                continue  # (an example of a plugin udl does not have, which its page explains)
+            try:
+                model.model_validate(table)
+            except ValidationError as error:  # (the plugin's own model is the judge)
+                found.append(f"{where}: [{section}.{name}] is not what {name} takes: {error}")
+    return found
+
+
+def test_every_config_example_loads() -> None:
+    registry = _registry()
+    problems = [
+        problem
+        for page in PAGES
+        for line, body in _blocks(page, lang="toml")
+        for problem in _problems(f"{page.relative_to(ROOT)}:{line}", body, registry)
+    ]
+
+    assert not problems, "\n".join(problems)
+
+
+# ---------------------------------------------------------------------------------------------
+# The commands a page shows
+# ---------------------------------------------------------------------------------------------
+
+
+def _tree(
+    command: TyperCommand | TyperGroup, path: tuple[str, ...] = ()
+) -> Iterator[tuple[tuple[str, ...], TyperCommand | TyperGroup]]:
+    """Every command under `command` (as tests/interface/test_parity.py walks them), and every
+    group above one, with the command itself."""
+    yield path, command
+    if isinstance(command, TyperGroup):
+        for name, sub in command.commands.items():
+            assert isinstance(sub, TyperCommand | TyperGroup)  # (what a group holds)
+            yield from _tree(sub, (*path, name))
+
+
+def _commands() -> dict[tuple[str, ...], TyperCommand | TyperGroup]:
+    """Every command the CLI has — udl's own, and the ones its plugins' operations add — by its
+    path, with the groups above them (`udl orch` is a group; `udl orch inbox` is a command)."""
+    import typer.main
+
+    from udl.interfaces.adapters import cli_groups
+    from udl.interfaces.cli.app import PLUGIN_COMMANDS, app
+
+    service = UDLService(Settings(), registry=_registry())
+    root = typer.main.get_command(app)
+    assert isinstance(root, TyperGroup)  # (udl's own app is a group; typer makes it one)
+    found = dict(_tree(root))
+    for name, group in cli_groups(service.operations, written=PLUGIN_COMMANDS).items():
+        found |= {(name, *path): sub for path, sub in _tree(group)}
+        found[(name,)] = group
+    return found
+
+
+def _refused(command: TyperCommand, args: list[str]) -> str | None:
+    """What `command` makes of `args`, when it would refuse them: an option it has not got, a word
+    where it takes none, or a value it will not take (a choice outside its list). None when the
+    line is one it would run.
+
+    (It reads the command's options and arguments rather than parsing the line, so that a file
+    option's default is not opened, and nothing runs.)"""
+    options: dict[str, TyperOption] = {}
+    arguments: list[TyperArgument] = []
+    for parameter in command.params:
+        name = parameter.name
+        assert name is not None  # (every option and argument of a command is named)
+        if isinstance(parameter, TyperOption):
+            for one in (*parameter.opts, *parameter.secondary_opts):
+                options[one] = parameter
+        elif isinstance(parameter, TyperArgument):
+            arguments.append(parameter)
+    given: dict[TyperOption | TyperArgument, str] = {}
+    words: list[str] = []
+    waiting: TyperOption | None = None
+    for token in args:
+        if waiting is not None:
+            given[waiting] = token
+            waiting = None
+            continue
+        name = token.split("=", 1)[0]
+        if name in options:
+            parameter = options[name]
+            if parameter.is_flag or parameter.count:
+                given[parameter] = "1"
+            elif "=" in token:
+                given[parameter] = token.split("=", 1)[1]
+            else:
+                waiting = parameter
+            continue
+        if token.startswith("-"):
+            return f"no such option: {name}"
+        words.append(token)
+    if waiting is not None:
+        return f"option {waiting.opts[0]} needs a value"
+    # (An argument of `nargs=-1` takes as many words as a line gives it.)
+    if not any(one.nargs == -1 for one in arguments) and len(words) > len(arguments):
+        return f"it takes {len(arguments)} argument(s), not {len(words)}"
+    for argument, word in zip(arguments, words, strict=False):
+        given[argument] = word
+    for argument in arguments:
+        if argument.required and argument not in given:
+            return f"{argument.name or 'an argument'} is needed"
+    for parameter in options.values():
+        if parameter.required and parameter not in given:
+            return f"option {parameter.opts[0]} is needed"
+        choices = getattr(parameter.type, "choices", None)
+        value = given.get(parameter)
+        if choices and value is not None and value not in choices:
+            return f"{value!r} is not one of {', '.join(choices)}"
+    return None
+
+
+SHELL: Final = (">", ">>", "2>", "|", "||", "&&", ";")
+"""What ends a command in a shell: a redirect's file, or the next command of a pipe."""
+
+
+def _before_redirection(tokens: list[str]) -> list[str]:
+    """The words of one command: `udl chain export example.com > example.yaml` runs udl with three
+    words, and the file it writes is the shell's."""
+    for found, token in enumerate(tokens):
+        if token in SHELL or token.startswith((">", "2>")):
+            return tokens[:found]
+    return tokens
+
+
+def _a_value(token: str) -> bool:
+    """Whether `token` is a value rather than a command's name: a flag, a URL, a path, a host, or
+    a placeholder (`<url>`) — none of which is a word a command is called by."""
+    return token.startswith(("-", "<", ".", "/", "~")) or any(
+        one in token for one in ("/", ":", ".")
+    )
+
+
+def _named(
+    tokens: list[str], commands: Mapping[tuple[str, ...], TyperCommand | TyperGroup]
+) -> tuple[str, ...]:
+    """The command `tokens` runs: as many of its first words as lead to one (a word that does not
+    is an argument, like a task's key or a URL)."""
+    path: tuple[str, ...] = ()
+    for token in tokens:
+        if (*path, token) in commands:
+            path = (*path, token)
+        else:
+            break
+    return path
+
+
+def test_every_command_shown_is_one_udl_has() -> None:
+    assert ORCHESTRATOR.exists(), "docs/orchestrator.md is the page this task writes"
+    commands = _commands()
+    problems: list[str] = []
+    for page in COMMAND_PAGES:
+        where = page.relative_to(ROOT)
+        for line, body in _blocks(page):
+            # (A line that goes on ends with a backslash: it is one command.)
+            joined = body.replace("\\\n", " ")
+            for found in COMMAND.finditer(joined):
+                try:
+                    tokens = shlex.split(COMMENT.sub("", found["rest"]))
+                except ValueError as error:
+                    problems.append(f"{where}:{line}: cannot read the line: {error}")
+                    continue
+                tokens = _before_redirection(tokens)
+                path = _named(tokens, commands)
+                command = commands[path] if path else None
+                if isinstance(command, TyperCommand):
+                    # (A command, and then its arguments: they must be ones it takes.)
+                    problem = _refused(command, tokens[len(path) :])
+                    if problem is not None:
+                        problems.append(f"{where}:{line}: `udl {' '.join(tokens)}`: {problem}")
+                    continue
+                if path and all(_a_value(token) for token in tokens[len(path) :]):
+                    # (`udl orch runners`, or `udl fetch <url>`: a group's own arguments.)
+                    continue
+                first = tokens[0] if tokens else ""
+                # (`udl <url>…` is udl get, which has no words of its own.)
+                if first.startswith("<") or "://" in first or first.endswith(".md") or "/" in first:
+                    continue
+                problems.append(
+                    f"{where}:{line}: `udl {' '.join(tokens)}` is not a command udl has"
+                )
+    assert not problems, "\n".join(problems)

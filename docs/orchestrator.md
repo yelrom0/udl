@@ -1,0 +1,350 @@
+# The orchestrator
+
+udl's orchestrator (`orch`) runs a team's work. A **project** holds **features**, a feature holds
+**tasks**, and a task is given to a person or to an agent. An agent works its task in a worktree of
+its own, pushes a branch, opens a pull request and says when it is ready; the pull is merged by a
+person, by the task's agent where the project allows it, or by a merger agent (auto merge).
+Everything that waits on a person — a pull to merge, a question an agent asked, something only a
+person can do — is in one inbox.
+
+It is an app plugin (`udl.apps`): every operation below is also a route (`POST /plugins/orch/<op>`),
+an MCP tool (`orch_<op>`), and a page in the web UI (the board, the agents, the inbox, chat, and
+progress).
+
+## Contents
+
+- [The parts](#the-parts)
+- [A walkthrough](#a-walkthrough)
+- [Agents on another host](#agents-on-another-host)
+- [Events](#events)
+- [Settings](#settings)
+
+## The parts
+
+### Projects and repos
+
+A project has a title, its **ground rules** (markdown, given to every agent on it), its merge policy,
+an optional review bot, optional promotion branches, and one or more repos. A repo is a GitHub
+repository (`yelrom0/udl`), the github account udl reaches it through (`github:work`), the branch its
+pull requests go into, its **gate** (the argv run before a push, `make check` in udl's own), and the
+path of its main checkout on each host.
+
+An agent's worktree is made beside the main checkout, on the host the agent runs on, and taken away
+when the task's session ends (a task the agent merged itself included).
+
+### Features and tasks
+
+A feature is a goal with a spec: `F-12`, or a key it was imported with (`22`). A task is one piece of
+it: a key (`12.1`), a title, its spec, its size (in points: `S`, `M`, `L`, `XL` are 1, 3, 5, 8),
+the tasks it **needs** (which must be merged first), a **hold** (built now, merged later), its links,
+and its notes. A note is the record — never edited, only added.
+
+| State | Mark | What it means |
+| --- | --- | --- |
+| `open` | `[ ]` | nobody has taken it |
+| `queued` | `[ ]` | in an agent's queue, waiting its turn |
+| `in_progress` | `[ ]` | the agent is on it |
+| `blocked` | `[!]` | only a person (or its manager) can unblock it |
+| `ready` | `[r]` | its pull is green and reviewed, waiting to be merged |
+| `merged` | `[~]` | merged into its repo's base branch |
+| `done` | `[x]` | reviewed against its spec, and closed |
+| `moved` | `[m]` | taken from one agent for another |
+| `cancelled` | — | it is not going to be done |
+
+The moves a state may make are a table, so a task cannot be merged from `open`, and `done` is a
+person's or a reviewer's mark, never an agent's own.
+
+### Agents
+
+An agent is a named worker: a **runner** (which harness starts its sessions), a model, a **host**, a
+**role**, the agent it reports to, its **brief** (markdown it is told of itself), and the projects it
+works on. Its **token** is what it calls udl with, and its role decides what it may call:
+
+| Role | What it may call |
+| --- | --- |
+| `implementer` | Its own work: read its task, note, link, ask, block, push, follow its pull, say it is ready, merge its own pull where the project allows it. Nothing that changes udl's setup |
+| `manager` | An implementer's work, plus what it does for its reports: the powers it is given — `assign`, `answer`, `review`, `plan` — each within its own subtree |
+| `reviewer` | Every `orch_*` operation that is not admin, and nothing outside `orch` |
+
+Anything else is refused, whatever a prompt, a bot's comment or a CI log says. What an agent is
+given in its worktree is a token and udl's MCP endpoint: it never gets `git push` or `gh pr merge`.
+
+An agent's tasks are its **queue**: `udl orch queue add 12.1 --agent claude`. A paused agent is
+dispatched nothing (`udl orch agents pause`), a stopped session stays stopped, and `udl orch agents
+send` types into a session that is running.
+
+### Sessions and the dispatcher
+
+`udl serve` runs the **dispatcher**: one loop per enabled agent. A loop takes the agent's next queued
+task, prepares the worktree, starts or resumes a session and sends it a turn, and streams what the
+harness says into the session's **transcript** (`orch.session.event`, and `udl orch agents session`).
+
+A session is told udl's rules, then the project's, then the agent's brief, and then which task it is
+on; it reads the task itself with `orch_my_task`. A turn still on its task is **nudged** — "say where
+it is, and carry on" — and a task still going after `max_nudges` nudges is `blocked` ("agent
+stalled"). A task that moved on (`ready`, `blocked`, `merged`, `moved`) ends that session's business.
+
+Agents are read as they change: one made, enabled or resumed while udl runs is dispatched without a
+restart. One agent waiting on its harness never holds up another.
+
+### Readiness
+
+A pull may be merged when all of these hold, and `udl orch readiness 12.1` says which does not:
+
+- it is not a draft, and GitHub says it merges cleanly;
+- every check on its head concluded `success`, `neutral` or `skipped`;
+- the review bot's latest comment is about this head and has nothing open (an "approve" line never
+  overrides an open item);
+- every task it needs is merged or done;
+- its manager's OK, where that manager has the `review` power, is for this head;
+- the task is not on hold.
+
+A held task is ready but not merged: built now, merged later.
+
+### Merging
+
+`udl orch merge 12.1 --confirm yelrom0/udl#42` merges a ready pull, and only a ready one: readiness is
+checked again for the head being merged, so a pull that moved since it was found ready is refused
+rather than merged blind. `udl orch merge-list` is what is ready, with each pull's head, and
+`udl orch promotion` and `udl orch promote` take a merged task on through a project's promotion
+branches (`rc`, then `main`).
+
+Who merges is the project's policy: `human` (it waits on Ready to merge), `agent` (the task's own
+agent merges it), or **auto merge** — a project's switch, with a **merger**: an agent of role
+`reviewer` or `manager` that merges the project's ready pulls after its own review. Auto merge and
+its merger are set by a person alone, through `udl orch projects auto-merge`, since a model that
+could turn it on could give itself the merge.
+
+### Questions, and what only a person can do
+
+An agent that cannot go on has two ways to say so: `orch_ask` for a question it needs answered, and
+`orch_block` for a task that is not its to settle. A question goes to its manager when the manager
+has the `answer` power, and up to the humans when not; one nobody answers is escalated and, at its
+limit, closed. The answer is delivered into the session that asked, which carries on.
+
+```sh
+udl orch list-questions                     # what is asked, and who it waits on
+udl orch answer --key 12 --answer "Use the CSV."  # answer it, and wake the agent
+udl orch inbox                              # everything that waits on a person
+```
+
+An **action** is the other way: `udl orch suggest` puts something a person has to do in the inbox
+(a sign-in, a token, a decision), and `udl orch finish-action` and `udl orch drop-action` close it.
+
+### Chats
+
+`udl orch chat` is the person's own harness, as themselves: it can do what that harness can do in a
+terminal, and through udl's MCP what the person may do. What the harness asks before it acts (Allow
+once, Allow for this chat, Deny) appears in the chat, and udl answers it; udl never passes a flag that
+skips the harness's permissions. A chat's token ends with the chat, and an untouched chat's token ends
+after `chat_idle` hours. In the web UI the chat is the sidebar on every page.
+
+### Hosts
+
+Agents run on `local` and on hosts reached over SSH (see [Hosts](../README.md#hosts)). Each host's
+health is read by the dispatcher every `check_minutes`, and an open issue holds new turns and gates on
+that host until it clears: `udl orch hosts health` says what it found.
+
+## A walkthrough
+
+From a plan file to a merged pull request. This is udl's own repository, worked by two agents and a
+manager; a smaller project is the same, with fewer rows.
+
+### 1. What it needs
+
+The dispatcher needs an API key (it is how an agent calls udl), and the settings below are the ones
+worth setting before anything else (see [Settings](#settings) for all of them). The key is compared
+against what the agent sends, byte for byte, so it is written here as a long random string and not
+as an `op://` reference: the API's own key is read from the file, not from the secret store.
+
+```toml
+[api]
+api_key = "<a long random string>"   # the key an agent sends; not a reference (see above)
+
+[apps.orch]
+max_agents_running = 2              # two agents mid-turn at once
+gate_minutes = 60                   # one push's gate run gets an hour
+
+[apps.orch.health]
+on_breach = "act_and_tell"          # hold the host, and say why
+```
+
+### 2. Connect what it uses
+
+```sh
+udl secrets onepassword login                       # a service account token, for op:// references
+udl ai providers set openrouter --plugin openrouter --api-key   # asks for the key, hidden
+udl accounts add github work -O repos=yelrom0/udl   # the account udl reaches the repo through
+udl hosts list                                      # `local` is always there; SSH hosts are added here
+udl orch runners                                    # which harnesses each host has, and how they are
+```
+
+A runner that is not installed or not signed in says so: `udl orch runners install local claude-code`,
+then `udl orch runners login local claude-code` (the sign-in link it prints is the harness's own; udl
+never sees the token).
+
+### 3. The project, and its repo
+
+```sh
+udl orch projects set --name udl --title udl --merge human --review-bot 'claude[bot]'
+udl orch repos set --project udl --name udl --github yelrom0/udl --account github:work \
+  --base-branch main --gate '["make", "check"]' \
+  --checkouts '{"local": "~/Documents/code/udl"}'
+```
+
+The ground rules are `--rules` (markdown), and so is each agent's `--brief`. udl's own are its
+`AGENTS.md` and each agent's queue brief.
+
+### 4. Import the plan
+
+`udl orch import` reads the markdown tracker udl used before it had a database: a phase is a feature,
+each `- [ ]` line under it a task, and the prose under a task its spec.
+
+```markdown
+## Progress tracker
+
+- [ ] **Phase 12: Reports**
+  - [ ] 12.1 A CSV export of the reports
+    - The reports page gets a **Download CSV** button, which downloads what the page shows.
+  - [ ] 12.2 A weekly email of the numbers
+    - Monday morning, the numbers as an email to the people who asked for them.
+```
+
+```sh
+udl orch import planning.md --dry-run      # what it would make, and nothing written
+udl orch import planning.md --project udl
+```
+
+A phase is a feature, and the tasks under it are its tasks; a task's spec is the list under its line.
+A card — a bold line, `**12.2 A weekly email of the numbers** · needs 12.1 · size M` — says what a
+task needs and its size, and the prose under the card is its spec. A line's mark is the state it
+starts in, and a key already imported is updated, not duplicated.
+
+### 5. The agents
+
+```sh
+udl orch agents set --name claude --runner claude-code --host local --role manager \
+  --manages '{"assign": true, "answer": true, "review": true, "plan": true}' \
+  --brief "You supervise the implementers, review what they finish, and merge what is green."
+
+udl orch agents set --name deepseek-a --runner opencode --model 'deepseek/deepseek-v4.1-flash-1017' \
+  --host local --role implementer --manager claude \
+  --brief "You build what you are given, test-first, and say when it is ready."
+```
+
+A runner's own options (its model, its permissions) are `--runner-options`, and a secret in them is a
+reference, never the value.
+
+### 6. Give a task to an agent
+
+```sh
+udl orch queue add 12.1 --agent deepseek-a
+udl orch queue show deepseek-a        # that agent's queue, in order
+```
+
+On the web this is a drag on the board; behind it is the same operation.
+
+### 7. What happens then
+
+The dispatcher takes the task: a worktree on the agent's host, a session, the task's spec and the
+project's rules. The agent writes its test first, runs its gate, pushes with `orch_push` (the branch,
+the pull request, and the gate's result), follows the pull's checks with `orch_pr_status`, and says
+`orch_ready` when it is green. Readiness is then what decides: the checks, the review bot's verdict
+on this head, the tasks it needed, and its manager's review. A pull found ready publishes
+`orch.task.ready`, and it is on Ready to merge.
+
+```sh
+udl orch inbox                    # Ready to merge: 12.1 — yelrom0/udl#42
+udl orch readiness --key 12.1     # ready, or the first thing in its way
+udl orch agents session 6f3a1c2e  # what it said, in order (a session's id, from the agent's page)
+```
+
+### 8. Merge it
+
+```sh
+udl orch merge-list                                   # what is ready, and each pull's head
+udl orch merge --key 12.1 --confirm yelrom0/udl#42 \
+    --sha 4f1c2ab                                     # a person's merge (or the merger's)
+```
+
+The merge publishes `orch.task.merged`, takes the worktree away when the session ends, and moves the
+next task that needed it a step closer. A task merged into a promotion branch waits there for
+`udl orch promote --tasks 12.1`.
+
+### 9. The web
+
+```sh
+udl serve
+```
+
+`http://127.0.0.1:8000/ui` is the shell: the board (a drag is an assignment), the inbox, the agents
+with their transcripts, the chat sidebar, and the progress page — the burn-up of merged points, the
+forecast, and the hours a point has really taken.
+
+## Agents on another host
+
+An agent whose `--host` is an SSH host runs there: its worktree is made there, its harness runs
+there, and its session calls back to the hub's `/mcp`. Its runner's HTTP API (OpenCode's, for one) is
+reached through an SSH port forward, so nothing is exposed on the network, and a harness's memory cap
+is that host's own (`udl orch runners` reports it). A host with an open health issue gets no new turn
+and no new gate until it clears.
+
+## Events
+
+Every change is an event, so a subscription or an action can answer it:
+
+| Event | When |
+| --- | --- |
+| `orch.task.changed`, `orch.task.blocked`, `orch.task.ready`, `orch.task.merged` | A task moved, was blocked, was found ready, was merged |
+| `orch.question.asked`, `orch.question.answered` | An agent asked, and an answer was given |
+| `orch.session.started`, `orch.session.event`, `orch.session.ended`, `orch.session.failed` | A session's turn |
+| `orch.agent.changed`, `orch.agent.idle`, `orch.agent.limited` | An agent was made or paused, went idle, ran out of quota |
+| `orch.chat.started`, `orch.chat.event`, `orch.chat.permission`, `orch.chat.answered`, `orch.chat.ended`, `orch.chat.failed` | A chat, and what its harness asked |
+| `orch.host.unhealthy`, `orch.host.healthy` | A host's health changed |
+| `orch.action.needed`, `orch.link.changed`, `orch.project.changed`, `orch.checkout.behind`, `orch.usage.low`, `orch.usage.out` | The rest: what a person has to do, and what udl noticed |
+
+```sh
+udl events list --type orch.task.ready   # what udl published, newest first
+udl subs set notify --on orch.task.ready --action notify
+```
+
+## Settings
+
+`[apps.orch]` holds the orchestrator's settings; `[apps.orch.health]` what counts as a host in
+trouble.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `max_agents_running` | 4 | How many agents may be mid-turn at once |
+| `gate_minutes` | 60 | How long one push's gate run gets before it is stopped |
+| `wait_minutes` | 60 | How long `udl orch pr-status --wait` holds |
+| `gates_per_host` | 1 | How many gate runs one host does at once |
+| `gate_memory` | 4 GiB | A gate's memory cap (`null`: none) |
+| `session_memory` | 20 GiB | One agent turn's memory cap (`null`: none) |
+| `session_days` | 30 | How long a session's transcript is kept |
+| `chat_idle` | 24 | Hours a chat's token keeps working, untouched |
+| `chat_permission_minutes` | 10 | How long a chat's harness waits for a person's answer |
+| `poll_seconds` | 20 | How often `orch_pr_status`'s wait looks at the pull |
+| `hub_url` | none | Where agents on other hosts reach udl's MCP server (file-only) |
+| `deny` | udl's list | Commands a session's harness must refuse (file-only) |
+| `allowances` | `{}` | A per-account free allowance, keyed `provider:model-glob` |
+
+`[apps.orch.health]`:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `memory_min` | 2 GiB | The memory a host needs available |
+| `swap_max_ratio` | 0.9 | How much of a host's swap may be in use |
+| `disk_min` | 10 GiB | The space every disk udl uses needs free |
+| `btrfs_unallocated_min` | 1 GiB | The space a btrfs disk must be able to allocate |
+| `btrfs_metadata_max_ratio` | 0.9 | How much of a btrfs disk's metadata may be used |
+| `io_pressure_max` | 40 | `/proc/pressure/io`'s `some avg60` a host may reach, in percent |
+| `check_minutes` | 10 | How often the dispatcher reads the hosts |
+| `on_breach` | `act_and_tell` | `act`, `tell`, or both: hold the host, and say why |
+
+A task's `max_nudges` is not one of these: it belongs to an agent, so it is `udl orch agents set
+--name deepseek-a --max-nudges 5`.
+
+A setting is udl's config, so it is `udl plugins configure orch -O KEY=VALUE` when udl is running:
+`udl plugins settings orch` shows them all, and `udl plugins configure orch -O max_agents_running=6`
+changes one without a restart.
