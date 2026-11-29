@@ -1386,6 +1386,7 @@ class Orch(AppPlugin[OrchSettings]):
                     found.ref.host, found.ref.runner, found.ref.id
                 )
                 await runner.stop(found.ref)
+                self.harnesses.ended(found.ref.host, found.ref.runner, found.ref.id)
             except UDLError as error:
                 # (A harness that is gone, or a session it no longer has: what is left to do is
                 # end it here, which is what keeps the dispatcher off it — and why it could not

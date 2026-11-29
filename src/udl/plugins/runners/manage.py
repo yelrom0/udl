@@ -77,7 +77,8 @@ class _Made:
 
     runner: AnAgentRunner
     options: RunnerOptions
-    host: Host
+    host: Host | None
+    """The host it was made for, None for an object kept only for a session it started."""
     sessions: set[str] = field(default_factory=set[str])
 
 
@@ -448,10 +449,17 @@ class Harnesses:
         key = (host, runner)
         self._sessions.setdefault(key, set()).add(session)
         if on is not None:
+            # (The object that started it, by identity. `ended` may have pruned an empty retired
+            # object in the window, so the session is kept on the object it began on — a `None`
+            # host says that object is not the current one, and `runner_for` only reads `sessions`.)
             for made in (self._runners.get(key), *self._retired.get(key, ())):
                 if made is not None and made.runner is on:
                     made.sessions.add(session)
                     return
+            self._retired.setdefault(key, []).append(
+                _Made(runner=on, options=on.options, host=None, sessions={session})
+            )
+            return
         kept = self._runners.get(key)
         if kept is not None:
             kept.sessions.add(session)
