@@ -2652,6 +2652,8 @@ is the last resort.
 - Done when: a batch of 30 URLs over five fake sites keeps every limit and ends with one
   `udl.fetch.finished`.
 
+- **Fix (`ernie-c`, 30 Nov 2026, PR #142):** the browser-task race found while hunting the socket leak. `BrowserLane._opened` creates the holder task that keeps Chromium open; a `close()` that runs before it does — udl stopping while the first tab is opening — finds no holder and returns, so the holder is created afterwards and outlives the loop (CI: `Task was destroyed but it is pending! … name='udl fetch browser'`, `udl's browser closed with a problem: Event loop is closed`). The lane now has a `_closing` flag, `close(*, closing=False)` sets it, and `_opened` refuses with `ToolUnavailable` once closing; `FetchKit.close(*, closing=False)` passes it on, and `UDLService.close` closes for good, while the challenge window's `close()` still only lets go of the profile. Tests, written first, in `tests/integration/fetch/test_lane.py` (a tab after a close for good is refused and leaves no holder task) and `tests/unit/fetch/test_kit.py` (a close for good refuses a later tab, one layer up). **Not proven:** this is a second bug, not the socket leak's cause — the trace never named the socket's opener, though a browser left open is the likely source.
+
 **12.7 Passing challenges** · needs 12.6, 12.5
 - Build: `udl/fetch/window.py`.
   - `ChallengeWindow(profile, clock)`: a headed Chromium on udl's profile. Its first tab is a page udl writes
