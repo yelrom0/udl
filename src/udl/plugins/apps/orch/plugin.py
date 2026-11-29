@@ -16,7 +16,7 @@ module does.
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Collection, Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
@@ -2041,8 +2041,11 @@ class Orch(AppPlugin[OrchSettings]):
         ):
             report.kept.append(f"{PLAN_KEY}: an older import's plan feature, left as it is")
         made = await self._planned(features, tasks, project, plan, report)
+        # (The phases the plan marks open: their status must not come out `done` because their
+        # tasks are, 30.3's import's second bug.)
+        open_features = {(project, one.key) for one in plan.features if one.state == OPEN}
         if not request.dry_run:
-            await self._write_import(made)
+            await self._write_import(made, open_features=open_features)
         return report
 
     async def _planned(
@@ -2149,12 +2152,14 @@ class Orch(AppPlugin[OrchSettings]):
                 f"{parsed.key}: udl has it {held.state}, the plan says {parsed.state}"
             )
 
-    async def _write_import(self, made: list[Record]) -> None:
+    async def _write_import(
+        self, made: list[Record], *, open_features: Collection[tuple[str, str]] = frozenset()
+    ) -> None:
         """Everything the import planned, as one write — all of it, or none: its features and
         its tasks, with each feature's status following the tasks the batch writes."""
         if not made:
             return
-        await stored.TaskRecords(self.records).import_all(made)
+        await stored.TaskRecords(self.records).import_all(made, open_features=open_features)
         for one in made:
             if isinstance(one, stored.Feature):
                 await scan_links(self.records, one.project, OwnerKind.FEATURE, one.key, one.spec)
