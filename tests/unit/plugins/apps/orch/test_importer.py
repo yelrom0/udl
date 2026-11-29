@@ -780,11 +780,13 @@ async def test_udl_s_three_plan_files_import_with_nothing_unplaced(
 async def test_a_features_status_follows_the_tasks_an_import_writes(
     service: UDLService, tmp_path: Path
 ) -> None:
-    """A feature whose imported tasks are all `[x]` comes out `done`, and one with a task past
-    `open` comes out `active` — the import writes through TaskRecords, which follows."""
+    """A feature whose imported tasks are all `[x]` and whose own mark is `[x]` comes out
+    `done`, and one with a task past `open` comes out `active` — the import writes through
+    TaskRecords, which follows. (An open phase whose tasks are all done is `active`, not `done`:
+    the phase's own mark decides that, 30.3's import's second bug.)"""
     path = a_file(
         tmp_path,
-        "# A plan\n\n## Progress tracker\n\n- [ ] **Phase 30: Finished**\n  - [x] 30.1 One\n"
+        "# A plan\n\n## Progress tracker\n\n- [x] **Phase 30: Finished**\n  - [x] 30.1 One\n"
         "  - [x] 30.2 Two\n- [ ] **Phase 31: Started**\n  - [ ] 31.1 One\n  - [~] 31.2 Two\n",
     )
 
@@ -970,3 +972,150 @@ def test_a_phase_s_cards_are_in_no_spec_and_nothing_is_dropped() -> None:
     feature = feature_of(plan, "26")
     assert " ".join(feature.spec.split()) == "Prose."
     assert plan.unplaced == []
+
+
+# ---------------------------------------------------------------------------------------------
+# The two things 30.3's real import read wrongly (26.7's fix)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_a_card_whose_spec_is_a_numbered_list_keeps_it() -> None:
+    """(30.3's real import: 30.4's card is followed by `1. … 2. … 3. …`, not by `- …`, and its
+    spec came in empty. A card's spec is the prose under it, whatever the list style: a numbered
+    list is the card's, as a bulleted one is.)"""
+    plan = parse_plan(
+        "# A plan\n\n## Progress tracker\n\n- [ ] **Phase 30: Live**\n"
+        "  - [ ] 30.4 Live check\n\n"
+        "## Phase 30: Live\n\n"
+        "**30.4 (Claude + user) Live check** · needs 30.3\n"
+        "1. The user makes the account.\n"
+        "2. Claude connects the hosts.\n"
+        "3. The user drags a task.\n",
+        source="a.md",
+    )
+
+    assert task_of(plan, "30.4").spec.splitlines() == [
+        "The user makes the account.",
+        "Claude connects the hosts.",
+        "The user drags a task.",
+    ]
+    assert "The user makes the account." not in feature_of(plan, "30").spec
+
+
+def test_a_card_s_numbered_steps_with_a_paren_are_its_own_too() -> None:
+    """(`1)` is a list item as `1.` is: the marker does not decide whose words they are.)"""
+    plan = parse_plan(
+        "# A plan\n\n## Progress tracker\n\n- [ ] **Phase 30: Live**\n"
+        "  - [ ] 30.4 Live check\n\n"
+        "**30.4 (Claude + user) Live check**\n"
+        "1) The user makes the account.\n"
+        "2) Claude connects the hosts.\n",
+        source="a.md",
+    )
+
+    assert task_of(plan, "30.4").spec.splitlines() == [
+        "The user makes the account.",
+        "Claude connects the hosts.",
+    ]
+
+
+async def test_an_open_phase_whose_tasks_are_all_done_is_active(
+    service: UDLService, tmp_path: Path
+) -> None:
+    """(30.3's real import: Phase 29's own mark is `[ ]` — its Done when waits on 30.4 — and it
+    came in `done` because all its tasks were. The phase line's mark decides, as a task line's
+    does: open with every task done is `active`, never `done`.)"""
+    path = a_file(
+        tmp_path,
+        "# A plan\n\n## Progress tracker\n\n- [ ] **Phase 30: Waiting on the user**\n"
+        "  - [x] 30.1 One\n  - [x] 30.2 Two\n",
+    )
+
+    report = await service.call("orch_import_plan", {"files": [str(path)]})
+
+    assert isinstance(report, ImportReport)
+    feature = await service.call("orch_get_feature", {"key": "30"})
+    assert isinstance(feature, FeatureInfo)
+    assert feature.feature.status == "active", "its own mark is open, whatever its tasks say"
+
+
+async def test_a_phase_marked_done_is_done(service: UDLService, tmp_path: Path) -> None:
+    """(And `[x]` is `done`, as the tasks being all done would say.)"""
+    path = a_file(
+        tmp_path,
+        "# A plan\n\n## Progress tracker\n\n- [x] **Phase 30: Finished**\n"
+        "  - [x] 30.1 One\n  - [x] 30.2 Two\n",
+    )
+
+    report = await service.call("orch_import_plan", {"files": [str(path)]})
+
+    assert isinstance(report, ImportReport)
+    feature = await service.call("orch_get_feature", {"key": "30"})
+    assert isinstance(feature, FeatureInfo)
+    assert feature.feature.status == "done"
+
+
+async def test_a_re_import_keeps_the_card_s_numbered_steps(service: UDLService) -> None:
+    """(30.4's card in udl's own plan file is followed by `1. … 2. … 3. … 4. …`: the import
+    writes those four steps as its spec, and a re-import finds them the same and leaves the card
+    `unchanged` — which is what a re-import into the user's udl does now that Claude has fixed
+    them by hand.)"""
+    files = [str(PLANS / "planning.md"), str(PLANS / "02-agent-orchastrator.md")]
+    await service.call("orch_import_plan", {"files": files})
+
+    again = await service.call("orch_import_plan", {"files": files})
+
+    assert isinstance(again, ImportReport)
+    assert "30.4" in again.unchanged, "the card's spec was read the same way twice"
+    assert "30.4" not in again.updated
+    task = await service.call("orch_get_task", {"key": "30.4"})
+    assert isinstance(task, TaskInfo)
+    assert task.task.spec.splitlines() == [
+        "The user makes the 1Password service account (read access to one vault) and runs "
+        "`udl secrets onepassword login`.",
+        "Claude connects OpenRouter (by reference), GitHub, and the hosts `local` and "
+        "`thevault`; creates `deepseek-a` (`opencode`, local) and one `claude-code` agent as "
+        "`reviewer`.",
+        "The user drags a small real udl task to `deepseek-a`. It must reach Ready to merge by "
+        "itself; Claude reviews and merges it.",
+        "The same with an agent on thevault, on a small Liively task in a `liively` project "
+        "entered by hand (its open human-comms.md items entered as questions and actions).",
+    ], "the card's four numbered steps are its spec"
+
+
+async def test_a_re_import_opens_a_phase_the_buggy_import_left_done(
+    service: UDLService,
+) -> None:
+    """(A udl that took 30.3's import has Phase 29 `done` while its mark is `[ ]`: the import
+    compares the mark with the status it has, and writes the phase `active` again — a dry run
+    says it would, and the real one does.)"""
+    files = [str(PLANS / "planning.md"), str(PLANS / "02-agent-orchastrator.md")]
+    await service.call("orch_import_plan", {"files": files})
+    await service.call("orch_set_feature", {"key": "29", "status": "done"})
+
+    dry = await service.call("orch_import_plan", {"files": files, "dry_run": True})
+
+    assert isinstance(dry, ImportReport)
+    assert "29" in dry.updated, "the dry run says the phase would be opened again"
+    still = await service.call("orch_get_feature", {"key": "29"})
+    assert isinstance(still, FeatureInfo)
+    assert still.feature.status == "done", "a dry run writes nothing"
+
+    await service.call("orch_import_plan", {"files": files})
+
+    opened = await service.call("orch_get_feature", {"key": "29"})
+    assert isinstance(opened, FeatureInfo)
+    assert opened.feature.status == "active", "its own mark is open"
+
+
+def test_two_files_disagreeing_on_a_phase_s_mark_leave_it_open() -> None:
+    """(The first file's mark used to win, so the result depended on the order of `files`. An
+    open mark wins: a phase one file still has open is not a phase that is done.)"""
+    tracker = a_plan("- [x] **Phase 30: A phase**", "  - [x] 30.1 A task")
+
+    plan = merge(
+        parse_plan(tracker, source="a.md"),
+        parse_plan(tracker.replace("- [x] **Phase 30", "- [ ] **Phase 30"), source="b.md"),
+    )
+
+    assert feature_of(plan, "30").state == "open"
