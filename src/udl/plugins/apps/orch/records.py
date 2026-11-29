@@ -29,7 +29,7 @@ sit over it, so nothing here knows about a database.
 # System Imports
 import hashlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final, Literal, Self
@@ -1382,7 +1382,9 @@ class TaskRecords:
             except Exception:
                 log.warning("The move of %s could not be published", task.key, exc_info=True)
 
-    async def import_all(self, records: Sequence[Record]) -> list[Record]:
+    async def import_all(
+        self, records: Sequence[Record], *, open_features: Collection[tuple[str, str]] = frozenset()
+    ) -> list[Record]:
         """Store an import's records — its features and its tasks — as one write, all or none.
 
         A plan's own path: a new task may carry the state the plan says (as `import_task`), and
@@ -1391,7 +1393,7 @@ class TaskRecords:
         tasks = [one for one in records if isinstance(one, Task)]
         features = [one for one in records if isinstance(one, Feature)]
         rest = [one for one in records if not isinstance(one, (Task, Feature))]
-        followed = await self._follow_all(tasks, in_batch=features)
+        followed = await self._follow_all(tasks, in_batch=features, open_features=open_features)
         # (The followed features after the tasks: a feature the batch makes is written with the
         # status its tasks give it, not only with the one it was made with.)
         changed = {(one.project, one.key) for one in followed}
@@ -1406,7 +1408,11 @@ class TaskRecords:
         ]
 
     async def _follow_all(
-        self, tasks: Sequence[Task], *, in_batch: Sequence[Record] = ()
+        self,
+        tasks: Sequence[Task],
+        *,
+        in_batch: Sequence[Record] = (),
+        open_features: Collection[tuple[str, str]] = frozenset(),
     ) -> list[Feature]:
         """The features whose status the batch changes, ready to be written with it.
 
@@ -1429,6 +1435,10 @@ class TaskRecords:
             states = {mine.get(one.id, one).state for one in stored}
             states |= {one.state for one in mine.values() if one.id not in known}
             status = _status_of(states)
+            if status == "done" and (project, key) in open_features:
+                # (A phase whose own mark is `[ ]` is not done, whatever its tasks say: its Done
+                # when may wait on something else, as Phase 29's did on 30.4.)
+                status = "active"
             if status is not None and status != feature.status:
                 changed.append(feature.model_copy(update={"status": status}))
         return changed

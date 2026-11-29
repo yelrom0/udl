@@ -128,6 +128,13 @@ _SUBLIST: Final = re.compile(r"^(?:\s*[-*+]|\s+[0-9]+[.)]) (?P<text>.*)$")
 stays the tracker's prose (26.7: what is nested under a task line is the task's)."""
 
 
+_STEP: Final = re.compile(r"^[0-9]+[.)] (?P<text>.*)$")
+"""A numbered step at the left margin: `1. …`, `2) …`. Under a card it is the card's, as an
+indented one is (30.3's import read 30.4's numbered steps as nobody's, leaving its spec empty);
+in a tracker a numbered list is nobody's, as it was (26.7: what is nested under a task line is
+the task's)."""
+
+
 @dataclass
 class _Task:
     """A task being read: mutable, as a file's lines arrive one at a time."""
@@ -149,6 +156,9 @@ class _Feature:
     title: str = ""
     spec: list[str] = field(default_factory=list[str])
     tasks: dict[str, _Task] = field(default_factory=dict[str, _Task])
+    state: State | None = None
+    """The mark of the phase's own line (`[ ]`, `[x]`), or None: what it says of the phase is
+    what the phase's status must not go past (30.3's import: an open phase came in `done`)."""
 
 
 class ParsedTask(BaseModel):
@@ -173,6 +183,8 @@ class ParsedFeature(BaseModel):
     key: str
     title: str
     spec: str = ""
+    state: State | None = None
+    """The mark of the phase's own line, or None (a file's plan feature, a single-phase file)."""
     tasks: list[ParsedTask] = Field(default_factory=list[ParsedTask])
 
 
@@ -247,6 +259,10 @@ def merge(*plans: ParsedPlan) -> ParsedPlan:
             found = features.setdefault(parsed.key, _Feature(key=parsed.key))
             if not found.title:
                 found.title = parsed.title
+            # (An open mark wins over a done one: a phase one file still has open is not a
+            # phase that is done, and the order of the files must not decide it.)
+            if found.state is None or (found.state != OPEN and parsed.state == OPEN):
+                found.state = parsed.state
             if parsed.spec:
                 found.spec.append(parsed.spec)
             for one in parsed.tasks:
@@ -279,6 +295,7 @@ def _as_plan(features: dict[str, _Feature], unplaced: list[UnplacedLine]) -> Par
                 key=found.key,
                 title=found.title,
                 spec="\n\n".join(found.spec),
+                state=found.state,
                 tasks=[
                     ParsedTask(
                         key=one.key,
@@ -353,7 +370,9 @@ def _read_tracker(
             # (A phase it cannot read is not the last one it could: its children are nobody's.)
             phase = found["key"] if state is not None else None
             if phase is not None:
-                feature(phase, _titled(found["title"]))
+                read = feature(phase, _titled(found["title"]))
+                if read.state is None:
+                    read.state = state
             last = None
             continue
         found = _TASK_LINE.match(raw) or (_TOP_LINE.match(raw) if single else None)
@@ -504,7 +523,7 @@ def _bullets(lines: list[str], start: int, taken: set[int]) -> list[str]:
     for offset, raw in enumerate(lines[start:], start):
         if _HEADING.match(raw) or _CARD.match(raw):
             break
-        found = _SUBLIST.match(raw)
+        found = _SUBLIST.match(raw) or _STEP.match(raw)
         if found:
             said.append(found["text"].strip())
             taken.add(offset)
