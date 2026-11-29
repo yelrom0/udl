@@ -127,6 +127,7 @@ Today's udl is one person's: one set of databases, one secret store, one owner. 
   - `NodeRole`: `standalone` (no hub) or `hub`. Links to hubs (Phase 34) are separate: any node can have them.
 - Tests first: `tests/unit/hub/test_config.py`; the record contract over the `HUB` kinds in every database plugin; `tests/integration/plugins/databases/test_postgres_schema.py`.
 - Done when: `udl serve` with `[hub] enabled = false` serves exactly the routes, tools and behaviour it serves today.
+- **"Needs Phase 30" means all of it (the user, Q-28, 29 Nov 2026 AEDT):** Claude asked whether `deepseek-b` could start 31.1 once 30.1 merged, since 31.1 builds on none of 30.3 or 30.4. The user said no: "We want to move into `udl` entirely with `Phase 30` before moving onto `31`, that way we can be testing `udl` itself, then upgrade to the latest version when `31` drops and begin testing those features". So Phase 31 starts only once 30.3 (the plans moved into udl) and 30.4 (the live check) are done, and the installed udl is upgraded when Phase 31 lands.
 
 **31.2 Workspaces** · needs 31.1
 - Build: `udl/hub/records.py`, `udl/hub/services.py`.
