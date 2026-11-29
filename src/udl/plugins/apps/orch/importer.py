@@ -259,7 +259,9 @@ def merge(*plans: ParsedPlan) -> ParsedPlan:
             found = features.setdefault(parsed.key, _Feature(key=parsed.key))
             if not found.title:
                 found.title = parsed.title
-            if found.state is None:
+            # (An open mark wins over a done one: a phase one file still has open is not a
+            # phase that is done, and the order of the files must not decide it.)
+            if found.state is None or (found.state != OPEN and parsed.state == OPEN):
                 found.state = parsed.state
             if parsed.spec:
                 found.spec.append(parsed.spec)

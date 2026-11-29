@@ -2089,6 +2089,10 @@ class Orch(AppPlugin[OrchSettings]):
                     changed["title"] = title
                 if parsed.spec and found.spec != parsed.spec:
                     changed["spec"] = parsed.spec
+                if parsed.state == OPEN and found.status == "done":
+                    # (A udl that took the buggy import has the phase `done` while its mark is
+                    # open: the import opens it again, as the mark says.)
+                    changed["status"] = "active"
                 if changed:
                     made.append(found.model_copy(update=changed))
                     report.updated.append(parsed.key)

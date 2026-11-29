@@ -1055,22 +1055,67 @@ async def test_a_phase_marked_done_is_done(service: UDLService, tmp_path: Path) 
     assert feature.feature.status == "done"
 
 
-async def test_a_re_import_leaves_the_hand_fixed_ones_alone(service: UDLService) -> None:
-    """(Claude fixed 30.4's and 39.9's specs and Phase 29's status by hand in the user's udl
-    after the import; a re-import reads them the same way now, so it changes nothing: they are
-    `unchanged`, not `updated`.)"""
+async def test_a_re_import_keeps_the_card_s_numbered_steps(service: UDLService) -> None:
+    """(30.4's card in udl's own plan file is followed by `1. … 2. … 3. … 4. …`: the import
+    writes those four steps as its spec, and a re-import finds them the same and leaves the card
+    `unchanged` — which is what a re-import into the user's udl does now that Claude has fixed
+    them by hand.)"""
     files = [str(PLANS / "planning.md"), str(PLANS / "02-agent-orchastrator.md")]
     await service.call("orch_import_plan", {"files": files})
 
     again = await service.call("orch_import_plan", {"files": files})
 
     assert isinstance(again, ImportReport)
-    for key in ("29", "30.4", "39.9"):
-        assert key in again.unchanged, f"{key} was changed by a re-import"
-        assert key not in again.updated
+    assert "30.4" in again.unchanged, "the card's spec was read the same way twice"
+    assert "30.4" not in again.updated
     task = await service.call("orch_get_task", {"key": "30.4"})
     assert isinstance(task, TaskInfo)
-    assert task.task.spec.splitlines()[0] == (
+    assert task.task.spec.splitlines() == [
         "The user makes the 1Password service account (read access to one vault) and runs "
-        "`udl secrets onepassword login`."
-    ), "the card's numbered steps are its spec"
+        "`udl secrets onepassword login`.",
+        "Claude connects OpenRouter (by reference), GitHub, and the hosts `local` and "
+        "`thevault`; creates `deepseek-a` (`opencode`, local) and one `claude-code` agent as "
+        "`reviewer`.",
+        "The user drags a small real udl task to `deepseek-a`. It must reach Ready to merge by "
+        "itself; Claude reviews and merges it.",
+        "The same with an agent on thevault, on a small Liively task in a `liively` project "
+        "entered by hand (its open human-comms.md items entered as questions and actions).",
+    ], "the card's four numbered steps are its spec"
+
+
+async def test_a_re_import_opens_a_phase_the_buggy_import_left_done(
+    service: UDLService,
+) -> None:
+    """(A udl that took 30.3's import has Phase 29 `done` while its mark is `[ ]`: the import
+    compares the mark with the status it has, and writes the phase `active` again — a dry run
+    says it would, and the real one does.)"""
+    files = [str(PLANS / "planning.md"), str(PLANS / "02-agent-orchastrator.md")]
+    await service.call("orch_import_plan", {"files": files})
+    await service.call("orch_set_feature", {"key": "29", "status": "done"})
+
+    dry = await service.call("orch_import_plan", {"files": files, "dry_run": True})
+
+    assert isinstance(dry, ImportReport)
+    assert "29" in dry.updated, "the dry run says the phase would be opened again"
+    still = await service.call("orch_get_feature", {"key": "29"})
+    assert isinstance(still, FeatureInfo)
+    assert still.feature.status == "done", "a dry run writes nothing"
+
+    await service.call("orch_import_plan", {"files": files})
+
+    opened = await service.call("orch_get_feature", {"key": "29"})
+    assert isinstance(opened, FeatureInfo)
+    assert opened.feature.status == "active", "its own mark is open"
+
+
+def test_two_files_disagreeing_on_a_phase_s_mark_leave_it_open() -> None:
+    """(The first file's mark used to win, so the result depended on the order of `files`. An
+    open mark wins: a phase one file still has open is not a phase that is done.)"""
+    tracker = a_plan("- [x] **Phase 30: A phase**", "  - [x] 30.1 A task")
+
+    plan = merge(
+        parse_plan(tracker, source="a.md"),
+        parse_plan(tracker.replace("- [x] **Phase 30", "- [ ] **Phase 30"), source="b.md"),
+    )
+
+    assert feature_of(plan, "30").state == "open"
