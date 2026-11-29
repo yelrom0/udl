@@ -26,10 +26,11 @@ from pydantic import BaseModel, ConfigDict
 
 # Local Imports
 from udl.clock import Clock, pause
+from udl.config import data_dir
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
-from udl.hosts import Host, HostName, HostShell
+from udl.hosts import Host, HostName, HostShell, HostTransport
 from udl.hosts.shell import ResourceLimits, enforces, scope_of, unit_name
 from udl.interfaces.security import current_principal
 from udl.plugins.apps.base import AppRecords
@@ -44,7 +45,7 @@ from udl.plugins.apps.orch.models import (
 from udl.plugins.apps.orch.records import LinkRecords, Task, TaskRecords
 from udl.process import ProcessResult
 
-__all__ = ["GateLane", "Worktree", "prepare", "push", "remove"]
+__all__ = ["GateLane", "Worktree", "prepare", "push", "remove", "session_folder"]
 
 GATE_MARGIN: Final = timedelta(minutes=10)
 """How long a gate's lane lease outlasts the gate itself, so a lane never runs out while the
@@ -71,6 +72,18 @@ class RepoLike(Protocol):
     checkouts: dict[str, str]
     branch_pattern: str
 
+
+SESSIONS: Final = "udl/sessions"
+"""Where a session with no worktree works, under the host's data dir (27.8's fix): a manager's
+or a merger's standing task has no repo, so its session works in a folder of its own — never in
+the person's checkout, and never at the filesystem's root."""
+
+_MAKE_SESSION_FOLDER: Final = (
+    f'folder="${{XDG_DATA_HOME:-$HOME/.local/share}}/{SESSIONS}/$1"'
+    ' && mkdir -p "$folder" && printf %s "$folder"'
+)
+"""The shell's part of `session_folder`: the agent is `$1`, so a name needs no quoting, and the
+path is printed once it is there."""
 
 GIT: timedelta = timedelta(minutes=5)
 """How long one git command gets: a fetch of a big repo is the slow one."""
@@ -134,6 +147,28 @@ async def prepare(
         shell, ["-C", checkout, "worktree", "add", path, "-b", branch, _off(stacked_on, base)]
     )
     return await _saved(found, task=task, tasks=tasks)
+
+
+async def session_folder(agent: str, *, host: Host, shell: HostShell) -> str:
+    """The folder a session of `agent` works in when its task has no worktree (27.8's fix):
+    `<the host's data dir>/udl/sessions/<agent>`, made there, and answered as the absolute path
+    the session is given.
+
+    On this machine that is udl's own `data_dir()`; on another host it is made through its shell
+    (`$XDG_DATA_HOME`, or `~/.local/share`), so the folder is the one that host's udl would use —
+    never the person's checkout, and never the filesystem's root."""
+    if host.transport is HostTransport.LOCAL:
+        folder = data_dir() / "sessions" / agent
+        folder.mkdir(parents=True, exist_ok=True)
+        return str(folder)
+    made = await shell.run(["sh", "-lc", _MAKE_SESSION_FOLDER, "sh", agent], within=GIT_QUIET)
+    folder = made.stdout.strip()
+    if not folder.startswith("/"):
+        raise ConfigError(
+            f"a session of {agent!r} has no folder to work in",
+            hint="The host's shell gave no home: set HOME (or XDG_DATA_HOME) on it.",
+        )
+    return folder
 
 
 async def _saved(found: Worktree, *, task: Task, tasks: TaskRecords | None) -> Worktree:
