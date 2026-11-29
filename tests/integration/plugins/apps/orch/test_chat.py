@@ -225,6 +225,24 @@ async def test_the_owner_starts_a_chat_and_sends_it_a_turn(service: UDLService) 
     assert spec.unit == "udl-session-chat", "and its turn is named for the chat, not an agent"
 
 
+async def test_a_chat_in_a_folder_that_is_not_absolute_is_refused(service: UDLService) -> None:
+    """(27.8's fix: a chat works in the folder the person names, so a `~` path or a bare name is
+    refused with a hint — rather than saved as a chat whose harness never starts.)"""
+    token = as_owner()
+    try:
+        with pytest.raises(NotAllowed, match="absolute path") as refused:
+            await service.call("orch_chat_start", {"runner": "fake", "directory": "~/code/udl"})
+    finally:
+        current_principal.reset(token)
+
+    assert refused.value.hint is not None
+    assert "/home/" in refused.value.hint
+    assert STORE.specs == {}, "no harness is started"
+    chats: object = await service.call("orch_chat_list", {})
+    assert isinstance(chats, ChatList)
+    assert chats.items == [], "no chat is left behind"
+
+
 async def test_what_the_person_said_is_the_first_line_of_the_transcript(
     service: UDLService,
 ) -> None:

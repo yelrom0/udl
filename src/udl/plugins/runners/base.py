@@ -40,6 +40,7 @@ from pydantic import (
     Field,
     NonNegativeInt,
     SecretStr,
+    field_validator,
 )
 
 # Local Imports
@@ -116,7 +117,9 @@ class SessionSpec(_Model):
     """What a session is started with: where it works, what it runs, and what it may not do."""
 
     cwd: str
-    """The folder it works in (a worktree, for an agent that changes files)."""
+    """The folder it works in (a worktree, for an agent that changes files; a folder of its own
+    on its host, for a session with no worktree). An absolute path: a runner writes its files
+    under `f"{cwd}/.udl"`, so no folder at all would write at the filesystem's root."""
     model: str | None = None
     """The model to run (None: the harness's own default)."""
     instructions: str | None = None
@@ -143,6 +146,15 @@ class SessionSpec(_Model):
     unit: str | None = None
     """What its turn's unit is named, as a prefix (27.12): `udl-session-<agent>`, then the turn's
     own 8 hex. None: the runner's own name."""
+
+    @field_validator("cwd")
+    @classmethod
+    def _an_absolute_folder(cls, value: str) -> str:
+        """The folder is an absolute path (27.8's fix), so no runner is ever given `""` (which
+        wrote `/.udl` at the filesystem's root, every tick) or a relative one."""
+        if not value.startswith("/"):
+            raise ValueError(f"a session's folder is an absolute path, not {value!r}")
+        return value
 
 
 def turn_cap(spec: SessionSpec, runner: str) -> tuple[ResourceLimits | None, str | None]:
