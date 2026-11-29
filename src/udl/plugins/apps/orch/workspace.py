@@ -162,7 +162,10 @@ async def session_folder(agent: str, *, host: Host, shell: HostShell) -> str:
         folder.mkdir(parents=True, exist_ok=True)
         return str(folder)
     made = await shell.run(["sh", "-lc", _MAKE_SESSION_FOLDER, "sh", agent], within=GIT_QUIET)
-    folder = made.stdout.strip()
+    # (A login shell may say something before the folder — a greeting, a warning: the folder is
+    # the last line it prints, and it is the only one that is a path.)
+    lines = [line.strip() for line in made.stdout.splitlines() if line.strip()]
+    folder = lines[-1] if lines else ""
     if not folder.startswith("/"):
         raise ConfigError(
             f"a session of {agent!r} has no folder to work in",
