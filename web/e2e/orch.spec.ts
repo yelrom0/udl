@@ -648,7 +648,15 @@ test("the story: a drag, a transcript, a question, an answer, and a pull, throug
 			await page.waitForTimeout(3000);
 		}
 	}
-	expect(first, "the pull the agent opened, at its branch's head").not.toBe("");
+	// (What a failure here says: the task's state and branch, and what the fake has — so a run that
+	// stalls is told apart from one whose pull was never opened.)
+	const stalled = (await call(page, "get_task", { project: "udl", key: seeded.story })) as {
+		task?: { state?: string; branch?: string };
+	};
+	expect(
+		first,
+		`the pull the agent opened, at its branch's head (the task is ${stalled.task?.state}, its branch ${stalled.task?.branch}, the fake has ${(await pulls(repo)).length} pull(s))`,
+	).not.toBe("");
 	const pull = (await thePull()) as { number: number; head: string };
 	await commented(repo, pull.number, FIRST_REVIEW, "claude");
 

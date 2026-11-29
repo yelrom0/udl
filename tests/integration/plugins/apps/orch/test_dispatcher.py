@@ -33,7 +33,7 @@ from support.git import git
 from support.runners import FakeRunner, FakeRunnerOptions, Sessions, Turn
 from udl.automations.models import EventInfo, EventList
 from udl.clock import Clock
-from udl.config import APISettings
+from udl.config import APISettings, data_dir
 from udl.core.models import PluginSettingsRequest, SetPluginSettingsRequest
 from udl.core.operations import OperationHints
 from udl.core.service import UDLService
@@ -2764,6 +2764,51 @@ async def test_a_manager_keeps_two_reports_busy_across_four_tasks(service: UDLSe
     assert {one.assignee for one in every.values()} == {AGENT, "deepseek-a"}, "both were kept busy"
     reviews = await ReviewRecords(AppRecords(service.db)).for_task("udl", "F-1.1")
     assert [one.verdict for one in reviews] == ["approve"]
+
+
+async def test_a_manager_s_session_works_in_a_folder_of_its_own(service: UDLService) -> None:
+    """(27.8's fix: a manager's standing task has no worktree, so its session was started with no
+    folder at all and the runner wrote `/.udl` at the filesystem's root, every tick. It works in
+    a folder of its own on its host instead — `~/.local/share/udl/sessions/<agent>` there — and
+    the folder is made before the session starts.)"""
+    await a_manager_and_its_reports(service)
+    SCRIPT["manager"] = the_manager_s_turn()
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(20):
+            if await session_of(service, "ernie-c") is not None:
+                break
+            await clock.advance(timedelta(seconds=31))
+        else:
+            raise AssertionError(f"the manager never had a session: {PROMPTS[-4:]}")
+        # (Its turn is let finish before the loop is stopped: a turn cancelled mid-stream is
+        # another test's trouble, not this one's.)
+        for _ in range(3):
+            await clock.advance(timedelta(seconds=31))
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+    session = await session_of(service, "ernie-c")
+    assert session is not None
+    folder = data_dir() / "sessions" / "ernie-c"
+    assert session.ref.cwd == str(folder)
+    assert folder.is_dir(), "the folder is made on the host before the session starts"
+
+
+async def test_an_implementer_s_session_still_works_in_its_worktree(
+    service: UDLService,
+) -> None:
+    """(The fix is the standing task's: a task with a worktree works in it, and no session folder
+    is made for it.)"""
+    await ran(service, clock=FakeClock())
+
+    spec = next(iter(STORE.specs.values()))
+    assert spec.cwd == "/work/F-1.1"
+    assert not (data_dir() / "sessions" / AGENT).exists()
 
 
 async def test_an_idle_manager_gets_no_turn_and_its_own_work_does(

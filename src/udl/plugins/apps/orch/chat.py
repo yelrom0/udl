@@ -363,6 +363,14 @@ class Chats:
         `manual` permissions, so it asks udl before it acts)."""
         runner = await self._harnesses.runner(request.host, request.runner)
         directory = request.directory or await self._folder(request.host)
+        if not directory.startswith("/"):
+            # (27.8's fix: a runner writes its files under `f"{cwd}/.udl"`, so a folder that is
+            # not absolute is not one to start a harness in — refused here, with a hint, rather
+            # than a chat saved that can never start.)
+            raise NotAllowed(
+                f"A chat's folder must be an absolute path: {directory!r}",
+                hint="Name it from the root, as `/home/<you>/code`: `~` and bare names are not.",
+            )
         chat = await self._records.save(
             stored.Chat(
                 owner=owner,

@@ -1016,7 +1016,15 @@ class Dispatcher:
             await self._end(agent, current)
         project = await self._project_of(task)
         spec = SessionSpec(
-            cwd=task.worktree or "",
+            # (A manager's or merger's standing task has no worktree: its session works in a
+            # folder of its own on its agent's host, made there — never at the filesystem's root,
+            # where `f"{cwd}/.udl"` wrote `/.udl` every tick, 27.8's fix.)
+            cwd=task.worktree
+            or await space.session_folder(
+                agent.name,
+                host=await self._service.hosts.get(agent.host),
+                shell=await self._service.hosts.shell(agent.host),
+            ),
             model=agent.model or None,
             instructions=instructions(project, agent),
             mcp=await self._mcp(agent),
