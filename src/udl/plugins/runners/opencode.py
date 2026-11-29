@@ -50,7 +50,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 # Local Imports
 from udl.clock import Clock
-from udl.errors import NotAllowed, PluginFailed, ToolUnavailable
+from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
 from udl.hosts.shell import HostShell, Interaction
 from udl.plugins.requirements import Requirement
 from udl.plugins.runners.base import (
@@ -673,14 +673,19 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
 
     async def _merged_policies(self) -> dict[str, object]:
         """The service's config as it is on the host, with udl's deny policies merged in: every
-        other key is kept as it was (a setup never erases a host's own configuration)."""
+        other key is kept as it was (a setup never erases a host's own configuration). A config
+        udl can't read (JSONC with comments, broken JSON, not an object) is refused, not replaced:
+        it is the person's, and starting over from nothing would erase it."""
         # (A host with no config yet is the usual case: `cat` on a missing file is not a failure
         # here, so it is guarded rather than left to exit 1 and stop the setup.)
         said = await self.shell.run(["sh", "-c", f"cat {_POLICIES} 2>/dev/null || true"])
         try:
             config = _CONFIG.validate_json(said.stdout or "{}")
-        except ValidationError:
-            config = {}
+        except ValidationError as failure:
+            raise ConfigError(
+                f"{_POLICIES} on this host is not a JSON object udl can merge its policies into",
+                hint="Make it plain JSON (no comments), or add udl's deny policies to it by hand.",
+            ) from failure
         merged: dict[str, object] = dict(config)
         merged.setdefault("$schema", "https://opencode.ai/config.json")
         kept: list[object] = []

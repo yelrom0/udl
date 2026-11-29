@@ -35,7 +35,7 @@ from support.opencode import (
     as_sequence,
     event,
 )
-from udl.errors import NotAllowed, PluginFailed, ToolUnavailable
+from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
 from udl.plugins.runners import opencode
 from udl.plugins.runners.base import (
     AgentEvent,
@@ -288,6 +288,28 @@ async def test_a_setup_keeps_what_the_host_already_has(
         "shell:git push *",
         "shell:gh pr merge *",
     ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{\n  // a comment, as OpenCode allows\n  "provider": {}\n}',
+        '{"provider": {"openrouter": {}},',
+        '["not", "an", "object"]',
+    ],
+    ids=["jsonc", "broken", "not an object"],
+)
+async def test_a_setup_never_overwrites_a_config_it_cannot_read(
+    service: FakeOpenCode, shell: FakeShell, text: str
+) -> None:
+    """A host's own config that udl can't read is refused, never replaced by udl's policies alone:
+    the person's agents, providers and plugins are theirs (30 Nov 2026, when one was erased)."""
+    shell.files["$HOME/.config/opencode/opencode.json"] = text
+
+    with pytest.raises(ConfigError, match=r"opencode\.json"):
+        await _runner(service, shell).setup(["implementer"])
+
+    assert shell.files["$HOME/.config/opencode/opencode.json"] == text
 
 
 async def test_a_second_setup_changes_nothing(service: FakeOpenCode, shell: FakeShell) -> None:
