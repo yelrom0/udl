@@ -113,8 +113,9 @@ def isolated_user_dirs(
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", _PLAYWRIGHT_BROWSERS_PATH)
     # (The marker itself, not any keyword called `network`: a node name or a parametrize id is a
-    # keyword too, and must not keep the real home.)
-    if not isinstance(request.keywords.get("network"), pytest.Mark):
+    # keyword too, and must not keep the real home. A marker written on a test is a `Mark` there;
+    # one `add_marker` adds, as tests/smoke's is added below, is the `MarkDecorator` it was given.)
+    if not isinstance(request.keywords.get("network"), (pytest.Mark, pytest.MarkDecorator)):
         monkeypatch.setenv("HOME", str(home))
     for var, sub in {
         "XDG_CONFIG_HOME": ".config",
