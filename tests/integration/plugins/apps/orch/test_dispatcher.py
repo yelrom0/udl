@@ -17,10 +17,11 @@ dispatcher does with it.
 import asyncio
 import contextlib
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar, Literal
+from uuid import UUID
 
 # Package Imports
 import pytest
@@ -4053,3 +4054,138 @@ async def test_a_read_that_fails_does_not_end_the_watcher(service: UDLService) -
             await running
 
     assert STORE.turns >= 1, f"the watcher died on a read that failed: {PROMPTS}"
+
+
+# ---------------------------------------------------------------------------------------------
+# orch_stop_session and the harnesses' count (27.7)
+# ---------------------------------------------------------------------------------------------
+
+
+async def test_a_stopped_session_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(`orch_stop_session` clears the harnesses' count after a stop that succeeded: a session
+    they still count blocks an install (25.11). The record is pinned `RUNNING` and the runner's
+    `stop` counted, so the stop is the one that ran.)"""
+    async with _one(tmp_path) as running:
+        app = await running.apps.get("orch")
+        assert isinstance(app, Orch)
+        harnesses = app.harnesses
+        session = await _a_session(running)
+        harnesses.started("local", "fake", session.ref.id)
+        await SessionRecords(AppRecords(running.db)).save_session(
+            session.model_copy(update={"state": SessionState.RUNNING})
+        )
+        stopped: list[object] = []
+
+        class _Stopping:
+            async def stop(self, ref: object) -> None:
+                stopped.append(ref)
+
+        async def runner_for(self: object, host: str, name: str, session: str) -> object:
+            return _Stopping()
+
+        monkeypatch.setattr(type(harnesses), "runner_for", runner_for)
+        assert harnesses.running("local", "fake") == 1
+
+        await _stop(running, session.id)
+
+        assert len(stopped) == 1  # (the runner's stop ran)
+        assert harnesses.running("local", "fake") == 0
+
+
+async def test_a_session_whose_stop_fails_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(`orch_stop_session` clears the harnesses' count even when the runner's `stop` fails: a
+    session they still count blocks an install (25.11).)"""
+    async with _one(tmp_path) as running:
+        app = await running.apps.get("orch")
+        assert isinstance(app, Orch)
+        harnesses = app.harnesses
+        session = await _a_session(running)
+        harnesses.started("local", "fake", session.ref.id)
+        await SessionRecords(AppRecords(running.db)).save_session(
+            session.model_copy(update={"state": SessionState.RUNNING})
+        )
+        called: list[object] = []
+
+        async def refuses(_: object) -> None:
+            called.append(_)
+            raise PluginFailed("the harness is gone")
+
+        monkeypatch.setattr(type(harnesses), "runner_for", _refusing_runner(refuses))
+        assert harnesses.running("local", "fake") == 1
+
+        await _stop(running, session.id)
+
+        assert len(called) == 1  # (the stop ran, and failed)
+        assert harnesses.running("local", "fake") == 0
+
+
+@contextlib.asynccontextmanager
+async def _one(tmp_path: Path) -> AsyncGenerator[UDLService]:
+    """A service with a project, an agent and one queued task."""
+    async with UDLService(
+        settings(tmp_path, api=APISettings(api_key=SecretStr("a-key"))), registry=orch_registry()
+    ) as running:
+        records = AppRecords(running.db)
+        await ProjectRecords(records).save_project(Project(name="udl", title="udl"))
+        await FeatureRecords(records).save_feature(Feature(project="udl", key="F-1", title="It"))
+        await AgentRecords(records).save_agent(
+            Agent(name=AGENT, title=AGENT, runner="fake", host="local")
+        )
+        tasks = TaskRecords(records)
+        task = Task(project="udl", feature="F-1", key="F-1.1", title="It 1", assignee=AGENT)
+        await tasks.save_task(task)
+        await tasks.move(task, QUEUED, by=Principal(kind="system", role="assign"))
+        yield running
+
+
+async def _a_session(running: UDLService) -> AgentSession:
+    """A session the dispatcher has started (the newest, whatever its state)."""
+    app = await running.apps.get("orch")
+    assert isinstance(app, Orch)
+    found, _ = await dispatcher(running, clock=FakeClock())
+    loop = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(600):
+            sessions = await SessionRecords(AppRecords(running.db)).sessions(AGENT)
+            if sessions:
+                return sessions[0]
+            await asyncio.sleep(0.01)
+    finally:
+        loop.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await loop
+    raise AssertionError("the dispatcher never started a session")
+
+
+async def _stop(running: UDLService, session: UUID) -> None:
+    """`orch_stop_session` as the owner calls it."""
+    token = current_principal.set(Caller(kind=PrincipalKind.OWNER, name="owner"))
+    try:
+        await running.call("orch_stop_session", {"session": str(session)})
+    finally:
+        current_principal.reset(token)
+
+
+def _refusing_runner(
+    refuses: Callable[[object], Awaitable[None]],
+) -> Callable[..., Awaitable[object]]:
+    """A `runner_for` that answers a runner whose `stop` raises `refuses`."""
+
+    async def runner_for(self: object, host: str, name: str, session: str) -> object:
+        return _Refusing(refuses)
+
+    return runner_for
+
+
+class _Refusing:
+    """A runner whose stop raises (what a harness that is gone answers)."""
+
+    def __init__(self, refuses: Callable[[object], Awaitable[None]]) -> None:
+        self._refuses = refuses
+
+    async def stop(self, ref: object) -> None:
+        await self._refuses(ref)

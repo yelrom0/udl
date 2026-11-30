@@ -423,6 +423,9 @@ class Chats:
         chat = await self._records.save(
             chat.model_copy(update={"ref": ref, "state": SessionState.IDLE})
         )
+        # (The harnesses know the chat's session, on the object that started it, so its turn and
+        # its stop go to that one even if the settings change next (27.7).)
+        self._harnesses.started(chat.host, chat.runner, ref.id, on=runner)
         await self._live(chat, "orch.chat.started", {"chat": str(chat.id), "runner": chat.runner})
         if request.text.strip():
             return await self.send(chat, request.text)
@@ -451,6 +454,7 @@ class Chats:
         chat = await self._records.save(
             chat.model_copy(update={"ref": ref, "state": SessionState.IDLE})
         )
+        # (A Codex chat's session is the driver's, not a runner object's (27.7).)
         await self._live(chat, "orch.chat.started", {"chat": str(chat.id), "runner": chat.runner})
         if text.strip():
             return await self.send(chat, text)
@@ -569,7 +573,7 @@ class Chats:
         events, and what its end says into the chat."""
         if chat.ref is None:  # (a chat with a turn is a chat whose harness started)
             return
-        runner = await self._harnesses.runner(chat.host, chat.runner)
+        runner = await self._harnesses.runner_for(chat.host, chat.runner, chat.ref.id)
         driver = self._codex.get(chat.id)
         if chat.runner == "codex" and driver is None:
             # (A Codex chat whose server is gone is not handed to the `codex exec` runner: that
@@ -721,9 +725,12 @@ class Chats:
                 with contextlib.suppress(PluginError, UDLError):
                     await driver.stop(current.ref)
             else:
-                runner = await self._harnesses.runner(current.host, current.runner)
+                runner = await self._harnesses.runner_for(
+                    current.host, current.runner, current.ref.id
+                )
                 with contextlib.suppress(PluginError, UDLError):
                     await runner.stop(current.ref)
+                self._harnesses.ended(current.host, current.runner, current.ref.id)
         await self._forget_files(current)
         await self._live(current, "orch.chat.ended", {"chat": str(current.id)})
         return await self.info(current)

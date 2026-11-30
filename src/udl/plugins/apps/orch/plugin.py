@@ -1381,14 +1381,22 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="An agent's current session is in its `orch_get_agent` answer.",
             )
         if found.state is not SessionState.ENDED:
+            # (The harness is told to stop it only while it runs.)
             try:
-                runner = await self.harnesses.runner(found.ref.host, found.ref.runner)
+                runner = await self.harnesses.runner_for(
+                    found.ref.host, found.ref.runner, found.ref.id
+                )
                 await runner.stop(found.ref)
             except UDLError as error:
                 # (A harness that is gone, or a session it no longer has: what is left to do is
                 # end it here, which is what keeps the dispatcher off it — and why it could not
                 # be told is written where the session's errors are.)
                 found = found.model_copy(update={"last_error": f"stopping it: {error}"})
+        # (Either way the session is over as far as udl is concerned, so the harnesses stop
+        # counting it: a session they still count blocks an install (25.11), and the record's
+        # own state says nothing about what the harness still has.)
+        self.harnesses.ended(found.ref.host, found.ref.runner, found.ref.id)
+        if found.state is not SessionState.ENDED:
             found = await sessions.save_session(
                 found.model_copy(update={"state": SessionState.ENDED})
             )
