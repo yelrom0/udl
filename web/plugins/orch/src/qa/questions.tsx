@@ -1,5 +1,6 @@
-import { Card, KeyLink } from "../inbox/cards";
+import { Card } from "../inbox/cards";
 import { Pinned, type QuestionProps, QuestionRow, threadOf } from "../inbox/questions";
+import { KeyLink } from "../keyLink";
 import type { Question } from "../model";
 
 /**
@@ -11,9 +12,9 @@ export function AnsweredRow({ question }: { readonly question: Question }) {
 	return (
 		<li className="flex flex-col gap-1 border-base-content/10 border-b py-2 last:border-b-0">
 			<div className="flex flex-wrap items-center gap-2 text-sm">
-				<KeyLink kind="questions" keyName={question.key} />
+				<KeyLink kind="question" label={question.key} />
 				<span className="badge badge-ghost badge-sm">{question.state}</span>
-				{question.task !== null && <KeyLink kind="tasks" keyName={question.task} />}
+				{question.task !== null && <KeyLink kind="task" label={question.task} />}
 			</div>
 			<a className="font-medium link link-hover" href={threadOf(question.key)}>
 				{question.title}

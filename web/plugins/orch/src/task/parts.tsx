@@ -9,14 +9,17 @@ export function Keys({
 	keys,
 	kind,
 	empty,
+	id,
 }: {
 	readonly name: string;
 	readonly keys: readonly string[];
 	readonly kind: "task" | "feature" | "question";
 	readonly empty: string;
+	/** Where the section is, for a page that links to it (29.14's contents list). */
+	readonly id?: string | undefined;
 }) {
 	return (
-		<section className="flex flex-col gap-1">
+		<section className="flex flex-col gap-1" id={id}>
 			<h2 className="text-sm font-semibold">{name}</h2>
 			{keys.length === 0 ? (
 				<p className="text-sm opacity-70">{empty}</p>
@@ -40,9 +43,12 @@ export function Keys({
 export function StateBox({
 	state,
 	onMove,
+	id,
 }: {
 	readonly state: string;
 	readonly onMove: (to: string) => Promise<void>;
+	/** Where the section is, for a page that links to it (29.14's contents list). */
+	readonly id?: string | undefined;
 }) {
 	const moves = movesFrom(state);
 	const [chosen, setChosen] = useState(moves[0] ?? "");
@@ -51,7 +57,7 @@ export function StateBox({
 	// first one the task may make now, rather than pointing at a state the box does not offer.)
 	const to = moves.includes(chosen) ? chosen : (moves[0] ?? "");
 	return (
-		<section aria-label="State" className="flex flex-col gap-2">
+		<section aria-label="State" className="flex flex-col gap-2" id={id}>
 			<div className="flex items-center gap-2">
 				<span className="badge badge-ghost border-base-content/20" data-state={state}>
 					{state}
@@ -98,15 +104,19 @@ export function StateBox({
 export function PullCard({
 	links,
 	readiness,
+	id,
 }: {
 	readonly links: readonly Link[];
 	readonly readiness: Readiness | null;
+	/** Where the section is, for a page that links to it (29.14's contents list). */
+	readonly id?: string | undefined;
 }) {
 	const pulls = links.filter((link) => link.link_kind === "pull");
 	return (
 		<section
 			aria-label="Pull"
 			className="flex flex-col gap-2 rounded-lg border border-base-content/20 p-3 shadow-sm"
+			id={id}
 		>
 			<h2 className="text-sm font-semibold">Pull</h2>
 			{pulls.length === 0 ? (

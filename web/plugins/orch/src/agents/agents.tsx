@@ -1,6 +1,7 @@
 import type { RouteProps, UIContext } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
+import { pageCrumbs } from "../crumbs";
 import { useAgents } from "../hooks";
 import type { AgentDetail, AgentInfo, AgentUsage } from "../model";
 import { Page, Said } from "../page";
@@ -149,7 +150,7 @@ export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
 		setEditing(agent);
 	};
 	return (
-		<Page title="Agents">
+		<Page crumbs={pageCrumbs("Agents")} title="Agents">
 			<Said>Who reports to whom, what each is doing, and the tasks queued for it.</Said>
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the agents…</Said>}

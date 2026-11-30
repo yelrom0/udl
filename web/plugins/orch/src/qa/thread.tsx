@@ -1,7 +1,8 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useState } from "react";
-import { Card, KeyLink } from "../inbox/cards";
+import { Card } from "../inbox/cards";
 import { messageOf } from "../json";
+import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { QuestionThread } from "../model";
 import { useAnswer } from "./useAnswer";
@@ -54,7 +55,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 		<article className="flex flex-col gap-4">
 			<header className="flex flex-col gap-2">
 				<div className="flex flex-wrap items-center gap-2 text-sm">
-					<KeyLink kind="questions" keyName={question.key} />
+					<KeyLink kind="question" label={question.key} />
 					<span className="badge badge-ghost badge-sm">{question.state}</span>
 					{question.blocking && <span className="badge badge-error badge-sm">BLOCKING</span>}
 					{question.escalated && <span className="badge badge-warning badge-sm">ESCALATED</span>}
@@ -270,12 +271,12 @@ function About({
 	return (
 		<div className="flex flex-wrap items-center gap-2 text-xs opacity-70">
 			<span>about</span>
-			{task !== null && <KeyLink kind="tasks" keyName={task} />}
+			{task !== null && <KeyLink kind="task" label={task} />}
 			{others.map((one) => (
-				<KeyLink key={`t-${one}`} kind="tasks" keyName={one} />
+				<KeyLink key={`t-${one}`} kind="task" label={one} />
 			))}
 			{features.map((one) => (
-				<KeyLink key={`f-${one}`} kind="features" keyName={one} />
+				<KeyLink key={`f-${one}`} kind="feature" label={one} />
 			))}
 		</div>
 	);

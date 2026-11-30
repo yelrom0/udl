@@ -24,3 +24,14 @@ describe("the board's filters, kept in the URL (29.4)", () => {
 		expect(filterPath(BOARD, { state: "queued" }, { state: "" })).toBe(BOARD);
 	});
 });
+
+describe("the board, opened on a project", () => {
+	it("keeps the project in the query when a filter changes", () => {
+		expect(filterPath(BOARD, { project: "udl" }, { state: "queued" })).toBe(
+			`${BOARD}?state=queued&project=udl`,
+		);
+		expect(filterPath(BOARD, { project: "udl", state: "queued" }, { state: "" })).toBe(
+			`${BOARD}?project=udl`,
+		);
+	});
+});

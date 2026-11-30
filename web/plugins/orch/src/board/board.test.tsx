@@ -142,10 +142,9 @@ describe("the board (29.4)", () => {
 		expect(within(feature).getByText("8 of 26 points")).toBeTruthy();
 
 		const task = within(feature).getByRole("article", { name: /29\.2/ });
-		expect(within(task).getByRole("link", { name: "29.2" }).getAttribute("href")).toBe(
+		expect(within(task).getByRole("link", { name: "29.2 The skeleton" }).getAttribute("href")).toBe(
 			"/ui/p/orch/tasks/29.2",
 		);
-		expect(within(task).getByText("The skeleton")).toBeTruthy();
 		// (Q-8: its size, and the PR's chip while its pull is open.)
 		expect(within(task).getByText("L")).toBeTruthy();
 		expect(within(task).getByRole("link", { name: /#80/ }).getAttribute("href")).toBe(

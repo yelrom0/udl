@@ -24,13 +24,15 @@ export interface LinksProps {
 	readonly links: readonly Link[];
 	/** Add one; given nothing, the list is read-only. */
 	readonly onAdd?: ((link: { link_kind: string; url: string }) => Promise<void>) | undefined;
+	/** Where the section is, for a page that links to it (29.14's contents list). */
+	readonly id?: string | undefined;
 }
 
 /**
  * What points at a feature or a task (29.5), one chip per link, in the kinds 26.4 knows: a pull
  * its number and its checks, a commit its SHA, a task its key. A box adds one by kind and URL.
  */
-export function Links({ links, onAdd }: LinksProps) {
+export function Links({ links, onAdd, id }: LinksProps) {
 	const [kind, setKind] = useState("pull");
 	const [url, setUrl] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -51,7 +53,7 @@ export function Links({ links, onAdd }: LinksProps) {
 		}
 	};
 	return (
-		<section className="flex flex-col gap-2">
+		<section className="flex flex-col gap-2" id={id}>
 			<h2 className="text-sm font-semibold">Links</h2>
 			{error !== null && <p className="text-xs text-error">{error}</p>}
 			{links.length === 0 ? (

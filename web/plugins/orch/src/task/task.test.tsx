@@ -123,6 +123,8 @@ describe("a task's page (29.5)", () => {
 		await read();
 
 		const pull = screen.getByRole("region", { name: "Pull" });
+		// (29.13 gives each section a stable id, for 29.14's contents list.)
+		expect(pull.id).toBe("pull");
 		expect(within(pull).getByRole("link", { name: /#80/ })).toBeTruthy();
 		expect(within(pull).getByText("CI is red")).toBeTruthy();
 		expect(within(pull).getByText("a nit in docs")).toBeTruthy();
@@ -331,7 +333,9 @@ describe("a task's page's quiet edges (29.5)", () => {
 		await screen.findByRole("heading", { level: 1, name: "Task 29.9" });
 		await settle();
 
-		expect(screen.getByText("No feature")).toBeTruthy();
+		expect(
+			within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("Task 29.9 Alone"),
+		).toBeTruthy();
 		expect(screen.getByText("Nobody.")).toBeTruthy();
 		expect(screen.getByText("No pull yet.")).toBeTruthy();
 		expect(screen.getByText("No session right now.")).toBeTruthy();

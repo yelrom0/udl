@@ -1,5 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { taskCrumbs } from "../crumbs";
 import { useTask } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { durationOf, isQuestionKey } from "../model";
@@ -25,25 +26,14 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	const project = info?.feature?.project ?? "";
 	const reading = info === null && error === null;
 	return (
-		<Page title={`Task ${key}`}>
+		<Page
+			crumbs={taskCrumbs(key, task?.title ?? null, info?.feature ?? null)}
+			title={`Task ${key}`}
+		>
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the task…</Said>}
 			{task !== null && info !== null && (
 				<>
-					<nav aria-label="Breadcrumb" className="flex flex-wrap items-baseline gap-2 text-sm">
-						{info.feature !== null ? (
-							<a
-								className="link link-hover"
-								href={`/ui/p/orch/features/${encodeURIComponent(info.feature.key)}`}
-							>
-								{`Feature ${info.feature.key} ${info.feature.title}`}
-							</a>
-						) : (
-							<span className="opacity-70">No feature</span>
-						)}
-						<span aria-hidden="true">/</span>
-						<span className="font-mono">{task.key}</span>
-					</nav>
 					<div className="flex flex-wrap items-baseline gap-2">
 						<h2 className="text-xl font-semibold">{task.title}</h2>
 						<SizeChip size={task.size} />
@@ -57,6 +47,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 					<div className="grid gap-4 lg:grid-cols-3">
 						<div className="flex flex-col gap-4 lg:col-span-2">
 							<SpecCard
+								id="spec"
 								onSave={async (spec) => {
 									await ctx.call("orch_set_task", { key, project, spec });
 									await refresh();
@@ -65,6 +56,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								title="Spec"
 							/>
 							<Notes
+								id="notes"
 								notes={info.notes}
 								onAdd={async (note) => {
 									await ctx.call("orch_add_note", {
@@ -79,6 +71,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 						</div>
 						<div className="flex flex-col gap-4">
 							<StateBox
+								id="state"
 								onMove={(to) =>
 									wrote(
 										ctx,
@@ -126,13 +119,21 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 							</section>
 							<Keys
 								empty="Nothing: it waits on no other task."
+								id="needs"
 								keys={task.needs}
 								kind="task"
 								name="Needs"
 							/>
-							<Keys empty="Nothing waits on it." keys={info.unblocks} kind="task" name="Unblocks" />
-							<PullCard links={info.links} readiness={readiness} />
+							<Keys
+								empty="Nothing waits on it."
+								id="unblocks"
+								keys={info.unblocks}
+								kind="task"
+								name="Unblocks"
+							/>
+							<PullCard id="pull" links={info.links} readiness={readiness} />
 							<Links
+								id="links"
 								links={info.links}
 								onAdd={async (link) => {
 									await ctx.call("orch_add_link", {
@@ -146,6 +147,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 							/>
 							<Keys
 								empty="No questions about it."
+								id="questions"
 								keys={info.questions.map((question) => question.key)}
 								kind="question"
 								name="Questions"

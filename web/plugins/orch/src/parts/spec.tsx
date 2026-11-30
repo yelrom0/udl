@@ -8,13 +8,15 @@ export interface SpecCardProps {
 	readonly spec: string;
 	/** Save `text`; given nothing, the spec is read-only. */
 	readonly onSave?: ((text: string) => Promise<void>) | undefined;
+	/** Where the section is, for a page that links to it (29.14's contents list). */
+	readonly id?: string | undefined;
 }
 
 /**
  * A feature's or a task's spec (29.5): markdown, and — when it is the reader's to change — an
  * Edit that turns it into a box. A save that udl refuses says why and keeps what was typed.
  */
-export function SpecCard({ title, spec, onSave }: SpecCardProps) {
+export function SpecCard({ title, spec, onSave, id }: SpecCardProps) {
 	const [editing, setEditing] = useState(false);
 	const [text, setText] = useState(spec);
 	const [busy, setBusy] = useState(false);
@@ -43,6 +45,7 @@ export function SpecCard({ title, spec, onSave }: SpecCardProps) {
 		<section
 			aria-label={title}
 			className="flex flex-col gap-2 rounded-lg border border-base-content/20 p-3 shadow-sm"
+			id={id}
 		>
 			<header className="flex items-baseline justify-between gap-2">
 				<h2 className="text-sm font-semibold">{title}</h2>

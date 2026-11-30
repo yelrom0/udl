@@ -1,5 +1,6 @@
+import { KeyLink } from "../keyLink";
 import type { Question } from "../model";
-import { Card, KeyLink } from "./cards";
+import { Card } from "./cards";
 
 /** What a question's card is given: the question, and what answering it does. */
 export interface QuestionProps {
@@ -19,7 +20,7 @@ export function threadOf(key: string): string {
 function Head({ question }: { readonly question: Question }) {
 	return (
 		<div className="flex flex-wrap items-center gap-2 text-sm">
-			<KeyLink kind="questions" keyName={question.key} />
+			<KeyLink kind="question" label={question.key} />
 			{question.blocking && <span className="badge badge-error badge-sm">BLOCKING</span>}
 		</div>
 	);
@@ -33,7 +34,7 @@ function About({ question }: { readonly question: Question }) {
 	return (
 		<div className="flex flex-wrap items-center gap-2 text-xs opacity-70">
 			{question.asked_by !== "" && <span>{`asked by ${question.asked_by}`}</span>}
-			{question.task !== null && <KeyLink kind="tasks" keyName={question.task} />}
+			{question.task !== null && <KeyLink kind="task" label={question.task} />}
 		</div>
 	);
 }

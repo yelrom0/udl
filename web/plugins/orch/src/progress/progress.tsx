@@ -1,5 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { pageCrumbs } from "../crumbs";
 import { useProgress } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { asSize, type FeatureProgress, type ModelRow, type RecentTask } from "../model";
@@ -121,7 +122,6 @@ function FeatureRow({ feature }: { readonly feature: FeatureProgress }) {
 		<li className="flex flex-col gap-1">
 			<div className="flex items-baseline gap-2 text-sm">
 				<KeyLink kind="feature" label={feature.key} title={feature.title} />
-				<span className="truncate">{feature.title}</span>
 				<span className="ml-auto text-xs opacity-70">{`${feature.merged}/${feature.points}`}</span>
 				{done ? (
 					<span className="badge badge-success badge-sm">done</span>
@@ -151,8 +151,7 @@ function RecentRow({ task }: { readonly task: RecentTask }) {
 	return (
 		<tr>
 			<td>
-				<KeyLink kind="task" label={task.key} title={task.title} />{" "}
-				<span className="opacity-80">{task.title}</span>
+				<KeyLink kind="task" label={task.key} title={task.title} />
 			</td>
 			<td>
 				<SizeChip size={asSize(task.size)} />
@@ -224,7 +223,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 					Math.abs(Date.parse(forecast.late) - Date.parse(forecast.early)) / 2 / 86_400_000,
 				);
 	return (
-		<Page title="Progress">
+		<Page crumbs={pageCrumbs("Progress")} title="Progress">
 			<div className="flex flex-wrap items-end justify-between gap-2">
 				<Said>
 					Points merged over time, and when the rest should land, learned from how long each size of
