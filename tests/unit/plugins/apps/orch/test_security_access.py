@@ -6,8 +6,8 @@
 30.1's access half: the refusals that keep a model from reaching what is not its own, checked over
 the operations the app really offers rather than a list written here — so a new admin operation, or
 a new `orch_chat_*` one, cannot slip past them. The card's note in
-`planning/02-agent-orchastrator.md` carries the item-to-test map; this file is the part that reads
-the sets.
+`planning/archive/02-agent-orchastrator.md` carries the item-to-test map; this file is the part
+that reads the sets.
 
 **Finding (fixed in this PR, test first):** the codex runner ignored `SessionSpec.own_settings`, so
 a chat on codex ran every turn with `--sandbox workspace-write -c approval_policy="never"` — udl's
