@@ -2,6 +2,7 @@ import type { UIContext } from "@udl/ui-sdk";
 import { useState } from "react";
 import { LinkChip } from "../linkChip";
 import type { Agent, Feature, MergeList, Progress, Task } from "../model";
+import { Section } from "../sections";
 import { SizeChip } from "../sizeChip";
 import { TagChips } from "../tagChip";
 import { carry, carrying, drop } from "./drops";
@@ -197,9 +198,8 @@ export function FeaturesPane({
 	readonly onAssign: ((task: string, agent: string) => void) | undefined;
 }) {
 	return (
-		<section
-			aria-label="Features"
-			className="flex flex-col gap-3"
+		<Section
+			id="features"
 			onDragOver={(event) => {
 				event.preventDefault();
 			}}
@@ -221,6 +221,8 @@ export function FeaturesPane({
 				}
 				void drop(ctx, what, { kind: "features" }, project, refresh);
 			}}
+			page="board"
+			title="Features"
 		>
 			{features.map((feature) => (
 				<FeatureBlock
@@ -233,6 +235,6 @@ export function FeaturesPane({
 					tasks={tasks}
 				/>
 			))}
-		</section>
+		</Section>
 	);
 }

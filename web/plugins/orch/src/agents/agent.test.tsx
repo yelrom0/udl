@@ -181,7 +181,7 @@ describe("an agent's page (29.6)", () => {
 		);
 		await read();
 
-		const usage = within(screen.getByLabelText("Its usage"));
+		const usage = within(screen.getByLabelText("Usage left"));
 		expect(usage.getByText("$6.36 of $8 left")).toBeTruthy();
 		expect(usage.getByText("Spent $1.64 of $8")).toBeTruthy();
 		expect(usage.getByText("$0.21 today")).toBeTruthy();
@@ -217,7 +217,7 @@ describe("an agent's page (29.6)", () => {
 		);
 		await read();
 
-		const line = within(screen.getByLabelText("Its usage")).getByText(
+		const line = within(screen.getByLabelText("Usage left")).getByText(
 			/^588 of 1,000 requests left, resets /,
 		);
 		expect(line.textContent).toContain("588 of 1,000 requests left, resets ");
@@ -254,7 +254,7 @@ describe("an agent's page (29.6)", () => {
 		);
 		await read();
 
-		const usage = within(screen.getByLabelText("Its usage"));
+		const usage = within(screen.getByLabelText("Usage left"));
 		expect(usage.getByText("Spent $1.64")).toBeTruthy();
 		expect(usage.getByText("$0.21 today")).toBeTruthy();
 		expect(usage.getByText("12 requests, 24,000 in, 3,100 out")).toBeTruthy();
@@ -289,7 +289,7 @@ describe("an agent's page (29.6)", () => {
 		await read();
 
 		expect(
-			within(screen.getByLabelText("Its usage")).getByText("3 requests, 900 in, 120 out"),
+			within(screen.getByLabelText("Usage left")).getByText("3 requests, 900 in, 120 out"),
 		).toBeTruthy();
 	});
 
@@ -308,7 +308,7 @@ describe("an agent's page (29.6)", () => {
 		expect(
 			within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("deepseek-a"),
 		).toBeTruthy();
-		expect(screen.queryByLabelText("Its usage")).toBeNull();
+		expect(screen.queryByLabelText("Usage left")).toBeNull();
 	});
 
 	it("draws its queue in order, each task's size, and the current one's pull", async () => {
@@ -318,7 +318,7 @@ describe("an agent's page (29.6)", () => {
 		);
 		await read();
 
-		const queue = within(screen.getByLabelText("Queue"));
+		const queue = within(screen.getByRole("region", { name: "Queue" }));
 		const now = within(queue.getByLabelText("29.6"));
 		expect(now.getByText("now")).toBeTruthy();
 		expect(now.getByText("L")).toBeTruthy();
@@ -351,8 +351,10 @@ describe("an agent's page (29.6)", () => {
 		);
 		await read();
 
-		fireEvent.dragStart(within(screen.getByLabelText("Queue")).getByLabelText("29.12"));
-		fireEvent.drop(within(screen.getByLabelText("Queue")).getByLabelText("29.6"));
+		fireEvent.dragStart(
+			within(screen.getByRole("region", { name: "Queue" })).getByLabelText("29.12"),
+		);
+		fireEvent.drop(within(screen.getByRole("region", { name: "Queue" })).getByLabelText("29.6"));
 		await settle();
 
 		expect(fake.calls.find((one) => one.name === "orch_reorder_queue")?.request).toEqual({
@@ -757,5 +759,21 @@ describe("an agent's page: a session a task sent it to (29.6)", () => {
 		expect(session.getByText("turn 7")).toBeTruthy();
 		expect(session.getByText(/not its current one/)).toBeTruthy();
 		expect(session.queryByRole("button", { name: "Send" })).toBeNull();
+	});
+});
+
+describe("an agent's contents (29.14)", () => {
+	it("lists its sections, each an anchor on the page", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		render(
+			<AgentPage ctx={fake.ctx} params={{ name: "deepseek-a" }} path="agents/$name" search={{}} />,
+		);
+		await settle();
+		const nav = screen.getByRole("navigation", { name: "Contents" });
+		const hrefs = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
+		expect(hrefs).toEqual(["#queue", "#session", "#usage", "#brief", "#powers"]);
+		for (const href of hrefs) {
+			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
+		}
 	});
 });

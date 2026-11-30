@@ -6,11 +6,21 @@ import { counted } from "../format";
 import { useAgent, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
 import { Page, Said } from "../page";
+import { Contents, entryOf, Section } from "../sections";
 import { AgentEditor } from "./editor";
 import { Queue } from "./queue";
 import { Transcript } from "./transcript";
 import { whereOf } from "./tree";
 import { usageLineOf, usageToneOf, usageWordsOf } from "./usage";
+
+/** What an agent's page is made of, in its order (29.14's contents list). */
+const ENTRIES = [
+	entryOf("queue", "Queue"),
+	entryOf("session", "Session"),
+	entryOf("usage", "Usage left"),
+	entryOf("brief", "Brief"),
+	entryOf("powers", "Powers"),
+];
 
 /** What a status looks like: its word and the dot's colour (DESIGN.md's own table). */
 const DOTS: Readonly<Record<string, string>> = {
@@ -60,6 +70,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 			setBusy(false);
 		}
 	};
+	const page = `agent/${name}`;
 	return (
 		<Page
 			crumbs={agentCrumbs(agent?.name ?? name)}
@@ -76,6 +87,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 		>
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the agent…</Said>}
+			{agent !== null && <Contents entries={ENTRIES} page={page} />}
 			{agent !== null && info !== null && (
 				<>
 					<div className="flex flex-wrap items-baseline gap-2">
@@ -167,8 +179,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 					)}
 					<div className="grid gap-4 lg:grid-cols-3">
 						<div className="flex flex-col gap-4 lg:col-span-2">
-							<section aria-label="Its queue" className="flex flex-col gap-2">
-								<h2 className="text-lg font-semibold">Queue</h2>
+							<Section id="queue" page={page} title="Queue">
 								<Queue
 									agent={agent.name}
 									ctx={ctx}
@@ -178,9 +189,8 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 									refresh={refresh}
 									tasks={tasks}
 								/>
-							</section>
-							<section aria-label="Session" className="flex flex-col gap-2">
-								<h2 className="text-lg font-semibold">Session</h2>
+							</Section>
+							<Section id="session" page={page} title="Session">
 								{session === null ? (
 									<p className="text-sm opacity-60">It is not in a session.</p>
 								) : (
@@ -244,7 +254,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 										)}
 									</>
 								)}
-							</section>
+							</Section>
 						</div>
 						<div className="flex flex-col gap-4">
 							{usage !== null &&
@@ -252,8 +262,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 									usage.paid !== null ||
 									usage.free !== null ||
 									usage.requests_today > 0) && (
-									<section aria-label="Its usage" className="flex flex-col gap-1">
-										<h2 className="text-lg font-semibold">Usage left</h2>
+									<Section id="usage" page={page} title="Usage left">
 										{usageLineOf(usage) === "" ? null : (
 											<p className={`text-sm font-medium ${usageToneOf(usage)}`}>
 												{usageLineOf(usage)}
@@ -264,16 +273,14 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 												{words}
 											</p>
 										))}
-									</section>
+									</Section>
 								)}
-							<section aria-label="Its brief" className="flex flex-col gap-2">
-								<h2 className="text-lg font-semibold">Brief</h2>
+							<Section id="brief" page={page} title="Brief">
 								<p className="whitespace-pre-wrap text-sm">
 									{agent.brief === "" ? "It has no brief." : agent.brief}
 								</p>
-							</section>
-							<section aria-label="Its powers" className="flex flex-col gap-1">
-								<h2 className="text-lg font-semibold">Powers</h2>
+							</Section>
+							<Section id="powers" page={page} title="Powers">
 								{agent.role === "manager" ? (
 									<ul className="flex flex-col gap-1 text-sm">
 										{(
@@ -290,7 +297,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 								) : (
 									<p className="text-sm opacity-60">It is not a manager: it has no powers.</p>
 								)}
-							</section>
+							</Section>
 						</div>
 					</div>
 				</>

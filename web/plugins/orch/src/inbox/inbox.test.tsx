@@ -514,3 +514,15 @@ describe("the inbox (29.3)", () => {
 		}
 	});
 });
+
+describe("the inbox's contents (29.14)", () => {
+	it("lists its sections, each an anchor on the page", async () => {
+		await drawn();
+		const nav = screen.getByRole("navigation", { name: "Contents" });
+		const hrefs = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
+		expect(hrefs).toEqual(["#questions", "#agents", "#merge", "#asked", "#actions"]);
+		for (const href of hrefs) {
+			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
+		}
+	});
+});

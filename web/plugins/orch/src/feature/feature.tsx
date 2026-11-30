@@ -1,11 +1,13 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { type Entry, specEntries } from "../contents";
 import { featureCrumbs } from "../crumbs";
 import { useFeature } from "../hooks";
 import { Page, Said } from "../page";
 import { Links } from "../parts/links";
 import { Notes } from "../parts/notes";
 import { SpecCard } from "../parts/spec";
+import { Contents, entryOf, Section, specEntry } from "../sections";
 import { Tasks } from "./tasks";
 
 /** A forecast's day, in the reader's own clock: udl gives an instant, the page gives a day. */
@@ -33,10 +35,20 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	// (Every write names the project: a feature's own answer says which one it is.)
 	const project = feature?.project ?? "";
 	const reading = info === null && error === null;
+	// (What the page is made of, in its order: a spec's own headings under the spec.)
+	const page = `feature/${key}`;
+	const entries: readonly Entry[] = [
+		specEntry(specEntries(info?.spec ?? "")),
+		entryOf("tasks", "Tasks"),
+		entryOf("notes", "Notes"),
+		entryOf("links", "Links"),
+		entryOf("progress", "Progress"),
+	];
 	return (
 		<Page ctx={ctx} crumbs={featureCrumbs(key, feature)} title={`Feature ${key}`}>
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the feature…</Said>}
+			{feature !== null && <Contents entries={entries} page={page} />}
 			{feature !== null && info !== null && (
 				<div className="grid gap-4 lg:grid-cols-3">
 					<div className="flex flex-col gap-4 lg:col-span-2">
@@ -48,6 +60,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 						</div>
 						<SpecCard
 							id="spec"
+							page={page}
 							onSave={async (spec) => {
 								await ctx.call("orch_set_feature", { key, project, spec });
 								await refresh();
@@ -57,6 +70,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 						/>
 						<Tasks
 							id="tasks"
+							page={page}
 							onAdd={async (title) => {
 								// (No key: udl takes the feature's next one.)
 								await ctx.call("orch_set_task", { feature: key, project, title });
@@ -75,6 +89,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 						/>
 						<Notes
 							id="notes"
+							page={page}
 							notes={info.notes}
 							onAdd={async (note) => {
 								await ctx.call("orch_add_note", {
@@ -88,15 +103,15 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 						/>
 					</div>
 					<div className="flex flex-col gap-4">
-						<section className="flex flex-col gap-1 rounded-lg border border-base-content/20 p-3 shadow-sm">
-							<h2 className="text-sm font-semibold">Progress</h2>
+						<Section id="progress" page={page} title="Progress">
 							<p className="text-2xl font-semibold">
 								{`${points.merged} of ${points.points} points`}
 							</p>
 							<p className="text-xs opacity-70">{likely(points.forecast)}</p>
-						</section>
+						</Section>
 						<Links
 							id="links"
+							page={page}
 							links={info.links}
 							onAdd={async (link) => {
 								await ctx.call("orch_add_link", {

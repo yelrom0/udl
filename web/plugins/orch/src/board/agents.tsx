@@ -1,5 +1,6 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { type Agent, POINTS, type Progress, type Task } from "../model";
+import { Section } from "../sections";
 import { carry, carrying, drop, reordered, taskOf } from "./drops";
 
 /** What an agent's state looks like: the dot's colour (DESIGN.md's own table). */
@@ -156,7 +157,7 @@ export function AgentsPane({
 	readonly refresh: () => Promise<void>;
 }) {
 	return (
-		<section aria-label="Agents" className="flex flex-col gap-3">
+		<Section id="agents" page="board" title="Agents">
 			{agents.length === 0 ? (
 				<p className="text-xs opacity-60">No agents yet.</p>
 			) : (
@@ -172,6 +173,6 @@ export function AgentsPane({
 					/>
 				))
 			)}
-		</section>
+		</Section>
 	);
 }

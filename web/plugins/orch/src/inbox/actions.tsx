@@ -33,7 +33,7 @@ function Row({ action }: { readonly action: Action }) {
  */
 export function ActionsCard({ actions }: { readonly actions: readonly Action[] }) {
 	return (
-		<Card count={actions.length} title="To action">
+		<Card count={actions.length} id="actions" page="inbox" title="To action">
 			{actions.length === 0 ? (
 				<p className="text-sm opacity-70">Nothing needs a person.</p>
 			) : (
