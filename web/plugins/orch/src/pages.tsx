@@ -10,6 +10,7 @@ import { Page, Said } from "./page";
 import { ProgressPage } from "./progress/progress";
 import { QuestionPageView } from "./qa/page";
 import { QaPage } from "./qa/qa";
+import { SearchPage } from "./searchPage";
 import { TaskPage } from "./task/task";
 
 /** The questions (29.7's page): what agents are asking, and what was decided. */
@@ -37,6 +38,7 @@ export const pages: Readonly<Record<string, Component<RouteProps>>> = {
 	progress: ProgressPage,
 	"features/$key": FeaturePage,
 	"tasks/$key": TaskPage,
+	search: SearchPage,
 	agents: AgentsPage,
 	"agents/$name": AgentPage,
 	questions: QuestionsPage,

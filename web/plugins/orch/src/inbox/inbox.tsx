@@ -33,7 +33,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 
 	if (error !== null) {
 		return (
-			<Page crumbs={trail()} title="Inbox">
+			<Page ctx={ctx} crumbs={trail()} title="Inbox">
 				<p className="text-error" role="alert">
 					{error}
 				</p>
@@ -42,7 +42,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 	}
 	if (inbox === null) {
 		return (
-			<Page crumbs={trail()} title="Inbox">
+			<Page ctx={ctx} crumbs={trail()} title="Inbox">
 				<Said>Reading what waits on a person…</Said>
 			</Page>
 		);
@@ -52,7 +52,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 	const rest = inbox.questions.filter((one) => !one.blocking);
 	const actions = inbox.actions;
 	return (
-		<Page crumbs={trail()} title="Inbox">
+		<Page ctx={ctx} crumbs={trail()} title="Inbox">
 			<Said>{WHAT}</Said>
 			{blocking.length > 0 && (
 				<section className="flex flex-col gap-2" id="questions">

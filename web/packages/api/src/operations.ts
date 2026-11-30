@@ -128,6 +128,7 @@ export const operations = {
 	orch_runner_login_status: { method: "post", path: "/plugins/orch/runner_login_status" },
 	orch_runner_logout: { method: "post", path: "/plugins/orch/runner_logout" },
 	orch_runner_setup: { method: "post", path: "/plugins/orch/runner_setup" },
+	orch_search: { method: "post", path: "/plugins/orch/search" },
 	orch_send: { method: "post", path: "/plugins/orch/send" },
 	orch_session_stream: { method: "get", path: "/orch/sessions/{session}/stream" },
 	orch_set_action: { method: "post", path: "/plugins/orch/set_action" },

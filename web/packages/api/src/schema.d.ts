@@ -2458,6 +2458,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The project's tasks a query finds, newest change first (29.15): a word of its key or
+         * @description The project's tasks a query finds, newest change first (29.15): a word of its key or
+         *     title (case-insensitive), and every `tag:<name>` term a tag it carries. A query of tags
+         *     alone finds by them; a query of words alone by their key and title.
+         */
+        post: operations["orch_search"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/send": {
         parameters: {
             query?: never;
@@ -6267,6 +6289,52 @@ export interface components {
             unsized: number;
         };
         /**
+         * Found
+         * @description A task a search found: enough to know it, and to follow it.
+         */
+        Found: {
+            /**
+             * Feature
+             * @description The feature it is part of.
+             */
+            feature: string;
+            /**
+             * Key
+             * @description Its key.
+             */
+            key: string;
+            /** @description Where it is. */
+            state: components["schemas"]["State"];
+            /**
+             * Tags
+             * @description What it is tagged with.
+             */
+            tags?: string[];
+            /**
+             * Title
+             * @description What it is, in a line.
+             */
+            title: string;
+        };
+        /**
+         * FoundTasks
+         * @description What a search found, newest change first.
+         */
+        FoundTasks: {
+            /** @description The project it searched. */
+            project: components["schemas"]["Name"];
+            /**
+             * Query
+             * @description What it was asked for, as it was given.
+             */
+            query: string;
+            /**
+             * Tasks
+             * @description The tasks it found, the one changed last first.
+             */
+            tasks?: components["schemas"]["Found"][];
+        };
+        /**
          * FreeUsage
          * @description A free model's allowance: what the account has, what this agent has sent, and when the
          *     allowance resets.
@@ -7449,6 +7517,11 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
             /** @description Only the tasks in this state. */
             state?: components["schemas"]["State"] | null;
+            /**
+             * Tag
+             * @description Only the tasks carrying this tag (29.15).
+             */
+            tag?: string | null;
             /**
              * Text
              * @description Only the tasks whose title or spec holds this text.
@@ -10275,6 +10348,20 @@ export interface components {
             scripts: components["schemas"]["ScriptInfo"][];
         };
         /**
+         * SearchRequest
+         * @description Finding tasks by a word of their key or title, or by a tag (29.15).
+         */
+        SearchRequest: {
+            /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Query
+             * @description What to look for: words matched against a task's key and title, and `tag:<name>` terms
+             *     that a task must carry (several all apply; the words beside them still match).
+             */
+            query: string;
+        };
+        /**
          * SecretsSettings
          * @description The [secrets] table: where udl keeps secrets (tokens, keys, passwords), which are never
          *     in a database, the config or a log.
@@ -11073,6 +11160,12 @@ export interface components {
              * @description Its spec, as markdown.
              */
             spec?: string | null;
+            /**
+             * Tags
+             * @description What it is, for finding it again (29.15), as a set: what is given replaces what it had,
+             *     and an empty set clears them (none given keeps them).
+             */
+            tags?: string[] | null;
             /** @description What kind of work it is: a build, a person's, or a review's. */
             task_kind?: components["schemas"]["TaskKind"] | null;
             /**
@@ -11970,6 +12063,13 @@ export interface components {
              * @default open
              */
             state: components["schemas"]["State"];
+            /**
+             * Tags
+             * @description What it is, for finding it again (29.15): lowercase slugs, sorted and without repeats, so
+             *     two tasks with the same tags read the same. A set in meaning; a list in storage, as `needs`
+             *     is, because every database plugin keeps a record as JSON.
+             */
+            tags?: string[];
             /**
              * @description What kind of work it is: a build, a person's, or a review's. (Not `kind`: a record's
              *     `kind` is the name of its kind, and a field may not shadow it.)
@@ -21206,6 +21306,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunnerSetup"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_search: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundTasks"];
                 };
             };
             /** @description Bad Request */

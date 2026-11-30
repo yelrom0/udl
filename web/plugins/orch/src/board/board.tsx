@@ -37,7 +37,7 @@ export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 	);
 	const reading = project === "" && error === null;
 	return (
-		<Page crumbs={pageCrumbs("Board")} title="Board">
+		<Page ctx={ctx} crumbs={pageCrumbs("Board")} title="Board">
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the board…</Said>}
 			{!reading && error === null && (

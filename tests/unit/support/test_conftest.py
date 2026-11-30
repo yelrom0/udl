@@ -16,9 +16,7 @@ the controller clears it up as it ends. And Hypothesis never times a test: a loa
 slowness is not what any of them checks. And `$HOME` is the temporary home, as the XDG dirs are: on
 30 Nov a test's real local shell wrote `$HOME/.config/opencode/opencode.json` over the person's own
 OpenCode config, which stopped every build agent. Only the smoke tests (`network`) keep the real
-home, since the harnesses they run read their sign-ins from it. And a test's temporary folders,
-and its child processes', are the run's own (`TMPDIR`), which pytest prunes: on 30 Nov 146,049
-folders left by test_hosts.py's strategy had filled most of /tmp's inodes.
+home, since the harnesses they run read their sign-ins from it.
 """
 
 # System Imports
@@ -51,8 +49,6 @@ SHARED_RUN = "tests/unit/support/probes/shared_run.py"
 """A test each worker runs, saying which run it is in."""
 SMOKE_HOME = "tests/smoke/test_home.py"
 """A smoke test, marked `network` by tests/conftest.py as it is collected, that checks the home."""
-LEAVES_TEMP = "tests/unit/support/probes/leaves_temp.py"
-"""A test that makes temporary folders, itself and in a child process, and leaves them."""
 
 
 def child_pytest(
@@ -258,25 +254,3 @@ def test_a_leaked_socket_names_nothing_without_the_fixture() -> None:
     assert "ERROR at teardown of test_a_socket_is_left_open" in out, out
     assert "ResourceWarning: unclosed <socket.socket" in out, out
     assert "UNCLOSED SOCKET" not in out
-
-
-def test_a_test_s_temporary_folders_stay_in_the_run_s_own_folder(tmp_path: Path) -> None:
-    """(30 Nov: test_hosts.py's folder strategy made a `mkdtemp` folder for every example and never
-    removed one, and 146,049 of them filled most of /tmp's inodes. A test's temporary folders,
-    and its child processes' through `TMPDIR`, are under the run's own temporary folder, which
-    pytest prunes to its last few runs, and none is left in the shared one.)"""
-    shared = tmp_path / "shared"
-    shared.mkdir()
-
-    done = child_pytest(LEAVES_TEMP, env={**os.environ, "TMPDIR": str(shared)})
-
-    assert done.returncode == 0, done.stdout + done.stderr
-    left = sorted(one.name for one in shared.iterdir() if one.name.startswith("udl-probe-left-"))
-    assert left == [], f"left in the shared temporary folder: {left}"
-    # (Under a run's numbered folder, `pytest-of-<user>/pytest-<N>`, which is what pytest prunes:
-    # a fixed folder beside it would never be cleared.)
-    kept = sorted(
-        one.relative_to(shared).as_posix()
-        for one in shared.glob("pytest-of-*/pytest-[0-9]*/**/udl-probe-left-*")
-    )
-    assert len(kept) == 2, f"both are in the run's numbered folder, which pytest prunes: {kept}"

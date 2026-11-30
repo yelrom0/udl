@@ -5,6 +5,7 @@ import { LinkChip } from "../linkChip";
 import type { Task } from "../model";
 import { SizeChip } from "../sizeChip";
 import type { OpenPull } from "../stores/feature";
+import { TagChips } from "../tagChip";
 
 /** What `<Tasks>` is given: a feature's tasks, and what the page may do to them. */
 export interface TasksProps {
@@ -68,6 +69,7 @@ export function Tasks({ tasks, pulls, onAdd, onSplit, id }: TasksProps) {
 									{task.state}
 								</span>
 								<SizeChip size={task.size} />
+								<TagChips tags={task.tags} />
 								{pulls[task.key] !== undefined && (
 									<LinkChip
 										kind="pull"

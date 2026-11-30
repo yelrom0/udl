@@ -10,7 +10,6 @@ Fixtures shared by every test
 import gc
 import logging
 import os
-import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -110,18 +109,9 @@ def isolated_user_dirs(
     Tests can never read or write the real user's config, data or downloads, and a path a host
     shell builds from `$HOME` (`$HOME/.config/opencode/…`) is the temporary home's too. A smoke
     test (`network`) keeps the real `$HOME`: the harnesses it runs read their sign-ins there.
-    And `tempfile`'s folder, and `TMPDIR` for the processes a test starts, are under pytest's base
-    temporary folder, so a folder a test leaves is pruned with its run.
     """
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", _PLAYWRIGHT_BROWSERS_PATH)
-    # (A test's temporary folders, and its child processes' through `TMPDIR`, are the run's own:
-    # under pytest's base temporary folder, which it prunes to the last few runs. On 30 Nov
-    # test_hosts.py's folder strategy had left 146,049 `mkdtemp` folders in the shared /tmp.)
-    temp = tmp_path_factory.getbasetemp() / "tmp"
-    temp.mkdir(exist_ok=True)
-    monkeypatch.setenv("TMPDIR", str(temp))
-    monkeypatch.setattr(tempfile, "tempdir", str(temp))
     # (The marker itself, not any keyword called `network`: a node name or a parametrize id is a
     # keyword too, and must not keep the real home. A marker written on a test is a `Mark` there;
     # one `add_marker` adds, as tests/smoke's is added below, is the `MarkDecorator` it was given.)

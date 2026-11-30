@@ -33,6 +33,7 @@ function task(over: Partial<Task> & Pick<Task, "key" | "title">): Task {
 		state: "queued",
 		assignee: "deepseek-a",
 		size: null,
+		tags: [],
 		needs: [],
 		spec: "",
 		hold: null,
