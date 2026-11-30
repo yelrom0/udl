@@ -122,6 +122,8 @@ async def test_a_tool_s_schema_allows_what_its_response_sends(tmp_path: Path) ->
     for op in every:
         if not op.hints.mcp:
             continue
+        if op.name == "orch_chat_ask_permission":
+            continue  # (the prompt tool answers one text block, not a schema: 27.11)
         name = op.name
         sent = TypeAdapter[BaseModel](op.response).json_schema(mode="serialization")
         assert tools[name].output_schema is not None

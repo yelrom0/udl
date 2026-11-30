@@ -118,15 +118,22 @@ def create_server(
         # tool's metadata behind `_tool_manager`, and `add_tool` is what hands the tool back: an
         # SDK upgrade has to keep both, or the schema is the SDK's own again.)
         manager = server._tool_manager  # pyright: ignore[reportPrivateUsage]
+        # (A chat's permission prompt is the one tool whose answer is not udl's own JSON: Claude
+        # Code's `--permission-prompt-tool` reads exactly one text block holding the answer, and
+        # refuses anything else — "Expected a single text block param with type=\"text\"". So
+        # that one tool has no structured output and no output schema, and its answer is the text
+        # block; every other tool keeps both (27.11.)
+        prompt = op.name == "orch_chat_ask_permission"
         added = manager.add_tool(
             tool,
             name=op.name,
             title=op.title,
             description=op.description,
             annotations=_annotations(op),
-            structured_output=True,
+            structured_output=not prompt,
         )
-        added.fn_metadata.output_schema = _answer_schema(op.response)
+        if not prompt:
+            added.fn_metadata.output_schema = _answer_schema(op.response)
     return server
 
 
@@ -183,6 +190,21 @@ async def _as_caller(ctx: Context, service: UDLService) -> None:
     current_principal.set(principal)
 
 
+def _as_prompt_answer(op: Operation, answer: BaseModel) -> BaseModel:
+    """A chat's permission prompt as the one text block its protocol reads (27.11): the answer's
+    own `as_text` JSON, wrapped so the SDK sends it as text and nothing else."""
+    as_text = getattr(answer, "as_text", None)
+    if op.name != "orch_chat_ask_permission" or as_text is None:
+        return answer
+    return _TextAnswer(text=as_text())
+
+
+class _TextAnswer(BaseModel):
+    """One tool answer that is a single text block (the permission prompt's, 27.11)."""
+
+    text: str
+
+
 def _tool[Q: BaseModel](
     op: Operation,
     request: type[Q],
@@ -196,7 +218,8 @@ def _tool[Q: BaseModel](
         called = current_caller.set(Caller.MCP)
         try:
             await _as_caller(ctx, service())
-            return await run(service(), request.model_validate(arguments), ctx)
+            answer = await run(service(), request.model_validate(arguments), ctx)
+            return _as_prompt_answer(op, answer)
         except UDLError as e:
             raise ToolError(_described(e)) from e
         except ValidationError as e:  # (what the request's own checks refuse)
