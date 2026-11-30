@@ -47,6 +47,8 @@ CLEAN = "tests/unit/support/probes/clean.py"
 """A module that leaks nothing, run after it."""
 SHARED_RUN = "tests/unit/support/probes/shared_run.py"
 """A test each worker runs, saying which run it is in."""
+SMOKE_HOME = "tests/smoke/test_home.py"
+"""A smoke test, marked `network` by tests/conftest.py as it is collected, that checks the home."""
 
 
 def child_pytest(
@@ -103,6 +105,14 @@ def test_only_the_marker_keeps_the_real_home(case: str) -> None:
 def test_a_smoke_test_keeps_the_person_s_own_home() -> None:
     """(A smoke test runs the real harnesses, which read their sign-ins from the real home.)"""
     assert Path.home() == STARTED_HOME
+
+
+def test_a_test_marked_as_it_is_collected_keeps_the_real_home_too() -> None:
+    """(tests/conftest.py marks tests/smoke's tests `network` with `add_marker`, which keeps a
+    `MarkDecorator` among a test's keywords rather than a `Mark`: that one keeps the home too.)"""
+    done = child_pytest(SMOKE_HOME, "-m", "network")
+
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_a_suite_run_under_a_git_hook_gives_no_test_its_variables(tmp_path: Path) -> None:
