@@ -28,7 +28,7 @@ function matches(
  */
 export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 	const { project, features, tasks, agents, suggestions, merge, progress, error, refresh } =
-		useBoard(ctx);
+		useBoard(ctx, search.project ?? "");
 	const { state, text } = { state: search.state ?? "", text: search.text ?? "" };
 	const shown = tasks.filter((task) => matches(task, state, text));
 	// (A suggestion is a task too, so the same filters apply: it is one nothing has started.)

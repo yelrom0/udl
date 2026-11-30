@@ -131,7 +131,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								kind="task"
 								name="Unblocks"
 							/>
-							<PullCard links={info.links} readiness={readiness} />
+							<PullCard id="pull" links={info.links} readiness={readiness} />
 							<Links
 								id="links"
 								links={info.links}

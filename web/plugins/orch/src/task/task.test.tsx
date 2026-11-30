@@ -123,6 +123,8 @@ describe("a task's page (29.5)", () => {
 		await read();
 
 		const pull = screen.getByRole("region", { name: "Pull" });
+		// (29.13 gives each section a stable id, for 29.14's contents list.)
+		expect(pull.id).toBe("pull");
 		expect(within(pull).getByRole("link", { name: /#80/ })).toBeTruthy();
 		expect(within(pull).getByText("CI is red")).toBeTruthy();
 		expect(within(pull).getByText("a nit in docs")).toBeTruthy();

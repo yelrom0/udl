@@ -207,3 +207,21 @@ describe("the board store", () => {
 		stop();
 	});
 });
+
+describe("the board, opened on a project", () => {
+	it("reads the project it was given, not whichever udl defaults to", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as JsonValue);
+		const { store, stop } = boardStore(fake.ctx, "other");
+		await settle();
+
+		expect(fake.calls.find((one) => one.name === "orch_list_features")?.request).toEqual({
+			project: "other",
+		});
+		// (Every other read follows that project's answer.)
+		expect(fake.calls.find((one) => one.name === "orch_list_tasks")?.request).toEqual({
+			project: "udl",
+		});
+		expect(store.getState().project).toBe("udl");
+		stop();
+	});
+});

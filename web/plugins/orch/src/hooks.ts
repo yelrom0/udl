@@ -134,8 +134,10 @@ export function useQuestions(ctx: UIContext): Refreshable<QuestionsState> {
 }
 
 /** The board's four lists (29.4). */
-export function useBoard(ctx: UIContext): Refreshable<BoardState> {
-	return useLoaded(ctx, boardStore, NO_BOARD);
+export function useBoard(ctx: UIContext, project = ""): Refreshable<BoardState> {
+	// (A stable maker: the store is remade when the project does, not on every draw.)
+	const make = useCallback((one: UIContext) => boardStore(one, project), [project]);
+	return useLoaded(ctx, make, NO_BOARD);
 }
 
 /** The progress page before it is read. */

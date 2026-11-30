@@ -104,15 +104,19 @@ export function StateBox({
 export function PullCard({
 	links,
 	readiness,
+	id,
 }: {
 	readonly links: readonly Link[];
 	readonly readiness: Readiness | null;
+	/** Where the section is, for a page that links to it (29.14's contents list). */
+	readonly id?: string | undefined;
 }) {
 	const pulls = links.filter((link) => link.link_kind === "pull");
 	return (
 		<section
 			aria-label="Pull"
 			className="flex flex-col gap-2 rounded-lg border border-base-content/20 p-3 shadow-sm"
+			id={id}
 		>
 			<h2 className="text-sm font-semibold">Pull</h2>
 			{pulls.length === 0 ? (

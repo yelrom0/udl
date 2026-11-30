@@ -14,6 +14,11 @@ export function at(route: string): string {
 /** The plugin's home: the inbox, the page a person reads first. */
 export const HOME = "Inbox";
 
+/** A project's own page: the board, opened on that project (never whichever udl defaults to). */
+export function projectPage(project: string): string {
+	return `${at("board")}?project=${encodeURIComponent(project)}`;
+}
+
 /** A page's crumbs: the home, then what was walked; the last is the page itself, never a link. */
 export function trail(...walked: Crumb[]): readonly Crumb[] {
 	// (On the home page itself the home is the page: one crumb, and no link to where you are.)
@@ -40,7 +45,7 @@ export function taskCrumbs(
 ): readonly Crumb[] {
 	const walked: Crumb[] = [];
 	if (feature !== null) {
-		walked.push({ label: feature.project, href: at("board") });
+		walked.push({ label: feature.project, href: projectPage(feature.project) });
 		walked.push({
 			label: `Feature ${feature.key} ${feature.title}`,
 			href: at(`features/${encodeURIComponent(feature.key)}`),
@@ -57,7 +62,7 @@ export function featureCrumbs(
 ): readonly Crumb[] {
 	const walked: Crumb[] = [];
 	if (feature !== null) {
-		walked.push({ label: feature.project, href: at("board") });
+		walked.push({ label: feature.project, href: projectPage(feature.project) });
 	}
 	walked.push({ label: `Feature ${key}${feature === null ? "" : ` ${feature.title}`}` });
 	return trail(...walked);
@@ -73,5 +78,6 @@ export function questionCrumbs(key: string, title: string | null): readonly Crum
 
 /** An agent's way in: the home, the agents, then the agent. */
 export function agentCrumbs(name: string): readonly Crumb[] {
-	return trail({ label: "Agents", href: at("agents") }, { label: name });
+	// (A page opened before it has read the agent says "Agent", as its heading does.)
+	return trail({ label: "Agents", href: at("agents") }, { label: name === "" ? "Agent" : name });
 }

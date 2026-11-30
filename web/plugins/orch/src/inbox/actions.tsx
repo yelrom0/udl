@@ -13,7 +13,9 @@ const GROUPS: readonly { readonly when: string; readonly title: string }[] = [
 function Row({ action }: { readonly action: Action }) {
 	return (
 		<li className="flex flex-wrap items-center gap-2 border-base-content/10 border-b py-2 text-sm last:border-b-0">
-			<KeyLink kind="task" label={action.key} title={action.title} />
+			<span className="min-w-0 flex-1">
+				<KeyLink kind="task" label={action.key} title={action.title} />
+			</span>
 			{action.after !== null && (
 				<span className="flex items-center gap-1 text-xs opacity-70">
 					<span>after</span>

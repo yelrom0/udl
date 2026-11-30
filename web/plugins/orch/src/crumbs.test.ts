@@ -4,6 +4,7 @@ import {
 	at,
 	featureCrumbs,
 	pageCrumbs,
+	projectPage,
 	questionCrumbs,
 	taskCrumbs,
 	trail,
@@ -38,7 +39,7 @@ describe("a page's crumbs", () => {
 			),
 		).toEqual([
 			["Inbox", at("inbox")],
-			["udl", at("board")],
+			["udl", projectPage("udl")],
 			["Feature 29 Screens and the plugin", at("features/29")],
 			["Task 29.13 Titles as links", null],
 		]);
@@ -54,7 +55,7 @@ describe("a page's crumbs", () => {
 	it("goes home, then the project, then the feature", () => {
 		expect(said(featureCrumbs("29", { title: "Screens and the plugin", project: "udl" }))).toEqual([
 			["Inbox", at("inbox")],
-			["udl", at("board")],
+			["udl", projectPage("udl")],
 			["Feature 29 Screens and the plugin", null],
 		]);
 	});
@@ -64,6 +65,14 @@ describe("a page's crumbs", () => {
 			["Inbox", at("inbox")],
 			["Q&A", at("questions")],
 			["Q-8 Screens", null],
+		]);
+	});
+
+	it('says "Agent" for a page opened before it has read the agent', () => {
+		expect(said(agentCrumbs(""))).toEqual([
+			["Inbox", at("inbox")],
+			["Agents", at("agents")],
+			["Agent", null],
 		]);
 	});
 
