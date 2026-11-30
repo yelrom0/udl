@@ -17,7 +17,7 @@ import pytest
 from pydantic import JsonValue
 
 # Local Imports
-from support.claude_settings import allows_ls, ls_is_allowed, user_settings
+from support.claude_settings import allows, runs_without_asking, user_settings
 
 
 def said(allow: list[JsonValue]) -> dict[str, JsonValue]:
@@ -26,48 +26,57 @@ def said(allow: list[JsonValue]) -> dict[str, JsonValue]:
 
 
 @pytest.mark.parametrize(
-    ("allow", "expected"),
+    ("command", "allow", "expected"),
     [
-        ([], False),
-        (["Bash"], True),
-        (["Bash(*)"], True),
-        (["Bash(ls)"], True),
-        (["Bash(ls: *)"], True),
-        (["Bash(ls:*)"], True),
-        (["Bash(l*)"], True),
-        (["Bash(ls -la)"], False),
-        (["Bash(git status)"], False),
-        (["Read(~/x)"], False),
-        ([3], False),
+        ("ls", [], False),
+        ("ls", ["Bash"], True),
+        ("ls", ["Bash(*)"], True),
+        ("ls", ["Bash(ls)"], True),
+        ("ls", ["Bash(ls: *)"], True),
+        ("ls", ["Bash(ls:*)"], True),
+        ("ls", ["Bash(l*)"], True),
+        ("ls", ["Bash(ls -la)"], False),
+        ("ls", ["Bash(git status)"], False),
+        ("ls", ["Read(~/x)"], False),
+        ("ls", [3], False),
+        ("touch", [], False),
+        ("touch", ["Bash"], True),
+        ("touch", ["Bash(touch:*)"], True),
+        ("touch", ["Bash(t*)"], True),
+        ("touch", ["Bash(ls)"], False),
+        ("touch", ["Bash(l*)"], False),
+        ("touch", ["Write"], False),
     ],
 )
-def test_what_lets_ls_run_without_asking(allow: list[JsonValue], expected: bool) -> None:
-    assert ls_is_allowed(said(allow)) is expected
+def test_what_lets_a_command_run_without_asking(
+    command: str, allow: list[JsonValue], expected: bool
+) -> None:
+    assert runs_without_asking(said(allow), command) is expected
 
 
 def test_a_settings_document_that_is_not_one() -> None:
     """(No file, bad JSON, no `permissions`, `allow` not a list: nothing is allowed.)"""
-    assert ls_is_allowed(None) is False
-    assert ls_is_allowed("nope") is False
-    assert ls_is_allowed({}) is False
-    assert ls_is_allowed({"permissions": None}) is False
-    assert ls_is_allowed({"permissions": {"allow": None}}) is False
-    assert ls_is_allowed({"permissions": {"allow": "Bash"}}) is False
-    assert allows_ls(None) is False
+    assert runs_without_asking(None, "ls") is False
+    assert runs_without_asking("nope", "ls") is False
+    assert runs_without_asking({}, "ls") is False
+    assert runs_without_asking({"permissions": None}, "ls") is False
+    assert runs_without_asking({"permissions": {"allow": None}}, "ls") is False
+    assert runs_without_asking({"permissions": {"allow": "Bash"}}, "ls") is False
+    assert allows(None, "ls") is False
 
 
 def test_the_settings_files_are_merged(tmp_path: Path) -> None:
     """(Claude Code merges the allow rules: a local file does not hide the main one's.)"""
     (tmp_path / "settings.json").write_text(json.dumps(said(["Bash(ls)"])))
     (tmp_path / "settings.local.json").write_text(json.dumps(said([])))
-    assert ls_is_allowed(user_settings(tmp_path)) is True
+    assert runs_without_asking(user_settings(tmp_path), "ls") is True
 
     (tmp_path / "settings.json").write_text(json.dumps(said([])))
     (tmp_path / "settings.local.json").write_text(json.dumps(said(["Bash(ls)"])))
-    assert ls_is_allowed(user_settings(tmp_path)) is True
+    assert runs_without_asking(user_settings(tmp_path), "ls") is True
 
     (tmp_path / "settings.local.json").write_text(json.dumps(said(["Bash(git)"])))
-    assert ls_is_allowed(user_settings(tmp_path)) is False
+    assert runs_without_asking(user_settings(tmp_path), "ls") is False
 
 
 def test_a_settings_file_that_is_not_json(tmp_path: Path) -> None:
