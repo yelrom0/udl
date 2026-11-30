@@ -47,6 +47,7 @@ from udl.core.operations import Caller, Operation, OperationRegistry, current_ca
 from udl.core.service import UDLService
 from udl.db.models import JsonObject
 from udl.errors import UDLError
+from udl.plugins.apps.orch.chat import PermissionAnswer
 
 DEFAULT_WAIT: Final = 120.0
 """Seconds the download tool waits for its downloads, unless the agent says otherwise."""
@@ -123,7 +124,7 @@ def create_server(
         # refuses anything else — "Expected a single text block param with type=\"text\"". So
         # that one tool has no structured output and no output schema, and its answer is the text
         # block; every other tool keeps both (27.11.)
-        prompt = op.name == "orch_chat_ask_permission"
+        prompt = op.name == PROMPT_TOOL
         added = manager.add_tool(
             tool,
             name=op.name,
@@ -190,19 +191,17 @@ async def _as_caller(ctx: Context, service: UDLService) -> None:
     current_principal.set(principal)
 
 
-def _as_prompt_answer(op: Operation, answer: BaseModel) -> BaseModel:
+PROMPT_TOOL: Final = "orch_chat_ask_permission"
+"""The one tool whose answer is a text block, not structured content (27.11): a chat's harness
+asks it before it acts, and Claude Code's `--permission-prompt-tool` reads one text block."""
+
+
+def _as_prompt_answer(op: Operation, answer: BaseModel) -> BaseModel | str:
     """A chat's permission prompt as the one text block its protocol reads (27.11): the answer's
-    own `as_text` JSON, wrapped so the SDK sends it as text and nothing else."""
-    as_text = getattr(answer, "as_text", None)
-    if op.name != "orch_chat_ask_permission" or as_text is None:
+    own JSON, as the block's text (the SDK sends a `str` as text, not as JSON)."""
+    if op.name != PROMPT_TOOL or not isinstance(answer, PermissionAnswer):
         return answer
-    return _TextAnswer(text=as_text())
-
-
-class _TextAnswer(BaseModel):
-    """One tool answer that is a single text block (the permission prompt's, 27.11)."""
-
-    text: str
+    return answer.as_text()
 
 
 def _tool[Q: BaseModel](
@@ -210,11 +209,11 @@ def _tool[Q: BaseModel](
     request: type[Q],
     run: Callable[[UDLService, Q, Context], Awaitable[BaseModel]],
     service: Callable[[], UDLService],
-) -> Callable[..., Awaitable[BaseModel]]:
+) -> Callable[..., Awaitable[BaseModel | str]]:
     """The tool function for `op`: its parameters are the request's fields (described), so they
     are the tool's arguments, and it returns the response."""
 
-    async def tool(ctx: Context, **arguments: Any) -> BaseModel:
+    async def tool(ctx: Context, **arguments: Any) -> BaseModel | str:
         called = current_caller.set(Caller.MCP)
         try:
             await _as_caller(ctx, service())

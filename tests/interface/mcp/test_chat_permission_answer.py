@@ -100,10 +100,7 @@ async def test_an_allow_is_one_text_block_with_the_input(
     [block] = answer.content
     assert isinstance(block, TextContent)
     assert block.type == "text"
-    # (The SDK wraps the answer's text: what Claude Code reads is that one block.)
-    assert json.loads(block.text)["text"] == json.dumps(
-        {"behavior": "allow", "updatedInput": {"command": "ls"}}
-    )
+    assert json.loads(block.text) == {"behavior": "allow", "updatedInput": {"command": "ls"}}
 
 
 async def test_a_deny_is_one_text_block_with_the_reason(harness: Harness, no_wait: None) -> None:
@@ -117,7 +114,7 @@ async def test_a_deny_is_one_text_block_with_the_reason(harness: Harness, no_wai
 
     [block] = answer.content
     assert isinstance(block, TextContent)
-    said = json.loads(json.loads(block.text)["text"])
+    said = json.loads(block.text)
     assert said["behavior"] == "deny"
     assert isinstance(said["message"], str)
     assert said["message"]
