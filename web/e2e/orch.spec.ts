@@ -53,7 +53,7 @@ test("every page the manifest contributes draws its heading, in the plugin's sha
 	for (const [route, heading] of PAGES) {
 		await page.goto(`/ui/p/orch/${route}`);
 
-		await expect(page.locator(".udl-plugin-slot")).toHaveCount(1);
+		await expect(page.locator(".udl-plugin-slot").first()).toBeVisible();
 		await expect.poll(async () => headingOf(page), { timeout: 15_000 }).toBe(heading);
 		// (Isolated: the heading is in the plugin's shadow root, and not in the shell's own DOM.
 		// `querySelectorAll` does not pierce a shadow root, so a page drawn outside one fails

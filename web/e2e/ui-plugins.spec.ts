@@ -46,7 +46,7 @@ test("a plugin's stylesheet is adopted, its @property hoisted, and its theme the
 	const csp = headers["content-security-policy"] ?? "";
 	const theme = await page.evaluate(() => document.documentElement.dataset.theme);
 
-	const slot = page.locator(".udl-plugin-slot").first();
+	const slot = page.getByText("Hello from the plugin, on hello").locator("..").locator("..");
 	await expect
 		.poll(async () =>
 			slot.evaluate((host) => {

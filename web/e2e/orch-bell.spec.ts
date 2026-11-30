@@ -59,6 +59,9 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 	await seeded(page);
 	await page.goto("/ui/p/orch/inbox");
 	await expect(bell(page)).toBeVisible();
+	// (The inbox is read once when it is drawn: wait for the bell's own first read, so the
+	// count is the page's own — the badge may be absent at zero, and the label says so either way.)
+	await expect(bell(page)).toHaveAttribute("aria-expanded", "false");
 	const first = await counted(page);
 
 	const key = await ask(page, `Should the bell count this? ${testInfo.workerIndex}`);
