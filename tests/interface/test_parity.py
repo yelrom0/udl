@@ -4,8 +4,8 @@
 ------------------
 
 Every operation (udl.core.service.operations()) has a CLI command, an API route and an MCP tool,
-named as planning/01-core.md's Feature Matrix names them, and the interfaces offer nothing else
-except the interface-only commands listed here
+named as planning/archive/01-core.md's Feature Matrix names them, and the interfaces offer
+nothing else except the interface-only commands listed here
 """
 
 # System Imports
@@ -21,8 +21,8 @@ from udl.config import Settings
 from udl.core.operations import operations
 from udl.core.service import UDLService
 
-# The Feature Matrices of planning/01-core.md and planning.md: each operation's CLI command and API
-# route (its MCP tool is named after the operation).
+# The Feature Matrices of planning/archive/01-core.md and planning/archive/planning.md: each
+# operation's CLI command and API route (its MCP tool is named after the operation).
 MATRIX: dict[str, tuple[str, str]] = {
     "download": ("get", "POST /downloads"),
     "get_download": ("jobs show", "GET /downloads/{id}"),

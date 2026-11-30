@@ -49,7 +49,7 @@ from udl.plugins.apps.orch.records import (
 )
 from udl.plugins.apps.orch.settings import OrchSettings
 
-PLAN = Path(__file__).resolve().parents[5] / "planning" / "02-agent-orchastrator.md"
+PLAN = Path(__file__).resolve().parents[5] / "planning" / "archive" / "02-agent-orchastrator.md"
 """The plan this task's own card is in (its Done when: importing it sizes 26.8)."""
 
 

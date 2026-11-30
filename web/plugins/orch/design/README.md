@@ -31,7 +31,7 @@ generations, so nothing already reviewed moved:
 - two new screens, Progress and the chat sidebar.
 
 Each edited screen was then re-themed and rendered the same way, and kept its Stitch id. Card 29.1 in
-[the plan](../../../../planning/02-agent-orchastrator.md) lists what changed where.
+[the plan](../../../../planning/archive/02-agent-orchastrator.md) lists what changed where.
 
 ## Reading them
 
