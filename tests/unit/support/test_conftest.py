@@ -211,3 +211,36 @@ def test_hypothesis_never_holds_the_machine_s_speed_against_a_test(drawn: int) -
     and Hypothesis's 250 ms of slack while it generates).)"""
     time.sleep(0.4)
     assert isinstance(drawn, int)
+
+
+LEAKS_TRACE = "tests/unit/support/probes/leaks_trace.py"
+"""A module whose test leaves an open socket, with the fixture `test_fetch.py` has."""
+LEAKS_PLAIN = "tests/unit/support/probes/leaks_plain.py"
+"""The same leak, with no fixture."""
+
+
+def test_a_leaked_socket_names_its_opener_under_the_fixture() -> None:
+    """(fetch-leak-trace: the fixture `test_fetch.py` has — tracemalloc, and a look for unclosed
+    sockets as the module ends — reports where the socket was allocated, so the next CI failure
+    says where it was opened. The child still fails: the fixture reports the socket without
+    keeping it alive, so the collector finds it too.)"""
+    done = child_pytest("--log-cli-level=WARNING", LEAKS_TRACE)
+
+    out = done.stdout + done.stderr
+    assert done.returncode == pytest.ExitCode.TESTS_FAILED, out
+    assert "ERROR at teardown of test_a_socket_is_left_open" in out, out
+    assert "ResourceWarning: unclosed <socket.socket" in out, out
+    assert "UNCLOSED SOCKET" in out, out
+    assert "socket.socket()" in out, out
+
+
+def test_a_leaked_socket_names_nothing_without_the_fixture() -> None:
+    """(Without the fixture nothing says where it was opened: the fixture is what makes the
+    difference.)"""
+    done = child_pytest(LEAKS_PLAIN)
+
+    out = done.stdout + done.stderr
+    assert done.returncode == pytest.ExitCode.TESTS_FAILED, out
+    assert "ERROR at teardown of test_a_socket_is_left_open" in out, out
+    assert "ResourceWarning: unclosed <socket.socket" in out, out
+    assert "UNCLOSED SOCKET" not in out
