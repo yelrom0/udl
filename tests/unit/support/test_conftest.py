@@ -16,7 +16,9 @@ the controller clears it up as it ends. And Hypothesis never times a test: a loa
 slowness is not what any of them checks. And `$HOME` is the temporary home, as the XDG dirs are: on
 30 Nov a test's real local shell wrote `$HOME/.config/opencode/opencode.json` over the person's own
 OpenCode config, which stopped every build agent. Only the smoke tests (`network`) keep the real
-home, since the harnesses they run read their sign-ins from it.
+home, since the harnesses they run read their sign-ins from it. And a test's temporary folders,
+and its child processes', are the run's own (`TMPDIR`), which pytest prunes: on 30 Nov 146,049
+folders left by test_hosts.py's strategy had filled most of /tmp's inodes.
 """
 
 # System Imports
@@ -47,6 +49,10 @@ CLEAN = "tests/unit/support/probes/clean.py"
 """A module that leaks nothing, run after it."""
 SHARED_RUN = "tests/unit/support/probes/shared_run.py"
 """A test each worker runs, saying which run it is in."""
+SMOKE_HOME = "tests/smoke/test_home.py"
+"""A smoke test, marked `network` by tests/conftest.py as it is collected, that checks the home."""
+LEAVES_TEMP = "tests/unit/support/probes/leaves_temp.py"
+"""A test that makes temporary folders, itself and in a child process, and leaves them."""
 
 
 def child_pytest(
@@ -103,6 +109,14 @@ def test_only_the_marker_keeps_the_real_home(case: str) -> None:
 def test_a_smoke_test_keeps_the_person_s_own_home() -> None:
     """(A smoke test runs the real harnesses, which read their sign-ins from the real home.)"""
     assert Path.home() == STARTED_HOME
+
+
+def test_a_test_marked_as_it_is_collected_keeps_the_real_home_too() -> None:
+    """(tests/conftest.py marks tests/smoke's tests `network` with `add_marker`, which keeps a
+    `MarkDecorator` among a test's keywords rather than a `Mark`: that one keeps the home too.)"""
+    done = child_pytest(SMOKE_HOME, "-m", "network")
+
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_a_suite_run_under_a_git_hook_gives_no_test_its_variables(tmp_path: Path) -> None:
@@ -211,3 +225,58 @@ def test_hypothesis_never_holds_the_machine_s_speed_against_a_test(drawn: int) -
     and Hypothesis's 250 ms of slack while it generates).)"""
     time.sleep(0.4)
     assert isinstance(drawn, int)
+
+
+LEAKS_TRACE = "tests/unit/support/probes/leaks_trace.py"
+"""A module whose test leaves an open socket, with the fixture `test_fetch.py` has."""
+LEAKS_PLAIN = "tests/unit/support/probes/leaks_plain.py"
+"""The same leak, with no fixture."""
+
+
+def test_a_leaked_socket_names_its_opener_under_the_fixture() -> None:
+    """(fetch-leak-trace: the fixture `test_fetch.py` has — tracemalloc, and a look for unclosed
+    sockets as the module ends — reports where the socket was allocated, so the next CI failure
+    says where it was opened. The child still fails: the fixture reports the socket without
+    keeping it alive, so the collector finds it too.)"""
+    done = child_pytest("--log-cli-level=WARNING", LEAKS_TRACE)
+
+    out = done.stdout + done.stderr
+    assert done.returncode == pytest.ExitCode.TESTS_FAILED, out
+    assert "ERROR at teardown of test_a_socket_is_left_open" in out, out
+    assert "ResourceWarning: unclosed <socket.socket" in out, out
+    assert "UNCLOSED SOCKET" in out, out
+    assert "socket.socket()" in out, out
+
+
+def test_a_leaked_socket_names_nothing_without_the_fixture() -> None:
+    """(Without the fixture nothing says where it was opened: the fixture is what makes the
+    difference.)"""
+    done = child_pytest(LEAKS_PLAIN)
+
+    out = done.stdout + done.stderr
+    assert done.returncode == pytest.ExitCode.TESTS_FAILED, out
+    assert "ERROR at teardown of test_a_socket_is_left_open" in out, out
+    assert "ResourceWarning: unclosed <socket.socket" in out, out
+    assert "UNCLOSED SOCKET" not in out
+
+
+def test_a_test_s_temporary_folders_stay_in_the_run_s_own_folder(tmp_path: Path) -> None:
+    """(30 Nov: test_hosts.py's folder strategy made a `mkdtemp` folder for every example and never
+    removed one, and 146,049 of them filled most of /tmp's inodes. A test's temporary folders,
+    and its child processes' through `TMPDIR`, are under the run's own temporary folder, which
+    pytest prunes to its last few runs, and none is left in the shared one.)"""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+
+    done = child_pytest(LEAVES_TEMP, env={**os.environ, "TMPDIR": str(shared)})
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    left = sorted(one.name for one in shared.iterdir() if one.name.startswith("udl-probe-left-"))
+    assert left == [], f"left in the shared temporary folder: {left}"
+    # (Under a run's numbered folder, `pytest-of-<user>/pytest-<N>`, which is what pytest prunes:
+    # a fixed folder beside it would never be cleared.)
+    kept = sorted(
+        one.relative_to(shared).as_posix()
+        for one in shared.glob("pytest-of-*/pytest-[0-9]*/**/udl-probe-left-*")
+    )
+    assert len(kept) == 2, f"both are in the run's numbered folder, which pytest prunes: {kept}"

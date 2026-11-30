@@ -26,7 +26,7 @@ describe("<KeyLink>", () => {
 	it("is mono, as a key is", () => {
 		render(<KeyLink kind="task" label="29.2" />);
 
-		expect(screen.getByRole("link", { name: "29.2" }).className).toContain("font-mono");
+		expect(screen.getByText("29.2").className).toContain("font-mono");
 	});
 
 	it("keeps a key with a slash in it whole", () => {
@@ -34,6 +34,24 @@ describe("<KeyLink>", () => {
 
 		expect(screen.getByRole("link", { name: "a/b" }).getAttribute("href")).toBe(
 			"/ui/p/orch/tasks/a%2Fb",
+		);
+	});
+});
+
+describe("<KeyLink>, with what the page is called", () => {
+	it("is one link: the key in mono, then its title", () => {
+		render(<KeyLink kind="task" label="29.13" title="Titles as links" />);
+
+		const link = screen.getByRole("link", { name: "29.13 Titles as links" });
+		expect(link.getAttribute("href")).toBe("/ui/p/orch/tasks/29.13");
+		expect(link.querySelector(".font-mono")?.textContent).toBe("29.13");
+	});
+
+	it("stays the key alone when the page does not know its title", () => {
+		render(<KeyLink kind="feature" label="29" title="" />);
+
+		expect(screen.getByRole("link", { name: "29" }).getAttribute("href")).toBe(
+			"/ui/p/orch/features/29",
 		);
 	});
 });

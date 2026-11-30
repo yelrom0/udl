@@ -1,5 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { featureCrumbs } from "../crumbs";
 import { useFeature } from "../hooks";
 import { Page, Said } from "../page";
 import { Links } from "../parts/links";
@@ -33,7 +34,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	const project = feature?.project ?? "";
 	const reading = info === null && error === null;
 	return (
-		<Page title={`Feature ${key}`}>
+		<Page crumbs={featureCrumbs(key, feature)} title={`Feature ${key}`}>
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the feature…</Said>}
 			{feature !== null && info !== null && (
@@ -46,6 +47,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 							</span>
 						</div>
 						<SpecCard
+							id="spec"
 							onSave={async (spec) => {
 								await ctx.call("orch_set_feature", { key, project, spec });
 								await refresh();
@@ -54,6 +56,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 							title="Spec"
 						/>
 						<Tasks
+							id="tasks"
 							onAdd={async (title) => {
 								// (No key: udl takes the feature's next one.)
 								await ctx.call("orch_set_task", { feature: key, project, title });
@@ -71,6 +74,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 							tasks={info.tasks}
 						/>
 						<Notes
+							id="notes"
 							notes={info.notes}
 							onAdd={async (note) => {
 								await ctx.call("orch_add_note", {
@@ -92,6 +96,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 							<p className="text-xs opacity-70">{likely(points.forecast)}</p>
 						</section>
 						<Links
+							id="links"
 							links={info.links}
 							onAdd={async (link) => {
 								await ctx.call("orch_add_link", {

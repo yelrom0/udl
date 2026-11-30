@@ -1,5 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { pageCrumbs } from "../crumbs";
 import { useBoard } from "../hooks";
 import { Page, Said } from "../page";
 import { AgentsPane } from "./agents";
@@ -27,7 +28,7 @@ function matches(
  */
 export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 	const { project, features, tasks, agents, suggestions, merge, progress, error, refresh } =
-		useBoard(ctx);
+		useBoard(ctx, search.project ?? "");
 	const { state, text } = { state: search.state ?? "", text: search.text ?? "" };
 	const shown = tasks.filter((task) => matches(task, state, text));
 	// (A suggestion is a task too, so the same filters apply: it is one nothing has started.)
@@ -36,14 +37,14 @@ export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 	);
 	const reading = project === "" && error === null;
 	return (
-		<Page title="Board">
+		<Page crumbs={pageCrumbs("Board")} title="Board">
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the board…</Said>}
 			{!reading && error === null && (
 				<>
 					<Filters navigate={ctx.navigate} search={search} />
 					<div className="grid gap-4 lg:grid-cols-3">
-						<div className="flex flex-col gap-4 lg:col-span-2">
+						<div className="flex flex-col gap-4 lg:col-span-2" id="features">
 							{shown.length === 0 && (state !== "" || text !== "") && (
 								<Said>Nothing matches that.</Said>
 							)}

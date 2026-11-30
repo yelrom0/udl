@@ -20,14 +20,22 @@ export function filtersOf(search: Readonly<Record<string, string>>): Filters {
 
 /**
  * The board's path with a filter changed: a value that is cleared leaves the query, and a query
- * with nothing left is the path alone.
+ * with nothing left is the path alone. A parameter the filters do not know — the project the
+ * board was opened on (29.13) — is carried through, so changing a filter does not change which
+ * project is drawn.
  */
 export function filterPath(
 	path: string,
 	search: Readonly<Record<string, string>>,
 	change: Partial<Filters>,
 ): string {
-	const next: Record<string, string> = { ...filtersOf(search), ...change };
+	const known = filtersOf(search);
+	const next: Record<string, string> = { ...known, ...change };
+	for (const [key, value] of Object.entries(search)) {
+		if (!(key in known)) {
+			next[key] = value;
+		}
+	}
 	const query = new URLSearchParams();
 	for (const [key, value] of Object.entries(next)) {
 		if (value !== "") {

@@ -47,7 +47,7 @@ const WATCHED: readonly string[] = [
 ];
 
 /** The board's four lists (29.4), read when the store is made and again when any of them moves. */
-export function boardStore(ctx: UIContext): Loaded<BoardState> {
+export function boardStore(ctx: UIContext, wanted = ""): Loaded<BoardState> {
 	const store = createStore<BoardState>(() => ({
 		project: "",
 		features: [] as readonly Feature[],
@@ -63,7 +63,11 @@ export function boardStore(ctx: UIContext): Loaded<BoardState> {
 		async () => {
 			// (The project's features come first: every other read is asked for that project, so
 			// a board of every project would draw one's tasks in another's columns.)
-			const features = await ctx.call("orch_list_features", {});
+			// (The board is a project's: a crumb that names one opens that one.)
+			const features = await ctx.call(
+				"orch_list_features",
+				wanted === "" ? {} : { project: wanted },
+			);
 			const project = asText(asObject(features).project);
 			const [tasks, agents, suggestions, merge, progress] = await Promise.all(
 				READS.map((name) => ctx.call(name, { project })),

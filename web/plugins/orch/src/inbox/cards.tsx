@@ -93,24 +93,6 @@ export function Counts({
 	);
 }
 
-/** A task's, a feature's or a question's key: always a link to its own page (DESIGN.md). */
-export function KeyLink({
-	kind,
-	keyName,
-}: {
-	readonly kind: "tasks" | "features" | "questions";
-	readonly keyName: string;
-}) {
-	return (
-		<a
-			className="font-mono text-sm link link-hover"
-			href={`/ui/p/orch/${kind}/${encodeURIComponent(keyName)}`}
-		>
-			{keyName}
-		</a>
-	);
-}
-
 /** A pull, as the merge lists draw it: its chip, which is a real link to it (Q-8). */
 export function PullLink({ url, title }: { readonly url: string; readonly title: string }) {
 	return <LinkChip kind="pull" url={url} title={title} />;

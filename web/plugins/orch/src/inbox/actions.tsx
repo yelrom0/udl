@@ -1,5 +1,6 @@
+import { KeyLink } from "../keyLink";
 import type { Action } from "../model";
-import { Card, KeyLink } from "./cards";
+import { Card } from "./cards";
 
 /** The three groups an action can be in (28.2), in the order a person reads them. */
 const GROUPS: readonly { readonly when: string; readonly title: string }[] = [
@@ -12,15 +13,16 @@ const GROUPS: readonly { readonly when: string; readonly title: string }[] = [
 function Row({ action }: { readonly action: Action }) {
 	return (
 		<li className="flex flex-wrap items-center gap-2 border-base-content/10 border-b py-2 text-sm last:border-b-0">
-			<KeyLink kind="tasks" keyName={action.key} />
-			<span className="min-w-0 flex-1">{action.title}</span>
+			<span className="min-w-0 flex-1">
+				<KeyLink kind="task" label={action.key} title={action.title} />
+			</span>
 			{action.after !== null && (
 				<span className="flex items-center gap-1 text-xs opacity-70">
 					<span>after</span>
-					<KeyLink kind="tasks" keyName={action.after} />
+					<KeyLink kind="task" label={action.after} />
 				</span>
 			)}
-			{action.task !== null && <KeyLink kind="tasks" keyName={action.task} />}
+			{action.task !== null && <KeyLink kind="task" label={action.task} />}
 		</li>
 	);
 }

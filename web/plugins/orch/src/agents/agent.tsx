@@ -1,6 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
+import { agentCrumbs } from "../crumbs";
 import { counted } from "../format";
 import { useAgent, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
@@ -61,6 +62,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 	};
 	return (
 		<Page
+			crumbs={agentCrumbs(agent?.name ?? name)}
 			title={
 				agent === null
 					? name === ""

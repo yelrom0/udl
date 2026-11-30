@@ -15,6 +15,8 @@ export interface TasksProps {
 	readonly onAdd?: ((title: string) => Promise<void>) | undefined;
 	/** Split one into these titles; given nothing, none may be split. */
 	readonly onSplit?: ((key: string, into: readonly string[]) => Promise<void>) | undefined;
+	/** Where the section is, for a page that links to it (29.14's contents list). */
+	readonly id?: string | undefined;
 }
 
 /** The lines a box was given, without the blank ones: one task a line. */
@@ -29,7 +31,7 @@ function linesOf(text: string): string[] {
  * A feature's tasks (29.5), in udl's order: each key a link to its page, its title, its state
  * and its size. A box adds a task, and a task can be split into pieces — one title a line.
  */
-export function Tasks({ tasks, pulls, onAdd, onSplit }: TasksProps) {
+export function Tasks({ tasks, pulls, onAdd, onSplit, id }: TasksProps) {
 	const [title, setTitle] = useState("");
 	const [splitting, setSplitting] = useState<string | null>(null);
 	const [pieces, setPieces] = useState("");
@@ -47,7 +49,7 @@ export function Tasks({ tasks, pulls, onAdd, onSplit }: TasksProps) {
 		}
 	};
 	return (
-		<section className="flex flex-col gap-2">
+		<section className="flex flex-col gap-2" id={id}>
 			<h2 className="text-sm font-semibold">Tasks</h2>
 			{error !== null && <p className="text-xs text-error">{error}</p>}
 			{tasks.length === 0 ? (

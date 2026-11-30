@@ -91,10 +91,9 @@ function TaskCard({
 				carry({ kind: "task", key: task.key });
 			}}
 		>
-			<a className="font-mono text-sm link link-hover" href={pageOf(task.key)}>
-				{task.key}
+			<a className="link link-hover min-w-0 flex-1 truncate text-sm" href={pageOf(task.key)}>
+				<span className="font-mono">{task.key}</span> {task.title}
 			</a>
-			<span className="min-w-0 flex-1 truncate text-sm">{task.title}</span>
 			<SizeChip size={task.size} />
 			<span className="badge badge-sm badge-ghost">{task.state}</span>
 			{pull !== null && <LinkChip kind="pull" url={pull} />}
@@ -136,7 +135,12 @@ function FeatureBlock({
 			<details open>
 				<summary className="flex flex-wrap items-baseline gap-2">
 					<h2 className="text-base font-semibold">
-						<span className="font-mono">{feature.key}</span> <span>{feature.title}</span>
+						<a
+							className="link link-hover"
+							href={`/ui/p/orch/features/${encodeURIComponent(feature.key)}`}
+						>
+							<span className="font-mono">{feature.key}</span> {feature.title}
+						</a>
 					</h2>
 					<span className="text-xs opacity-70">{`${merged} of ${total} points`}</span>
 				</summary>

@@ -25,6 +25,7 @@ tracker is either a feature, a task, or an `UnplacedLine`.
 
 # System Imports
 import re
+import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -514,27 +515,29 @@ def _read_cards(
 
 
 def _bullets(lines: list[str], start: int, taken: set[int]) -> list[str]:
-    """The bullets a card has, from `start` to the next heading, card or unindented prose: a
-    list item starts a bullet, an indented line continues it, and an unindented line, a
-    heading or a card ends the card (a blank line is skipped), so the phase's own prose after it
-    stays the phase's. Every line it takes is marked in `taken`, so the phase's spec
-    leaves it out too."""
-    said: list[str] = []
+    """A card's spec: its body as written, from `start` to the next heading, card or unindented
+    prose — the list markers, the nesting, the numbered steps and the wrapped lines kept — and
+    dedented only by the indentation all its lines share, so the page's markdown renders its
+    lists as lists (26.7's fix: the user saw them as one paragraph). A blank line inside it is a
+    paragraph break of its own; the ones after it are not the card's. Every line it takes is
+    marked in `taken`, so the phase's spec leaves the card out too."""
+    body: list[str] = []
     for offset, raw in enumerate(lines[start:], start):
         if _HEADING.match(raw) or _CARD.match(raw):
             break
-        found = _SUBLIST.match(raw) or _STEP.match(raw)
-        if found:
-            said.append(found["text"].strip())
-            taken.add(offset)
-        elif not raw.strip():
-            continue
-        elif raw[:1].isspace() and said:
-            said[-1] = f"{said[-1]}\n{raw.strip()}"
+        if not raw.strip():
+            body.append("")
+        elif _SUBLIST.match(raw) or _STEP.match(raw) or (raw[:1].isspace() and any(body)):
+            # (A list item of any marker, or a wrapped line of one already there.)
+            body.append(raw)
             taken.add(offset)
         else:
             break
-    return said
+    while body and not body[0].strip():
+        body.pop(0)
+    while body and not body[-1].strip():
+        body.pop()
+    return textwrap.dedent("\n".join(body)).splitlines()
 
 
 # ---------------------------------------------------------------------------------------------
