@@ -22,6 +22,7 @@ from support.antibot import AntiBotSite
 from support.browser import needs_chromium
 from udl.clock import SystemClock
 from udl.config import FetchSettings
+from udl.errors import ToolUnavailable
 from udl.fetch.browser import BrowserLane, ProfileCookies
 from udl.plugins.downloaders.base import CancelToken
 from udl.plugins.downloaders.browser import chromium
@@ -141,3 +142,15 @@ async def test_closing_a_lane_that_never_opened_does_nothing(tmp_path: Path) -> 
     await lane.close()
 
     assert not lane.open
+
+
+async def test_a_tab_after_a_close_for_good_leaves_no_holder_task(tmp_path: Path) -> None:
+    """(A close for good that races the first tab must not leave the holder task pending: the
+    loop closes with it still running, and the browser's sockets are never closed.)"""
+    lane = lane_on(tmp_path / "profile")
+    await lane.close(closing=True)
+    with pytest.raises(ToolUnavailable):
+        async with lane.tab(headers={}, cancel=CancelToken()):
+            pass
+    await asyncio.sleep(0)
+    assert not [task for task in asyncio.all_tasks() if task.get_name() == "udl fetch browser"]
