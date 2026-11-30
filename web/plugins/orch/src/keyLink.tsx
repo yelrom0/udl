@@ -22,7 +22,7 @@ const PAGES: Readonly<Record<KeyLinkProps["kind"], string>> = {
  * does not know it, or a row with no room) it is the key alone.
  */
 export function KeyLink({ kind, label, title }: KeyLinkProps) {
-	// (Its title as text, when the page knows one: the chip keeps its tooltip for a key alone.)
+	// (Its title as text, when the page knows one; a key alone is the key alone, as it was.)
 	const titled = title !== undefined && title !== "" ? title : null;
 	return (
 		<a className="link link-hover" href={`/ui/p/orch/${PAGES[kind]}/${encodeURIComponent(label)}`}>
