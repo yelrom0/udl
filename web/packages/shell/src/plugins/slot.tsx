@@ -30,6 +30,7 @@ const RECORDS: {
 	actionEditors: (spec) => spec.actionEditors,
 	widgets: (spec) => spec.widgets,
 	panels: (spec) => spec.panels,
+	header: (spec) => spec.header,
 	operationViews: (spec) => spec.operationViews,
 	resultViews: (spec) => spec.resultViews,
 	fieldWidgets: (spec) => spec.fieldWidgets,

@@ -6,7 +6,6 @@ import { BoardPage } from "./board/board";
 import { FeaturePage } from "./feature/feature";
 import { InboxPage } from "./inbox/inbox";
 import { ActionsPageView, MergePageView } from "./merge/page";
-import { Page, Said } from "./page";
 import { ProgressPage } from "./progress/progress";
 import { QuestionPageView } from "./qa/page";
 import { QaPage } from "./qa/qa";

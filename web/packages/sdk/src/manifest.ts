@@ -106,6 +106,18 @@ export type Shortcut = string | null;
  */
 export type Panels = Panel[];
 /**
+ * Which of the plugin's header contributions it is (its entry's `header` key).
+ */
+export type Id2 = string;
+/**
+ * What it is announced by.
+ */
+export type Title2 = string;
+/**
+ * What it draws in the navbar (29.16): orch's bell is the first.
+ */
+export type Header = HeaderItem[];
+/**
  * The operations whose panel it replaces (a mount of its own).
  */
 export type Operationviews = string[];
@@ -124,7 +136,7 @@ export type Nav1 = GeneratedNav | false | null;
 /**
  * What it says.
  */
-export type Title2 = string;
+export type Title3 = string;
 /**
  * The icon's name (the shell maps it to lucide's).
  */
@@ -177,6 +189,7 @@ export interface Contributions {
   widgets?: Widgets;
   themes?: Themes;
   panels?: Panels;
+  header?: Header;
   operationViews?: Operationviews;
   resultViews?: Resultviews;
   fieldWidgets?: Fieldwidgets;
@@ -206,6 +219,13 @@ export interface Panel {
   shortcut?: Shortcut;
 }
 /**
+ * Something the shell draws in the navbar, beside the theme switch (29.16).
+ */
+export interface HeaderItem {
+  id: Id2;
+  title: Title2;
+}
+/**
  * How a UI plugin guides the page udl generates for its plugin (24.7): everything here is
  * optional, and what it does not say stays as udl answered it.
  */
@@ -222,7 +242,7 @@ export interface Generated {
  * What the drawer's entry for its plugin says, when the page is generated (24.7).
  */
 export interface GeneratedNav {
-  title: Title2;
+  title: Title3;
   icon?: Icon2;
 }
 /**

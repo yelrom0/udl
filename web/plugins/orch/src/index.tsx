@@ -9,6 +9,7 @@ import type { Mount, OperationViewProps, ResultViewProps, RouteProps } from "@ud
 import { defineUIPlugin } from "@udl/ui-sdk";
 import { react } from "@udl/ui-sdk/react";
 import "./index.css";
+import { Bell } from "./bell";
 import { ChatPanel } from "./chat/chat";
 import { ImportReportView } from "./import/report";
 import { Machines } from "./machines/machines";
@@ -27,6 +28,7 @@ export default defineUIPlugin({
 	routes,
 	widgets: { orch: react(Widget) },
 	panels: { chat: react(ChatPanel) },
+	header: { bell: react(Bell) },
 	operationViews: { orch_list_runners: react<OperationViewProps>(Machines) },
 	resultViews: { orch_import_plan: react<ResultViewProps>(ImportReportView) },
 });
