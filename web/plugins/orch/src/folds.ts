@@ -44,8 +44,9 @@ function fromStore(): Stored {
 
 function readAll(): Stored {
 	const all = fromStore();
+	// (A page whose write failed is held whole, so an unfold is not undone by the store's copy.)
 	for (const [page, ids] of Object.entries(unsaved)) {
-		all[page] = [...new Set([...(all[page] ?? []), ...ids])];
+		all[page] = ids;
 	}
 	return all;
 }
