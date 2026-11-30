@@ -342,13 +342,15 @@ def test_a_card_s_numbered_and_starred_items_are_its_own() -> None:
 
     plan = parse_plan(text, source="plan.md")
 
-    assert task_of(plan, "30.1").spec == "a bullet\na star\na step"
+    assert task_of(plan, "30.1").spec == "- a bullet\n* a star\n1. a step"
 
 
 def test_the_proxmox_file_s_live_check_has_its_steps() -> None:
     """22.11's three steps are numbered, not bulleted: they are its own, not the plan's."""
     plan = parse_plan((PLANS / "03-proxmox.md").read_text(), source="03-proxmox.md")
 
+    # (22.11's steps are the tracker's sub-bullets under a task line, not a card: that path is
+    # 26.7's tracker reader, which the card's markdown fix does not touch.)
     assert task_of(plan, "22.11").spec.splitlines() == [
         "The user creates the pool and the API token in Proxmox.",
         "Claude connects an account and runs the read-only operations against the real host.",
@@ -399,10 +401,79 @@ def test_a_card_is_a_task_s_spec_and_its_needs() -> None:
     plan = parse_plan(text, source="02-agent-orchastrator.md")
 
     assert task_of(plan, "26.7").needs == ["26.6"]
-    assert task_of(plan, "26.7").spec.startswith("Build: the importer reads a plan file.")
+    assert task_of(plan, "26.7").spec.startswith("- Build: the importer reads a plan file.")
     assert "And its cards." in task_of(plan, "26.7").spec
     assert task_of(plan, "26.8").needs == ["26.3", "26.6", "26.7"]
     assert "a size" in task_of(plan, "26.8").spec
+
+
+def test_a_card_s_spec_keeps_its_markdown() -> None:
+    """(26.7's fix: the user saw the imported specs' formatting "messed up" in the web UI — a
+    card's nested list came in as bare lines, and the page's markdown joined them into one
+    paragraph. A card's spec is its body as written: the list markers, the nesting, the numbered
+    steps and the wrapped lines kept, only dedented.)"""
+    text = (
+        "# A plan\n\n"
+        "## Phase 8: Groundwork\n\n"
+        "**8.1 Projects** · needs 8.0\n"
+        "- Build: `ProjectRecords`:\n"
+        "  - `create(name)` and `list()`.\n"
+        "  - A project's own counters, which are one row per prefix.\n"
+        "1. First step.\n"
+        "2. Second step.\n"
+        "- A step that is long and\n"
+        "  wraps onto the next line.\n"
+        "\n"
+        "The phase's own words.\n"
+    )
+
+    plan = parse_plan(text, source="a.md")
+
+    said = task_of(plan, "8.1").spec
+    assert said == (
+        "- Build: `ProjectRecords`:\n"
+        "  - `create(name)` and `list()`.\n"
+        "  - A project's own counters, which are one row per prefix.\n"
+        "1. First step.\n"
+        "2. Second step.\n"
+        "- A step that is long and\n"
+        "  wraps onto the next line."
+    ), "the card's body as written, and nothing after it"
+    assert said.splitlines()[1].startswith("  - "), "a nested item keeps its nesting"
+    assert "The phase's own words." not in said
+
+
+def test_a_card_s_indented_body_is_dedented_by_what_it_shares() -> None:
+    """(Dedented only by the indentation all its lines share: a body indented two spaces comes
+    out at the margin, and its own nesting is kept.)"""
+    plan = parse_plan(
+        "# A plan\n\n## Phase 8: Groundwork\n\n"
+        "**8.1 Projects**\n"
+        "  - Build: one.\n"
+        "    - nested.\n"
+        "  - Build: two.\n",
+        source="a.md",
+    )
+
+    assert task_of(plan, "8.1").spec == "- Build: one.\n  - nested.\n- Build: two."
+
+
+def test_a_blank_line_inside_a_card_s_body_stays_a_paragraph_break() -> None:
+    """(It is the card's body: a blank line in it is the paragraph it wrote, and the blanks
+    after it are not.)"""
+    plan = parse_plan(
+        "# A plan\n\n## Phase 8: Groundwork\n\n"
+        "**8.1 Projects**\n"
+        "- One paragraph.\n"
+        "\n"
+        "- Another paragraph.\n"
+        "\n"
+        "Prose of the phase's.\n",
+        source="a.md",
+    )
+
+    assert task_of(plan, "8.1").spec == "- One paragraph.\n\n- Another paragraph."
+    assert "Prose of the phase's." in feature_of(plan, "8").spec
 
 
 def test_a_card_is_of_the_phase_it_is_under() -> None:
@@ -449,7 +520,7 @@ def test_a_card_fills_in_what_the_tracker_only_names() -> None:
     task = task_of(plan, "26.7")
     assert task.state == "merged"
     assert task.needs == ["26.6"]
-    assert task.spec.startswith("Build: one.")
+    assert task.spec.startswith("- Build: one.")
     assert len(plan.features) == 1
 
 
@@ -835,9 +906,9 @@ def test_a_card_whose_key_ends_in_a_letter_is_read() -> None:
     )
 
     assert task_of(plan, "27.3").needs == ["27.2"]
-    assert task_of(plan, "27.3").spec == "Its own bullet."
+    assert task_of(plan, "27.3").spec == "- Its own bullet."
     assert task_of(plan, "27.3a").needs == ["27.3"]
-    assert task_of(plan, "27.3a").spec == "Its own too."
+    assert task_of(plan, "27.3a").spec == "- Its own too."
 
 
 def test_bold_prose_is_not_a_card() -> None:
@@ -917,7 +988,7 @@ def test_a_phase_s_spec_leaves_its_cards_out() -> None:
     said = " ".join(found.spec.split())
     assert said == "The phase's own words. **Phase 26 is done when:** the work is tracked."
     assert sorted(task.key for task in found.tasks) == ["26.1", "26.2"]
-    assert " ".join(task_of(plan, "26.1").spec.split()) == "a step a sub-step"
+    assert task_of(plan, "26.1").spec == "- a step\n  - a sub-step"
     assert task_of(plan, "26.2").spec == ""
 
 
@@ -950,7 +1021,7 @@ def test_an_indented_continuation_is_the_card_s_and_not_the_phase_s() -> None:
         source="a.md",
     )
 
-    assert " ".join(task_of(plan, "26.1").spec.split()) == "a step continued here"
+    assert task_of(plan, "26.1").spec == "- a step\n  continued here"
     assert " ".join(feature_of(plan, "26").spec.split()) == "Prose."
 
 
@@ -995,9 +1066,9 @@ def test_a_card_whose_spec_is_a_numbered_list_keeps_it() -> None:
     )
 
     assert task_of(plan, "30.4").spec.splitlines() == [
-        "The user makes the account.",
-        "Claude connects the hosts.",
-        "The user drags a task.",
+        "1. The user makes the account.",
+        "2. Claude connects the hosts.",
+        "3. The user drags a task.",
     ]
     assert "The user makes the account." not in feature_of(plan, "30").spec
 
@@ -1014,8 +1085,8 @@ def test_a_card_s_numbered_steps_with_a_paren_are_its_own_too() -> None:
     )
 
     assert task_of(plan, "30.4").spec.splitlines() == [
-        "The user makes the account.",
-        "Claude connects the hosts.",
+        "1) The user makes the account.",
+        "2) Claude connects the hosts.",
     ]
 
 
@@ -1071,14 +1142,14 @@ async def test_a_re_import_keeps_the_card_s_numbered_steps(service: UDLService) 
     task = await service.call("orch_get_task", {"key": "30.4"})
     assert isinstance(task, TaskInfo)
     assert task.task.spec.splitlines() == [
-        "The user makes the 1Password service account (read access to one vault) and runs "
+        "1. The user makes the 1Password service account (read access to one vault) and runs "
         "`udl secrets onepassword login`.",
-        "Claude connects OpenRouter (by reference), GitHub, and the hosts `local` and "
+        "2. Claude connects OpenRouter (by reference), GitHub, and the hosts `local` and "
         "`thevault`; creates `deepseek-a` (`opencode`, local) and one `claude-code` agent as "
         "`reviewer`.",
-        "The user drags a small real udl task to `deepseek-a`. It must reach Ready to merge by "
-        "itself; Claude reviews and merges it.",
-        "The same with an agent on thevault, on a small Liively task in a `liively` project "
+        "3. The user drags a small real udl task to `deepseek-a`. It must reach Ready to merge "
+        "by itself; Claude reviews and merges it.",
+        "4. The same with an agent on thevault, on a small Liively task in a `liively` project "
         "entered by hand (its open human-comms.md items entered as questions and actions).",
     ], "the card's four numbered steps are its spec"
 
