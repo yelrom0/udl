@@ -1,6 +1,6 @@
 # UDL Phase 22: Proxmox plugin (`proxmox`)
 
-> Part of udl's plan. [planning.md](../planning.md) holds the tracker line, the [Working agreement](../planning.md#working-agreement-tdd--typing) (TDD, `pyright --strict`, `make check`) and the Definition of Done, and they all apply here. Written by Claude on 5 Nov 2026.
+> Part of udl's plan. [planning.md](planning.md) holds the tracker line, the [Working agreement](planning.md#working-agreement-tdd--typing) (TDD, `pyright --strict`, `make check`) and the Definition of Done, and they all apply here. Written by Claude on 5 Nov 2026.
 >
 > **What it is:** an integration that manages Proxmox VE virtual machines from udl, through its CLI, its HTTP API and, for read-only operations only, its MCP server. Its first users are Liively's `liively-dev` and `liively-stage` VMs. Liively's Phase 10, decisions T-23 and T-24 in `~/code/liively/planning/README.md`, moves dev and staging off AWS onto them. The VMs' configuration lives in Ansible playbooks in `liively-application-infra/onprem/`. This plugin **calls** those playbooks and never owns them.
 >
@@ -21,28 +21,30 @@
 
 ---
 
-## Progress tracker
+## Tasks
 
-- [ ] **22.0** **(Claude) Workspace:**
+**Retired (30.3, 30 Nov 2026).** udl's own database is the tracker now (O-D8): `udl orch features --project udl` and `udl orch tasks --project udl`, or the board at `/ui/p/orch/` on `udl serve`. Every line that was here was imported into the `udl` project, in the state its mark said, and this file is kept as the specs and decisions it held that day. A task's later state and notes are udl's, not this file's. The tasks below keep their specs, without their marks.
+
+- **22.0** **(Claude) Workspace:**
   - a udl checkout on thevault for the implementing agent (`git clone personalgit:yelrom0/udl ~/code/udl`);
   - `uv` installed from PyPI (`python3.14 -m pip install --user uv`), then `make check` green on `main`;
   - an `agent-push` profile for udl in oc-guard (gate: `make check`; written test-first in oc-guard);
   - `ansible-core` plus `community.proxmox` installed for the Liively playbooks (T-24).
-- [ ] **22.1** 🔴→🟢 **Core: `OperationHints.mcp`** (default `True`).
+- **22.1** 🔴→🟢 **Core: `OperationHints.mcp`** (default `True`).
   - The MCP server (`interfaces/mcp/server.py`) leaves out operations with `mcp=False`.
   - The AI action runtime refuses them as `NotAllowed`.
   - The operation itself also refuses when `current_caller` is MCP or an AI action (defence in depth).
   - Update the parity test: an `mcp=False` operation has a CLI command and an API route but no MCP tool.
-- [ ] **22.2** 🔴→🟢 **`ProxmoxClient`** (`src/udl/plugins/integrations/proxmox/client.py`): typed calls and response models (list below), token auth header, fingerprint pinning, task polling (`wait_task(upid)`). Tested with `respx` and recorded JSON fixtures.
-- [ ] **22.3** 🔴→🟢 **`ProxmoxIntegration`**: name `proxmox`, connect `TOKENS`, account options `{host, port=8006, fingerprint, pool="liively"}`. `identify()` calls `GET /version` and `GET /access/permissions`, and refuses a token that can't see the pool. `check()` reports the pool's VM count. It passes `tests/contract/test_integration_contract.py`.
-- [ ] **22.4** 🔴→🟢 **Read-only operations** (MCP allowed; hints `read_only`, `idempotent`, `open_world`): `list_vms` (fans out), `vm_status`, `list_snapshots`, `backup_status`.
-- [ ] **22.5** 🔴→🟢 **Power operations** (`mcp=False`): `start`, `shutdown`, `reboot`, and `stop` (destructive, with `confirm` per P-D6). Each waits for its Proxmox task and returns its exit status.
-- [ ] **22.6** 🔴→🟢 **Snapshots** (`mcp=False`): `snapshot` (create, with a name and description) and `rollback` (destructive, with `confirm`).
-- [ ] **22.7** 🔴→🟢 **`clone`** (`mcp=False`): from a template VM id into the pool, as a full clone, with the new VM's name. It returns the new VM id once the task finishes.
-- [ ] **22.8** 🔴→🟢 **`run_playbook`** (`mcp=False`): runs one playbook named in the settings' allow-list, with `--limit <vm>`. It returns the exit code, the parsed `PLAY RECAP` and a log record id.
-- [ ] **22.9** 🔴→🟢 **Watcher:** polls every 60 s, with the last-seen state and task id as its cursor. It publishes `proxmox.vm.status_changed`, `proxmox.backup.failed` and `proxmox.task.failed`, each once, so `notify` subscriptions can alert on them.
-- [ ] **22.10** **Docs:** a README section (connecting a Proxmox account, the operations table with which ones are MCP-visible, the settings), a config example, and a note in `docs/plugins.md` on `OperationHints.mcp`.
-- [ ] **22.11** **(Claude + user) Live check:**
+- **22.2** 🔴→🟢 **`ProxmoxClient`** (`src/udl/plugins/integrations/proxmox/client.py`): typed calls and response models (list below), token auth header, fingerprint pinning, task polling (`wait_task(upid)`). Tested with `respx` and recorded JSON fixtures.
+- **22.3** 🔴→🟢 **`ProxmoxIntegration`**: name `proxmox`, connect `TOKENS`, account options `{host, port=8006, fingerprint, pool="liively"}`. `identify()` calls `GET /version` and `GET /access/permissions`, and refuses a token that can't see the pool. `check()` reports the pool's VM count. It passes `tests/contract/test_integration_contract.py`.
+- **22.4** 🔴→🟢 **Read-only operations** (MCP allowed; hints `read_only`, `idempotent`, `open_world`): `list_vms` (fans out), `vm_status`, `list_snapshots`, `backup_status`.
+- **22.5** 🔴→🟢 **Power operations** (`mcp=False`): `start`, `shutdown`, `reboot`, and `stop` (destructive, with `confirm` per P-D6). Each waits for its Proxmox task and returns its exit status.
+- **22.6** 🔴→🟢 **Snapshots** (`mcp=False`): `snapshot` (create, with a name and description) and `rollback` (destructive, with `confirm`).
+- **22.7** 🔴→🟢 **`clone`** (`mcp=False`): from a template VM id into the pool, as a full clone, with the new VM's name. It returns the new VM id once the task finishes.
+- **22.8** 🔴→🟢 **`run_playbook`** (`mcp=False`): runs one playbook named in the settings' allow-list, with `--limit <vm>`. It returns the exit code, the parsed `PLAY RECAP` and a log record id.
+- **22.9** 🔴→🟢 **Watcher:** polls every 60 s, with the last-seen state and task id as its cursor. It publishes `proxmox.vm.status_changed`, `proxmox.backup.failed` and `proxmox.task.failed`, each once, so `notify` subscriptions can alert on them.
+- **22.10** **Docs:** a README section (connecting a Proxmox account, the operations table with which ones are MCP-visible, the settings), a config example, and a note in `docs/plugins.md` on `OperationHints.mcp`.
+- **22.11** **(Claude + user) Live check:**
   1. The user creates the pool and the API token in Proxmox.
   2. Claude connects an account and runs the read-only operations against the real host.
   3. The user runs `snapshot` and `rollback` on a throwaway VM.

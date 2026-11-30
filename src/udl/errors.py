@@ -121,9 +121,9 @@ class DuplicateKey(DatabaseError):
 class DownloadError(UDLError):
     """A downloader failed on a URL.
 
-    The class flags tell the resolver how to react (the error taxonomy in planning/01-core.md):
-    `counts_against_strategy` marks the stored strategy as failing, and `retryable` means the
-    same tool may succeed if tried again later.
+    The class flags tell the resolver how to react (the error taxonomy in
+    planning/archive/01-core.md): `counts_against_strategy` marks the stored strategy as failing,
+    and `retryable` means the same tool may succeed if tried again later.
     """
 
     code = ErrorCode.DOWNLOAD_ERROR
