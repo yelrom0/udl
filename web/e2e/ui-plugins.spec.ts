@@ -17,8 +17,8 @@ test("a plugin's nav item is in the drawer, and its page draws in a shadow root"
 	await item.click();
 
 	await expect(page).toHaveURL(/\/ui\/p\/hello\/hello$/);
-	const slot = page.locator(".udl-plugin-slot").first();
-	await expect(slot).toHaveCount(1);
+	const slot = page.locator(".udl-plugin-slot").filter({ hasText: "Hello" }).first();
+	await expect(slot).toBeVisible();
 	// (Its own root: the slot's shadow root has the plugin's text, and the page's own DOM —
 	// which `textContent` leaves shadow roots out of, while a locator pierces them — has not.)
 	await expect

@@ -36,7 +36,10 @@ const NAV = ["Inbox", "Board", "Progress", "Agents", "Q&A", "Merge", "To action"
 
 /** What the plugin's page says it is: the first heading of its shadow root. */
 async function headingOf(page: Page): Promise<string> {
-	const slot = page.locator(".udl-plugin-slot");
+	const slot = page
+		.locator(".udl-plugin-slot")
+		.filter({ has: page.locator("h1") })
+		.first();
 	return slot.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? "");
 }
 
