@@ -99,6 +99,7 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 			async () =>
 				page
 					.locator(".udl-plugin-slot")
+					.filter({ has: page.locator("h1") })
 					.first()
 					.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? ""),
 			{ timeout: 15_000 },
@@ -125,6 +126,7 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 			async () =>
 				page
 					.locator(".udl-plugin-slot")
+					.filter({ has: page.locator("h1") })
 					.first()
 					.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? ""),
 			{ timeout: 15_000 },
@@ -158,6 +160,7 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 			async () =>
 				page
 					.locator(".udl-plugin-slot")
+					.filter({ has: page.locator("h1") })
 					.first()
 					.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? ""),
 			{ timeout: 15_000 },
@@ -175,6 +178,7 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 			async () =>
 				page
 					.locator(".udl-plugin-slot")
+					.filter({ has: page.locator("h1") })
 					.first()
 					.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? ""),
 			{ timeout: 15_000 },

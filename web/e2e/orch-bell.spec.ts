@@ -59,13 +59,15 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 	await seeded(page);
 	await page.goto("/ui/p/orch/inbox");
 	await expect(bell(page)).toBeVisible();
-	// (The inbox is read once when it is drawn: wait for the bell's own first read, so the
-	// count is the page's own — the badge may be absent at zero, and the label says so either way.)
-	await expect(bell(page)).toHaveAttribute("aria-expanded", "false");
+	// (The bell is drawn before the inbox answers: `first` is read once the page has settled,
+	// so the count the question is added to is the page's own.)
+	await expect(bell(page)).toBeVisible();
 	const first = await counted(page);
+	await page.waitForTimeout(1_500);
+	const settled = await counted(page);
 
 	const key = await ask(page, `Should the bell count this? ${testInfo.workerIndex}`);
-	await expect.poll(async () => await counted(page)).toBe(first + 1);
+	await expect.poll(async () => await counted(page)).toBe(settled + 1);
 
 	// (The dropdown groups by kind, and the question is a link to its own page.)
 	await bell(page).click();
@@ -75,5 +77,5 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 
 	// (And answering it takes the count down again, without a reload.)
 	await call(page, "answer", { key, answer: "Yes" });
-	await expect.poll(async () => await counted(page)).toBe(first);
+	await expect.poll(async () => await counted(page)).toBe(settled);
 });

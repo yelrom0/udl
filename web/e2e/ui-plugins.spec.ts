@@ -46,7 +46,7 @@ test("a plugin's stylesheet is adopted, its @property hoisted, and its theme the
 	const csp = headers["content-security-policy"] ?? "";
 	const theme = await page.evaluate(() => document.documentElement.dataset.theme);
 
-	const slot = page.getByText("Hello from the plugin, on hello").locator("..").locator("..");
+	const slot = page.locator(".udl-plugin-slot").filter({ hasText: "Hello" }).first();
 	await expect
 		.poll(async () =>
 			slot.evaluate((host) => {
@@ -78,9 +78,9 @@ test("a plugin's stylesheet is adopted, its @property hoisted, and its theme the
 test("a plugin's widget is on the dashboard", async ({ page }) => {
 	await page.goto("/ui/");
 
-	// (Four: this plugin's, 18.10's two — the shadcn/ui example and the template, which is loaded
-	// the same way, so the starting point is proven in the shell it starts from — and the
-	// orchestrator's own, 29.2's.)
+	// (Five: this plugin's, 18.10's two — the shadcn/ui example and the template, which is loaded
+	// the same way, so the starting point is proven in the shell it starts from — the
+	// orchestrator's own, 29.2's, and its bell, 29.16.)
 	const widgets = page.locator(".udl-plugin-slot");
 	await expect(widgets).toHaveCount(5);
 	await expect
