@@ -1,7 +1,7 @@
 # UDL: Implementation Plan
 
 > **Done (2026-10-24).** Phases 0–7 built udl the downloader; this file keeps their plan and the decisions
-> made while building them. The current plan is [planning.md](../planning.md), which continues at Phase 8.
+> made while building them. [planning.md](planning.md), archived beside it, continued at Phase 8; udl tracks its own work since 30.3.
 >
 > One tool (`udl`) that works out **how** to download a URL, remembers that per site, and exposes every
 > feature identically through a **CLI** (Typer), an **HTTP API** (FastAPI + Granian) and an **MCP server**.
@@ -12,6 +12,8 @@
 ---
 
 ## Progress tracker
+
+**Archived.** Phases 0–7, all done before udl had a tracker of its own: a record, not a tracker. udl's later work is tracked in udl (see [planning.md](planning.md#progress-tracker)).
 
 Task IDs (e.g. `3.4`) are referenced in the detailed sections below. Tick a task only when it meets the
 [Definition of Done](#definition-of-done-applies-to-every-task).

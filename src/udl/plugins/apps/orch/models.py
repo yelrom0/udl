@@ -293,7 +293,7 @@ class ActionState(StrEnum):
 type State = Literal[
     "open", "queued", "in_progress", "blocked", "ready", "merged", "done", "moved", "cancelled"
 ]
-"""A task's state (the Concepts table in planning.md)."""
+"""A task's state (the Concepts table in planning/archive/02-agent-orchastrator.md)."""
 
 STATE: Final[tuple[State, ...]] = get_args(State.__value__)
 """Every state a task is in (read from `State`, so there is one list of them)."""

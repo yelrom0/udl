@@ -95,8 +95,8 @@ udl is open source, and it stays self-hostable.
 |---|---|
 | **Works today** | Downloading anything (yt-dlp, gallery-dl, HTTP, the page's HTML, a browser), learning what works per site, and tag chains for sites nothing handles; several databases at once (SQLite, PostgreSQL, MongoDB) with sync; events, subscriptions and actions; schedules; integrations and accounts, with GitHub; a page fetcher that reads what a plain fetch can't; secret stores, and 1Password references; hosts reached over SSH, with memory caps and health checks; OpenRouter, OpenAI and OpenAI-compatible models; agent runners (Claude Code, OpenCode, Codex, a plain command); **the orchestrator**: projects, features and tasks, agents and managers, the dispatcher, questions, readiness, merging and auto merge, chats ([docs/orchestrator.md](docs/orchestrator.md)); the web UI, with a generated page for every plugin, and pages for the board, the agents, chat and progress; CI with a review bot and a locked `main` |
 | **Being built** | Gmail, Slack and watching web pages; the Codex half of a chat; the web UI's remaining pages |
-| **Planned next** | Workspaces and hubs, people and sign-in, the audit trail, clients on every machine, macOS, the data bank, pages, analytics, hosting a hub for others, browser-driven integrations, sandboxed agents ([planning/04-shared-data-layer.md](planning/04-shared-data-layer.md)) |
-| **After that** | A browser that passes for a person's and solves anti-bot checks, local AI, Proxmox, and the rest of [planning.md](planning.md)'s phases |
+| **Planned next** | Workspaces and hubs, people and sign-in, the audit trail, clients on every machine, macOS, the data bank, pages, analytics, hosting a hub for others, browser-driven integrations, sandboxed agents ([planning/archive/04-shared-data-layer.md](planning/archive/04-shared-data-layer.md)) |
+| **After that** | A browser that passes for a person's and solves anti-bot checks, local AI, Proxmox, and the rest of [planning.md](planning/archive/planning.md)'s phases |
 
 ## Install
 
@@ -729,12 +729,13 @@ PostgreSQL and MongoDB tests start throwaway Docker containers (`postgres:18-alp
 Without Docker they are skipped, unless `UDL_TEST_POSTGRES_URL` or `UDL_TEST_MONGODB_URL` names a
 server to use.
 
-**The plan is the spec.** [planning.md](planning.md) holds the progress tracker and the working
-agreement; each phase's tasks have a card (what it needs, what to build, the tests to write first, when
-it is done). The orchestrator's phases are in [planning/02-agent-orchastrator.md](planning/02-agent-orchastrator.md),
-the shared data layer's in [planning/04-shared-data-layer.md](planning/04-shared-data-layer.md), and
-finished plans, with the decisions made along the way, in [planning/](planning/)
-([planning/01-core.md](planning/01-core.md): the downloader).
+**The plan lives in udl.** udl tracks its own work: the `udl` project's features and tasks, with their
+states and notes, are in udl's database (`udl orch features --project udl`, or the board at `/ui/p/orch/`).
+The plans written before then are archived in [planning/archive/](planning/archive/), each task's card as it
+was (what it needs, what to build, the tests to write first, when it is done): [planning.md](planning/archive/planning.md)
+has the working agreement, the orchestrator's phases are in [02-agent-orchastrator.md](planning/archive/02-agent-orchastrator.md),
+the shared data layer's in [04-shared-data-layer.md](planning/archive/04-shared-data-layer.md), and the downloader's
+in [01-core.md](planning/archive/01-core.md).
 
 **Contributing.** `main` is locked: every change is a branch and a pull request naming its task, and it
 merges once CI's `make check` and the Claude review bot both pass with nothing left open. Much of udl is
