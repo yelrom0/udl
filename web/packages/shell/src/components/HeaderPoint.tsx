@@ -45,7 +45,7 @@ export function HeaderPoint({
 	usePlugins();
 	const fillings = fillingsOf(registry);
 	return (
-		<>
+		<div className="udl-header-slot">
 			{fillings.map((filling) => (
 				<PluginSlot
 					key={filling.key}
@@ -56,6 +56,6 @@ export function HeaderPoint({
 					replace
 				/>
 			))}
-		</>
+		</div>
 	);
 }

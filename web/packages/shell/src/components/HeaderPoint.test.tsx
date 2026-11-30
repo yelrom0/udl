@@ -67,7 +67,7 @@ describe("the header point", () => {
 
 		const { container } = render(<HeaderPoint registry={registry} />);
 
-		expect(container.childElementCount).toBe(0);
+		expect(container.querySelector(".udl-header-slot")?.childElementCount).toBe(0);
 	});
 
 	it("draws each contribution once, in the registry's order", async () => {

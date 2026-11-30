@@ -26,7 +26,9 @@ async function seeded(page: Page): Promise<void> {
 	await call(page, "set_task", { key: "29.9", feature: "29", title: "The bell" });
 }
 
-/** The bell, by what it says (its label is the count, so the same lookup finds it at any count). */
+/** The bell, by what it says (its label is the count, so the same lookup finds it at any count).
+ * (The header slot is the shell's own, so the bell is the only thing in it: a page's plugin slots
+ * are `.udl-plugin-slot`, and this one is `.udl-header-slot`.) */
 function bell(page: Page) {
 	return page.getByRole("button", { name: /thing(s)? wait(s)? on you|Nothing waits on you/ });
 }
