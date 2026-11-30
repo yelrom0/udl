@@ -105,6 +105,7 @@ async def test_a_chat_asks_to_run_a_command_and_its_answer_names_a_file(tmp_path
             if permission is None:
                 break
             assert str(permission.get("tool")).lower() in ("bash", "shell"), permission
+            assert allowed < 3, f"a fourth prompt, which is not allowed: {found}"
             answered = call(
                 port,
                 key,
@@ -113,7 +114,6 @@ async def test_a_chat_asks_to_run_a_command_and_its_answer_names_a_file(tmp_path
             )
             assert answered.get("permission") is None, answered
             allowed += 1
-            assert allowed <= 3, found
 
         assert allowed >= 1, f"the turn ended without asking: {found}"
         assert (work / MADE).is_file(), f"the allowed command did not run: {found}"
