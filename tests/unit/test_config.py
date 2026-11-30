@@ -27,7 +27,7 @@ from udl.config import (
 )
 from udl.errors import ConfigError
 
-# The configuration example from planning/01-core.md.
+# The configuration example from planning/archive/01-core.md.
 EXAMPLE_CONFIG = """
 download_dir = "~/Downloads/udl"
 filename_template = "{site}/{title}.{ext}"
@@ -301,7 +301,7 @@ def test_write_policy_can_name_connections() -> None:
 
 
 # ---------------------------------------------------------------------------------------------
-# Automations, secrets, integrations, AI and the web UI (planning.md's configuration example)
+# Automations, secrets, integrations, AI and the web UI (the archived planning.md's config example)
 # ---------------------------------------------------------------------------------------------
 
 AUTOMATIONS_CONFIG = """
@@ -446,7 +446,7 @@ def test_invalid_new_tables_are_config_errors(toml: str, problem: str) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
-# The page fetcher ([fetch], planning.md's configuration example: Phase 12's part)
+# The page fetcher ([fetch], planning/archive/planning.md's example: Phase 12's part)
 # ---------------------------------------------------------------------------------------------
 
 FETCH_CONFIG = """
