@@ -331,7 +331,9 @@ describe("a task's page's quiet edges (29.5)", () => {
 		await screen.findByRole("heading", { level: 1, name: "Task 29.9" });
 		await settle();
 
-		expect(screen.getByText("No feature")).toBeTruthy();
+		expect(
+			within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("Task 29.9 Alone"),
+		).toBeTruthy();
 		expect(screen.getByText("Nobody.")).toBeTruthy();
 		expect(screen.getByText("No pull yet.")).toBeTruthy();
 		expect(screen.getByText("No session right now.")).toBeTruthy();

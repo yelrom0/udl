@@ -164,7 +164,9 @@ describe("an agent's page (29.6)", () => {
 		);
 		await read();
 
-		expect(screen.getByText("deepseek-a")).toBeTruthy();
+		expect(
+			within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("deepseek-a"),
+		).toBeTruthy();
 		expect(screen.getByLabelText("working")).toBeTruthy();
 		expect(screen.getByText("implementer")).toBeTruthy();
 		expect(screen.getByText("opencode · deepseek-v4.1 · local")).toBeTruthy();
@@ -303,7 +305,9 @@ describe("an agent's page (29.6)", () => {
 		);
 		await read();
 
-		expect(screen.getByText("deepseek-a")).toBeTruthy();
+		expect(
+			within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("deepseek-a"),
+		).toBeTruthy();
 		expect(screen.queryByLabelText("Its usage")).toBeNull();
 	});
 
@@ -318,7 +322,7 @@ describe("an agent's page (29.6)", () => {
 		const now = within(queue.getByLabelText("29.6"));
 		expect(now.getByText("now")).toBeTruthy();
 		expect(now.getByText("L")).toBeTruthy();
-		expect(now.getByRole("link", { name: "29.6" }).getAttribute("href")).toBe(
+		expect(now.getByRole("link", { name: /^29\.6 / }).getAttribute("href")).toBe(
 			"/ui/p/orch/tasks/29.6",
 		);
 		expect(now.getByRole("link", { name: /pull|#101|101/ })).toBeTruthy();

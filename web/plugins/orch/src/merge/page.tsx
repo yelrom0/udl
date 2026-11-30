@@ -9,6 +9,7 @@
 
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { pageCrumbs } from "../crumbs";
 import { useInbox } from "../hooks";
 import { Page, Said } from "../page";
 import { Actions } from "./actions";
@@ -34,7 +35,7 @@ export const MergePageView: Component<RouteProps> = ({ ctx }) => {
 
 	if (error !== null) {
 		return (
-			<Page title="Ready to merge">
+			<Page crumbs={pageCrumbs("Ready to merge")} title="Ready to merge">
 				<p className="text-error" role="alert">
 					{error}
 				</p>
@@ -43,14 +44,14 @@ export const MergePageView: Component<RouteProps> = ({ ctx }) => {
 	}
 	if (inbox === null) {
 		return (
-			<Page title="Ready to merge">
+			<Page crumbs={pageCrumbs("Ready to merge")} title="Ready to merge">
 				<Said>Reading what waits on a person…</Said>
 			</Page>
 		);
 	}
 
 	return (
-		<Page title="Ready to merge">
+		<Page crumbs={pageCrumbs("Ready to merge")} title="Ready to merge">
 			<Said>{WHAT}</Said>
 			<div className="grid gap-4 lg:grid-cols-2">
 				<Merge ctx={ctx} merge={inbox.merge} project={inbox.project} refresh={refresh} />
@@ -69,7 +70,7 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx }) => {
 
 	if (error !== null) {
 		return (
-			<Page title="To action">
+			<Page crumbs={pageCrumbs("To action")} title="To action">
 				<p className="text-error" role="alert">
 					{error}
 				</p>
@@ -78,14 +79,14 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx }) => {
 	}
 	if (inbox === null) {
 		return (
-			<Page title="To action">
+			<Page crumbs={pageCrumbs("To action")} title="To action">
 				<Said>Reading what waits on a person…</Said>
 			</Page>
 		);
 	}
 
 	return (
-		<Page title="To action">
+		<Page crumbs={pageCrumbs("To action")} title="To action">
 			<Said>{ACTIONS}</Said>
 			<Actions actions={inbox.actions} ctx={ctx} project={inbox.project} refresh={refresh} />
 		</Page>

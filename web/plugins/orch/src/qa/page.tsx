@@ -1,5 +1,6 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useState } from "react";
+import { questionCrumbs } from "../crumbs";
 import { messageOf } from "../json";
 import { type QuestionThread, questionThreadOf } from "../model";
 import { Page, Said } from "../page";
@@ -35,7 +36,7 @@ export function QuestionPageView({
 
 	if (error !== null) {
 		return (
-			<Page title="Q&A">
+			<Page crumbs={questionCrumbs(questionKey, null)} title="Q&A">
 				<p className="text-error" role="alert">
 					{error}
 				</p>
@@ -44,14 +45,14 @@ export function QuestionPageView({
 	}
 	if (found === null) {
 		return (
-			<Page title="Q&A">
+			<Page crumbs={questionCrumbs(questionKey, null)} title="Q&A">
 				<Said>Reading the question…</Said>
 			</Page>
 		);
 	}
 
 	return (
-		<Page title="Q&A">
+		<Page crumbs={questionCrumbs(questionKey, found.question.title)} title="Q&A">
 			<QuestionThreadView ctx={ctx} found={found} project={found.question.project} refresh={read} />
 		</Page>
 	);

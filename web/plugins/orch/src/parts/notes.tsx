@@ -11,6 +11,8 @@ export interface NotesProps {
 	readonly notes: readonly Note[];
 	/** Add one; given nothing, the timeline is read-only. */
 	readonly onAdd?: ((note: { note_kind: string; text: string }) => Promise<void>) | undefined;
+	/** Where the section is, for a page that links to it (29.14's contents list). */
+	readonly id?: string | undefined;
 }
 
 /** When a note was written, in the reader's own clock, to the minute. */
@@ -24,7 +26,7 @@ function atOf(at: string): string {
  * when and what kind. A box at the bottom adds one. The list's accessible name is "Notes",
  * which is how a page (and 29.7's proof) finds it.
  */
-export function Notes({ notes, onAdd }: NotesProps) {
+export function Notes({ notes, onAdd, id }: NotesProps) {
 	const [kind, setKind] = useState("progress");
 	const [text, setText] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -45,7 +47,7 @@ export function Notes({ notes, onAdd }: NotesProps) {
 		}
 	};
 	return (
-		<section className="flex flex-col gap-2">
+		<section className="flex flex-col gap-2" id={id}>
 			<h2 className="text-sm font-semibold">Notes</h2>
 			{error !== null && <p className="text-xs text-error">{error}</p>}
 			{notes.length === 0 ? (

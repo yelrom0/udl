@@ -80,7 +80,7 @@ describe("a feature's page (29.5)", () => {
 		expect(rows[0]?.textContent).toContain("L");
 		expect(
 			within(rows[1] as HTMLElement)
-				.getByRole("link", { name: "29.3" })
+				.getByRole("link", { name: /^29\.3 / })
 				.getAttribute("href"),
 		).toBe("/ui/p/orch/tasks/29.3");
 	});

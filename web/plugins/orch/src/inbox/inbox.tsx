@@ -1,5 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { trail } from "../crumbs";
 import { useInbox } from "../hooks";
 import { Page, Said } from "../page";
 import { useAnswer } from "../qa/useAnswer";
@@ -32,7 +33,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 
 	if (error !== null) {
 		return (
-			<Page title="Inbox">
+			<Page crumbs={trail()} title="Inbox">
 				<p className="text-error" role="alert">
 					{error}
 				</p>
@@ -41,7 +42,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 	}
 	if (inbox === null) {
 		return (
-			<Page title="Inbox">
+			<Page crumbs={trail()} title="Inbox">
 				<Said>Reading what waits on a person…</Said>
 			</Page>
 		);
@@ -51,11 +52,15 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 	const rest = inbox.questions.filter((one) => !one.blocking);
 	const actions = inbox.actions;
 	return (
-		<Page title="Inbox">
+		<Page crumbs={trail()} title="Inbox">
 			<Said>{WHAT}</Said>
-			{blocking.map((question) => (
-				<Pinned answer={answer} answering={answering} key={question.key} question={question} />
-			))}
+			{blocking.length > 0 && (
+				<section className="flex flex-col gap-2" id="questions">
+					{blocking.map((question) => (
+						<Pinned answer={answer} answering={answering} key={question.key} question={question} />
+					))}
+				</section>
+			)}
 			<Counts
 				after={actions.filter((one) => one.when === "after").length}
 				blocking={blocking.length}
@@ -66,17 +71,25 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 				questions={inbox.questions.length}
 				ready={inbox.merge.ready.length}
 			/>
-			<AgentsStrip agents={inbox.agents} />
+			<section className="flex flex-col gap-2" id="agents">
+				<AgentsStrip agents={inbox.agents} />
+			</section>
 			{refused !== null && (
 				<p className="alert alert-error alert-soft text-sm" role="alert">
 					{refused}
 				</p>
 			)}
 			<div className="grid gap-4 lg:grid-cols-2">
-				<MergeCard merge={inbox.merge} />
+				<div className="flex flex-col gap-4" id="merge">
+					<MergeCard merge={inbox.merge} />
+				</div>
 				<div className="flex flex-col gap-4">
-					<Questions answer={answer} answering={answering} questions={rest} />
-					<ActionsCard actions={actions} />
+					<div className="flex flex-col gap-4" id="asked">
+						<Questions answer={answer} answering={answering} questions={rest} />
+					</div>
+					<div className="flex flex-col gap-4" id="actions">
+						<ActionsCard actions={actions} />
+					</div>
 				</div>
 			</div>
 			<footer className="text-xs opacity-60">{`Updated ${ago(inbox.updated_at, now)}`}</footer>

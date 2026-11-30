@@ -1,5 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { pageCrumbs } from "../crumbs";
 import { useQuestions } from "../hooks";
 import { Page, Said } from "../page";
 import { Answered, OpenQuestions } from "./questions";
@@ -24,7 +25,7 @@ export const QaPage: Component<RouteProps> = ({ ctx }) => {
 
 	if (error !== null) {
 		return (
-			<Page title="Q&A">
+			<Page crumbs={pageCrumbs("Q&A")} title="Q&A">
 				<p className="text-error" role="alert">
 					{error}
 				</p>
@@ -33,7 +34,7 @@ export const QaPage: Component<RouteProps> = ({ ctx }) => {
 	}
 	if (questions === null) {
 		return (
-			<Page title="Q&A">
+			<Page crumbs={pageCrumbs("Q&A")} title="Q&A">
 				<Said>{WHAT}</Said>
 				<Said>Reading what is being asked…</Said>
 			</Page>
@@ -44,7 +45,7 @@ export const QaPage: Component<RouteProps> = ({ ctx }) => {
 	const done = questions.filter((one) => one.state !== "open");
 
 	return (
-		<Page title="Q&A">
+		<Page crumbs={pageCrumbs("Q&A")} title="Q&A">
 			<Said>{WHAT}</Said>
 			<div className="flex flex-wrap items-baseline gap-2">
 				<h2 className="text-lg font-semibold">{`${open.length} open`}</h2>

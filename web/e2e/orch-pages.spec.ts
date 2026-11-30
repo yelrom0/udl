@@ -3,7 +3,8 @@ import { SIGNED_IN } from "./helpers";
 
 /**
  * 29.5's proof, in a real browser: a feature's page and a task's page draw what udl holds of
- * them, every key on them is a link, and a task's page reaches its feature and back.
+ * them, every key on them is a link, and a task's page reaches its feature and back — by its
+ * title, and by the breadcrumb 29.13 gave every page (inbox › project › feature › task).
  *
  * The e2e server runs the real orchestrator plugin on a SQLite database with automations off, so
  * what these pages read is what the operations answer — a feature with its spec, its tasks, a
@@ -85,7 +86,7 @@ async function seed(page: Page, run: string): Promise<Seeded> {
 	return { feature, first, second };
 }
 
-test("a feature's page draws its tasks, and a task's page reaches it and back (29.5)", async ({
+test("a feature's page draws its tasks, and a task's title and breadcrumbs reach it and back (29.5, 29.13)", async ({
 	page,
 }, testInfo) => {
 	const { feature, first, second } = await seed(page, testInfo.project.name);
@@ -107,7 +108,8 @@ test("a feature's page draws its tasks, and a task's page reaches it and back (2
 
 	// (Its tasks, each key a link to that task's page.)
 	const tasks = named(page, "Tasks");
-	await expect(tasks.getByRole("link", { name: first })).toHaveAttribute(
+	// (29.13: the task's key and its title are one link, so its title can be clicked too.)
+	await expect(tasks.getByRole("link", { name: `${first} The first thing` })).toHaveAttribute(
 		"href",
 		`/ui/p/orch/tasks/${first}`,
 	);
@@ -115,8 +117,8 @@ test("a feature's page draws its tasks, and a task's page reaches it and back (2
 	// (Its own note, and what points at it.)
 	await expect(named(page, "Notes").getByText("The feature's own note.")).toBeVisible();
 
-	// (A task's page, from the feature's own link.)
-	await tasks.getByRole("link", { name: first }).click();
+	// (A task's page, from the task's own title.)
+	await tasks.getByRole("link", { name: `${first} The first thing` }).click();
 	await expect
 		.poll(
 			async () =>
@@ -134,11 +136,18 @@ test("a feature's page draws its tasks, and a task's page reaches it and back (2
 	// (Its state, with a move a person may make.)
 	await expect(named(page, "State").getByRole("combobox", { name: "Move to" })).toBeVisible();
 
-	// (And back: the breadcrumb names its feature, and goes there.)
-	const back = page.locator(".udl-plugin-slot nav[aria-label='Breadcrumb'] a").first();
-	await expect(back).toHaveAttribute("href", `/ui/p/orch/features/${feature}`);
-	await expect(back).toContainText("Screens");
-	await back.click();
+	// (And back: the breadcrumb says where it is — the inbox, the project, its feature, then the
+	// task itself — and every crumb but the last goes there.)
+	const crumbs = page.locator(".udl-plugin-slot nav[aria-label='Breadcrumb'] li");
+	await expect(crumbs).toHaveCount(4);
+	await expect(crumbs.nth(0)).toHaveText("Inbox");
+	await expect(crumbs.nth(1)).toHaveText("udl");
+	await expect(crumbs.nth(2)).toHaveText(`Feature ${feature} Screens`);
+	await expect(crumbs.nth(3)).toHaveText(`Task ${first} The first thing`);
+	await expect(crumbs.nth(3).locator("a")).toHaveCount(0);
+
+	// (The feature, one step up.)
+	await crumbs.nth(2).locator("a").click();
 	await expect
 		.poll(
 			async () =>
@@ -148,6 +157,22 @@ test("a feature's page draws its tasks, and a task's page reaches it and back (2
 			{ timeout: 15_000 },
 		)
 		.toBe(`Feature ${feature}`);
+
+	// (And the project, another step up: the board is where a project lives.)
+	await page
+		.locator(".udl-plugin-slot nav[aria-label='Breadcrumb'] li")
+		.nth(1)
+		.locator("a")
+		.click();
+	await expect
+		.poll(
+			async () =>
+				page
+					.locator(".udl-plugin-slot")
+					.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? ""),
+			{ timeout: 15_000 },
+		)
+		.toBe("Board");
 });
 
 test("a task's page moves it, and says so when it comes back (29.5)", async ({
