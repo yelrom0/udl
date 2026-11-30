@@ -28,13 +28,10 @@ export function Card({
 }) {
 	return (
 		<Section
-			actions={
-				count !== undefined || aside !== undefined ? (
-					<>
-						{count !== undefined && <span className="badge badge-ghost badge-sm">{count}</span>}
-						{aside !== undefined && <span className="ml-auto">{aside}</span>}
-					</>
-				) : null
+			actions={aside === undefined ? null : <span className="ml-auto">{aside}</span>}
+			// (The count is what the card holds, so it stays when the card is folded.)
+			badge={
+				count === undefined ? null : <span className="badge badge-ghost badge-sm">{count}</span>
 			}
 			id={id ?? ""}
 			page={page ?? ""}

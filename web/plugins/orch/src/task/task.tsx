@@ -1,9 +1,10 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { type Entry, specEntries } from "../contents";
+import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
 import { useTask } from "../hooks";
 import { KeyLink } from "../keyLink";
+import { specHeadings } from "../markdown";
 import { durationOf, isQuestionKey } from "../model";
 import { Page, Said } from "../page";
 import { Links } from "../parts/links";
@@ -31,7 +32,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `task/${key}`;
 	const entries: readonly Entry[] = [
-		specEntry(specEntries(task?.spec ?? "")),
+		specEntry(specHeadings(task?.spec ?? "")),
 		entryOf("notes", "Notes"),
 		entryOf("state", "State"),
 		entryOf("assignee", "Assignee"),

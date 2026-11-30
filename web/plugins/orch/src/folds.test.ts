@@ -38,13 +38,14 @@ describe("what a reader folded", () => {
 	});
 
 	it("reads nothing from a store it cannot parse, rather than failing", () => {
+		// (The module reads the store once, so this test's own file is read first.)
 		localStorage.setItem("udl.orch.folded", "{not json");
 		expect(foldedOf("feature/29")).toEqual(new Set());
 		fold("feature/29", "notes");
 		expect(foldedOf("feature/29")).toEqual(new Set(["notes"]));
 	});
 
-	it("draws an open page when the store itself is refused", () => {
+	it("keeps a fold in memory when the store refuses, so the button still works", () => {
 		const refusing = {
 			...localStorage,
 			getItem: () => {
@@ -59,6 +60,10 @@ describe("what a reader folded", () => {
 		try {
 			expect(foldedOf("feature/29")).toEqual(new Set());
 			expect(toggleFold("feature/29", "notes")).toBe(true);
+			// (It folds for this reader, though nothing was written: the store refused.)
+			expect(foldedOf("feature/29")).toEqual(new Set(["notes"]));
+			expect(toggleFold("feature/29", "notes")).toBe(false);
+			expect(foldedOf("feature/29")).toEqual(new Set());
 		} finally {
 			if (original !== undefined) {
 				Object.defineProperty(window, "localStorage", original);

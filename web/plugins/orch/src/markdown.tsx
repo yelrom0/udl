@@ -1,6 +1,7 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { useMemo } from "react";
+import type { Entry } from "./contents";
 import { slugOf } from "./contents";
 
 /** What `<Markdown>` is given: the text, as a spec, a note or a question's thread writes it. */
@@ -49,6 +50,29 @@ export function markdownOf(text: string, prefix?: string): string {
 		heading.setAttribute("id", `${prefix}-${count === 1 ? slug : `${slug}-${String(count)}`}`);
 	}
 	return page.body.innerHTML;
+}
+
+/**
+ * The headings a drawn spec carries, as a page's contents list them (29.14): read off the same
+ * HTML the page draws, so a link can never point at an anchor the page does not have — `###` and
+ * deeper, in order, each with the id `markdownOf` gave it.
+ */
+export function headingsOf(html: string): readonly Entry[] {
+	const page = new DOMParser().parseFromString(html, "text/html");
+	const entries: Entry[] = [];
+	for (const heading of page.querySelectorAll("h3, h4, h5, h6")) {
+		const id = heading.getAttribute("id");
+		if (id === null || id === "") {
+			continue;
+		}
+		entries.push({ id, label: heading.textContent ?? "" });
+	}
+	return entries;
+}
+
+/** A spec's headings, as its page's contents list them: one parse, drawn and listed alike. */
+export function specHeadings(text: string): readonly Entry[] {
+	return headingsOf(markdownOf(text, "spec"));
 }
 
 /**

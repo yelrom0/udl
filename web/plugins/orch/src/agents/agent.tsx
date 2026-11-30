@@ -1,10 +1,12 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
+import type { Entry } from "../contents";
 import { agentCrumbs } from "../crumbs";
 import { counted } from "../format";
 import { useAgent, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
+import type { AgentUsage } from "../model";
 import { Page, Said } from "../page";
 import { Contents, entryOf, Section } from "../sections";
 import { AgentEditor } from "./editor";
@@ -13,14 +15,30 @@ import { Transcript } from "./transcript";
 import { whereOf } from "./tree";
 import { usageLineOf, usageToneOf, usageWordsOf } from "./usage";
 
-/** What an agent's page is made of, in its order (29.14's contents list). */
-const ENTRIES = [
-	entryOf("queue", "Queue"),
-	entryOf("session", "Session"),
-	entryOf("usage", "Usage left"),
-	entryOf("brief", "Brief"),
-	entryOf("powers", "Powers"),
-];
+/**
+ * What an agent's page is made of, in its order (29.14's contents list): its usage only when
+ * there is a usage to say, since that section is drawn only then.
+ */
+function entriesOf(usage: boolean): readonly Entry[] {
+	return [
+		entryOf("queue", "Queue"),
+		entryOf("session", "Session"),
+		...(usage ? [entryOf("usage", "Usage left")] : []),
+		entryOf("brief", "Brief"),
+		entryOf("powers", "Powers"),
+	];
+}
+
+/** Whether the page says what the agent has left (29.6): its line, its money or its allowance. */
+function saysUsage(usage: AgentUsage | null): usage is AgentUsage {
+	return (
+		usage !== null &&
+		(usageLineOf(usage) !== "" ||
+			usage.paid !== null ||
+			usage.free !== null ||
+			usage.requests_today > 0)
+	);
+}
 
 /** What a status looks like: its word and the dot's colour (DESIGN.md's own table). */
 const DOTS: Readonly<Record<string, string>> = {
@@ -87,7 +105,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 		>
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the agent…</Said>}
-			{agent !== null && <Contents entries={ENTRIES} page={page} />}
+			{agent !== null && <Contents entries={entriesOf(saysUsage(usage))} page={page} />}
 			{agent !== null && info !== null && (
 				<>
 					<div className="flex flex-wrap items-baseline gap-2">
@@ -179,7 +197,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 					)}
 					<div className="grid gap-4 lg:grid-cols-3">
 						<div className="flex flex-col gap-4 lg:col-span-2">
-							<Section id="queue" page={page} title="Queue">
+							<Section id="queue" label="Its queue" page={page} title="Queue">
 								<Queue
 									agent={agent.name}
 									ctx={ctx}
@@ -190,7 +208,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 									tasks={tasks}
 								/>
 							</Section>
-							<Section id="session" page={page} title="Session">
+							<Section id="session" label="Session" page={page} title="Session">
 								{session === null ? (
 									<p className="text-sm opacity-60">It is not in a session.</p>
 								) : (
@@ -257,30 +275,26 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 							</Section>
 						</div>
 						<div className="flex flex-col gap-4">
-							{usage !== null &&
-								(usageLineOf(usage) !== "" ||
-									usage.paid !== null ||
-									usage.free !== null ||
-									usage.requests_today > 0) && (
-									<Section id="usage" page={page} title="Usage left">
-										{usageLineOf(usage) === "" ? null : (
-											<p className={`text-sm font-medium ${usageToneOf(usage)}`}>
-												{usageLineOf(usage)}
-											</p>
-										)}
-										{usageWordsOf(usage).map((words) => (
-											<p className="text-xs opacity-70" key={words}>
-												{words}
-											</p>
-										))}
-									</Section>
-								)}
-							<Section id="brief" page={page} title="Brief">
+							{saysUsage(usage) && (
+								<Section id="usage" label="Its usage" page={page} title="Usage left">
+									{usageLineOf(usage) === "" ? null : (
+										<p className={`text-sm font-medium ${usageToneOf(usage)}`}>
+											{usageLineOf(usage)}
+										</p>
+									)}
+									{usageWordsOf(usage).map((words) => (
+										<p className="text-xs opacity-70" key={words}>
+											{words}
+										</p>
+									))}
+								</Section>
+							)}
+							<Section id="brief" label="Its brief" page={page} title="Brief">
 								<p className="whitespace-pre-wrap text-sm">
 									{agent.brief === "" ? "It has no brief." : agent.brief}
 								</p>
 							</Section>
-							<Section id="powers" page={page} title="Powers">
+							<Section id="powers" label="Its powers" page={page} title="Powers">
 								{agent.role === "manager" ? (
 									<ul className="flex flex-col gap-1 text-sm">
 										{(

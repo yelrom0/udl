@@ -43,6 +43,38 @@ describe("a page's contents", () => {
 		expect(screen.getByText("the notes")).toBeTruthy();
 	});
 
+	it("unfolds the section a spec's heading sits in, not the heading", async () => {
+		render(
+			<>
+				<Contents entries={ENTRIES} page="feature/29" />
+				<Section id="spec" page="feature/29" title="Spec">
+					<p>the spec</p>
+				</Section>
+			</>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Spec" }));
+		expect(screen.queryByText("the spec")).toBeNull();
+		fireEvent.click(screen.getByRole("link", { name: "What it does" }));
+		expect(screen.getByText("the spec")).toBeTruthy();
+	});
+
+	it("keeps a badge while it is folded, and hides an action", async () => {
+		render(
+			<Section
+				actions={<button type="button">Edit</button>}
+				badge={<span>7</span>}
+				id="spec"
+				page="feature/29"
+				title="Spec"
+			>
+				<p>the spec</p>
+			</Section>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Spec" }));
+		expect(screen.getByText("7")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+	});
+
 	it("draws nothing when a page has no sections", () => {
 		const { container } = render(<Contents entries={[]} page="feature/29" />);
 		expect(container.querySelector("nav")).toBeNull();

@@ -13,7 +13,14 @@ type Stored = Record<string, readonly string[]>;
 
 const listeners = new Set<() => void>();
 
-function readAll(): Stored {
+/**
+ * What the store would not keep: a page folded while it refused to write (private mode, a full
+ * disk). The fold still works for the reader while the page is open — it just will not be
+ * remembered after a reload — and a page that writes successfully is no longer kept here.
+ */
+const unsaved: Stored = {};
+
+function fromStore(): Stored {
 	try {
 		const text = localStorage.getItem(KEY);
 		if (text === null) {
@@ -35,11 +42,21 @@ function readAll(): Stored {
 	}
 }
 
-function writeAll(all: Stored): void {
+function readAll(): Stored {
+	const all = fromStore();
+	for (const [page, ids] of Object.entries(unsaved)) {
+		all[page] = [...new Set([...(all[page] ?? []), ...ids])];
+	}
+	return all;
+}
+
+function writeAll(all: Stored, page: string): void {
 	try {
 		localStorage.setItem(KEY, JSON.stringify(all));
+		delete unsaved[page];
 	} catch {
-		// (A store that refuses keeps the page open; the fold lives only until the next draw.)
+		// (A store that refuses keeps the fold here, and only until the page is reloaded.)
+		unsaved[page] = all[page] ?? [];
 	}
 }
 
@@ -62,7 +79,7 @@ export function fold(page: string, id: string): void {
 		return;
 	}
 	folded.add(id);
-	writeAll({ ...all, [page]: [...folded] });
+	writeAll({ ...all, [page]: [...folded] }, page);
 	tell();
 }
 
@@ -73,7 +90,7 @@ export function unfold(page: string, id: string): void {
 	if (!folded.delete(id)) {
 		return;
 	}
-	writeAll({ ...all, [page]: [...folded] });
+	writeAll({ ...all, [page]: [...folded] }, page);
 	tell();
 }
 

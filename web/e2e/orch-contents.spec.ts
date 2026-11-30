@@ -26,7 +26,8 @@ async function call(page: Page, name: string, body: unknown): Promise<void> {
 /** A feature with a spec whose headings the contents list, two tasks and a note. */
 async function seed(page: Page, run: string): Promise<string> {
 	await page.goto("/ui/");
-	const feature = `e2e-${run}`;
+	// (Its own key, so a spec that seeds `e2e-<theme>` finds its own feature and not this one.)
+	const feature = `contents-${run}`;
 	await call(page, "set_project", { name: "udl", title: "udl" });
 	await call(page, "set_feature", {
 		project: "udl",

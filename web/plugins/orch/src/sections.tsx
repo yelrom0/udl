@@ -1,13 +1,25 @@
 import type { DragEvent, ReactNode } from "react";
 import { useSyncExternalStore } from "react";
 import { type Entry, slugOf } from "./contents";
+import { foldedOf, subscribeFold, toggleFold, unfold } from "./folds";
 
 export type { Entry };
 
-import { foldedOf, subscribeFold, toggleFold, unfold } from "./folds";
-
-/** One line of a page's contents: a link to a section's anchor, its children under it. */
-function ContentsLine({ entry, page }: { readonly entry: Entry; readonly page: string }) {
+/**
+ * One line of a page's contents: a link to a section's anchor, its children under it. A child
+ * (a spec's own heading) unfolds the section it sits in, not itself: it is that section's body
+ * the heading is drawn in.
+ */
+function ContentsLine({
+	entry,
+	page,
+	section,
+}: {
+	readonly entry: Entry;
+	readonly page: string;
+	/** The section this line is drawn in: the entry itself, or the entry it is nested under. */
+	readonly section: string;
+}) {
 	return (
 		<li>
 			<a
@@ -15,7 +27,7 @@ function ContentsLine({ entry, page }: { readonly entry: Entry; readonly page: s
 				href={`#${entry.id}`}
 				onClick={() => {
 					// (A contents link to a folded section unfolds it: following it is asking to see it.)
-					unfold(page, entry.id);
+					unfold(page, section);
 				}}
 			>
 				{entry.label}
@@ -23,7 +35,7 @@ function ContentsLine({ entry, page }: { readonly entry: Entry; readonly page: s
 			{entry.children !== undefined && entry.children.length > 0 && (
 				<ol className="ml-4">
 					{entry.children.map((child) => (
-						<ContentsLine entry={child} key={child.id} page={page} />
+						<ContentsLine entry={child} key={child.id} page={page} section={section} />
 					))}
 				</ol>
 			)}
@@ -53,7 +65,7 @@ export function Contents({
 			<h2 className="text-xs font-semibold uppercase opacity-70">Contents</h2>
 			<ol className="flex flex-col gap-1">
 				{entries.map((entry) => (
-					<ContentsLine entry={entry} key={entry.id} page={page} />
+					<ContentsLine entry={entry} key={entry.id} page={page} section={entry.id} />
 				))}
 			</ol>
 		</nav>
@@ -77,16 +89,22 @@ function useFolded(page: string, id: string): boolean {
  */
 export function Section({
 	actions,
+	badge,
 	children,
 	id,
+	label,
 	onDragOver,
 	onDrop,
 	page,
 	title,
 }: {
 	readonly actions?: ReactNode;
+	/** What the section holds, as a count: drawn even when the section is folded (a card's own). */
+	readonly badge?: ReactNode;
 	readonly children: ReactNode;
 	readonly id: string;
+	/** What it is called to a screen reader, when that differs from its heading (an agent's own). */
+	readonly label?: string | undefined;
 	/** A pane that something is dropped on keeps its handlers (the board's). */
 	readonly onDragOver?: ((event: DragEvent<HTMLElement>) => void) | undefined;
 	readonly onDrop?: ((event: DragEvent<HTMLElement>) => void) | undefined;
@@ -96,7 +114,7 @@ export function Section({
 	const folded = useFolded(page, id);
 	return (
 		<section
-			aria-label={title}
+			aria-label={label ?? title}
 			className="flex flex-col gap-2 rounded-lg border border-base-content/20 p-3 shadow-sm"
 			id={id}
 			onDragOver={onDragOver}
@@ -116,6 +134,7 @@ export function Section({
 					</span>
 					{title}
 				</button>
+				{badge}
 				{!folded && actions}
 			</header>
 			{!folded && children}

@@ -1,8 +1,9 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { type Entry, specEntries } from "../contents";
+import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
 import { useFeature } from "../hooks";
+import { specHeadings } from "../markdown";
 import { Page, Said } from "../page";
 import { Links } from "../parts/links";
 import { Notes } from "../parts/notes";
@@ -38,7 +39,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `feature/${key}`;
 	const entries: readonly Entry[] = [
-		specEntry(specEntries(info?.spec ?? "")),
+		specEntry(specHeadings(info?.spec ?? "")),
 		entryOf("tasks", "Tasks"),
 		entryOf("notes", "Notes"),
 		entryOf("links", "Links"),

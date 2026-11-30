@@ -1,18 +1,24 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import type { Entry } from "../contents";
 import { trail } from "../crumbs";
 import { useInbox } from "../hooks";
 import { Page, Said } from "../page";
 import { Contents, entryOf, Section } from "../sections";
 
-/** What the inbox is made of, in its order (29.14's contents list). */
-const ENTRIES = [
-	entryOf("questions", "Questions"),
-	entryOf("agents", "Agents"),
-	entryOf("merge", "Ready to merge"),
-	entryOf("asked", "Asked"),
-	entryOf("actions", "To action"),
-];
+/**
+ * What the inbox is made of, in its order (29.14's contents list): only what it draws — a
+ * blocking question is a section of its own, and the agents' strip says so only when it has one.
+ */
+function entriesOf(blocking: boolean, agents: boolean): readonly Entry[] {
+	return [
+		...(blocking ? [entryOf("questions", "Questions")] : []),
+		...(agents ? [entryOf("agents", "Agents")] : []),
+		entryOf("merge", "Ready to merge"),
+		entryOf("asked", "Asked"),
+		entryOf("actions", "To action"),
+	];
+}
 
 import { useAnswer } from "../qa/useAnswer";
 import { ActionsCard } from "./actions";
@@ -65,7 +71,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 	return (
 		<Page ctx={ctx} crumbs={trail()} title="Inbox">
 			<Said>{WHAT}</Said>
-			<Contents entries={ENTRIES} page="inbox" />
+			<Contents entries={entriesOf(blocking.length > 0, inbox.agents.length > 0)} page="inbox" />
 			{blocking.length > 0 && (
 				<Section id="questions" page="inbox" title="Questions">
 					{blocking.map((question) => (

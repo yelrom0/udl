@@ -525,4 +525,38 @@ describe("the inbox's contents (29.14)", () => {
 			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
 		}
 	});
+
+	it("keeps a card's count when the card is folded, and hides its link", async () => {
+		await drawn();
+		const badge = card("Ready to merge").querySelector(".badge")?.textContent ?? "";
+		expect(badge).not.toBe("");
+		fireEvent.click(within(card("Ready to merge")).getByRole("button", { name: "Ready to merge" }));
+		const folded = card("Ready to merge");
+		expect(folded.querySelector(".badge")?.textContent).toBe(badge);
+		expect(within(folded).queryByRole("link", { name: "View all" })).toBeNull();
+	});
+
+	it("lists only the sections it draws: no blocking question, no agents, no link to either", async () => {
+		await drawn([
+			inbox({
+				questions: [],
+				agents: [],
+				merge: {
+					project: "udl",
+					auto_merge: false,
+					merger: null,
+					ready: [],
+					coming: [],
+					held: [],
+					done: [],
+				},
+			}),
+		]);
+		const nav = screen.getByRole("navigation", { name: "Contents" });
+		const hrefs = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
+		expect(hrefs).toEqual(["#merge", "#asked", "#actions"]);
+		for (const href of hrefs) {
+			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
+		}
+	});
 });
