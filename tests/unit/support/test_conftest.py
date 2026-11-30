@@ -273,5 +273,10 @@ def test_a_test_s_temporary_folders_stay_in_the_run_s_own_folder(tmp_path: Path)
     assert done.returncode == 0, done.stdout + done.stderr
     left = sorted(one.name for one in shared.iterdir() if one.name.startswith("udl-probe-left-"))
     assert left == [], f"left in the shared temporary folder: {left}"
-    kept = sorted(one.name for one in shared.rglob("udl-probe-left-*"))
-    assert len(kept) == 2, f"the run's own folder has both: {kept}"
+    # (Under a run's numbered folder, `pytest-of-<user>/pytest-<N>`, which is what pytest prunes:
+    # a fixed folder beside it would never be cleared.)
+    kept = sorted(
+        one.relative_to(shared).as_posix()
+        for one in shared.glob("pytest-of-*/pytest-[0-9]*/**/udl-probe-left-*")
+    )
+    assert len(kept) == 2, f"both are in the run's numbered folder, which pytest prunes: {kept}"
