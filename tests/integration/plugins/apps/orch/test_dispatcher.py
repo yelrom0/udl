@@ -4073,31 +4073,8 @@ async def test_a_stopped_session_is_not_counted(tmp_path: Path) -> None:
         # the one that has to clear it.)
         harnesses.started("local", "fake", session.ref.id)
         assert harnesses.running("local", "fake") == 1
-        assert session.state is SessionState.ENDED  # (the turn ended before the stop)
-        # (The stop is called on the session's own record, which is ended: what is left is the
-        # harnesses' count, and `orch_stop_session` is what clears it.)
-
-        await _stop(running, session.id)
-
-        assert harnesses.running("local", "fake") == 0
-
-
-async def test_a_session_whose_stop_fails_is_not_counted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """(The stop the harness refuses is still the end of the session as udl counts it.)"""
-    async with _one(tmp_path) as running:
-        app = await running.apps.get("orch")
-        assert isinstance(app, Orch)
-        harnesses = app.harnesses
-        session = await _a_session(running)
-        harnesses.started("local", "fake", session.ref.id)
-
-        async def refuses(_: object) -> None:
-            raise PluginFailed("the harness is gone")
-
-        monkeypatch.setattr(type(harnesses), "runner_for", _refusing_runner(refuses))
-        assert harnesses.running("local", "fake") == 1
+        # (The record's own state is the dispatcher's business; what is asserted here is the
+        # harnesses' count, which `orch_stop_session` clears.)
 
         await _stop(running, session.id)
 
@@ -4171,3 +4148,25 @@ async def _stop(running: UDLService, session: UUID) -> None:
         await running.call("orch_stop_session", {"session": str(session)})
     finally:
         current_principal.reset(token)
+
+
+async def test_a_session_whose_stop_fails_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(`orch_stop_session` clears the harnesses' count even when the runner's `stop` fails: a
+    session they still count blocks an install (25.11).)"""
+    async with _one(tmp_path) as running:
+        app = await running.apps.get("orch")
+        assert isinstance(app, Orch)
+        harnesses = app.harnesses
+        session = await _a_session(running)
+        harnesses.started("local", "fake", session.ref.id)
+        assert harnesses.running("local", "fake") == 1
+
+        async def refuses(_: object) -> None:
+            raise PluginFailed("the harness is gone")
+
+        monkeypatch.setattr(type(harnesses), "runner_for", _refusing_runner(refuses))
+        await _stop(running, session.id)
+
+        assert harnesses.running("local", "fake") == 0

@@ -5,7 +5,7 @@
 
 One runner object per host and runner (27.7): the real runners keep each session's spec in
 per-object state, so a turn sent through a second object cannot find the session the first one
-started. Nine of the twelve fail before the fix; the settings-change and host-record ones pass on
+started. Eight of the eleven fail before the fix; the settings-change and host-record ones pass on
 `main`, which makes a new object every call.
 """
 
@@ -198,8 +198,9 @@ async def test_a_chat_s_turn_after_a_change_reaches_its_own_object(hosts: Hosts)
 
 
 async def test_a_change_settled_between_start_and_started_keeps_the_session(hosts: Hosts) -> None:
-    """(The window: a change settled after `start` and before `started` — the object that started
-    the session is kept for it, not the current one.)"""
+    """(The window: a change settled after `start` and before `started`, with another session
+    started and ended in between so `ended()` prunes the object — the session still goes to the
+    object it began on, which `started` puts back.)"""
     first = await hosts.harnesses.runner("local", "per-object")
     ref = await first.start(SessionSpec(cwd="/w"))
 
@@ -208,8 +209,14 @@ async def test_a_change_settled_between_start_and_started_keeps_the_session(host
     )
     second = await hosts.harnesses.runner("local", "per-object")
     assert second is not first
+    # (Another session on the key, started and ended: `ended()` prunes the empty retired object.)
+    other = await second.start(SessionSpec(cwd="/w"))
+    hosts.harnesses.started("local", "per-object", other.id)
+    hosts.harnesses.ended("local", "per-object", other.id)
+    assert hosts.harnesses.retired("local", "per-object") is False
 
     hosts.harnesses.started("local", "per-object", ref.id, on=first)
+    assert hosts.harnesses.retired("local", "per-object") is True
 
     mine = await hosts.harnesses.runner_for("local", "per-object", ref.id)
     said = [event async for event in mine.send(ref, "go")]
@@ -217,19 +224,6 @@ async def test_a_change_settled_between_start_and_started_keeps_the_session(host
         isinstance(event, TurnEnded) and event.reason is TurnReason.DONE and event.text == "Done."
         for event in said
     ), said
-
-
-async def test_a_session_ended_after_a_failed_stop_is_not_counted(hosts: Hosts) -> None:
-    """(`orch_stop_session` says the session ended whatever the stop answered: a session the
-    harnesses still count blocks an install.)"""
-    first = await hosts.harnesses.runner("local", "per-object")
-    ref = await first.start(SessionSpec(cwd="/w"))
-    hosts.harnesses.started("local", "per-object", ref.id)
-    assert hosts.harnesses.running("local", "per-object") == 1
-
-    hosts.harnesses.ended("local", "per-object", ref.id)
-
-    assert hosts.harnesses.running("local", "per-object") == 0
 
 
 async def test_a_second_change_keeps_both_retired_objects(hosts: Hosts) -> None:
