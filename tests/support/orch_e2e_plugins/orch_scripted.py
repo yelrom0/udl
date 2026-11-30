@@ -32,6 +32,7 @@ from typing import ClassVar, TypeGuard
 import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import TextContent
 
 # Local Imports
 from udl.plugins.runners.base import (
@@ -198,6 +199,11 @@ class ScriptedRunner(AgentRunner[ScriptedOptions]):
                 answer = await client.call_tool(str(step.get("tool") or ""), asked)
         if answer.is_error:
             raise ValueError(f"The call failed: {answer.content}")
+        if answer.structured_content is None:
+            # (The permission prompt answers one text block, not structured content (27.11): the
+            # harness reads that block, as Claude Code does.)
+            said = [one for one in answer.content if isinstance(one, TextContent)]
+            return "\n".join(one.text for one in said)
         return json.dumps(answer.structured_content, default=str)
 
     async def _run(self, spec: SessionSpec, argv: Sequence[str]) -> str:
