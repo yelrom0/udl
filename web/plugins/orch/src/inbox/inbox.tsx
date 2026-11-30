@@ -4,7 +4,15 @@ import type { Entry } from "../contents";
 import { trail } from "../crumbs";
 import { useInbox } from "../hooks";
 import { Page, Said } from "../page";
+import { useAnswer } from "../qa/useAnswer";
 import { Contents, entryOf, Section } from "../sections";
+import { ActionsCard } from "./actions";
+import { AgentsStrip } from "./agents";
+import { ago } from "./ago";
+import { Counts } from "./cards";
+import { MergeCard } from "./merge";
+import { useNow } from "./now";
+import { Pinned, Questions } from "./questions";
 
 /**
  * What the inbox is made of, in its order (29.14's contents list): only what it draws — a
@@ -20,15 +28,6 @@ function entriesOf(blocking: boolean, agents: boolean): readonly Entry[] {
 	];
 }
 
-import { useAnswer } from "../qa/useAnswer";
-import { ActionsCard } from "./actions";
-import { AgentsStrip } from "./agents";
-import { ago } from "./ago";
-import { Counts } from "./cards";
-import { MergeCard } from "./merge";
-import { useNow } from "./now";
-import { Pinned, Questions } from "./questions";
-
 /** What the inbox is for, in a line (29.1's screen). */
 const WHAT = "What needs you: questions, PRs ready to merge, and things only a person can do.";
 
@@ -41,7 +40,6 @@ const WHAT = "What needs you: questions, PRs ready to merge, and things only a p
  * reads the inbox again, so the question leaves and its button comes back at once — without
  * waiting for `orch.question.answered` (28.5) to arrive.
  */
-
 export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 	const { inbox, error, refresh } = useInbox(ctx);
 	const now = useNow();

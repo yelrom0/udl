@@ -45,6 +45,28 @@ describe("what a reader folded", () => {
 		expect(foldedOf("feature/29")).toEqual(new Set(["notes"]));
 	});
 
+	it("unfolds a fold it could not write, when the store reads but refuses to write", () => {
+		// (Reads work, writes throw — a full disk. The page's own copy must win, both ways.)
+		const refusing = {
+			...localStorage,
+			setItem: () => {
+				throw new Error("refused");
+			},
+		};
+		const original = Object.getOwnPropertyDescriptor(window, "localStorage");
+		Object.defineProperty(window, "localStorage", { configurable: true, value: refusing });
+		try {
+			expect(toggleFold("feature/29", "notes")).toBe(true);
+			expect(foldedOf("feature/29")).toEqual(new Set(["notes"]));
+			expect(toggleFold("feature/29", "notes")).toBe(false);
+			expect(foldedOf("feature/29")).toEqual(new Set());
+		} finally {
+			if (original !== undefined) {
+				Object.defineProperty(window, "localStorage", original);
+			}
+		}
+	});
+
 	it("keeps a fold in memory when the store refuses, so the button still works", () => {
 		const refusing = {
 			...localStorage,
