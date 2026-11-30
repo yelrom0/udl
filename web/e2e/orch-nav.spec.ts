@@ -64,8 +64,10 @@ test("the nav counts the open questions, up when one is asked and down when it i
 	await page.goto("/ui/");
 	await seeded(page);
 
-	// (The count comes from the inbox, which reads on 28.5's question events.)
+	// (The count comes from the inbox, which reads on 28.5's question events: the page is
+	// given a moment to answer before the count is read, so `first` is its own.)
 	await page.goto("/ui/p/orch/inbox");
+	await page.waitForTimeout(1_500);
 	const first = await badge(page);
 
 	const key = await ask(page, "Should the nav count blocking questions too?");

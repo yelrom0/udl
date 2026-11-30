@@ -7,7 +7,7 @@
 
 import type { HeaderProps, UIContext } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useInbox } from "./hooks";
 import { KeyLink } from "./keyLink";
 import type { Inbox } from "./model";
@@ -41,12 +41,6 @@ export const Bell: Component<HeaderProps> = ({ ctx }: { ctx: UIContext }) => {
 	const [open, setOpen] = useState(false);
 	const things = inbox === null ? null : waiting(inbox);
 	const total = things === null ? 0 : count(things);
-	// (The nav's Q&A count (29.7) and the bell agree: the same open questions, and none at zero.)
-	useEffect(() => {
-		const open =
-			things === null ? 0 : things.questions.filter((one) => one.state === "open").length;
-		ctx.setNavCount("questions", open === 0 ? null : open);
-	}, [ctx, things]);
 	const label =
 		total === 0
 			? "Nothing waits on you"

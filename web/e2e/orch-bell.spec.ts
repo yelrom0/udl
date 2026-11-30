@@ -62,7 +62,6 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 	// (The bell is drawn before the inbox answers: `first` is read once the page has settled,
 	// so the count the question is added to is the page's own.)
 	await expect(bell(page)).toBeVisible();
-	const first = await counted(page);
 	await page.waitForTimeout(1_500);
 	const settled = await counted(page);
 

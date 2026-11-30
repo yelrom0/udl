@@ -71,7 +71,8 @@ test("the inbox answers a blocking question in one click, and it leaves (29.3)",
 
 	await page.getByRole("button", { name: "Keep it" }).click();
 
-	// (It leaves: nothing is pinned, and nothing is being asked.)
+	// (It leaves: nothing is pinned, and nothing is being asked. The inbox re-reads on the
+	// answer's event, so the empty card is waited for, not read at once.)
 	await expect(page.getByRole("region", { name: "Blocking" })).toHaveCount(0);
 	await expect(page.getByText("Nothing is being asked.")).toBeVisible();
 

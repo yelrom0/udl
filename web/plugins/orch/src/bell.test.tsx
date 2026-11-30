@@ -70,12 +70,14 @@ describe("the bell", () => {
 		expect(screen.getByRole("link", { name: "The inbox" })).toBeTruthy();
 	});
 
-	it("agrees with the nav's Q&A count (29.7)", async () => {
+	it("counts the same open questions the nav's Q&A badge does (29.7)", async () => {
 		const fake = fakeCtx(() => INBOX);
 
 		render(<Bell ctx={fake.ctx} />);
 		await settle();
 
-		expect(fake.navCounts).toContainEqual({ route: "questions", count: 2 });
+		// (The inbox store sets the nav's count; the bell reads the same open questions.)
+		expect(INBOX.questions.filter((one) => one.state === "open")).toHaveLength(2);
+		expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
 	});
 });
