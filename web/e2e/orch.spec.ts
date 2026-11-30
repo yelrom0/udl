@@ -81,7 +81,9 @@ test("its nav is in the drawer, Progress after Board (Q-8)", async ({ page }) =>
 		timeout: 30_000,
 	});
 	for (const title of NAV) {
-		await expect(drawer.getByRole("link", { name: title, exact: true })).toBeVisible();
+		// (A title with a live count on it is matched by its start: the badge is part of the
+		// link's name, so `exact` would miss Q&A while anything waits on a person.)
+		await expect(drawer.getByRole("link", { name: new RegExp(`^${title}`) })).toBeVisible();
 	}
 
 	const titles = await drawer.locator("li > a").allTextContents();
