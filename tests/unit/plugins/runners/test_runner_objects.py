@@ -5,7 +5,7 @@
 
 One runner object per host and runner (27.7): the real runners keep each session's spec in
 per-object state, so a turn sent through a second object cannot find the session the first one
-started. Eight of the eleven fail before the fix; the settings-change and host-record ones pass on
+started. Nine of the twelve fail before the fix; the settings-change and host-record ones pass on
 `main`, which makes a new object every call.
 """
 
@@ -257,3 +257,14 @@ async def test_a_second_change_keeps_both_retired_objects(hosts: Hosts) -> None:
         assert any(
             isinstance(event, TurnEnded) and event.reason is TurnReason.DONE for event in said
         ), (ref, said)
+
+
+async def test_a_tests_runner_is_never_a_real_one(hosts: Hosts) -> None:
+    """(What let a test reach a real runner at 02:06: a runner object made for one host and
+    kept for another. The cache is per `Harnesses` and keyed by the host, so a test's fake is
+    never swapped for a real `LocalShell` runner — this is the line that would fail if it were.)"""
+    from udl.hosts.shell import LocalShell
+
+    runner = await hosts.harnesses.runner("local", "per-object")
+
+    assert not isinstance(runner.shell, LocalShell)
