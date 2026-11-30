@@ -111,10 +111,15 @@ class LazyBrowser:
         self.clock = clock
         self._lane: BrowserLane | None = None
         self._profile: ProfileCookies | None = None
+        self._closing = False
+        """Whether the browser is closed for good (udl is stopping): `lane()` opens nothing
+        more, so a tab that arrives after the close cannot make a fresh lane and Chromium."""
         self.window_context: Callable[[], BrowserContext | None] = lambda: None
         """The challenge window's context, while it is open (it has the profile then)."""
 
     def lane(self) -> BrowserLane:
+        if self._closing:
+            raise ToolUnavailable("The browser lane is closed", tool="browser")
         if self._lane is not None:
             return self._lane
         browser = _browser_module()
@@ -166,9 +171,11 @@ class LazyBrowser:
         if self._lane is not None:
             self._lane.resume()
 
-    async def close(self) -> None:
+    async def close(self, *, closing: bool = False) -> None:
+        if closing:
+            self._closing = True
         if self._lane is not None:
-            await self._lane.close()
+            await self._lane.close(closing=closing)
 
 
 class LazyAsker:
@@ -522,10 +529,12 @@ class FetchKit:
         )
         return SolveReport(passed=done, waiting=list(still))
 
-    async def close(self) -> None:
-        """Stop the fetches this udl runs (they are left interrupted), and close its browser."""
+    async def close(self, *, closing: bool = False) -> None:
+        """Stop the fetches this udl runs (they are left interrupted), and close its browser
+        (`closing`: for good, as udl stops, so a tab racing the first open leaves nothing
+        running after the loop is gone)."""
         await self.queue.shutdown()
-        await self.browser.close()
+        await self.browser.close(closing=closing)
 
 
 def _item(item: FetchItem) -> FetchedItemInfo:

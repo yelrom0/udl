@@ -34,6 +34,7 @@ from playwright.async_api import Error as PlaywrightError
 # Local Imports
 from udl.clock import Clock
 from udl.config import FetchSettings
+from udl.errors import ToolUnavailable
 from udl.fetch.content import media_type
 from udl.fetch.cookies import of_site
 from udl.fetch.ladder import Snapshot
@@ -284,6 +285,9 @@ class BrowserLane:
         self._release = asyncio.Event()
         self._active = 0
         self._idle: asyncio.Task[None] | None = None
+        self._closing = False
+        """Whether the lane is closing for good (udl is stopping): it opens nothing more, so a
+        close that races the first tab cannot leave its holder running after the loop is gone."""
         self._user_agent: str | None = None
         self._open_to_tabs = asyncio.Event()  # (cleared while the window has the profile)
         self._open_to_tabs.set()
@@ -348,6 +352,8 @@ class BrowserLane:
     async def _opened(self) -> BrowserContext:
         """The browser's context, opening it if it is closed."""
         async with self._opening:
+            if self._closing:
+                raise ToolUnavailable("The browser lane is closed", tool="browser")
             if self._context is not None:
                 return self._context
             ready = asyncio.get_running_loop().create_future()
@@ -384,8 +390,11 @@ class BrowserLane:
             self._idle = None
             await self.close()
 
-    async def close(self) -> None:
-        """Close the browser (letting go of the profile) once its tabs have closed."""
+    async def close(self, *, closing: bool = False) -> None:
+        """Close the browser (letting go of the profile) once its tabs have closed (`closing`:
+        for good, as udl stops)."""
+        if closing:
+            self._closing = True
         if self._idle is not None and self._idle is not asyncio.current_task():
             self._idle.cancel()
         self._idle = None

@@ -415,7 +415,7 @@ class UDLService:
         then close the databases."""
         await self.jobs.shutdown()
         await self.runner.shutdown()
-        await self.fetches.close()
+        await self.fetches.close(closing=True)
         await self.accounts.close()
         await close_default_pool()  # (the AI providers udl started)
         await self.db.close()
