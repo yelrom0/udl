@@ -77,6 +77,9 @@ export default defineConfig({
 		// own is isolated in a temp dir; a stray one on this port could be the developer's udl,
 		// with their own data.)
 		reuseExistingServer: false,
+		// (A graceful stop: the server's own SIGTERM handler runs, so its `with` removes the
+		// run's temporary home — a SIGKILL leaves 277 files behind, and /tmp's inodes filled.)
+		gracefulShutdown: { signal: "SIGTERM", timeout: 5000 },
 		timeout: 120_000,
 	},
 });

@@ -14,6 +14,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -563,6 +564,14 @@ def test_main_stops_on_sigterm() -> None:
         if started.poll() is None:  # pragma: no cover - the server must have stopped
             started.kill()
             started.wait(timeout=10)
+    # (The home it made was there while it ran, and is gone after: a SIGTERM runs the `with`.)
+    assert not [
+        one
+        for one in Path(tempfile.gettempdir()).glob("udl-e2e-*")
+        if one.is_dir()
+        and (one / "pid").exists()
+        and (one / "pid").read_text().strip() == str(started.pid)
+    ]
 
 
 def test_a_first_start_that_never_answers_says_so_and_ends_with_1() -> None:
