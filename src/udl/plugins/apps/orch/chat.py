@@ -15,6 +15,7 @@ it asks udl one thing, before it acts: may I use this tool (27.11's permission p
 # System Imports
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import secrets
@@ -296,6 +297,16 @@ class PermissionAnswer(_Model):
     """What it may run (the input it asked with: udl never changes it)."""
     message: str = ""
     """Why not, when it may not."""
+
+    def as_text(self) -> str:
+        """The answer as the harness reads it: one JSON object, an allow's `message` and a
+        deny's `updatedInput` left out (Claude Code's own schema for a prompt's answer, 27.11)."""
+        said: JsonObject = {"behavior": self.behavior}
+        if self.behavior == "allow":
+            said["updatedInput"] = self.updated_input
+        else:
+            said["message"] = self.message
+        return json.dumps(said)
 
 
 # -- the chat's turn ---------------------------------------------------------------------------
