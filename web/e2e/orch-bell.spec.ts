@@ -69,7 +69,7 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 
 	// (The dropdown groups by kind, and the question is a link to its own page.)
 	await bell(page).click();
-	const link = page.getByRole("link", { name: new RegExp(key) });
+	const link = page.getByRole("link", { name: new RegExp(`^${key}`) }).first();
 	await expect(link).toBeVisible();
 	await expect(link).toHaveAttribute("href", `/ui/p/orch/questions/${key}`);
 
