@@ -476,6 +476,25 @@ def test_a_blank_line_inside_a_card_s_body_stays_a_paragraph_break() -> None:
     assert "Prose of the phase's." in feature_of(plan, "8").spec
 
 
+def test_an_indented_line_before_a_card_s_first_item_is_not_the_card_s() -> None:
+    """(A blank line right after the card's line is not an item: an indented line after it — an
+    aside, a code block — is the phase's, as it was before the card kept its body.)"""
+    plan = parse_plan(
+        "# A plan\n\n## Phase 8: Groundwork\n\n"
+        "**8.1 Projects**\n"
+        "\n"
+        "    An aside, four spaces in.\n"
+        "\n"
+        "Prose of the phase's.\n",
+        source="a.md",
+    )
+
+    assert task_of(plan, "8.1").spec == ""
+    said = feature_of(plan, "8").spec
+    assert "An aside, four spaces in." in said
+    assert "Prose of the phase's." in said
+
+
 def test_a_card_is_of_the_phase_it_is_under() -> None:
     text = (
         "## Phase 26: Work tracking\n\n**26.7 Markdown import** · needs 26.6\n- Build: one.\n"

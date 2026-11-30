@@ -527,7 +527,7 @@ def _bullets(lines: list[str], start: int, taken: set[int]) -> list[str]:
             break
         if not raw.strip():
             body.append("")
-        elif _SUBLIST.match(raw) or _STEP.match(raw) or (raw[:1].isspace() and body):
+        elif _SUBLIST.match(raw) or _STEP.match(raw) or (raw[:1].isspace() and any(body)):
             # (A list item of any marker, or a wrapped line of one already there.)
             body.append(raw)
             taken.add(offset)
