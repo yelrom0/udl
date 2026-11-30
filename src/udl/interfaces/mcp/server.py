@@ -47,6 +47,7 @@ from udl.core.operations import Caller, Operation, OperationRegistry, current_ca
 from udl.core.service import UDLService
 from udl.db.models import JsonObject
 from udl.errors import UDLError
+from udl.plugins.apps.orch.chat import PermissionAnswer
 
 DEFAULT_WAIT: Final = 120.0
 """Seconds the download tool waits for its downloads, unless the agent says otherwise."""
@@ -118,15 +119,22 @@ def create_server(
         # tool's metadata behind `_tool_manager`, and `add_tool` is what hands the tool back: an
         # SDK upgrade has to keep both, or the schema is the SDK's own again.)
         manager = server._tool_manager  # pyright: ignore[reportPrivateUsage]
+        # (A chat's permission prompt is the one tool whose answer is not udl's own JSON: Claude
+        # Code's `--permission-prompt-tool` reads exactly one text block holding the answer, and
+        # refuses anything else — "Expected a single text block param with type=\"text\"". So
+        # that one tool has no structured output and no output schema, and its answer is the text
+        # block; every other tool keeps both (27.11.)
+        prompt = op.name == PROMPT_TOOL
         added = manager.add_tool(
             tool,
             name=op.name,
             title=op.title,
             description=op.description,
             annotations=_annotations(op),
-            structured_output=True,
+            structured_output=not prompt,
         )
-        added.fn_metadata.output_schema = _answer_schema(op.response)
+        if not prompt:
+            added.fn_metadata.output_schema = _answer_schema(op.response)
     return server
 
 
@@ -183,20 +191,34 @@ async def _as_caller(ctx: Context, service: UDLService) -> None:
     current_principal.set(principal)
 
 
+PROMPT_TOOL: Final = "orch_chat_ask_permission"
+"""The one tool whose answer is a text block, not structured content (27.11): a chat's harness
+asks it before it acts, and Claude Code's `--permission-prompt-tool` reads one text block."""
+
+
+def _as_prompt_answer(op: Operation, answer: BaseModel) -> BaseModel | str:
+    """A chat's permission prompt as the one text block its protocol reads (27.11): the answer's
+    own JSON, as the block's text (the SDK sends a `str` as text, not as JSON)."""
+    if op.name != PROMPT_TOOL or not isinstance(answer, PermissionAnswer):
+        return answer
+    return answer.as_text()
+
+
 def _tool[Q: BaseModel](
     op: Operation,
     request: type[Q],
     run: Callable[[UDLService, Q, Context], Awaitable[BaseModel]],
     service: Callable[[], UDLService],
-) -> Callable[..., Awaitable[BaseModel]]:
+) -> Callable[..., Awaitable[BaseModel | str]]:
     """The tool function for `op`: its parameters are the request's fields (described), so they
     are the tool's arguments, and it returns the response."""
 
-    async def tool(ctx: Context, **arguments: Any) -> BaseModel:
+    async def tool(ctx: Context, **arguments: Any) -> BaseModel | str:
         called = current_caller.set(Caller.MCP)
         try:
             await _as_caller(ctx, service())
-            return await run(service(), request.model_validate(arguments), ctx)
+            answer = await run(service(), request.model_validate(arguments), ctx)
+            return _as_prompt_answer(op, answer)
         except UDLError as e:
             raise ToolError(_described(e)) from e
         except ValidationError as e:  # (what the request's own checks refuse)
