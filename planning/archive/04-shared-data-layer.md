@@ -1,10 +1,10 @@
 # UDL Phases 31–41: The shared data layer: workspaces, people, audit, devices, knowledge and pages
 
-> Part of udl's plan. [planning.md](../planning.md) holds the tracker, the [Working agreement](../planning.md#working-agreement-tdd--typing) (TDD, `pyright --strict`, `make check`), the Definition of Done and the task-card format; they all apply here. Sources: the user's planning conversation of 18 Nov 2026 (a standup where udl's direction was talked through) and the user's answers to Claude's questions the same day. Written by Claude on 18 Nov 2026.
+> Part of udl's plan. [planning.md](planning.md) holds the tracker, the [Working agreement](planning.md#working-agreement-tdd--typing) (TDD, `pyright --strict`, `make check`), the Definition of Done and the task-card format; they all apply here. Sources: the user's planning conversation of 18 Nov 2026 (a standup where udl's direction was talked through) and the user's answers to Claude's questions the same day. Written by Claude on 18 Nov 2026.
 
 ## Progress tracker
 
-**The tracker for these phases is in [planning.md](../planning.md#then-phases-3141-the-shared-data-layer)**, beside Phases 23–30's, so there is one place to mark. The marks and who sets them are explained there. Agents write what they did, the PR and anything they hit under the task's card below, in the same PR as the work.
+**Retired (30.3, 30 Nov 2026).** udl's own database is the tracker now (O-D8): `udl orch features --project udl` and `udl orch tasks --project udl`, or the board at `/ui/p/orch/` on `udl serve`. Every line that was here was imported into the `udl` project, in the state its mark said, and this file is kept as the specs and decisions it held that day. A task's later state and notes are udl's, not this file's.
 
 ---
 

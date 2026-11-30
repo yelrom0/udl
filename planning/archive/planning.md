@@ -10,373 +10,25 @@
 > bring its own screens, built with whatever component library it likes.
 >
 > Phases 0–7 (the downloader) are done: their plan and the decisions made along the way are in
-> [planning/01-core.md](planning/01-core.md). Numbering continues from there. The work is still **TDD-style**
+> [planning/01-core.md](01-core.md). Numbering continues from there. The work is still **TDD-style**
 > and fully **typed**, now in TypeScript too. See [Working agreement](#working-agreement-tdd--typing).
 >
 > Since November 2026 the plan goes further: an agent orchestrator (Phases 23–30,
-> [planning/02-agent-orchastrator.md](planning/02-agent-orchastrator.md)), then the **shared data layer**
+> [planning/02-agent-orchastrator.md](02-agent-orchastrator.md)), then the **shared data layer**
 > people and AI agents work in together, with workspaces, accounts, an audit trail, a client on every
-> machine, a data bank and pages (Phases 31–41, [planning/04-shared-data-layer.md](planning/04-shared-data-layer.md)).
+> machine, a data bank and pages (Phases 31–41, [planning/04-shared-data-layer.md](04-shared-data-layer.md)).
 
 ---
 
 ## Progress tracker
 
-Task IDs (e.g. `9.4`) are referenced in the detailed sections below. Tick a task only when it meets the
-[Definition of Done](#definition-of-done-applies-to-every-task).
-
-- [x] **Phase 8: Groundwork (plugin operations, records, secrets)**
-  - [x] 8.1 `Operation` carries its tool hints (read-only, destructive, idempotent, open-world, moving `_HINTS` out of the MCP server) and whether it is `admin` (changes automations, accounts, AI setup or settings); an `OperationRegistry` per service holds udl's operations and its plugins' (`operations()` stays the core set)
-  - [x] 8.2 🔴 **Parity test first** for generated adapters: an operation a plugin adds must get a CLI command, an API route and an MCP tool, made from its request model
-  - [x] 8.3 Generated adapters: Typer commands (an option per field, `--input FILE` for the whole request), FastAPI routes (typed in the OpenAPI schema), MCP tools (as today)
-  - [x] 8.4 `Record` base model + `RecordQuery`; `DatabasePlugin` gains the record methods and `claim_lease`; their contract tests first
-  - [x] 8.5 Records in every DB plugin: `memory`, the SQLAlchemy base (schema version 3: a table per record kind), `mongodb` (a collection per kind); `DBManager` reads and writes them with its policies; `db sync` copies them
-  - [x] 8.6 `udl.secrets` plugin kind: `SecretStore` ABC + contract suite; `keyring` (Secret Service / KWallet), `file` (`0600`) and `memory` built-ins; `SecretRef`; secrets never in a database, the config or a log
-  - [x] 8.7 `Clock` (`SystemClock`; `FakeClock` in `tests/support`) for everything time-driven
-  - [x] 8.8 Templates: a sandboxed Jinja2 environment for action arguments and prompts (`StrictUndefined`, size limits, a lone `{{ expression }}` keeps its type), with property tests
-  - [x] 8.9 OAuth 2.0 helper on httpx: authorization code + PKCE, a loopback redirect listener, refresh, revoke; tested against a fake authorization server
-  - [x] 8.10 Settings: the `[automations]`, `[secrets]`, `[ai]`, `[integrations.<name>]` and `[web]` tables; `PluginSettings` records layered over the file (`get_plugin_settings` / `set_plugin_settings`); `get_config` hides the new secrets
-
-- [x] **Phase 9: Events, subscriptions & actions**
-  - [x] 9.1 `Event` / `EventType` models and the event type registry; udl's own types (`udl.download.*`, `udl.action.*`, `udl.account.*`, `custom.*`); `list_event_types` gives each type's data schema
-  - [x] 9.2 `Filter`: conditions on an event's data, checked against its type's schema when saved; a one-line shorthand with round-trip property tests; the evaluator
-  - [x] 9.3 `Subscription`: event types (globs), accounts, filter, source filter (11.6), actions, throttle; matching
-  - [x] 9.4 `udl.actions` plugin kind: `ActionPlugin` base + contract suite + `FakeAction`; the `Action` record
-  - [x] 9.5 Built-in actions: `script`, `operation`, `webhook`, `emit`, `notify`
-  - [x] 9.6 `EventBus`: publish (persist, dedupe, causation depth), match subscriptions, queue runs; events other udl processes publish are picked up
-  - [x] 9.7 `ActionRunner`: persisted runs, concurrency limits, timeouts, retries, cancelling, crash recovery; a run's end is an event
-  - [x] 9.8 Loop protection: `max_event_depth`, per-subscription throttles, udl's own messages marked (used by 14 and 15)
-  - [x] 9.9 `AutomationRuntime` in `udl serve`: dispatcher, runner, retention, a lease so one runtime runs per database; finished downloads publish `udl.download.*`
-  - [x] 9.10 Operations (events, subscriptions, actions, runs, status) via CLI, API and MCP; `GET /events/stream` (SSE)
-
-- [x] **Phase 10: Scheduler**
-  - [x] 10.1 `ScheduleSpec`: `cron` | `every` | `at`, in a timezone; cron parsing behind `CronExpression`; next times tested across DST changes (hypothesis)
-  - [x] 10.2 `Schedule` record: misfire policy (`skip` | `once`), jitter, `next_run_at`
-  - [x] 10.3 `Scheduler` on the `Clock`: sleeps until the next due schedule, wakes when schedules change, fires `schedule.fired` once per due time
-  - [x] 10.4 A schedule's `actions` keep a linked subscription, so a cron job is one command
-  - [x] 10.5 Operations (`list/get/set/delete/run/preview_schedule`) via CLI, API and MCP
-  - [x] 10.6 End to end: a schedule runs a script through `udl serve`'s runtime (on a `FakeClock`)
-
-- [x] **Phase 11: Integrations & accounts**
-  - [x] 11.1 `udl.integrations` plugin kind: `Integration` base class + contract suite + `FakeIntegration`
-  - [x] 11.2 `Account` record (any number per integration, each named), `AccountHandle` (credentials from the secret store, refreshed when they expire; `needs_reauth`)
-  - [x] 11.3 Connecting: `oauth` (a loopback listener for the CLI and stdio MCP; the server's own callback for the API and UI), `tokens`, and `none` (a source that needs no login)
-  - [x] 11.4 Integration operations join the registry (8.1) with an `account` argument (optional while one account is connected), through the generated adapters (8.3); read-only ones that list things fan out over several accounts (`account: "*"` or a list), results tagged by account
-  - [x] 11.5 Watchers: one per connected account that a subscription could match, in the runtime, restarted with backoff; cursors in `PluginState`; `udl.account.*` events
-  - [x] 11.6 Source filters: criteria only the integration can check (e.g. a Gmail search), checked after the generic filter
-  - [x] 11.7 Account operations via CLI, API and MCP
-
-- [x] **Phase 12: Page fetcher (`udl fetch`)**
-  - [x] 12.1 Anti-bot fixture site in `tests/support/`: pages that turn plain clients away with a 500, a Cloudflare-style check a person passes (its clearance bound to the User-Agent), a hard block, a 429, a page built by JavaScript, a login wall; `FakePerson`
-  - [x] 12.2 Recognising challenges: a table of markers per kind (Cloudflare, Turnstile, hCaptcha, reCAPTCHA, DataDome, PerimeterX, AWS WAF, Imperva, Sucuri, Akamai); a check a person can pass vs a block
-  - [x] 12.3 Page content: the main content as Markdown (or text, or the HTML), links made absolute, `select`, charsets; other types kept as files
-  - [x] 12.4 The ladder: static → with the site's cookies → udl's browser → a person, climbing on a 5xx (after one more try), 401/403, a challenge or a JavaScript shell; the rung that worked remembered per site (`FetchSite`)
-  - [x] 12.5 Cookies, both ways: import `cookies.txt`, JSON exports, a `Cookie:` header or the user's browser into udl's profile, with the User-Agent they belong to; what sites set written back; list (never values) and delete; the profile held across processes
-  - [x] 12.6 Batches and the queue: `FetchBatch` / `FetchItem` records, a lane per site with limits and delays, one browser lane, a site's challenge holding its other URLs, cancel, retry, recovery, retention; `udl.fetch.challenge` and `udl.fetch.finished`
-  - [x] 12.7 Passing challenges: one headed window on udl's profile, a tab per waiting site; `ask` / `wait` / `fail`; the clearance kept; `udl fetch solve` from any udl process
-  - [x] 12.8 Operations (fetch, batches, pages, challenges, cookies) via CLI, API and MCP; `udl fetch <url>…`
-  - [x] 12.9 End to end: an MCP client's batch over three fixture hosts, each check passed once
-
-### Next to build: Phases 23–30, the agent orchestrator (highest priority)
-
-The user's (13 and 17 Nov 2026): these phases come **before** Phases 13–22. They pull Phase 18 forward (as 24.1) and tasks 17.1 and 17.3 (as 25.2), and every plugin gets a generated web UI. The spec, the decisions and every task's card are in [planning/02-agent-orchastrator.md](planning/02-agent-orchastrator.md); **this tracker is the one to mark**. Implementation agents build them (`deepseek-a` and `deepseek-b` since 19 Nov 2026 AEDT, after four ERNIE ones, and `ernie-c` and `ernie-d` again on the free tier from 19 Nov 11:00; queues in [planning/agent-queues/](planning/agent-queues/)); Claude reviews; the user is told what is ready in [planning/human-comms.md](planning/human-comms.md).
-
-Marks: `- [ ]` open · `- [r]` the agent's PR is green and the bot has nothing open, waiting for Claude's review and the merge (**set by the agent in its own queue file**, `planning/agent-queues/<agent>.md`, which is local and not in git; this tracker never shows `[r]`) · `- [~]` built by the implementation agent, PR merged into `main` (the agent writes what it did, the PR and anything it hit under the task's card in the plan file) · `- [!]` blocked on something only the user or Claude can do (the reason follows `BLOCKED:`) · `- [x]` **only Claude**, after reviewing the work against the plan. Tasks marked **(Claude)** or **(user)** are not for implementation agents.
-
-- [ ] **Phase 23: Repo workflow and the bot workspace on jeff-wiggle**
-  - [x] 23.1 CI workflow: `make check` on every PR to `main` and on pushes to `main`
-  - [x] 23.2 Claude review bot workflow on every PR (full review on open, verification on each push)
-  - [x] 23.3 **(Claude + user)** Secrets and variables for the bot; `main` locked with a ruleset
-  - [x] 23.4 Working agreement updated: feature branch → PR → `main`; no more fast-forwarding `main`
-  - [ ] 23.5 **(Claude)** oc-guard on jeff-wiggle with a udl `agent-push` profile and `pr-status`
-  - [ ] 23.6 **(Claude)** Agent queues, rules and briefs in `planning/agent-queues/`; two DeepSeek V4.1 Flash agents (OpenRouter, paid; four free ERNIE ones until 19 Nov AEDT) registered, with a watchdog
-- [ ] **Phase 24: Web UI foundations, and a generated UI for every plugin**
-  - [ ] 24.1 Phase 18 (18.1–18.10, ticked in their own tracker below), pulled forward and built as written, with the amendments in 24.1's card
-  - [x] 24.2 `UISpec` on operations and `ui_field()` on request, settings and account fields
-  - [x] 24.3 `GET /ui/generated.json`: every plugin's operations, settings, accounts and event types, with their schemas
-  - [x] 24.4 `<SchemaForm>`: a form from any request model's JSON Schema
-  - [x] 24.5 `<ResultView>`: a table, a detail list or a tree from any response
-  - [x] 24.6 The generated plugin page (`/ui/p/<plugin>`): Operations, Settings, Accounts, Events; nav for every plugin
-  - [x] 24.7 UI plugins guide the generated UI: `generated` in the manifest, and the `operationViews`, `resultViews` and `fieldWidgets` points
-  - [x] 24.8 Proof (e2e): a plugin with no UI plugin is fully usable on the web; a UI plugin reshapes its generated page
-  - [x] 24.9 planning.md amended: requirement 5d, "Without a UI plugin", Phases 19–20's plugin tasks
-- [ ] **Phase 25: Connections: 1Password, OpenRouter, GitHub, hosts and runners**
-  - [x] 25.1 Secret references: `op://…` anywhere udl takes a secret, read at use through the `op` CLI (`onepassword` resolver)
-  - [x] 25.2 17.1 (the `udl.ai` kind) and 17.3 (`openai-compatible`), pulled forward as written (ticked in Phase 17's tracker below)
-  - [x] 25.3 `openrouter` AI provider: models with prices, the key's credit, cost per reply
-  - [x] 25.4 Fake GitHub server in `tests/support/`; typed GitHub client
-  - [x] 25.5 `github` integration: accounts, PR / checks / comments operations, the PR watcher and its events
-  - [x] 25.6 `Host` records and `HostShell`: run a process here or on another machine over SSH
-  - [x] 25.7 `udl.runners` plugin kind: `AgentRunner` + contract suite + `FakeRunner`
-  - [x] 25.8 `claude-code` runner: the `claude` CLI on any host, on that host's own login (so subscription models)
-  - [x] 25.9 `opencode` runner: OpenCode 2's server API on any host (OpenRouter and any other provider it has)
-  - [x] 25.10 `command` runner (any other AI's CLI)
-  - [x] 25.11 Managing harnesses on every host: status (version, signed in, plan, limits), install and update, sign-in started from the hub
-  - [~] 25.12 `codex` runner: OpenAI's Codex CLI on any host, on that host's ChatGPT sign-in (the twin of `claude-code`) (optional: Q-9)
-  - [~] 25.13 OpenAI by API key: the `openai` AI provider, OpenCode's `openai/…` models, Codex signed in with a key
-- [ ] **Phase 26: Work tracking: projects, features, tasks, links**
-  - [x] 26.1 `udl.apps` plugin kind: `AppPlugin` + contract suite + `FakeApp`; app services in the runtime
-  - [x] 26.2 `Project` and `Repo` records
-  - [x] 26.3 `Feature` and `Task` records, task states and their transitions
-  - [x] 26.4 `Link` records: everything linked, both ways; GitHub links kept current by the watcher
-  - [x] 26.5 `Note` records: what was done, decisions, findings, on a task or feature
-  - [x] 26.6 Operations (projects, repos, features, tasks, links, notes) via CLI, API and MCP
-  - [x] 26.7 Markdown import: a planning file's tracker, cards and spec sections become features and tasks
-  - [x] 26.8 Task sizes: S, M, L, XL (1, 3, 5, 8 points), set by whoever plans the task; points per feature and project
-- [ ] **Phase 27: Agents, assignment and the dispatcher**
-  - [x] 27.1 `Agent` records: runner, model, host, role, manager (the hierarchy), permissions
-  - [x] 27.2 Agent tokens: an agent calls udl as itself, and only the operations its role allows
-  - [x] 27.3 Queues: assign, reorder, unassign
-  - [x] 27.3a A queue change is one write: `upsert_records` on the database kind, all or nothing, and a per-assignee lock in `orch.queue`
-  - [x] 27.4 Suggested next tasks, ranked, each with its reasons
-  - [x] 27.5 Worktrees and the gate lane: `orch_push` runs the repo's gates, pushes, opens or updates the PR
-  - [x] 27.6 PR readiness: CI, the review bot's verdict, mergeability, stacks, holds
-  - [x] 27.7 The dispatcher: start, prompt, nudge, resume and stop agent sessions; limits and crashes
-  - [x] 27.8 Managers: a manager agent's duties over its reports, each one switchable
-  - [x] 27.9 Operations (agents, queues, sessions, suggestions) via CLI, API and MCP
-  - [x] 27.10 Working time, hours per point learned per model, forecasts: `orch_progress`
-  - [~] 27.11 Chat sessions: Claude Code or Codex as the user, its permission prompts relayed to the web UI, a token per chat
-  - [x] 27.12 Resource limits: gates and sessions under a memory cap; `gates_per_host` (default 1)
-  - [x] 27.13 Host health (memory, swap, disk and btrfs, I/O pressure, harness services) and what udl does about it (`on_breach`, default act and tell)
-  - [x] 27.14 Usage left per agent: a paid key's money left, a free tier's requests left (counted), on the CLI, API, MCP and web
-  - [x] 27.15 Usage left, the rest: the `orch.usage.low`/`orch.usage.out` events, the To action a low paid key raises, `[apps.orch] allowances` (a per-account allowance override), the test that the key never reaches a log or an event, `AgentLine.usage`, the "in all" totals and `source = "counted"` (follow-up to 27.14, which built the operation and the counting)
-- [x] **Phase 28: Human comms: Q&A, Ready to merge, To action**
-  - [x] 28.1 `Question` records and their thread; an answer reaches the agent and is written into the tasks it concerns
-  - [x] 28.2 `HumanAction` records ("To action") with a result
-  - [x] 28.3 Ready to merge: ready now (in merge order), coming soon, held, done; merging and what follows a merge
-  - [x] 28.4 `orch_inbox`: the three sections in one call; `udl orch inbox`
-  - [x] 28.5 Events for all of it, and a `notify` example
-  - [x] 28.6 End to end on fakes: task → agent → question → answer → PR → ready → merged
-  - [x] 28.6a A self-merged task's worktree goes when its session ends, and 28.6's story reads `udl orch inbox` at each stage
-  - [x] 28.7 Auto merge: a project's merger (a reviewer or manager agent) merges its ready PRs after its own review
-  - [x] 28.8 The checkout follows `main`: after a merge, each host's checkout of the repo fast-forwards to it
-- [ ] **Phase 29: Screens (Google Stitch) and the `orch` UI plugin**
-  - [x] 29.1 **(Claude)** A new Stitch project: design system from the shell's daisyUI themes; every screen below, desktop and phone, light and dark ([web/plugins/orch/design/](web/plugins/orch/design/README.md)); the user's changes (Q-8) made
-  - [x] 29.2 The `orch` UI plugin's skeleton: manifest, routes, stores, live data
-  - [x] 29.3 Inbox (home)
-  - [x] 29.4 Board: features and tasks, agents' queues, the suggested list, drag to assign
-  - [x] 29.5 Feature and task pages (specs, notes, links)
-  - [x] 29.6 Agents: the hierarchy, assigning models to models, an agent's page with its live session (its usage left drawn: 29.6-usage)
-  - [x] 29.7 Q&A
-  - [x] 29.8 Ready to merge and To action
-  - [x] 29.9 Connections and import (generated pages, guided by the manifest)
-  - [x] 29.10 End to end (Playwright) on fakes, both themes
-  - [x] 29.11 Progress: the burn-up, the forecast, hours per point
-  - [x] 29.12 The chat sidebar: a `panels` point in the shell, and the chat
-- [ ] **Phase 30: Moving in, docs and the live check**
-  - [x] 30.1 Security review of Phases 24–29
-  - [x] 30.2 Docs: README, `docs/orchestrator.md`, `docs/plugins.md` (apps, runners, generated UIs)
-  - [ ] 30.3 **(Claude)** udl's own plans imported (planning.md's open phases, 03-proxmox.md); the markdown retired
-  - [ ] 30.4 **(Claude + user)** Live check: a real task done by a real agent, on jeff-wiggle and on thevault
-
-### Then: Phases 31–41, the shared data layer
-
-The user's (18 Nov 2026): udl becomes the shared data layer people and AI agents work in together ("udl is the back end, AI is the front end"): a hub serving many workspaces, people with accounts and roles, an audit of who did what and when, a client on every machine (owned by whoever installed it), a data bank (datasets, docs, memories synced both ways, search, conversations turned into plans), pages over the data, analytics, then browser-driven integrations and sandboxed agents. These phases come **after Phase 30 and before Phases 13–22**; Phase 40 needs Phase 13 and 16.2, so it is built after them. The spec, the decisions and every task's card are in [planning/04-shared-data-layer.md](planning/04-shared-data-layer.md); **this tracker is the one to mark**, with the marks above.
-
-- [ ] **Phase 31: Workspaces and the hub**
-  - [ ] 31.1 Node roles (`standalone`, `hub`) and the hub database; PostgreSQL schemas per workspace
-  - [ ] 31.2 `Workspace` records; a `UDLService` and a runtime per workspace
-  - [ ] 31.3 Secrets per workspace (`NamespacedStore`), 1Password vaults allowed per workspace
-  - [ ] 31.4 `local` operations: refused on a hub's machine unless the workspace is allowed, else run `on=<device>`
-  - [ ] 31.5 `udl hub init`: a standalone udl becomes a hub, its database workspace `default`
-  - [ ] 31.6 Choosing a call's workspace: `X-UDL-Workspace`, `/w/<ws>/mcp`, `-W`
-  - [ ] 31.7 Workspace operations: create, suspend, delete, export, import
-  - [ ] 31.8 The isolation proof, generated over the registry, on every database plugin; the runtime, scheduler and dispatcher tests on PostgreSQL too
-- [ ] **Phase 32: People: users, sign-in, roles and tokens**
-  - [ ] 32.1 `User`, `Membership` and `Invite` records
-  - [ ] 32.2 Passwords (argon2id) and TOTP, recovery codes, lockout
-  - [ ] 32.3 Passkeys (WebAuthn)
-  - [ ] 32.4 Web sessions for people; the sign-in, invite and account pages
-  - [ ] 32.5 Personal tokens; `udl login <hub>` (device code)
-  - [ ] 32.6 `Principal` for every caller; `RemoteService`, so the CLI works against a hub (`udl --hub`)
-  - [ ] 32.7 Roles and permissions, per workspace and per project; who may make which decision
-  - [ ] 32.8 The orchestrator learns about people: users as assignees, agents' owners, an inbox each
-  - [ ] 32.9 Remote MCP authorization (OAuth 2.1) for Claude's and ChatGPT's connectors
-  - [ ] 32.10 Operations (users, members, sessions, tokens, OAuth grants) via CLI, API and MCP
-- [ ] **Phase 33: Audit: who did what, when**
-  - [ ] 33.1 `AuditEntry`: every call that changes something (and every sensitive read), whoever made it and for whom
-  - [ ] 33.2 Redaction: no secret ever in an entry
-  - [ ] 33.3 The hash chain, and checkpoints signed by the hub's key
-  - [ ] 33.4 Signed decisions: passkeys and SSH keys; agents never sign
-  - [ ] 33.5 `udl audit verify`, and exports that verify offline
-  - [ ] 33.6 Querying and `audit_trace`: anything back to the person who started it
-  - [ ] 33.7 Retention that keeps the chain verifiable
-  - [ ] 33.8 The audit in the UI: an Audit page, a History tab, the signing dialog
-- [ ] **Phase 34: Devices and the client**
-  - [ ] 34.1 A device's identity (an ed25519 key)
-  - [ ] 34.2 `Device` records: owned by a user, or managed by a workspace
-  - [ ] 34.3 Enrolling a device (`udl hubs add`), approved by its owner
-  - [ ] 34.4 Links to several hubs, and the ceiling in the device's own config
-  - [ ] 34.5 The hub ↔ client protocol (JSON-RPC 2.0, typed)
-  - [ ] 34.6 Transports: `wss`, SSH stdio, direct
-  - [ ] 34.7 Grants: what a device's owner shares with whom; the device's own audit of what hubs did on it
-  - [ ] 34.8 `ClientShell`: runners on a device as on `local`
-  - [ ] 34.9 Running a `local` operation on a device (`--on`)
-  - [ ] 34.10 Data up: a device's events and items pushed, once, credentials never
-  - [ ] 34.11 Agents on a device reach the hub through the client's MCP
-  - [ ] 34.12 Placement: an agent's sessions on any granted device with room
-  - [ ] 34.13 Device operations (list, revoke, transfer, grants, update udl) via CLI, API and MCP
-  - [ ] 34.14 21.3 (`udl service install`) pulled forward (ticked in Phase 21's tracker)
-  - [ ] 34.15 End to end: a hub and two devices over real sockets
-- [ ] **Phase 35: macOS, the `codex` runner, and trying udl alone**
-  - [ ] 35.1 macOS: CI, notifications, the Keychain, launchd
-  - [ ] 35.2 `codex` runner (`codex exec --json`), its status, install and sign-in
-  - [ ] 35.3 The quickstart and `udl doctor`
-  - [ ] 35.4 `udl plugins new`: plugins written by agents, contract test first
-- [ ] **Phase 36: The data bank: datasets, docs, memories, search and sources**
-  - [ ] 36.1 Datasets and items, filled by plugins, agents and people; `data.item.*` events
-  - [ ] 36.2 Full-text search in every database plugin; `kb_search`
-  - [ ] 36.3 Semantic search through an AI provider's embeddings (optional)
-  - [ ] 36.4 Docs (a wiki) with revisions
-  - [ ] 36.5 Memories for every agent, scoped and pinned, in `orch_my_task`; only a person writes the ones other agents get
-  - [ ] 36.6 Two-way memory sync with Claude's memory folders and `AGENTS.md` / `CLAUDE.md`
-  - [ ] 36.7 Sources and proposals: conversations become plan changes a person accepts, traced to where they were said
-  - [ ] 36.8 Operations, events and the knowledge pages
-  - [ ] 36.9 End to end
-  - [ ] 36.10 Meeting notes from Google Drive (built after Phase 14)
-- [ ] **Phase 37: Pages: dashboards and public pages**
-  - [ ] 37.1 Views: saved read-only queries, projected to named fields
-  - [ ] 37.2 Pages: private, workspace or public; agents draft, people publish
-  - [ ] 37.3 Markdown pages with components, rendered with no script
-  - [ ] 37.4 HTML pages rendered on the hub with the network off; viewers get static HTML, no script
-  - [ ] 37.5 Serving pages, public ones with no sign-in
-  - [ ] 37.6 Templates: roadmap, upcoming, changelog, wiki, team, models
-  - [ ] 37.7 Guides written by agents, accepted by people
-  - [ ] 37.8 Exporting a page as static files
-  - [ ] 37.9 The pages editor
-- [ ] **Phase 38: Analytics: tasks, agents, models and budgets**
-  - [ ] 38.1 Task timelines: time per state and what it waited on
-  - [ ] 38.2 Metrics: tasks, agents, where things are stuck
-  - [ ] 38.3 Comparing models
-  - [ ] 38.4 Budgets per agent, project or workspace
-  - [ ] 38.5 Dashboards
-- [ ] **Phase 39: Running a hub for others**
-  - [ ] 39.1 A container image, compose and a Helm chart
-  - [ ] 39.2 Behind a proxy: trusted proxies, the Host check, health routes
-  - [ ] 39.3 OIDC sign-in (and GitHub)
-  - [ ] 39.4 Quotas and limits per workspace
-  - [ ] 39.5 Backup and restore
-  - [ ] 39.6 Mail for invites and resets
-  - [ ] 39.7 Security review of Phases 31–39
-  - [ ] 39.8 Docs: the hub, clients, audit, knowledge, pages
-  - [ ] 39.9 **(Claude + user)** Live check
-- [ ] **Phase 40: Browser-driven integrations** (built after Phase 13 and 16.2)
-  - [ ] 40.1 `BrowserApp`: an integration read through udl's browser
-  - [ ] 40.2 The live watcher
-  - [ ] 40.3 Acting through the page, only through allowed operations
-  - [ ] 40.4 A fixture chat app and the `fakechat` example plugin
-  - [ ] 40.5 Docs
-- [ ] **Phase 41: Agent sandboxes**
-  - [ ] 41.1 Harness sandboxes on and checked; a project's `sandbox` setting
-  - [ ] 41.2 `ContainerShell`
-  - [ ] 41.3 Sandbox images per repo
-
-### After that
-
-- [ ] **Phase 13: Passing for a person: stealth, solvers and sign-ins**
-  - [ ] 13.1 Bot checks in the fixture site: a page running the usual automation and headless checks, a TLS listener measuring JA4 and HTTP/2 fingerprints, checkbox / press-and-hold / audio widgets that want a person's input, a login with a TOTP step and a lockout
-  - [ ] 13.2 The disguised browser: `patchright` on the system's Chrome, on a virtual display (`Xvfb`) or new headless; GPU, screen, locale and client hints the machine's own; one engine for all of udl's browser use
-  - [ ] 13.3 Plain requests that look like that Chrome (`curl_cffi`: its TLS and HTTP/2 fingerprints, headers and User-Agent), so clearances carry over between rungs
-  - [ ] 13.4 `HumanInput`: curved, Fitts's-law mouse paths, human typing and scrolling, for every click and key udl makes in a page
-  - [ ] 13.5 `udl.solvers` plugin kind: `ChallengeSolver` + contract suite + `FakeSolver`; solvers tried between the browser and the person, within a per-site budget
-  - [ ] 13.6 Built-in solvers: `wait`, `click` (Turnstile / Cloudflare, reCAPTCHA, hCaptcha checkboxes), `hold` (Press & Hold), `audio` (reCAPTCHA's audio challenge, transcribed locally)
-  - [ ] 13.7 Solving services as an opt-in solver (`captcha-service`: 2Captcha, CapSolver, Anti-Captcha, CapMonster), with the user's key
-  - [ ] 13.8 Signed-in sessions: the `web` integration, an account per login with a browser profile of its own; credentials (and a TOTP secret) in the secret store; signing in by itself at a login wall, only on the account's origins, never into a lockout
-  - [ ] 13.9 Steps: walking a signed-in site before reading it (`goto`, `click`, `fill`, `select`, `scroll`, `wait_for`, `read`…), traced
-  - [ ] 13.10 Operations (`account` and `steps` on `fetch_pages`, `web_sign_in` / `web_sign_out`) and end to end
-
-- [ ] **Phase 14: Gmail plugin (`gmail`)**
-  - [ ] 14.1 Fake Gmail + fake Google OAuth servers in `tests/support/` (the REST calls udl makes)
-  - [ ] 14.2 Google OAuth with the user's own Desktop OAuth client; scopes by access (`read`, `send`, `drafts`, `organise`); revoke on disconnect
-  - [ ] 14.3 Typed Gmail client (httpx): messages, threads, history, labels, attachments, send; error mapping
-  - [ ] 14.4 `gmail.message.received` and its watcher: History API polling, watched labels, recovery from an expired history id
-  - [ ] 14.5 Source filter: a Gmail search query (`from:bank.com has:attachment`)
-  - [ ] 14.6 Operations: list, get, thread, send, reply, draft, modify (labels, read, archive), labels, save attachments
-  - [ ] 14.7 Opt-in smoke tests against a real account
-
-- [ ] **Phase 15: Slack plugin (`slack`)**
-  - [ ] 15.1 Fake Slack (Web API + a Socket Mode WebSocket) in `tests/support/`
-  - [ ] 15.2 Connect with tokens from the user's own Slack app (`auth.test`); `slack_app_manifest` gives the app's manifest
-  - [ ] 15.3 Typed Web API client (httpx): pagination, rate-limit tiers, `Retry-After`
-  - [ ] 15.4 Socket Mode client (`websockets`): acknowledge envelopes, reconnect when Slack asks or the connection drops
-  - [ ] 15.5 `slack.message.posted` / `slack.reaction.added`; user and channel names; messages udl sent are recognised
-  - [ ] 15.6 Operations: channels, read a channel or thread, search, send, react, users, save files, manifest
-  - [ ] 15.7 Opt-in smoke tests against a real workspace
-
-- [ ] **Phase 16: Web-page watcher (`pages`)**
-  - [ ] 16.1 Fixture site: pages a test can change between checks (a list of posts, a price, an article), served with `ETag` / `Last-Modified`
-  - [ ] 16.2 Chains that give values: a tag chain (Phase 5) run for its last step's values (text, attributes, JSON) rather than media URLs, and within one element (an item)
-  - [ ] 16.3 `PageWatch`: a `pages` account (connected with `none`) that watches `items` + `fields`, a `value`, or the `page`'s text, static or in the browser, every so often
-  - [ ] 16.4 The watcher: conditional requests, the site's cookies, a baseline at the first check (nothing fires for what is already there); `pages.item.added`, `pages.value.changed` and `pages.page.changed`, each fired once
-  - [ ] 16.5 A watch that stops finding anything (the site changed its layout) reports `udl.account.error` once, naming the step, rather than going quiet
-  - [ ] 16.6 `pages_suggest`: find a page's repeated structures (posts, products, results) and propose `items` and `fields`, ranked, with Phase 5's stable selectors
-  - [ ] 16.7 Operations (`pages_preview`, `pages_suggest`, `pages_poll`) via CLI, API and MCP; `udl pages wizard <url>` (suggest → pick → preview → save, optionally with a subscription)
-
-- [ ] **Phase 17: Local AI**
-  - [x] 17.1 `udl.ai` plugin kind: `AIProvider` base + contract suite + `FakeAI` (scripted); `AIProviderConnection` records (pulled forward, built as part of **25.2**)
-  - [ ] 17.2 `ollama` provider: chat with tool calls, models, `keep_alive`, pulling a model
-  - [x] 17.3 `openai-compatible` provider (llama.cpp's `llama-server`, LM Studio, vLLM…); any provider's optional `command` is started on demand and stopped when idle (pulled forward, built as part of **25.2**)
-  - [ ] 17.4 Tools from operations: schemas from request models; `ToolPolicy` (allowlist; destructive / open-world tools wait for approval in `ask` mode and run unattended in `auto` mode; `admin` operations never, for now)
-  - [ ] 17.5 The agent loop: tool calls, step / time / size limits, the transcript kept on the run
-  - [ ] 17.6 Approvals (`ask` mode): a run waits (`awaiting_approval`), `decide_run`, a `udl.action.awaiting_approval` event, denied after a timeout
-  - [ ] 17.7 `Prompt` and `Guidance` records; how a prompt is put together (guidance by scope, the prompt, then the event as untrusted data)
-  - [ ] 17.8 The `ai` action
-  - [ ] 17.9 Operations (providers, models, prompts, guidance, `try_prompt`) via CLI, API and MCP
-  - [x] 17.9a AI providers on every interface (pulled forward from 17.9, Q-23)
-  - [ ] 17.10 The `vision` solver: image challenges (reCAPTCHA's and hCaptcha's grids) answered by a local vision model
-
-- [ ] **Phase 18: Web UI foundations & UI plugins**: pulled forward and built now as **24.1** (see "Next to build")
-  - [x] 18.1 `web/` pnpm workspace and tooling: Vite + SWC, TypeScript strict, Biome, Vitest (+ coverage gate), Playwright, Tailwind CSS + daisyUI; `make web`, `make e2e`, and `make check` runs the web checks
-  - [x] 18.2 Typed API client generated from udl's OpenAPI schema (`openapi-typescript` + `openapi-fetch`); `make check` fails when it is stale
-  - [x] 18.3 FastAPI serves the UI at `/ui` (from the package, SPA fallback, CSP, cache headers), and a page saying how to build it when it isn't built
-  - [x] 18.4 Web sessions: sign in with the API key → a session cookie; a CSRF header and an Origin check on writes
-  - [x] 18.5 The shell: layout, TanStack Router (file routes, auth guard, a splat route for plugin pages), Zustand stores, light / dark / system theme
-  - [x] 18.6 Live data: shared SSE connections feeding Zustand stores, reconnecting with backoff (fix: PR #117)
-  - [x] 18.7 `UIManifest` (Pydantic → JSON Schema → TypeScript), `ui` on every plugin kind, the `udl.ui` kind, local UI plugin dirs, `GET /ui/plugins.json`, UI availability in `list_plugins`
-  - [x] 18.8 `@udl/ui-sdk`: `defineUIPlugin`, the mount contract, a React adapter, the plugin context, SDK version checks
-  - [x] 18.9 The plugin host: `<PluginSlot>` (lazy import, Shadow DOM isolation, error boundary) and the contribution points
-  - [x] 18.10 Proof: an example UI plugin built with shadcn/ui runs isolated inside the daisyUI shell (e2e); a template for new UI plugins
-
-- [ ] **Phase 19: Web UI for the downloader and the fetcher**
-  - [ ] 19.1 Dashboard (recent downloads, runs and events, next schedules, accounts needing attention, approvals, checks waiting for you; a widget slot)
-  - [ ] 19.2 Downloads: start downloads, live progress, history, cancel
-  - [ ] 19.3 Sites and strategies
-  - [ ] 19.4 Tag chains: the wizard on the web (suggest → pick → test → save), import / export
-  - [ ] 19.5 Databases (health, sync with a dry run), plugins (status, problems, their generated page, settings), config (read-only)
-  - [ ] 19.6 Fetches: a batch of URLs, live progress, reading a page, the checks waiting for you (solve), cookies per site
-  - [ ] 19.7 End to end against the fixture sites
-
-- [ ] **Phase 20: Web UI for automations + the Gmail, Slack, pages and web UI plugins**
-  - [ ] 20.1 Events: live, history, detail (the plugin's event view, else JSON), emit, replay
-  - [ ] 20.2 Subscriptions: event type picker, a filter builder from the type's schema (↔ the shorthand), "would have matched" over recent events
-  - [ ] 20.3 Actions and runs: editors for the built-in actions (`auto` AI actions clearly marked), run detail (output, AI transcript), the approvals inbox
-  - [ ] 20.4 Schedules: a cron editor showing the next times, timezone, run now
-  - [ ] 20.5 AI: providers and models, prompts and guidance, a playground that tries a prompt on an event
-  - [ ] 20.6 Accounts: connect (through the integration's UI plugin), status, reconnect, disconnect
-  - [ ] 20.7 `gmail` UI plugin: OAuth client and account setup, mailbox, compose / reply, event view, Gmail-search filter editor
-  - [ ] 20.8 `slack` UI plugin: account setup (manifest + tokens), channels and threads, send, event view
-  - [ ] 20.9 `pages` UI plugin: add a watch from a URL (the wizard on the web), each watch's recent changes, event views (a diff for `pages.page.changed`)
-  - [ ] 20.10 `web` UI plugin: add a sign-in (site, credentials and TOTP secret, or signing in by hand), its session's status, sign in now / sign out
-        Each of 20.7–20.10 builds only what the generated page cannot (Phase 24: the mailbox, the watch
-        wizard, the sign-in wizard, the diff) and guides the rest: an operation's page, a response or a
-        field the plugin does not reshape stays the generated one, and its settings and accounts use the
-        generated forms unless its manifest says otherwise (24.7).
-  - [ ] 20.11 End to end: a subscription made in the UI fires on a fake email, and its run shows up live
-
-- [ ] **Phase 21: Hardening & docs**
-  - [ ] 21.1 Security review against the [security model](#security-model): secrets at rest, OAuth, untrusted content (templates, scripts, prompt injection), approvals, the UI (CSP, CSRF, sessions, plugin trust), webhooks, logs
-  - [ ] 21.2 Resilience: watchers reconnecting, a provider or database going away, a crash mid-run (recovery tests); an accessibility pass (axe in the e2e tests)
-  - [ ] 21.3 `udl service install`: a systemd user unit, so the runtime is always on (pulled forward as **34.14**, with a launchd agent for macOS in 35.1)
-  - [ ] 21.4 Docs: README, `docs/automations.md`, `docs/plugins.md` (integrations, actions, AI providers, secret stores), `docs/ui-plugins.md`
-  - [ ] 21.5 Opt-in smoke tests: Gmail, Slack and Ollama end to end, and a `pages` watch on a real site
-- [ ] **Phase 22: Proxmox plugin (`proxmox`)**: VM management for Liively dev/staging (user, 5 Nov 2026). Independent of Phases 13–21. Tracker and spec: [planning/03-proxmox.md](planning/03-proxmox.md)
-- Phases 23–30 (the agent orchestrator) are tracked [above, under "Next to build"](#next-to-build-phases-2330-the-agent-orchestrator-highest-priority), and Phases 31–41 (the shared data layer) [under "Then"](#then-phases-3141-the-shared-data-layer).
+**Retired (30.3, 30 Nov 2026).** udl's own database is the tracker now (O-D8): `udl orch features --project udl` and `udl orch tasks --project udl`, or the board at `/ui/p/orch/` on `udl serve`. Every line that was here was imported into the `udl` project, in the state its mark said, and this file is kept as the specs and decisions it held that day. A task's later state and notes are udl's, not this file's.
 
 ---
 
 ## Working agreement (TDD + typing)
 
-Unchanged from [Phases 0–7](planning/01-core.md#working-agreement-tdd--typing): **red → green → refactor**,
+Unchanged from [Phases 0–7](01-core.md#working-agreement-tdd--typing): **red → green → refactor**,
 tests describe behaviour through public interfaces, every plugin kind gets a **contract suite first**, bugs
 get a failing regression test before the fix, and **fakes over mocks**. What's new:
 
@@ -641,7 +293,7 @@ A plugin's settings are its model's defaults, then its `[integrations.<name>]` t
 ## Feature Matrix (new operations)
 
 Source of truth for parity, added to `tests/interface/test_parity.py`'s `MATRIX` as each phase lands (the
-Phases 0–7 rows are in [planning/01-core.md](planning/01-core.md#feature-matrix-source-of-truth-for-parity)).
+Phases 0–7 rows are in [planning/01-core.md](01-core.md#feature-matrix-source-of-truth-for-parity)).
 
 | Operation | CLI | API | MCP tool |
 |---|---|---|---|
@@ -715,7 +367,7 @@ Each phase's operations task lists its operations' request and response models a
 New `UDLError`s, each with its code and the status the API answers with. Every new code needs an entry in
 the API's `_STATUS` map, because an unmapped code is a 500. The CLI exits 1 for all of them, as before.
 Phases 0–7's errors are in
-[planning/01-core.md](planning/01-core.md#error-taxonomy-and-how-the-resolver-reacts).
+[planning/01-core.md](01-core.md#error-taxonomy-and-how-the-resolver-reacts).
 
 | Error | Code | API | Raised when | Task |
 |---|---|---|---|---|
@@ -745,7 +397,7 @@ retry on it. Integrations and AI providers raise the existing `NetworkError` and
 
 ## Project layout (additions)
 
-Phases 0–7's layout is in [planning/01-core.md](planning/01-core.md#project-layout).
+Phases 0–7's layout is in [planning/01-core.md](01-core.md#project-layout).
 
 ```
 planning.md                     # this plan; planning/ keeps the finished ones
@@ -819,7 +471,7 @@ tests/support/  clock.py  operations.py  records.py  oauth.py  integrations.py  
 ## Package management (uv + pnpm)
 
 Python stays on uv with the shared reflinked cache
-([planning/01-core.md](planning/01-core.md#package-management-uv)). The frontend uses **pnpm** (12.x and
+([planning/01-core.md](01-core.md#package-management-uv)). The frontend uses **pnpm** (12.x and
 Node 26 are installed here), which keeps one content-addressable store for every project, as uv does.
 
 - **Reflinks, not hardlinks:** `packageImportMethod: clone-or-copy` in `web/pnpm-workspace.yaml`, for the same
@@ -5287,7 +4939,7 @@ run programs, and talks to a browser. Each risk has its answer, and 21.1 checks 
 
 ## Configuration example
 
-Phases 0–7's settings are in [planning/01-core.md](planning/01-core.md#configuration-example). Durations
+Phases 0–7's settings are in [planning/01-core.md](01-core.md#configuration-example). Durations
 are written `30s`, `5m`, `24h`.
 
 ```toml
