@@ -1,15 +1,17 @@
 /**
- * The schedules page. Phase 19 and 20 fill it: the shell makes it reachable now.
+ * The schedules page: what works today (24.10) is drawn here — the generated operations for
+ * this area — until its own task builds the page.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { Placeholder } from "../../components/Placeholder";
+import { AreaSection } from "../../components/AreaSection";
 
 export const Route = createFileRoute("/schedules/")({
 	component: () => (
-		<Placeholder
+		<AreaSection
 			title="Schedules"
-			note="The scheduler's jobs, and running one now, arrive with Phase 20."
+			task="20.4"
+			note="The scheduler's jobs, and running one now — what works here now is below."
 		/>
 	),
 });

@@ -1,15 +1,17 @@
 /**
- * The settings page. The shell makes it reachable now; its own task fills it.
+ * The settings page: what works today (24.10) is drawn here — the generated operations for
+ * this area — until its own task builds the page.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { Placeholder } from "../components/Placeholder";
+import { AreaSection } from "../components/AreaSection";
 
 export const Route = createFileRoute("/settings")({
 	component: () => (
-		<Placeholder
+		<AreaSection
 			title="Settings"
-			note="udl's own config, as the server reads it, arrives with Phase 20."
+			task="19.5"
+			note="udl's own config, as the server reads it — what works here now is below."
 		/>
 	),
 });

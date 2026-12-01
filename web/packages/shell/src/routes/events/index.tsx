@@ -1,15 +1,17 @@
 /**
- * The events page. Phase 19 and 20 fill it: the shell makes it reachable now.
+ * The events page: what works today (24.10) is drawn here — the generated operations for
+ * this area — until its own task builds the page.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { Placeholder } from "../../components/Placeholder";
+import { AreaSection } from "../../components/AreaSection";
 
 export const Route = createFileRoute("/events/")({
 	component: () => (
-		<Placeholder
+		<AreaSection
 			title="Events"
-			note="The event log, filtered by kind and site, arrives with Phase 19."
+			task="20.1"
+			note="The event log, filtered by kind and site — what works here now is below."
 		/>
 	),
 });

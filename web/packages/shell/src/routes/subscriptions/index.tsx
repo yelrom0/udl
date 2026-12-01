@@ -1,15 +1,17 @@
 /**
- * The subscriptions page. Phase 19 and 20 fill it: the shell makes it reachable now.
+ * The subscriptions page: what works today (24.10) is drawn here — the generated operations for
+ * this area — until its own task builds the page.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { Placeholder } from "../../components/Placeholder";
+import { AreaSection } from "../../components/AreaSection";
 
 export const Route = createFileRoute("/subscriptions/")({
 	component: () => (
-		<Placeholder
+		<AreaSection
 			title="Subscriptions"
-			note="The subscriptions a site's events feed arrive with Phase 19."
+			task="20.2"
+			note="The subscriptions a site's events feed — what works here now is below."
 		/>
 	),
 });

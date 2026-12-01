@@ -1,12 +1,17 @@
 /**
- * The sites page. Phase 19 and 20 fill it: the shell makes it reachable now.
+ * The sites page: what works today (24.10) is drawn here — the generated operations for
+ * this area — until its own task builds the page.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { Placeholder } from "../../components/Placeholder";
+import { AreaSection } from "../../components/AreaSection";
 
 export const Route = createFileRoute("/sites/")({
 	component: () => (
-		<Placeholder title="Sites" note="The site list and the per-site pages arrive with Phase 19." />
+		<AreaSection
+			title="Sites"
+			task="19.3"
+			note="The site list and the per-site pages — what works here now is below."
+		/>
 	),
 });
