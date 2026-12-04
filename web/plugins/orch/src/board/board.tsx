@@ -3,7 +3,7 @@ import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
 import { useBoard } from "../hooks";
 import { Page, Said } from "../page";
-import { Contents, entryOf, Section } from "../sections";
+import { Contents, entryOf } from "../sections";
 
 /** What the board is made of, in its order (29.14's contents list). */
 const ENTRIES = [
