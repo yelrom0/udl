@@ -180,3 +180,67 @@ describe("a feature's page (29.5)", () => {
 		expect(await screen.findByText(/no such feature/)).toBeTruthy();
 	});
 });
+
+describe("a feature's contents and folding (29.14)", () => {
+	const WITH_HEADINGS: Record<string, unknown> = {
+		...ANSWERS,
+		orch_get_feature: {
+			...((ANSWERS.orch_get_feature as Record<string, unknown>) ?? {}),
+			feature: {
+				key: "29",
+				project: "udl",
+				title: "Screens and the orch UI plugin",
+				status: "active",
+				spec: "## What it is\n\n### What it does\n\ntext",
+			},
+		},
+	};
+
+	async function draw(): Promise<void> {
+		const fake = fakeCtx((name) => WITH_HEADINGS[name] as never);
+		render(<FeaturePage ctx={fake.ctx} params={{ key: "29" }} path="features/$key" search={{}} />);
+		await settle();
+	}
+
+	it("lists its sections, a spec's headings nested under the spec", async () => {
+		await draw();
+		const nav = screen.getByRole("navigation", { name: "Contents" });
+		const links = Array.from(nav.querySelectorAll("a")).map((one) => [
+			one.textContent,
+			one.getAttribute("href"),
+		]);
+		expect(links).toEqual([
+			["Spec", "#spec"],
+			["What it does", "#spec-what-it-does"],
+			["Tasks", "#tasks"],
+			["Notes", "#notes"],
+			["Links", "#links"],
+			["Progress", "#progress"],
+		]);
+		// (Every entry is an anchor on the page itself.)
+		for (const [, href] of links) {
+			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
+		}
+	});
+
+	it("folds Notes from its header, and unfolds it from the contents", async () => {
+		await draw();
+		const notes = screen.getByRole("region", { name: "Notes" });
+		const header = within(notes).getByRole("button", { name: "Notes" });
+		expect(header.getAttribute("aria-expanded")).toBe("true");
+		fireEvent.click(header);
+		await settle();
+		// (The page draws again on a fold, so the section is read again rather than held.)
+		const folded = screen.getByRole("region", { name: "Notes" });
+		expect(
+			within(folded).getByRole("button", { name: "Notes" }).getAttribute("aria-expanded"),
+		).toBe("false");
+		expect(within(folded).queryByText("ok")).toBeNull();
+		fireEvent.click(
+			within(screen.getByRole("navigation", { name: "Contents" })).getByRole("link", {
+				name: "Notes",
+			}),
+		);
+		expect(within(screen.getByRole("region", { name: "Notes" })).getByText("ok")).toBeTruthy();
+	});
+});

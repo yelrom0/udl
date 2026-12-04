@@ -1,4 +1,5 @@
 import type { Suggestion } from "../model";
+import { Section } from "../sections";
 import { carry } from "./drops";
 
 /** One suggestion: what it is, why it was made, the agent it suits, and Queue it. */
@@ -51,8 +52,7 @@ export function SuggestedPane({
 	readonly onQueue?: ((suggestion: Suggestion) => void) | undefined;
 }) {
 	return (
-		<section aria-label="Suggested" className="flex flex-col gap-2">
-			<h2 className="text-xs font-semibold uppercase tracking-wide opacity-60">Suggested</h2>
+		<Section id="suggested" page="board" title="Suggested">
 			{suggestions.length === 0 ? (
 				<p className="text-xs opacity-60">Nothing is ready to start.</p>
 			) : (
@@ -60,6 +60,6 @@ export function SuggestedPane({
 					<Card key={suggestion.task} onQueue={onQueue} suggestion={suggestion} />
 				))
 			)}
-		</section>
+		</Section>
 	);
 }

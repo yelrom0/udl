@@ -2,6 +2,7 @@ import { useState } from "react";
 import { KeyLink } from "../keyLink";
 import { LinkChip } from "../linkChip";
 import { type Link, movesFrom, type Readiness, type TaskSession } from "../model";
+import { Section } from "../sections";
 
 /** The keys of a list, each a link to its own page, or a line saying there are none. */
 export function Keys({
@@ -10,6 +11,7 @@ export function Keys({
 	kind,
 	empty,
 	id,
+	page,
 }: {
 	readonly name: string;
 	readonly keys: readonly string[];
@@ -17,10 +19,11 @@ export function Keys({
 	readonly empty: string;
 	/** Where the section is, for a page that links to it (29.14's contents list). */
 	readonly id?: string | undefined;
+	/** The page it is a section of, which remembers what was folded (29.14). */
+	readonly page?: string | undefined;
 }) {
 	return (
-		<section className="flex flex-col gap-1" id={id}>
-			<h2 className="text-sm font-semibold">{name}</h2>
+		<Section id={id ?? ""} page={page ?? ""} title={name}>
 			{keys.length === 0 ? (
 				<p className="text-sm opacity-70">{empty}</p>
 			) : (
@@ -32,7 +35,7 @@ export function Keys({
 					))}
 				</ul>
 			)}
-		</section>
+		</Section>
 	);
 }
 
@@ -44,11 +47,14 @@ export function StateBox({
 	state,
 	onMove,
 	id,
+	page,
 }: {
 	readonly state: string;
 	readonly onMove: (to: string) => Promise<void>;
 	/** Where the section is, for a page that links to it (29.14's contents list). */
 	readonly id?: string | undefined;
+	/** The page it is a section of, which remembers what was folded (29.14). */
+	readonly page?: string | undefined;
 }) {
 	const moves = movesFrom(state);
 	const [chosen, setChosen] = useState(moves[0] ?? "");
@@ -57,7 +63,7 @@ export function StateBox({
 	// first one the task may make now, rather than pointing at a state the box does not offer.)
 	const to = moves.includes(chosen) ? chosen : (moves[0] ?? "");
 	return (
-		<section aria-label="State" className="flex flex-col gap-2" id={id}>
+		<Section id={id ?? ""} page={page ?? ""} title="State">
 			<div className="flex items-center gap-2">
 				<span className="badge badge-ghost border-base-content/20" data-state={state}>
 					{state}
@@ -95,7 +101,7 @@ export function StateBox({
 					Move
 				</button>
 			</div>
-		</section>
+		</Section>
 	);
 }
 
@@ -105,20 +111,18 @@ export function PullCard({
 	links,
 	readiness,
 	id,
+	page,
 }: {
 	readonly links: readonly Link[];
 	readonly readiness: Readiness | null;
 	/** Where the section is, for a page that links to it (29.14's contents list). */
 	readonly id?: string | undefined;
+	/** The page it is a section of, which remembers what was folded (29.14). */
+	readonly page?: string | undefined;
 }) {
 	const pulls = links.filter((link) => link.link_kind === "pull");
 	return (
-		<section
-			aria-label="Pull"
-			className="flex flex-col gap-2 rounded-lg border border-base-content/20 p-3 shadow-sm"
-			id={id}
-		>
-			<h2 className="text-sm font-semibold">Pull</h2>
+		<Section id={id ?? ""} page={page ?? ""} title="Pull">
 			{pulls.length === 0 ? (
 				<p className="text-sm opacity-70">No pull yet.</p>
 			) : (
@@ -165,15 +169,20 @@ export function PullCard({
 					{readiness.held && <p className="text-xs opacity-70">Held: built now, merged later.</p>}
 				</>
 			)}
-		</section>
+		</Section>
 	);
 }
 
 /** Where the task is being worked: the agent's page, at that session. */
-export function SessionLine({ session }: { readonly session: TaskSession | null }) {
+export function SessionLine({
+	session,
+	page,
+}: {
+	readonly session: TaskSession | null;
+	readonly page?: string | undefined;
+}) {
 	return (
-		<section className="flex flex-col gap-1">
-			<h2 className="text-sm font-semibold">Session</h2>
+		<Section id="session" page={page ?? ""} title="Session">
 			{session === null ? (
 				<p className="text-sm opacity-70">No session right now.</p>
 			) : (
@@ -184,6 +193,6 @@ export function SessionLine({ session }: { readonly session: TaskSession | null 
 					{session.agent}'s session, {session.state}
 				</a>
 			)}
-		</section>
+		</Section>
 	);
 }

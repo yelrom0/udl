@@ -1,5 +1,6 @@
 import { KeyLink } from "../keyLink";
 import type { AgentLine } from "../model";
+import { Section } from "../sections";
 
 /** What an agent's state looks like: the dot's colour (DESIGN.md's own table). */
 const DOTS: Readonly<Record<string, string>> = {
@@ -38,13 +39,12 @@ export function AgentsStrip({ agents }: { readonly agents: readonly AgentLine[] 
 		return null;
 	}
 	return (
-		<section aria-label="Agents" className="flex flex-col gap-2">
-			<h2 className="text-xs font-semibold uppercase tracking-wide opacity-60">Agents</h2>
+		<Section id="agents" page="inbox" title="Agents">
 			<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 				{agents.map((line) => (
 					<Agent key={line.name} line={line} />
 				))}
 			</div>
-		</section>
+		</Section>
 	);
 }

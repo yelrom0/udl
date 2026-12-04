@@ -45,6 +45,8 @@ export function MergeCard({ merge }: { readonly merge: MergeList }) {
 	const ready = merge.ready.length;
 	return (
 		<Card
+			id="merge"
+			page="inbox"
 			aside={
 				<span className="text-xs opacity-70">
 					{merge.auto_merge && merge.merger !== null

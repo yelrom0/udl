@@ -129,6 +129,8 @@ export function Questions({
 				</a>
 			}
 			count={questions.length}
+			id="asked"
+			page="inbox"
 			title="Questions"
 		>
 			{questions.length === 0 ? (

@@ -1,9 +1,11 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import type { Entry } from "../contents";
 import { trail } from "../crumbs";
 import { useInbox } from "../hooks";
 import { Page, Said } from "../page";
 import { useAnswer } from "../qa/useAnswer";
+import { Contents, entryOf, Section } from "../sections";
 import { ActionsCard } from "./actions";
 import { AgentsStrip } from "./agents";
 import { ago } from "./ago";
@@ -11,6 +13,20 @@ import { Counts } from "./cards";
 import { MergeCard } from "./merge";
 import { useNow } from "./now";
 import { Pinned, Questions } from "./questions";
+
+/**
+ * What the inbox is made of, in its order (29.14's contents list): only what it draws — a
+ * blocking question is a section of its own, and the agents' strip says so only when it has one.
+ */
+function entriesOf(blocking: boolean, agents: boolean): readonly Entry[] {
+	return [
+		...(blocking ? [entryOf("questions", "Questions")] : []),
+		...(agents ? [entryOf("agents", "Agents")] : []),
+		entryOf("merge", "Ready to merge"),
+		entryOf("asked", "Asked"),
+		entryOf("actions", "To action"),
+	];
+}
 
 /** What the inbox is for, in a line (29.1's screen). */
 const WHAT = "What needs you: questions, PRs ready to merge, and things only a person can do.";
@@ -54,12 +70,13 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 	return (
 		<Page ctx={ctx} crumbs={trail()} title="Inbox">
 			<Said>{WHAT}</Said>
+			<Contents entries={entriesOf(blocking.length > 0, inbox.agents.length > 0)} page="inbox" />
 			{blocking.length > 0 && (
-				<section className="flex flex-col gap-2" id="questions">
+				<Section id="questions" page="inbox" title="Questions">
 					{blocking.map((question) => (
 						<Pinned answer={answer} answering={answering} key={question.key} question={question} />
 					))}
-				</section>
+				</Section>
 			)}
 			<Counts
 				after={actions.filter((one) => one.when === "after").length}
@@ -71,25 +88,17 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 				questions={inbox.questions.length}
 				ready={inbox.merge.ready.length}
 			/>
-			<section className="flex flex-col gap-2" id="agents">
-				<AgentsStrip agents={inbox.agents} />
-			</section>
+			<AgentsStrip agents={inbox.agents} />
 			{refused !== null && (
 				<p className="alert alert-error alert-soft text-sm" role="alert">
 					{refused}
 				</p>
 			)}
 			<div className="grid gap-4 lg:grid-cols-2">
-				<div className="flex flex-col gap-4" id="merge">
-					<MergeCard merge={inbox.merge} />
-				</div>
+				<MergeCard merge={inbox.merge} />
 				<div className="flex flex-col gap-4">
-					<div className="flex flex-col gap-4" id="asked">
-						<Questions answer={answer} answering={answering} questions={rest} />
-					</div>
-					<div className="flex flex-col gap-4" id="actions">
-						<ActionsCard actions={actions} />
-					</div>
+					<Questions answer={answer} answering={answering} questions={rest} />
+					<ActionsCard actions={actions} />
 				</div>
 			</div>
 			<footer className="text-xs opacity-60">{`Updated ${ago(inbox.updated_at, now)}`}</footer>

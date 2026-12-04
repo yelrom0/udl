@@ -112,7 +112,8 @@ describe("a task's page (29.5)", () => {
 			"/ui/p/orch/questions/Q-8",
 		);
 		// (The agent's page, at that session.)
-		expect(screen.getByRole("link", { name: /session/i }).getAttribute("href")).toBe(
+		// (The contents list links "Session" too, so the session's own link is named by its agent.)
+		expect(screen.getByRole("link", { name: /deepseek-a's session/i }).getAttribute("href")).toBe(
 			"/ui/p/orch/agents/deepseek-a?session=s-1",
 		);
 	});
@@ -416,5 +417,31 @@ describe("a task's page when its pull's readiness is unknown (29.5)", () => {
 		const pull = screen.getByRole("region", { name: "Pull" });
 		expect(within(pull).getByText("Whether it may be merged is not known right now.")).toBeTruthy();
 		expect(within(pull).getByRole("link", { name: /#80/ })).toBeTruthy();
+	});
+});
+
+describe("a task's contents (29.14)", () => {
+	it("lists its sections, each an anchor on the page", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
+		await read();
+
+		const nav = screen.getByRole("navigation", { name: "Contents" });
+		const links = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
+		expect(links).toEqual([
+			"#spec",
+			"#notes",
+			"#state",
+			"#assignee",
+			"#needs",
+			"#unblocks",
+			"#pull",
+			"#links",
+			"#questions",
+			"#session",
+		]);
+		for (const href of links) {
+			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
+		}
 	});
 });

@@ -601,3 +601,16 @@ describe("a queue's order (29.4)", () => {
 		expect(moved(["a", "b"], "a", "gone")).toEqual(["b", "a"]);
 	});
 });
+
+describe("the board's contents (29.14)", () => {
+	it("lists its panes, each an anchor on the page", async () => {
+		drawn();
+		await read();
+		const nav = screen.getByRole("navigation", { name: "Contents" });
+		const hrefs = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
+		expect(hrefs).toEqual(["#features", "#agents", "#suggested"]);
+		for (const href of hrefs) {
+			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
+		}
+	});
+});
