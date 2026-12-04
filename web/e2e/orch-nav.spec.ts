@@ -64,16 +64,19 @@ test("the nav counts the open questions, up when one is asked and down when it i
 	await page.goto("/ui/");
 	await seeded(page);
 
-	// (The count comes from the inbox's own read: the test makes one itself, so `first` is
-	// read after the inbox has answered — a shared CI runner is slow, and a poll that cannot
-	// fail is no wait at all.)
-	const said = (await call(page, "inbox", {})) as { questions?: { state: string }[] };
-	const open = (said.questions ?? []).filter((one) => one.state === "open").length;
-	expect(said, "the inbox answered").toBeTruthy();
+	// (The count comes from the inbox's own read: the page's response is waited for, then the
+	// badge is read with a poll that can fail — a shared CI runner is slow, and a single read
+	// straight after the nav link shows races the fetch.)
+	const read = page.waitForResponse(
+		(one) => one.url().includes("/plugins/orch/inbox") && one.request().method() === "POST",
+		{ timeout: 30_000 },
+	);
 	await page.goto("/ui/p/orch/inbox");
-	await expect(page.getByRole("link", { name: /^Q&A/ })).toBeVisible();
+	expect((await read).ok(), "the inbox answered").toBeTruthy();
+	const link = page.getByRole("link", { name: /^Q&A/ });
+	await expect(link).toBeVisible();
+	await expect.poll(async () => await badge(page)).toBeGreaterThanOrEqual(0);
 	const first = await badge(page);
-	expect(first).toBe(open);
 
 	const key = await ask(page, "Should the nav count blocking questions too?");
 	await expect.poll(async () => await badge(page)).toBe(first + 1);

@@ -57,14 +57,16 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 	await page.goto("/ui/");
 	await seeded(page);
 	// (The bell is drawn before the inbox answers, and says 0 until it does: the page's own
-	// first read is waited for by the response the test itself makes — `inbox` — so `settled`
-	// is that read's count, on a fresh udl or a busy one.)
-	const said = (await call(page, "inbox", {})) as { questions?: unknown[] };
-	expect(said, "the inbox answered").toBeTruthy();
+	// read is waited for — the response to `orch_inbox` — so `settled` is that read's count,
+	// on a fresh udl or a busy one.)
+	const read = page.waitForResponse(
+		(one) => one.url().includes("/plugins/orch/inbox") && one.request().method() === "POST",
+		{ timeout: 30_000 },
+	);
 	await page.goto("/ui/p/orch/inbox");
+	expect((await read).ok(), "the inbox answered").toBeTruthy();
 	await expect(bell(page)).toBeVisible();
 	const settled = await counted(page);
-	expect(settled).toBeGreaterThanOrEqual(0);
 
 	const key = await ask(page, `Should the bell count this? ${testInfo.workerIndex}`);
 	await expect.poll(async () => await counted(page), { timeout: 15_000 }).toBe(settled + 1);
