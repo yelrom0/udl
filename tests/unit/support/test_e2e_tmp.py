@@ -3,8 +3,8 @@
 - test_e2e_tmp.py -
 -------------------
 
-The e2e server's temporary homes: a run records its pid and machine, and a server reaps the
-folders of runs that are gone as it starts.
+The e2e server's temporary homes: a run records its pid and its pid namespace, and a server reaps
+the folders of runs that are gone as it starts.
 """
 
 # System Imports
@@ -48,6 +48,17 @@ def test_an_old_folder_goes_a_live_runs_stays_and_a_fresh_one_stays(tmp_path: Pa
     assert fresh.exists()
 
 
+def test_an_old_folder_whose_pid_is_live_stays(tmp_path: Path) -> None:
+    """(A run up for more than a day has a folder whose mtime is old — nothing is added to it day
+    to day — but its pid is alive here, so it is not a leftover: it stays.)"""
+    live = _home(tmp_path, "udl-e2e-live-old", age=2 * 86_400, pid=os.getpid())
+
+    removed = reap(tmp_path)
+
+    assert removed == []
+    assert live.exists()
+
+
 def test_a_folder_whose_pid_is_dead_goes(tmp_path: Path) -> None:
     """(A run that was killed never reaches its cleanup: its pid is dead, so its folder goes,
     however fresh it is.)"""
@@ -84,14 +95,17 @@ def test_a_symlink_and_a_file_and_a_garbage_pid_never_stop_a_reap(tmp_path: Path
 
     removed = reap(tmp_path)
 
-    assert (tmp_path / "udl-e2e-link").exists() or not (tmp_path / "udl-e2e-link").is_symlink()
-    assert (tmp_path / "udl-e2e-link") not in removed
+    link = tmp_path / "udl-e2e-link"
+    assert target.exists()
+    assert link.is_symlink()
+    assert (tmp_path / "udl-e2e-file").exists()
+    assert link not in removed
     assert kept.exists()
     assert junk.exists()
 
 
-def test_an_unreadable_folder_counts_as_old(tmp_path: Path) -> None:
-    """(`old` on a folder it cannot stat: a leftover, not a crash.)"""
+def test_a_removed_folder_counts_as_old(tmp_path: Path) -> None:
+    """(`old` on a folder it cannot stat — one already removed: a leftover, not a crash.)"""
     folder = tmp_path / "udl-e2e-gone"
     folder.mkdir()
 
@@ -108,7 +122,7 @@ def test_a_permission_error_means_alive() -> None:
     assert e2e_tmp.alive(1) is True
 
 
-def test_record_writes_this_runs_pid_and_machine(tmp_path: Path) -> None:
+def test_record_writes_this_runs_pid_and_namespace(tmp_path: Path) -> None:
     """(What a later server reads to know whether the run is still alive here.)"""
     record(tmp_path)
 

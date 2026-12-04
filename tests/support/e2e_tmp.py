@@ -1,13 +1,14 @@
 """
-------------
+--------------
 - e2e_tmp.py -
-------------
+--------------
 
 The e2e server's temporary homes (`udl-e2e-*`): a run records its pid and its pid namespace in
-the folder, and as a server starts it reaps the folders of runs that are gone (older than a day,
-or whose pid is dead in the same namespace), the way `tests/support/servers.py` reaps dead runs'
-containers. Best effort: a folder another server is removing, a symlink or one this user cannot
-touch never stops a server from starting.
+the folder, and as a server starts it reaps the folders of runs that are gone (a live pid in this
+namespace keeps its folder whatever its age; otherwise, older than a day, or a pid dead in the
+same namespace), the way `tests/support/servers.py` reaps dead runs' containers. Best effort: a
+folder another server is removing, a symlink or one this user cannot touch never stops a server
+from starting.
 """
 
 # System Imports
@@ -25,9 +26,10 @@ _NS_FILE = "ns"
 
 
 def old(folder: Path, *, now: float, day: float = 86_400) -> bool:
-    """Whether `folder` is older than a day (an unreadable one counts as old)."""
+    """Whether `folder` is older than a day (an unreadable one counts as old). `lstat`, so a
+    symlink is read as itself rather than followed."""
     try:
-        return now - folder.stat().st_mtime > day
+        return now - folder.lstat().st_mtime > day
     except OSError:
         return True
 
@@ -45,25 +47,29 @@ def alive(pid: int) -> bool:
 
 
 def reap(temp: Path, *, now: float | None = None) -> list[Path]:
-    """Remove the `udl-e2e-*` folders in `temp` whose run is gone: older than a day, or whose
-    recorded pid is dead in the same namespace. Returns what it removed."""
+    """Remove the `udl-e2e-*` folders in `temp` whose run is gone: a live pid in this namespace
+    keeps its folder whatever its age; otherwise, older than a day, or a pid dead in the same
+    namespace. Returns what it removed."""
     now = time.time() if now is None else now
     removed: list[Path] = []
     for folder in temp.glob("udl-e2e-*"):
-        if not folder.is_dir():
+        if folder.is_symlink() or not folder.is_dir():
             continue
-        if old(folder, now=now) or _gone(folder):
+        if _gone(folder, now=now):
             shutil.rmtree(folder, ignore_errors=True)
             if not folder.exists():
                 removed.append(folder)
     return removed
 
 
-def _gone(folder: Path) -> bool:
-    """Whether the run that made `folder` is gone: its pid is dead, and it was in this
-    namespace (a pid in another one is another machine's to reap)."""
+def _gone(folder: Path, *, now: float) -> bool:
+    """Whether the run that made `folder` is gone. A pid means one only in the namespace that
+    wrote it: a live pid here keeps the folder whatever its age, a dead one here loses it; when
+    liveness can't be told (no or unreadable pid, or another namespace) age is the only tell."""
     pid = _pid(folder)
-    return pid is not None and _ns(folder) == _mine() and not alive(pid)
+    if pid is not None and _ns(folder) == _mine():
+        return not alive(pid)
+    return old(folder, now=now)
 
 
 def _pid(folder: Path) -> int | None:

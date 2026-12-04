@@ -533,6 +533,15 @@ def test_the_default_port_is_a_free_one(monkeypatch: pytest.MonkeyPatch) -> None
         assert main(make_site=nothing) == 1
 
 
+def _homes(pid: int) -> list[Path]:
+    """The `udl-e2e-*` folders in the temp dir that a run `pid` recorded as its own."""
+    return [
+        one
+        for one in Path(tempfile.gettempdir()).glob("udl-e2e-*")
+        if one.is_dir() and (one / "pid").exists() and (one / "pid").read_text().strip() == str(pid)
+    ]
+
+
 def test_main_stops_on_sigterm() -> None:
     port = free_port()
     # (Run as a script rather than `-m`, so the harness is told this checkout's web tree is not
@@ -557,6 +566,9 @@ def test_main_stops_on_sigterm() -> None:
         # and on the port it was given.)
         line = started.stdout.readline()
         assert line.startswith(f"e2e: udl serve on http://127.0.0.1:{port}/docs"), line
+        # (Its home is there while it runs — the assertion below would pass on `main` if it were
+        # never made, so say it was.)
+        assert _homes(started.pid), "the run's home was there before the SIGTERM"
         started.send_signal(signal.SIGTERM)
         assert started.wait(timeout=30) == 0
         started.stdout.close()
@@ -565,13 +577,7 @@ def test_main_stops_on_sigterm() -> None:
             started.kill()
             started.wait(timeout=10)
     # (The home it made was there while it ran, and is gone after: a SIGTERM runs the `with`.)
-    assert not [
-        one
-        for one in Path(tempfile.gettempdir()).glob("udl-e2e-*")
-        if one.is_dir()
-        and (one / "pid").exists()
-        and (one / "pid").read_text().strip() == str(started.pid)
-    ]
+    assert _homes(started.pid) == []
 
 
 def test_a_first_start_that_never_answers_says_so_and_ends_with_1() -> None:
