@@ -1,10 +1,73 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { RouteProps } from "@udl/ui-sdk";
+import { useLayoutEffect } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { fakeCtx, settle } from "../testing/fake";
 import { moved } from "./agents";
 import { BoardPage } from "./board";
 import { carry } from "./drops";
+import { Filters } from "./filtersRow";
+
+/** The board's three tasks; a second read answers with one renamed, so a test can wait on it. */
+const TASKS: readonly Readonly<Record<string, unknown>>[] = [
+	{
+		key: "29.2",
+		feature: "29",
+		title: "The skeleton",
+		state: "in_progress",
+		size: "L",
+		assignee: "deepseek-a",
+		needs: [],
+	},
+	{
+		key: "29.3",
+		feature: "29",
+		title: "Inbox",
+		state: "queued",
+		size: "M",
+		assignee: "deepseek-a",
+		needs: [],
+	},
+	{
+		key: "29.5",
+		feature: "29",
+		title: "Pages",
+		state: "open",
+		size: null,
+		assignee: null,
+		needs: ["29.3"],
+	},
+];
+
+/** The same tasks with 29.3 renamed: what the board answers when it reads again (29.3 is the one
+ * the test's text filter keeps, so the rename is drawn). */
+const RENAMED = TASKS.map((one) =>
+	one.key === "29.3" ? { ...one, title: "Inbox, renamed" } : one,
+);
+
+/** How many programmatic writes reach the box's value after this is put on it (a person's own
+ * typing is not one: it sets the node before this is called). A write of the same value is
+ * invisible on screen but clears the browser's undo history for the box, so it is counted. */
+function writesTo(box: HTMLInputElement): { readonly count: () => number } {
+	const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+	if (descriptor?.get === undefined || descriptor.set === undefined) {
+		throw new Error("an input's value has no accessor");
+	}
+	const read = descriptor.get;
+	const write = descriptor.set;
+	let count = 0;
+	Object.defineProperty(box, "value", {
+		configurable: true,
+		get(): string {
+			return String(read.call(box));
+		},
+		set(value: string) {
+			count += 1;
+			write.call(box, value);
+		},
+	});
+	return { count: () => count };
+}
 
 /** What the board's six calls answer: one feature with three tasks, one agent, one suggestion. */
 const ANSWERS: Record<string, unknown> = {
@@ -14,35 +77,7 @@ const ANSWERS: Record<string, unknown> = {
 	},
 	orch_list_tasks: {
 		project: "udl",
-		tasks: [
-			{
-				key: "29.2",
-				feature: "29",
-				title: "The skeleton",
-				state: "in_progress",
-				size: "L",
-				assignee: "deepseek-a",
-				needs: [],
-			},
-			{
-				key: "29.3",
-				feature: "29",
-				title: "Inbox",
-				state: "queued",
-				size: "M",
-				assignee: "deepseek-a",
-				needs: [],
-			},
-			{
-				key: "29.5",
-				feature: "29",
-				title: "Pages",
-				state: "open",
-				size: null,
-				assignee: null,
-				needs: ["29.3"],
-			},
-		],
+		tasks: TASKS,
 	},
 	orch_list_agents: {
 		items: [
@@ -414,22 +449,77 @@ describe("the board's other paths (29.4)", () => {
 		// (What this pins: the box keeps a value React never saw. It is the browser's own box, so a
 		// render landing between the typing and the leaving cannot put the last render's text back
 		// over it — which is how 29.4's flake failed on #99's and #102's CI.)
-		const fake = drawn({ state: "", text: "inbox" });
+		const answers: Record<string, unknown> = { ...ANSWERS };
+		const fake = fakeCtx((name) => answers[name] as never);
+		render(
+			<BoardPage ctx={fake.ctx} params={{}} path="board" search={{ state: "", text: "inbox" }} />,
+		);
 		await read();
 
 		const box = screen.getByRole("searchbox", { name: /text/i }) as HTMLInputElement;
 		box.value = "pages";
-		fake.emit("orch.task.changed", { key: "29.2" });
-		// (The read's render is waited for, not raced: the point is a render landing between the
-		// typing and the leaving, so the test holds still until it has landed — on CI's slower
-		// machine a bare macrotask could let the blur run first and pin nothing.)
-		await act(async () => {
-			await settle();
+		// (The board reads again, and this time answers with a task renamed: the wait is for that
+		// answer to be drawn — the render that used to land on the box — not for a pause, so the
+		// assertion is made after the re-read, whatever the machine's speed.)
+		answers.orch_list_tasks = { project: "udl", tasks: RENAMED };
+		fake.emit("orch.task.changed", { key: "29.3" });
+		await waitFor(() => {
+			expect(screen.getByText("Inbox, renamed")).toBeTruthy();
 		});
 		expect(box.value).toBe("pages");
 		fireEvent.blur(box);
 
 		expect(fake.navigations).toEqual(["/p/orch/board?text=pages"]);
+	});
+
+	it("does not put the URL's text back over a box that was typed into before its effect ran", () => {
+		// (29.4-flake-2: the filters write the URL's text to the box in a passive effect, which runs
+		// after the commit — so a value can land in the box in between: a person's keystroke on a
+		// slow machine, or the test's own write. What lands first must win. On the first draw
+		// `defaultValue` has already given the box the URL's text, so there is nothing to write.)
+		function Typed(): null {
+			// (A layout effect runs with the commit, before the filters' passive effect.)
+			useLayoutEffect(() => {
+				const box = document.querySelector<HTMLInputElement>('input[type="search"]');
+				if (box !== null) {
+					box.value = "pages";
+				}
+			}, []);
+			return null;
+		}
+		render(
+			<>
+				<Filters navigate={() => {}} search={{ state: "", text: "inbox" }} />
+				<Typed />
+			</>,
+		);
+
+		const box = screen.getByRole("searchbox", { name: /text/i }) as HTMLInputElement;
+		expect(box.value).toBe("pages");
+	});
+
+	it("leaves the box alone when the URL comes to hold what it already says", async () => {
+		// (The box's own search — Enter — writes the URL, and the URL then holds what the box
+		// already says. Writing it back is invisible on screen but clears the browser's undo
+		// history for the box, so the box is left alone: no programmatic write at all.)
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		const props = (search: Record<string, string>) => ({
+			path: "board",
+			params: {},
+			search,
+			ctx: fake.ctx,
+		});
+		const { rerender } = render(<BoardPage {...props({ state: "", text: "" })} />);
+		await read();
+
+		const box = screen.getByRole("searchbox", { name: /text/i }) as HTMLInputElement;
+		fireEvent.change(box, { target: { value: "inbox" } });
+		const written = writesTo(box);
+		fireEvent.keyDown(box, { key: "Enter" });
+		rerender(<BoardPage {...props({ state: "", text: "inbox" })} />);
+
+		expect(written.count()).toBe(0);
+		expect(box.value).toBe("inbox");
 	});
 
 	it("keeps the focus in the box after Enter, with the URL's text now its own", async () => {

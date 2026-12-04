@@ -1,5 +1,5 @@
 import type { UIContext } from "@udl/ui-sdk";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { BOARD, filterPath, filtersOf } from "./filters";
 
 /** The states a task can be filtered by, as the board offers them (the Concepts table's). */
@@ -24,13 +24,21 @@ export function Filters({
 }) {
 	const { state, text } = filtersOf(search);
 	const box = useRef<HTMLInputElement>(null);
-	// (The URL is the truth: Back and Forward give the box its text again. It is written only when
-	// it differs from what the box holds, so a search the box itself made — Enter, or leaving it —
-	// leaves the node alone, and the focus and caret stay where the person put them.)
-	useEffect(() => {
+	// (The URL is the truth: Back and Forward give the box its text again — when its text changes,
+	// and never on the first draw, where `defaultValue` has already put it there. A passive effect
+	// runs after the commit, so a first-draw write can land after a person has typed, putting the
+	// URL's text back over it (29.4-flake-2: how the board's test failed on CI). A layout effect
+	// writes with the commit, before any event can.)
+	const given = useRef(text);
+	useLayoutEffect(() => {
 		const node = box.current;
-		if (node !== null && node.value !== text) {
-			node.value = text;
+		if (node !== null && given.current !== text) {
+			given.current = text;
+			// (A search the box made itself leaves the node alone: a programmatic write of the
+			// value it already holds is invisible on screen but clears the browser's undo history.)
+			if (node.value !== text) {
+				node.value = text;
+			}
 		}
 	}, [text]);
 	const go = (change: Parameters<typeof filterPath>[2]): void => {
