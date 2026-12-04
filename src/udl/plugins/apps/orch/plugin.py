@@ -167,6 +167,8 @@ from udl.plugins.apps.orch.models import (
     Features,
     FindLinksRequest,
     FinishActionRequest,
+    Found,
+    FoundTasks,
     GetFeatureRequest,
     GetProjectRequest,
     GetQuestionRequest,
@@ -231,6 +233,7 @@ from udl.plugins.apps.orch.models import (
     Repo,
     Reviewed,
     ReviewRequest,
+    SearchRequest,
     SetActionRequest,
     SetAutoMergeRequest,
     SetFeatureRequest,
@@ -473,6 +476,29 @@ UI_FOLDER: Final[Path] = (Path(__file__).parent / "ui").resolve()
 its files). It is named here and loaded by discovery, so a checkout that has not built the web
 tree has no bundle (the generated page alone) and a half-written one is a problem on
 `GET /ui/plugins.json` rather than an import that takes the CLI, the API and the MCP down."""
+
+
+_TAG_TERM: Final = "tag:"
+"""What a search's query names a tag with: `tag:bug` (29.15)."""
+
+
+def _asked(query: str) -> tuple[list[str], list[str]]:
+    """What a search asks for: the tags it names (`tag:<name>`, lowercased) and the words that
+    must be in a task's key or title. A bare `tag:` names no tag, so it is a word."""
+    tags: list[str] = []
+    words: list[str] = []
+    for term in query.split():
+        if term.casefold().startswith(_TAG_TERM) and len(term) > len(_TAG_TERM):
+            tags.append(term[len(_TAG_TERM) :].casefold())
+        else:
+            words.append(term.casefold())
+    return tags, words
+
+
+def _says(task: stored.Task, words: list[str]) -> bool:
+    """Whether every word is in the task's key or title, case-insensitively."""
+    haystack = f"{task.key} {task.title}".casefold()
+    return all(word in haystack for word in words)
 
 
 class Orch(AppPlugin[OrchSettings]):
@@ -856,6 +882,12 @@ class Orch(AppPlugin[OrchSettings]):
                 title="List a project's tasks",
                 hints=OperationHints(read_only=True),
                 cli=CLISpec(path=_TASKS),
+            ),
+            cls.operation(
+                "search",
+                title="Find tasks by a word of their key or title, or by a tag",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "search"), arguments=("query",)),
             ),
             cls.operation(
                 "get_task",
@@ -1830,6 +1862,8 @@ class Orch(AppPlugin[OrchSettings]):
         found = await stored.TaskRecords(self.records).tasks(
             project, feature=request.feature, state=request.state, assignee=request.assignee
         )
+        if request.tag is not None:
+            found = [task for task in found if request.tag in task.tags]
         if request.text:
             needle = request.text.casefold()
             found = [
@@ -1838,6 +1872,36 @@ class Orch(AppPlugin[OrchSettings]):
                 if needle in task.title.casefold() or needle in task.spec.casefold()
             ]
         return Tasks(project=project, tasks=[as_shape(Task, one) for one in found])
+
+    async def search(self, request: SearchRequest) -> FoundTasks:
+        """The project's tasks a query finds, newest change first (29.15): a word of its key or
+        title (case-insensitive), and every `tag:<name>` term a tag it carries. A query of tags
+        alone finds by them; a query of words alone by their key and title."""
+        project = await self._project(request.project)
+        if request.query.strip() == "":
+            # (Nothing asked finds nothing: an empty query would be every task, which is not a
+            # search — the page says how to ask instead.)
+            return FoundTasks(project=project, query=request.query, tasks=[])
+        found = await stored.TaskRecords(self.records).tasks(project)
+        tags, words = _asked(request.query)
+        said = [
+            task for task in found if all(tag in task.tags for tag in tags) and _says(task, words)
+        ]
+        said.sort(key=lambda one: (one.updated_at, one.key), reverse=True)
+        return FoundTasks(
+            project=project,
+            query=request.query,
+            tasks=[
+                Found(
+                    key=one.key,
+                    title=one.title,
+                    feature=one.feature,
+                    state=one.state,
+                    tags=one.tags,
+                )
+                for one in said
+            ],
+        )
 
     async def get_task(self, request: GetTaskRequest) -> TaskInfo:
         """A task, with its feature, its links, its notes and its open questions."""
@@ -1862,6 +1926,10 @@ class Orch(AppPlugin[OrchSettings]):
         tasks = stored.TaskRecords(self.records)
         found = await tasks.task(project, request.key) if request.key is not None else None
         given = request.model_dump(exclude={"project", "key", "feature"}, exclude_none=True)
+        if request.tags is not None:
+            # (A set in meaning, a list in storage, and the same list for the same tags: sorted,
+            # without repeats, so two tasks tagged alike read alike.)
+            given["tags"] = sorted(request.tags)
         if found is None:
             feature = await self._feature_of(project, request)
             if request.title is None:

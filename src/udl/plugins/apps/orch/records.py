@@ -95,6 +95,7 @@ from udl.plugins.apps.orch.models import (
     Size,
     Spec,
     State,
+    Tag,
     TaskKind,
     Text,
     Title,
@@ -259,6 +260,9 @@ class Task(Record):
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
     """How big it is (None: not sized yet, which is how a task written before 26.8 reads)."""
+    tags: list[Tag] = Field(default_factory=list[Tag])
+    """What it is, for finding it again (29.15): lowercase slugs, sorted, without repeats (a set
+    in meaning, a list in storage: every database plugin keeps a record as JSON)."""
 
     @classmethod
     def example(cls) -> Self:
@@ -271,6 +275,7 @@ class Task(Record):
             state="merged",
             needs=["26.1"],
             repo="udl",
+            tags=["docs", "ui"],
             branch="feat/26.2-projects",
             updated_by="ernie-c",
         )

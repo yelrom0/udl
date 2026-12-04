@@ -219,7 +219,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 					Math.abs(Date.parse(forecast.late) - Date.parse(forecast.early)) / 2 / 86_400_000,
 				);
 	return (
-		<Page crumbs={pageCrumbs("Progress")} title="Progress">
+		<Page ctx={ctx} crumbs={pageCrumbs("Progress")} title="Progress">
 			<div className="flex flex-wrap items-end justify-between gap-2">
 				<Said>
 					Points merged over time, and when the rest should land, learned from how long each size of

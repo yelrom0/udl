@@ -25,7 +25,7 @@ export const QaPage: Component<RouteProps> = ({ ctx }) => {
 
 	if (error !== null) {
 		return (
-			<Page crumbs={pageCrumbs("Q&A")} title="Q&A">
+			<Page ctx={ctx} crumbs={pageCrumbs("Q&A")} title="Q&A">
 				<p className="text-error" role="alert">
 					{error}
 				</p>
@@ -34,7 +34,7 @@ export const QaPage: Component<RouteProps> = ({ ctx }) => {
 	}
 	if (questions === null) {
 		return (
-			<Page crumbs={pageCrumbs("Q&A")} title="Q&A">
+			<Page ctx={ctx} crumbs={pageCrumbs("Q&A")} title="Q&A">
 				<Said>{WHAT}</Said>
 				<Said>Reading what is being asked…</Said>
 			</Page>
@@ -45,7 +45,7 @@ export const QaPage: Component<RouteProps> = ({ ctx }) => {
 	const done = questions.filter((one) => one.state !== "open");
 
 	return (
-		<Page crumbs={pageCrumbs("Q&A")} title="Q&A">
+		<Page ctx={ctx} crumbs={pageCrumbs("Q&A")} title="Q&A">
 			<Said>{WHAT}</Said>
 			<div className="flex flex-wrap items-baseline gap-2">
 				<h2 className="text-lg font-semibold">{`${open.length} open`}</h2>

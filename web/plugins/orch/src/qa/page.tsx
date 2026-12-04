@@ -36,7 +36,7 @@ export function QuestionPageView({
 
 	if (error !== null) {
 		return (
-			<Page crumbs={questionCrumbs(questionKey, null)} title="Q&A">
+			<Page ctx={ctx} crumbs={questionCrumbs(questionKey, null)} title="Q&A">
 				<p className="text-error" role="alert">
 					{error}
 				</p>
@@ -45,14 +45,14 @@ export function QuestionPageView({
 	}
 	if (found === null) {
 		return (
-			<Page crumbs={questionCrumbs(questionKey, null)} title="Q&A">
+			<Page ctx={ctx} crumbs={questionCrumbs(questionKey, null)} title="Q&A">
 				<Said>Reading the question…</Said>
 			</Page>
 		);
 	}
 
 	return (
-		<Page crumbs={questionCrumbs(questionKey, found.question.title)} title="Q&A">
+		<Page ctx={ctx} crumbs={questionCrumbs(questionKey, found.question.title)} title="Q&A">
 			<QuestionThreadView ctx={ctx} found={found} project={found.question.project} refresh={read} />
 		</Page>
 	);
