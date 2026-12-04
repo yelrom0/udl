@@ -1,15 +1,18 @@
 /**
- * The downloads page. Phase 19 and 20 fill it: the shell makes it reachable now.
+ * The downloads page: what works today (24.10) is drawn here — the generated operations for
+ * this area — until its own task builds the page.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { Placeholder } from "../../components/Placeholder";
+import { AreaSection } from "../../components/AreaSection";
 
 export const Route = createFileRoute("/downloads/")({
 	component: () => (
-		<Placeholder
+		<AreaSection
 			title="Downloads"
-			note="The download list, its filters and its live progress arrive with Phase 19."
+			task="19.2"
+			note="The download list, its filters and its live progress — what works here now is below."
+			operations={["download", "get_download", "list_downloads", "cancel_download"]}
 		/>
 	),
 });
