@@ -23,7 +23,7 @@ from typer.testing import CliRunner
 # Local Imports
 from support.engine import settings
 from support.interfaces import Harness
-from support.operations import Things, every_thing, find
+from support.operations import ModelledRequest, Things, every_thing, find, modelled
 from udl.core.operations import CLISpec, Operation
 from udl.core.service import UDLService
 from udl.interfaces.adapters import add_commands
@@ -98,6 +98,22 @@ def following() -> Operation:
     )
 
 
+def modelled_thing() -> Operation:
+    """The operation whose request has a field named like `parse`'s own parameter: `udl gizmo
+    modelled`."""
+    return Operation.of(
+        modelled, name="modelled", title="Modelled", cli=CLISpec(path=("gizmo", "modelled"))
+    )
+
+
+_modelled: list[tuple[str, int]] = []
+
+
+async def watched_model(console: Console, service: UDLService, request: ModelledRequest) -> None:
+    """(What the command's watch drew: the request's own model, and its count.)"""
+    _modelled.append((request.model, request.count))
+
+
 _watched: list[tuple[str, str]] = []
 
 
@@ -136,3 +152,51 @@ def test_a_command_that_does_not_follow_has_no_watch() -> None:
 
     assert result.exit_code == 2  # (a usage error: there is no such option)
     assert "No such option" in result.output
+
+
+@pytest.fixture(autouse=True)
+def _nothing_modelled() -> None:
+    """(The record of what a modelled command drew starts empty, whatever another test left.)"""
+    _modelled.clear()
+
+
+def test_a_field_named_like_parse_s_own_parameter_is_read_by_its_option(
+    tmp_path: Path,
+) -> None:
+    # (`udl orch agents set --model …` died with "parse() got multiple values for argument
+    # 'model'": the request's fields are given to `parse` as keywords, and one named like its own
+    # first parameter took its place. The parameter is positional-only now, so a field called
+    # `model` — or anything else — is the request's.)
+    app = typer.Typer()
+    add_commands(
+        app, [modelled_thing()], renderers={}, helps={}, watchers={"modelled": watched_model}
+    )
+    harness = Harness(tmp_path)
+
+    result = CliRunner().invoke(
+        app,
+        ["gizmo", "modelled", "--model", "opus", "--count", "3", "--watch"],
+        obj=Runtime(settings=settings(tmp_path), make_service=harness.service, verbosity=0),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _modelled == [("opus", 3)]
+
+
+def test_a_field_named_like_parse_s_own_parameter_is_read_from_a_file(tmp_path: Path) -> None:
+    app = typer.Typer()
+    add_commands(
+        app, [modelled_thing()], renderers={}, helps={}, watchers={"modelled": watched_model}
+    )
+    whole = tmp_path / "request.json"
+    whole.write_text('{"model": "opus", "count": 3}')
+    harness = Harness(tmp_path)
+
+    result = CliRunner().invoke(
+        app,
+        ["gizmo", "modelled", "-f", str(whole), "--watch"],
+        obj=Runtime(settings=settings(tmp_path), make_service=harness.service, verbosity=0),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _modelled == [("opus", 3)]

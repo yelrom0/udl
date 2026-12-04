@@ -247,10 +247,15 @@ def test_the_owner_sets_and_reads_an_agent_over_the_cli(with_a_project: Harness)
         "fake",
         "--role",
         "manager",
+        # (8.2: `model` is a request field named like `parse`'s own parameter, so this died with
+        # "parse() got multiple values for argument 'model'" before it was made positional-only.)
+        "--model",
+        "fake/model",
         "--json",
     )
     assert made.exit_code == 0, made.output
     assert json.loads(made.stdout)["role"] == "manager"
+    assert json.loads(made.stdout)["model"] == "fake/model"
 
     listed = CLI(with_a_project)("orch", "agents", "--json")
 
