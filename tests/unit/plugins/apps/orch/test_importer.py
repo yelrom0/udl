@@ -210,6 +210,39 @@ def test_a_tracker_s_sub_bullets_join_the_task_s_spec() -> None:
     assert task_of(plan, "30.1").spec == "- one thing\n- another thing"
 
 
+def test_an_indented_line_before_a_task_s_first_item_is_not_the_task_s() -> None:
+    """(A line wrapped under the task's own line — its title, say — is not one of its items, and
+    it ends the block before it starts: the task's items are the list under its line, as a card's
+    are, so the bullet after it is nobody's rather than a late item.)"""
+    text = (
+        "# UDL Phase 22: Proxmox plugin\n\n## Progress tracker\n\n"
+        "- [ ] **22.0** Workspace:\n"
+        "  and the rest of its title\n"
+        "  - a checkout\n"
+    )
+
+    plan = parse_plan(text, source="a plan.md")
+
+    assert task_of(plan, "22.0").spec == ""
+    assert "and the rest of its title" not in task_of(plan, "22.0").spec
+
+
+def test_prose_after_a_tracker_bullet_ends_the_block_and_stays_the_plan_s() -> None:
+    """(An unindented line is nobody's: it ends the task's items and is the tracker's prose, as a
+    numbered list at the left margin is.)"""
+    text = (
+        "# UDL Phase 22: Proxmox plugin\n\n## Progress tracker\n\n"
+        "- [ ] **22.0** Workspace:\n"
+        "  - a checkout\n"
+        "Then the plan says something.\n"
+    )
+
+    plan = parse_plan(text, source="a plan.md")
+
+    assert task_of(plan, "22.0").spec.splitlines() == ["- a checkout"]
+    assert "Then the plan says something." in feature_of(plan, "22").spec
+
+
 def test_a_numbered_sub_list_joins_the_task_s_spec() -> None:
     """A list nested under a task line is the task's, numbered or not (26.7's card: "sub-bullets
     under a task line join its spec")."""

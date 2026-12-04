@@ -358,17 +358,17 @@ def _read_tracker(
     start, end = tracker
     phase: str | None = None
     last: _Task | None = None
-    words: list[str] = []
     # (The list items under the last task line, as they were written, until something ends them.)
+    items: list[str] = []
 
     def flush() -> None:
         """What was under the last task line goes to its spec as written — markers, nesting,
         numbered steps and wrapped lines kept — dedented only by what they share, so the page's
         markdown renders them as the list they are (26.7: they were bare text, one paragraph)."""
-        nonlocal words
-        if last is not None and words:
-            last.spec.extend(textwrap.dedent("\n".join(words)).splitlines())
-        words = []
+        nonlocal items
+        if last is not None and items:
+            last.spec.extend(textwrap.dedent("\n".join(items)).splitlines())
+        items = []
 
     for index in range(start, end):
         raw = lines[index]
@@ -430,12 +430,12 @@ def _read_tracker(
         bullet = _SUBLIST.match(raw)
         if bullet and last is not None:
             taken.add(index)
-            words.append(raw.rstrip())
+            items.append(raw.rstrip())
             continue
         # (A line wrapped under one of them is that item's too, as it is under a card.)
-        if last is not None and words and raw[:1].isspace() and stripped:
+        if last is not None and items and raw[:1].isspace():
             taken.add(index)
-            words.append(raw.rstrip())
+            items.append(raw.rstrip())
             continue
         flush()
         last = None
