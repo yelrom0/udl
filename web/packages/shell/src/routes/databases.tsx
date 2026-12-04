@@ -12,6 +12,7 @@ export const Route = createFileRoute("/databases")({
 			title="Databases"
 			task="19.5"
 			note="The database connections, their migrations and their settings — what works here now is below."
+			operations={["list_databases", "sync_databases"]}
 		/>
 	),
 });

@@ -12,6 +12,7 @@ export const Route = createFileRoute("/runs/")({
 			title="Runs"
 			task="20.3"
 			note="A run's steps, their state and their output — what works here now is below."
+			operations={["list_runs", "get_run", "cancel_run"]}
 		/>
 	),
 });

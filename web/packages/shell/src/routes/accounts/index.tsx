@@ -12,6 +12,7 @@ export const Route = createFileRoute("/accounts/")({
 			title="Accounts"
 			task="20.6"
 			note="Signing udl in to Gmail, Slack and the other integrations — what works here now is below."
+			operations={["list_accounts", "get_account", "set_account", "check_account"]}
 		/>
 	),
 });

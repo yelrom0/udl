@@ -1,7 +1,7 @@
 """
-------------------
-- test_area.py -
-------------------
+------------------------
+- test_placeholders.py -
+------------------------
 
 A placeholder page shows what works today (24.10): the generated page's section for its area —
 its operations, drawn in place — with one line saying what the dedicated page will add and a link
@@ -54,7 +54,18 @@ def test_a_placeholder_names_the_task_that_replaces_it(route: str, task: str) ->
 
 
 def test_every_placeholder_shows_its_areas_operations() -> None:
-    """(Each placeholder draws the generated section for its area, in place: the operations tab.)"""
+    """(Each placeholder draws the generated section for its area, in place: its own operations.)"""
     for route in AREAS:
         said = source(route)
         assert "AreaSection" in said, route
+        assert "operations={" in said, route
+
+
+def test_each_area_names_its_own_operations() -> None:
+    """(24.10's review: Downloads shows the download ones, not the whole of udl's.)"""
+    downloads = source("downloads")
+    assert '"list_downloads"' in downloads
+    assert '"list_schedules"' not in downloads
+    schedules = source("schedules")
+    assert '"list_schedules"' in schedules
+    assert '"list_downloads"' not in schedules

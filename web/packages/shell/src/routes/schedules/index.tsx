@@ -12,6 +12,7 @@ export const Route = createFileRoute("/schedules/")({
 			title="Schedules"
 			task="20.4"
 			note="The scheduler's jobs, and running one now — what works here now is below."
+			operations={["list_schedules", "get_schedule", "set_schedule", "run_schedule"]}
 		/>
 	),
 });

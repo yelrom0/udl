@@ -12,6 +12,7 @@ export const Route = createFileRoute("/sites/")({
 			title="Sites"
 			task="19.3"
 			note="The site list and the per-site pages — what works here now is below."
+			operations={["list_sites", "get_site", "probe_url"]}
 		/>
 	),
 });

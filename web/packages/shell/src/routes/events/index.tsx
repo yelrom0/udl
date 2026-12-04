@@ -12,6 +12,7 @@ export const Route = createFileRoute("/events/")({
 			title="Events"
 			task="20.1"
 			note="The event log, filtered by kind and site — what works here now is below."
+			operations={["list_events", "get_event", "list_event_types", "replay_event"]}
 		/>
 	),
 });

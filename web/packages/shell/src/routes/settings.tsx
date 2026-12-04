@@ -12,6 +12,7 @@ export const Route = createFileRoute("/settings")({
 			title="Settings"
 			task="19.5"
 			note="udl's own config, as the server reads it — what works here now is below."
+			operations={["get_config", "list_plugins", "get_plugin_settings"]}
 		/>
 	),
 });

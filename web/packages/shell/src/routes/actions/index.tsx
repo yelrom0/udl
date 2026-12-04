@@ -12,6 +12,7 @@ export const Route = createFileRoute("/actions/")({
 			title="Actions"
 			task="20.3"
 			note="What a subscription does when it fires — what works here now is below."
+			operations={["list_actions", "get_action", "set_action", "run_action"]}
 		/>
 	),
 });

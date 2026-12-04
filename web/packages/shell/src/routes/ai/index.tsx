@@ -12,6 +12,7 @@ export const Route = createFileRoute("/ai/")({
 			title="AI"
 			task="20.5"
 			note="The local model's answers, and the pages that ask it — what works here now is below."
+			operations={["list_ai_providers", "list_ai_models", "set_ai_provider"]}
 		/>
 	),
 });

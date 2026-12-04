@@ -12,6 +12,7 @@ export const Route = createFileRoute("/downloads/")({
 			title="Downloads"
 			task="19.2"
 			note="The download list, its filters and its live progress — what works here now is below."
+			operations={["download", "get_download", "list_downloads", "cancel_download"]}
 		/>
 	),
 });
