@@ -77,6 +77,16 @@ export function registerPlugin(info: UIPluginInfo): void {
 				: { shortcut: panel.shortcut }),
 		});
 	}
+	// (29.16: what the navbar draws beside the theme switch, by the contribution's key.)
+	for (const item of contributes.header ?? []) {
+		shellRegistry.point("header").add(`${info.name}/${item.id}`, {
+			plugin: identity,
+			key: `${info.name}/${item.id}`,
+			id: item.id,
+			entry: item.id,
+			title: item.title,
+		});
+	}
 	// (24.7: what it replaces in the page udl generates, by the operation's name or a prefix.)
 	for (const name of contributes.operationViews ?? []) {
 		shellRegistry.point("operationViews").add(name, { plugin: identity, key: name, entry: name });

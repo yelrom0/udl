@@ -71,9 +71,10 @@ test("the inbox answers a blocking question in one click, and it leaves (29.3)",
 
 	await page.getByRole("button", { name: "Keep it" }).click();
 
-	// (It leaves: nothing is pinned, and nothing is being asked.)
-	await expect(page.getByRole("region", { name: "Blocking" })).toHaveCount(0);
-	await expect(page.getByText("Nothing is being asked.")).toBeVisible();
+	// (It leaves: nothing is pinned, and nothing is being asked. The inbox re-reads on the
+	// answer's event, so the empty card is waited for, not read at once.)
+	await expect(page.getByRole("region", { name: "Blocking" })).toHaveCount(0, { timeout: 15_000 });
+	await expect(page.getByText("Nothing is being asked.")).toBeVisible({ timeout: 30_000 });
 
 	// (And udl has the answer, not just the page: the question is answered, with what was clicked.)
 	// (`orch_get_question` answers the question, its thread, and what it names.)

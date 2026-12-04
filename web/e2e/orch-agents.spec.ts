@@ -240,7 +240,9 @@ test("a manager takes two reports by a drag, and both are drawn under it (29.6)"
 	// (Its own page says where it sits: one line up to its manager.)
 	await page.goto(`/ui/p/orch/agents/${agent}`);
 	await expect(named(page, "Session")).toBeVisible();
-	await expect(page.locator(".udl-plugin-slot").first()).toContainText(`reports to ${manager}`);
+	await expect(
+		page.locator(".udl-plugin-slot").filter({ hasText: "Session" }).first(),
+	).toContainText(`reports to ${manager}`);
 });
 
 test("says what each agent has left, from udl's own usage (29.6-usage)", async ({

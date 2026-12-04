@@ -20,6 +20,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
+import { HeaderPoint } from "../components/HeaderPoint";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { startLive } from "../live/connection";
@@ -114,6 +115,7 @@ function Layout() {
 							{connection}
 						</span>
 						<ThemeSwitcher />
+						<HeaderPoint />
 						<PanelButtons />
 						<button
 							type="button"

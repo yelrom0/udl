@@ -210,10 +210,6 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 	const scope = report?.points ?? 0;
 	// (What was merged before the series' first day: a window cannot hold it, and the line that
 	// starts at nothing would say the work began when the window did.)
-	const baseline = Math.max(
-		0,
-		merged - (report?.series ?? []).reduce((total, one) => total + one.merged, 0),
-	);
 	const left = Math.max(0, scope - merged);
 	const forecast = report?.forecast;
 	const spread =
