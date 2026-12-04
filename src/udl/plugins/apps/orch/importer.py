@@ -358,14 +358,28 @@ def _read_tracker(
     start, end = tracker
     phase: str | None = None
     last: _Task | None = None
+    words: list[str] = []
+    # (The list items under the last task line, as they were written, until something ends them.)
+
+    def flush() -> None:
+        """What was under the last task line goes to its spec as written — markers, nesting,
+        numbered steps and wrapped lines kept — dedented only by what they share, so the page's
+        markdown renders them as the list they are (26.7: they were bare text, one paragraph)."""
+        nonlocal words
+        if last is not None and words:
+            last.spec.extend(textwrap.dedent("\n".join(words)).splitlines())
+        words = []
+
     for index in range(start, end):
         raw = lines[index]
         stripped = raw.strip()
         if not stripped:
+            flush()
             last = None
             continue
         found = _PHASE_LINE.match(raw)
         if found:
+            flush()
             taken.add(index)
             state = _state(found["mark"], unplaced, index, raw, source)
             # (A phase it cannot read is not the last one it could: its children are nobody's.)
@@ -378,6 +392,7 @@ def _read_tracker(
             continue
         found = _TASK_LINE.match(raw) or (_TOP_LINE.match(raw) if single else None)
         if found:
+            flush()
             taken.add(index)
             state = _state(found["mark"], unplaced, index, raw, source)
             owner = single or phase
@@ -395,6 +410,7 @@ def _read_tracker(
             continue
         found = _BOLD_LINE.match(raw) if single else None
         if found:
+            flush()
             taken.add(index)
             state = _state(found["mark"], unplaced, index, raw, source)
             if state is None:
@@ -406,6 +422,7 @@ def _read_tracker(
                 last.blocked_on = _after_blocked(stripped)
             continue
         if stripped.startswith("- ["):
+            flush()
             taken.add(index)
             unplaced.append(_unplaced(source, index, raw, "not a task's line: no key"))
             last = None
@@ -413,9 +430,16 @@ def _read_tracker(
         bullet = _SUBLIST.match(raw)
         if bullet and last is not None:
             taken.add(index)
-            last.spec.append(bullet["text"].strip())
+            words.append(raw.rstrip())
             continue
+        # (A line wrapped under one of them is that item's too, as it is under a card.)
+        if last is not None and words and raw[:1].isspace() and stripped:
+            taken.add(index)
+            words.append(raw.rstrip())
+            continue
+        flush()
         last = None
+    flush()
 
 
 def _read_sections(

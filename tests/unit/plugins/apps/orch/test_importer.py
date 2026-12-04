@@ -206,7 +206,8 @@ def test_a_tracker_s_sub_bullets_join_the_task_s_spec() -> None:
         source="plan.md",
     )
 
-    assert task_of(plan, "30.1").spec == "one thing\nanother thing"
+    # (As written, 26.7: the markers are what the page renders as a list.)
+    assert task_of(plan, "30.1").spec == "- one thing\n- another thing"
 
 
 def test_a_numbered_sub_list_joins_the_task_s_spec() -> None:
@@ -223,7 +224,7 @@ def test_a_numbered_sub_list_joins_the_task_s_spec() -> None:
         source="plan.md",
     )
 
-    assert task_of(plan, "30.1").spec == "first step\nsecond step\nthird step"
+    assert task_of(plan, "30.1").spec == "1. first step\n2. second step\n3. third step"
 
 
 def test_a_numbered_sub_list_is_not_the_feature_s() -> None:
@@ -270,7 +271,7 @@ def test_a_stars_and_a_paren_numbered_list_join_too() -> None:
         source="plan.md",
     )
 
-    assert task_of(plan, "30.1").spec == "a star\na plus\na paren"
+    assert task_of(plan, "30.1").spec == "* a star\n+ a plus\n1) a paren"
 
 
 def test_two_paragraphs_in_the_tracker_stay_two_paragraphs() -> None:
@@ -328,7 +329,7 @@ def test_a_mixed_sub_list_is_the_task_s_alone() -> None:
         source="plan.md",
     )
 
-    assert task_of(plan, "30.1").spec == "a bullet\na step\na star"
+    assert task_of(plan, "30.1").spec == "- a bullet\n1. a step\n* a star"
     assert plan.features == [] or all(one.spec == "" for one in plan.features)
 
 
@@ -346,15 +347,51 @@ def test_a_card_s_numbered_and_starred_items_are_its_own() -> None:
 
 
 def test_the_proxmox_file_s_live_check_has_its_steps() -> None:
-    """22.11's three steps are numbered, not bulleted: they are its own, not the plan's."""
+    """22.11's three steps are numbered, not bulleted: they are its own, not the plan's — and
+    they are kept as written, so the page renders them as the numbered list they are (26.7)."""
     plan = parse_plan((PLANS / "03-proxmox.md").read_text(), source="03-proxmox.md")
 
-    # (22.11's steps are the tracker's sub-bullets under a task line, not a card: that path is
-    # 26.7's tracker reader, which the card's markdown fix does not touch.)
     assert task_of(plan, "22.11").spec.splitlines() == [
-        "The user creates the pool and the API token in Proxmox.",
-        "Claude connects an account and runs the read-only operations against the real host.",
-        "The user runs `snapshot` and `rollback` on a throwaway VM.",
+        "1. The user creates the pool and the API token in Proxmox.",
+        "2. Claude connects an account and runs the read-only operations against the real host.",
+        "3. The user runs `snapshot` and `rollback` on a throwaway VM.",
+    ]
+
+
+def test_a_tracker_line_s_sub_bullets_keep_their_nesting() -> None:
+    """(26.7: a sub-bullet under a task line is the task's, and a sub-bullet under that one is
+    nested — the page's markdown renders the markers, not the bare text.)"""
+    text = (
+        "# UDL Phase 22: Proxmox plugin\n\n## Progress tracker\n\n"
+        "- [ ] **22.0** Workspace:\n"
+        "  - a checkout\n"
+        "    - of the repo\n"
+        "  - and a branch\n"
+    )
+
+    plan = parse_plan(text, source="a plan.md")
+
+    assert task_of(plan, "22.0").spec.splitlines() == [
+        "- a checkout",
+        "  - of the repo",
+        "- and a branch",
+    ]
+
+
+def test_a_wrapped_line_under_a_tracker_bullet_stays_with_it() -> None:
+    """(A line wrapped under a list item is that item's, as it is under a card.)"""
+    text = (
+        "# UDL Phase 22: Proxmox plugin\n\n## Progress tracker\n\n"
+        "- [ ] **22.0** Workspace:\n"
+        "  - a checkout of the repo, and a branch\n"
+        "    on top of main\n"
+    )
+
+    plan = parse_plan(text, source="a plan.md")
+
+    assert task_of(plan, "22.0").spec.splitlines() == [
+        "- a checkout of the repo, and a branch",
+        "  on top of main",
     ]
 
 
