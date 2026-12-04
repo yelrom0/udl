@@ -237,7 +237,9 @@ def test_a_leaked_socket_names_its_opener_under_the_fixture() -> None:
     """(fetch-leak-trace: the fixture `test_fetch.py` has — tracemalloc, and a look for unclosed
     sockets as the module ends — reports where the socket was allocated, so the next CI failure
     says where it was opened. The child still fails: the fixture reports the socket without
-    keeping it alive, so the collector finds it too.)"""
+    keeping it alive, so the collector finds it too. The socket is opened 40 frames deep inside
+    an asyncio task, as anyio's connect is: a 25-frame trace cut the udl caller off, so this
+    also says the deep trace names it.)"""
     done = child_pytest("--log-cli-level=WARNING", LEAKS_TRACE)
 
     out = done.stdout + done.stderr
@@ -246,6 +248,10 @@ def test_a_leaked_socket_names_its_opener_under_the_fixture() -> None:
     assert "ResourceWarning: unclosed <socket.socket" in out, out
     assert "UNCLOSED SOCKET" in out, out
     assert "socket.socket()" in out, out
+    # (The udl caller: the test's own frame that called asyncio.run, far back under the asyncio
+    # frames and the 40-deep recursion. A 25-frame trace kept only the recursion, so this line
+    # is named only by the deep trace.)
+    assert 'leaks_trace.py", line 44' in out, out
 
 
 def test_a_leaked_socket_names_nothing_without_the_fixture() -> None:
@@ -258,6 +264,29 @@ def test_a_leaked_socket_names_nothing_without_the_fixture() -> None:
     assert "ERROR at teardown of test_a_socket_is_left_open" in out, out
     assert "ResourceWarning: unclosed <socket.socket" in out, out
     assert "UNCLOSED SOCKET" not in out
+
+
+def test_the_trace_report_drops_the_test_runner_s_frames() -> None:
+    """(12.6-leak-deeper-trace: a real leak's stack is full of asyncio/pluggy/_pytest frames, and
+    the udl caller sits far back among them. The report drops that noise so the udl frames show;
+    without this, a 60-frame trace is 60 lines of the runner and the caller is still hidden.)"""
+    from support import trace_sockets
+
+    frames = [
+        trace_sockets.tracemalloc.Frame(("/x/_pytest/python.py", 10)),
+        trace_sockets.tracemalloc.Frame(("/x/pluggy/_hooks.py", 20)),
+        trace_sockets.tracemalloc.Frame(("/x/asyncio/tasks.py", 30)),
+        trace_sockets.tracemalloc.Frame(("/udl/fetch/ladder.py", 40)),
+        trace_sockets.tracemalloc.Frame(("tests/support/probes/leaks_trace.py", 50)),
+    ]
+
+    said = trace_sockets.frames_text(frames)
+
+    assert "_pytest" not in said
+    assert "pluggy" not in said
+    assert "asyncio" not in said
+    assert "udl/fetch/ladder.py" in said
+    assert "leaks_trace.py" in said
 
 
 def test_a_test_s_temporary_folders_stay_in_the_run_s_own_folder(tmp_path: Path) -> None:
