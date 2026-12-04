@@ -580,6 +580,47 @@ def test_main_stops_on_sigterm() -> None:
     assert _homes(started.pid) == []
 
 
+def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
+    # (A server killed before its cleanup leaves a `udl-e2e-*` home behind: the next server
+    # reaps the runs that are gone as it starts, so the temp dir's inodes do not fill up. The
+    # stale home has no pid, so its age is the only tell — and TMPDIR points the child here.)
+    stale = tmp_path / "udl-e2e-stale"
+    stale.mkdir()
+    (stale / "file.txt").write_text("x")
+    old = time.time() - 2 * 86_400
+    os.utime(stale, (old, old))
+    port = free_port()
+    script = (
+        "import pathlib\n"
+        "import support.e2e as e2e\n"
+        "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
+        f"raise SystemExit(e2e.main(port={port}))\n"
+    )
+    env = environment_for_the_test()
+    env["TMPDIR"] = str(tmp_path)
+    started = subprocess.Popen(  # noqa: S603 - the module under test
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert started.stdout is not None
+        line = started.stdout.readline()
+        assert line.startswith(f"e2e: udl serve on http://127.0.0.1:{port}/docs"), line
+        # (The reap ran before the server came up: the stale home is gone.)
+        assert not stale.exists()
+        started.send_signal(signal.SIGTERM)
+        assert started.wait(timeout=30) == 0
+        started.stdout.close()
+    finally:
+        if started.poll() is None:  # pragma: no cover - the server must have stopped
+            started.kill()
+            started.wait(timeout=10)
+
+
 def test_a_first_start_that_never_answers_says_so_and_ends_with_1() -> None:
     """(A udl that never answers on the first start is the harness's own failure: it says so and
     ends with 1 — not a traceback out of `main` — and the process it started is stopped.)"""

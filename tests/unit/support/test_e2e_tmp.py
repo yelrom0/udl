@@ -70,8 +70,8 @@ def test_a_folder_whose_pid_is_dead_goes(tmp_path: Path) -> None:
     assert not dead.exists()
 
 
-def test_a_folder_from_another_machine_is_left_alone(tmp_path: Path) -> None:
-    """(A pid only means one on the machine that wrote it: another machine's live run is not
+def test_a_folder_from_another_namespace_is_left_alone(tmp_path: Path) -> None:
+    """(A pid only means one in the namespace that wrote it: another namespace's live run is not
     this one's to reap.)"""
     other = _home(tmp_path, "udl-e2e-other", age=0, pid=2**30)
     (other / "ns").write_text("pid:[9999999]")
