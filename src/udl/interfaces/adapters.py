@@ -41,6 +41,7 @@ from typer.core import TyperGroup
 
 # Local Imports
 from udl.core.operations import APISpec, Operation, OperationRegistry, route
+from udl.errors import PluginError
 from udl.interfaces.cli import render
 from udl.interfaces.cli.common import (
     JsonOption,
@@ -58,6 +59,10 @@ if TYPE_CHECKING:
 
 # The command's own options: a field called the same is only given in --input.
 _OWN_OPTIONS: Final = frozenset({"input", "json", "help"})
+# What the command keeps for itself: its context, `-f`'s file, `--json`, and `--watch`. They are
+# given to it by name, so a request field named like one would take its place — a duplicate
+# parameter, or a value dropped — so a request may not have one (8.2).
+_KEPT: Final = frozenset({"ctx", "input_file", "as_json", "watch"})
 # The types an option can be read as; anything else is read as JSON (or, when it is not JSON,
 # as text).
 _PLAIN: Final = (str, int, float, Path)
@@ -204,6 +209,8 @@ class _Field:
     kind: FieldKind
     parameter: inspect.Parameter
     option_names: tuple[str, ...] = ()
+    own: bool = False
+    """(The command's own flag, not a field of the request: it is never given to `parse`.)"""
 
 
 def cli_command(
@@ -220,6 +227,12 @@ def cli_command(
     `only_alone` is for a group's own command: a group's callback runs even when a subcommand is
     given, so the operation must stand aside then (`udl orch runners install` is not also
     `udl orch runners`)."""
+    for name in op.request.model_fields:
+        if name in _KEPT:
+            raise PluginError(
+                f"{op.name}: its request's field {name!r} is one the command keeps for itself "
+                f"({', '.join(sorted(_KEPT))}): give it another name"
+            )
     spec = op.cli
     arguments = spec.arguments if spec is not None else ()
     names: Mapping[str, str | tuple[str, ...]] = spec.options if spec is not None else {}
@@ -252,6 +265,7 @@ def cli_command(
                     ],
                 ),
                 option_names=("--watch",),
+                own=True,
             )
         )
 
@@ -261,6 +275,8 @@ def cli_command(
         values = _read_input(options.pop("input_file"))
         as_json: bool = options.pop("as_json")
         for found in fields:
+            if found.own:
+                continue
             given = options[found.parameter.name]
             if found.kind == "secret":
                 info = op.request.model_fields[found.name]
@@ -273,8 +289,10 @@ def cli_command(
                 values[found.name] = {**values.get(found.name, {}), **key_values(given, option)}
             elif given is not None and given != [] and given != ():
                 values[found.name] = _value(found.kind, given)
-        # (The flag the CLI added, not a field of the request: read before it is parsed.)
-        watching = bool(values.pop("watch", False))
+        # (The flag is the command's own: read from its options, never from the request's values,
+        # so a `watch` in a `-f` file is the request's — refused, as no request has one — and
+        # never a silent watch.)
+        watching = bool(options.pop("watch", False))
         request = parse(op.request, **values)
         if watching and watch_it is not None:
             follow = watch_it
