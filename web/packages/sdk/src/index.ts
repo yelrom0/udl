@@ -219,6 +219,10 @@ export type ResultViewProps = {
 	value: JsonValue;
 };
 
+/** What a plugin draws in the navbar, beside the theme switch (29.16): `Component` gives it the
+ * page's own context, so it asks for nothing of its own — and it is drawn on every page. */
+export type HeaderProps = Record<never, never>;
+
 /** What a UI plugin's entry exports: its contributions, by point. */
 export type UIPluginSpec = {
 	routes?: Record<string, Mount<RouteProps>>;
@@ -230,6 +234,8 @@ export type UIPluginSpec = {
 	widgets?: Record<string, Mount<WidgetProps>>;
 	/** What it opens at the right of the page (29.12), by its panel's id. */
 	panels?: Record<string, Mount<PanelProps>>;
+	/** What it draws in the navbar (29.16), by its key: orch's bell is the first. */
+	header?: Record<string, Mount<HeaderProps>>;
 	/** The operations whose panel it replaces (its manifest's `operationViews`, 24.7). */
 	operationViews?: Record<string, Mount<OperationViewProps>>;
 	/** The operations whose result it draws (its manifest's `resultViews`, a `*` prefix too). */

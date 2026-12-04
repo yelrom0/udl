@@ -66,6 +66,8 @@ POINTS: Final = frozenset(
         "themes",
         # (29.12: what the navbar opens at the right of the page.)
         "panels",
+        # (29.16: what the navbar draws beside the theme switch.)
+        "header",
         # (24.7: what a plugin replaces in the page udl generates.)
         "operationViews",
         "resultViews",
@@ -117,6 +119,15 @@ class Panel(_Frozen):
     """The key that opens and closes it (`Ctrl+J`), when it has one."""
 
 
+class HeaderItem(_Frozen):
+    """Something the shell draws in the navbar, beside the theme switch (29.16)."""
+
+    id: str = Field(min_length=1)
+    """Which of the plugin's header contributions it is (its entry's `header` key)."""
+    title: str = Field(min_length=1)
+    """What it is announced by."""
+
+
 TABS: Final = ("operations", "settings", "accounts", "events")
 """The tabs a generated page has, in the order udl lists them."""
 
@@ -147,6 +158,8 @@ class Contributions(_Frozen):
     """The daisyUI themes it adds."""
     panels: list[Panel] = Field(default_factory=list[Panel])
     """What it opens at the right of the page (29.12)."""
+    header: list[HeaderItem] = Field(default_factory=list[HeaderItem])
+    """What it draws in the navbar (29.16): orch's bell is the first."""
     operation_views: list[str] = Field(default_factory=list[str], alias="operationViews")
     """The operations whose panel it replaces (a mount of its own)."""
     result_views: list[str] = Field(default_factory=list[str], alias="resultViews")

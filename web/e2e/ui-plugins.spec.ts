@@ -17,8 +17,8 @@ test("a plugin's nav item is in the drawer, and its page draws in a shadow root"
 	await item.click();
 
 	await expect(page).toHaveURL(/\/ui\/p\/hello\/hello$/);
-	const slot = page.locator(".udl-plugin-slot");
-	await expect(slot).toHaveCount(1);
+	const slot = page.locator(".udl-plugin-slot").filter({ hasText: "Hello" }).first();
+	await expect(slot).toBeVisible();
 	// (Its own root: the slot's shadow root has the plugin's text, and the page's own DOM —
 	// which `textContent` leaves shadow roots out of, while a locator pierces them — has not.)
 	await expect
@@ -46,7 +46,7 @@ test("a plugin's stylesheet is adopted, its @property hoisted, and its theme the
 	const csp = headers["content-security-policy"] ?? "";
 	const theme = await page.evaluate(() => document.documentElement.dataset.theme);
 
-	const slot = page.locator(".udl-plugin-slot");
+	const slot = page.locator(".udl-plugin-slot").filter({ hasText: "Hello" }).first();
 	await expect
 		.poll(async () =>
 			slot.evaluate((host) => {
@@ -78,11 +78,11 @@ test("a plugin's stylesheet is adopted, its @property hoisted, and its theme the
 test("a plugin's widget is on the dashboard", async ({ page }) => {
 	await page.goto("/ui/");
 
-	// (Four: this plugin's, 18.10's two — the shadcn/ui example and the template, which is loaded
-	// the same way, so the starting point is proven in the shell it starts from — and the
-	// orchestrator's own, 29.2's.)
+	// (Five: this plugin's, 18.10's two — the shadcn/ui example and the template, which is loaded
+	// the same way, so the starting point is proven in the shell it starts from — the
+	// orchestrator's own, 29.2's, and its bell, 29.16.)
 	const widgets = page.locator(".udl-plugin-slot");
-	await expect(widgets).toHaveCount(4);
+	await expect(widgets).toHaveCount(5);
 	await expect
 		.poll(async () =>
 			widgets.evaluateAll((hosts) => hosts.map((host) => host.shadowRoot?.textContent ?? "")),

@@ -64,8 +64,18 @@ test("the nav counts the open questions, up when one is asked and down when it i
 	await page.goto("/ui/");
 	await seeded(page);
 
-	// (The count comes from the inbox, which reads on 28.5's question events.)
+	// (The count comes from the inbox's own read: the open questions in the response are what
+	// the badge must show, and the badge is read with a poll that can fail — the nav link is
+	// static, so a single read after it races the page's fetch and its re-render.)
+	const read = page.waitForResponse(
+		(one) => one.url().includes("/plugins/orch/inbox") && one.request().method() === "POST",
+		{ timeout: 30_000 },
+	);
 	await page.goto("/ui/p/orch/inbox");
+	const said = (await (await read).json()) as { questions?: { state: string }[] };
+	const open = (said.questions ?? []).filter((one) => one.state === "open").length;
+	await expect(page.getByRole("link", { name: /^Q&A/ })).toBeVisible();
+	await expect.poll(async () => await badge(page)).toBe(open);
 	const first = await badge(page);
 
 	const key = await ask(page, "Should the nav count blocking questions too?");

@@ -84,6 +84,14 @@
 					"title": "Panels",
 					"type": "array"
 				},
+				"header": {
+					"description": "What it draws in the navbar (29.16): orch's bell is the first.",
+					"items": {
+						"$ref": "#/$defs/HeaderItem"
+					},
+					"title": "Header",
+					"type": "array"
+				},
 				"operationViews": {
 					"description": "The operations whose panel it replaces (a mount of its own).",
 					"items": {
@@ -222,6 +230,30 @@
 				"title"
 			],
 			"title": "GeneratedNav",
+			"type": "object"
+		},
+		"HeaderItem": {
+			"additionalProperties": false,
+			"description": "Something the shell draws in the navbar, beside the theme switch (29.16).",
+			"properties": {
+				"id": {
+					"description": "Which of the plugin's header contributions it is (its entry's `header` key).",
+					"minLength": 1,
+					"title": "Id",
+					"type": "string"
+				},
+				"title": {
+					"description": "What it is announced by.",
+					"minLength": 1,
+					"title": "Title",
+					"type": "string"
+				}
+			},
+			"required": [
+				"id",
+				"title"
+			],
+			"title": "HeaderItem",
 			"type": "object"
 		},
 		"NavItem": {

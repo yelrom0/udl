@@ -36,7 +36,10 @@ const NAV = ["Inbox", "Board", "Progress", "Agents", "Q&A", "Merge", "To action"
 
 /** What the plugin's page says it is: the first heading of its shadow root. */
 async function headingOf(page: Page): Promise<string> {
-	const slot = page.locator(".udl-plugin-slot");
+	const slot = page
+		.locator(".udl-plugin-slot")
+		.filter({ has: page.locator("h1") })
+		.first();
 	return slot.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? "");
 }
 
@@ -53,7 +56,12 @@ test("every page the manifest contributes draws its heading, in the plugin's sha
 	for (const [route, heading] of PAGES) {
 		await page.goto(`/ui/p/orch/${route}`);
 
-		await expect(page.locator(".udl-plugin-slot")).toHaveCount(1);
+		await expect(
+			page
+				.locator(".udl-plugin-slot")
+				.filter({ has: page.locator("h1") })
+				.first(),
+		).toBeVisible();
 		await expect.poll(async () => headingOf(page), { timeout: 15_000 }).toBe(heading);
 		// (Isolated: the heading is in the plugin's shadow root, and not in the shell's own DOM.
 		// `querySelectorAll` does not pierce a shadow root, so a page drawn outside one fails
@@ -73,7 +81,9 @@ test("its nav is in the drawer, Progress after Board (Q-8)", async ({ page }) =>
 		timeout: 30_000,
 	});
 	for (const title of NAV) {
-		await expect(drawer.getByRole("link", { name: title, exact: true })).toBeVisible();
+		// (A title with a live count on it is matched by its start: the badge is part of the
+		// link's name, so `exact` would miss Q&A while anything waits on a person.)
+		await expect(drawer.getByRole("link", { name: new RegExp(`^${title}`) })).toBeVisible();
 	}
 
 	const titles = await drawer.locator("li > a").allTextContents();

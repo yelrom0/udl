@@ -99,6 +99,8 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 			async () =>
 				page
 					.locator(".udl-plugin-slot")
+					.filter({ has: page.locator("h1") })
+					.first()
 					.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? ""),
 			{ timeout: 15_000 },
 		)
@@ -124,6 +126,8 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 			async () =>
 				page
 					.locator(".udl-plugin-slot")
+					.filter({ has: page.locator("h1") })
+					.first()
 					.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? ""),
 			{ timeout: 15_000 },
 		)
@@ -138,7 +142,10 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 
 	// (And back: the breadcrumb says where it is — the inbox, the project, its feature, then the
 	// task itself — and every crumb but the last goes there.)
-	const crumbs = page.locator(".udl-plugin-slot nav[aria-label='Breadcrumb'] li");
+	const crumbs = page
+		.locator(".udl-plugin-slot")
+		.filter({ has: page.locator("nav[aria-label='Breadcrumb']") })
+		.locator("nav[aria-label='Breadcrumb'] li");
 	await expect(crumbs).toHaveCount(4);
 	await expect(crumbs.nth(0)).toHaveText("Inbox");
 	await expect(crumbs.nth(1)).toHaveText("udl");
@@ -153,6 +160,8 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 			async () =>
 				page
 					.locator(".udl-plugin-slot")
+					.filter({ has: page.locator("h1") })
+					.first()
 					.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? ""),
 			{ timeout: 15_000 },
 		)
@@ -169,6 +178,8 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 			async () =>
 				page
 					.locator(".udl-plugin-slot")
+					.filter({ has: page.locator("h1") })
+					.first()
 					.evaluate((host) => host.shadowRoot?.querySelector("h1")?.textContent ?? ""),
 			{ timeout: 15_000 },
 		)
