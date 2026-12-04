@@ -149,6 +149,7 @@ export interface Task {
 	readonly state: string;
 	readonly assignee: string | null;
 	readonly size: Size | null;
+	readonly tags: readonly string[];
 	readonly needs: readonly string[];
 	readonly spec: string;
 	/** Why it is held (built now, merged later), or null. */
@@ -553,6 +554,27 @@ export function mergeListOf(value: JsonValue | undefined): MergeList {
 	};
 }
 
+/** A task a search found (29.15), as `orch_search` sends it. */
+export interface Found {
+	readonly key: string;
+	readonly title: string;
+	readonly feature: string;
+	readonly state: string;
+	readonly tags: readonly string[];
+}
+
+/** A found task, from what the operation answered. */
+export function foundOf(value: JsonValue): Found {
+	const one = asObject(value);
+	return {
+		key: asText(one.key),
+		title: asText(one.title),
+		feature: asText(one.feature),
+		state: asText(one.state),
+		tags: asArray(one.tags).map((tag) => asText(tag)),
+	};
+}
+
 /** A question, as `orch_list_questions` and `orch_inbox` send it. */
 export function questionOf(value: JsonValue): Question {
 	const one = asObject(value);
@@ -653,6 +675,7 @@ function taskOf(value: JsonValue | undefined): Task {
 		state: asText(one.state),
 		assignee: typeof one.assignee === "string" ? one.assignee : null,
 		size: asSize(one.size),
+		tags: asArray(one.tags).map((tag) => asText(tag)),
 		needs: asArray(one.needs).map((need) => asText(need)),
 		spec: asText(one.spec),
 		hold: typeof one.hold === "string" && one.hold !== "" ? one.hold : null,

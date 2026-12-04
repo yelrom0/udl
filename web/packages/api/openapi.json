@@ -5491,6 +5491,84 @@
         "title": "ForecastInfo",
         "type": "object"
       },
+      "Found": {
+        "additionalProperties": false,
+        "description": "A task a search found: enough to know it, and to follow it.",
+        "properties": {
+          "feature": {
+            "description": "The feature it is part of.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Feature",
+            "type": "string"
+          },
+          "key": {
+            "description": "Its key.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State",
+            "description": "Where it is."
+          },
+          "tags": {
+            "description": "What it is tagged with.",
+            "items": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "title": {
+            "description": "What it is, in a line.",
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "feature",
+          "state"
+        ],
+        "title": "Found",
+        "type": "object"
+      },
+      "FoundTasks": {
+        "additionalProperties": false,
+        "description": "What a search found, newest change first.",
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project it searched."
+          },
+          "query": {
+            "description": "What it was asked for, as it was given.",
+            "title": "Query",
+            "type": "string"
+          },
+          "tasks": {
+            "description": "The tasks it found, the one changed last first.",
+            "items": {
+              "$ref": "#/components/schemas/Found"
+            },
+            "title": "Tasks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "project",
+          "query"
+        ],
+        "title": "FoundTasks",
+        "type": "object"
+      },
       "FreeUsage": {
         "additionalProperties": false,
         "description": "A free model's allowance: what the account has, what this agent has sent, and when the\nallowance resets.",
@@ -7665,6 +7743,21 @@
               }
             ],
             "description": "Only the tasks in this state."
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "pattern": "^[a-z0-9][a-z0-9-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only the tasks carrying this tag (29.15).",
+            "title": "Tag"
           },
           "text": {
             "anyOf": [
@@ -12492,6 +12585,34 @@
         "title": "ScriptList",
         "type": "object"
       },
+      "SearchRequest": {
+        "additionalProperties": false,
+        "description": "Finding tasks by a word of their key or title, or by a tag (29.15).",
+        "properties": {
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project (None: the only one, while udl has one)."
+          },
+          "query": {
+            "description": "What to look for: words matched against a task's key and title, and `tag:<name>` terms\nthat a task must carry (several all apply; the words beside them still match).",
+            "maxLength": 2000,
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "SearchRequest",
+        "type": "object"
+      },
       "SecretsSettings": {
         "additionalProperties": false,
         "description": "The [secrets] table: where udl keeps secrets (tokens, keys, passwords), which are never\nin a database, the config or a log.",
@@ -14087,6 +14208,25 @@
             ],
             "description": "Its spec, as markdown.",
             "title": "Spec"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 32,
+                  "minLength": 1,
+                  "pattern": "^[a-z0-9][a-z0-9-]*$",
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it is, for finding it again (29.15), as a set: what is given replaces what it had,\nand an empty set clears them (none given keeps them).",
+            "title": "Tags"
           },
           "task_kind": {
             "anyOf": [
@@ -15731,6 +15871,17 @@
             "$ref": "#/components/schemas/State",
             "default": "open",
             "description": "Where it is (the Concepts table); set only by move() (orch.transitions)."
+          },
+          "tags": {
+            "description": "What it is, for finding it again (29.15): lowercase slugs, sorted and without repeats, so\ntwo tasks with the same tags read the same. A set in meaning; a list in storage, as `needs`\nis, because every database plugin keeps a record as JSON.",
+            "items": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
           },
           "task_kind": {
             "$ref": "#/components/schemas/TaskKind",
@@ -28117,6 +28268,103 @@
           }
         ],
         "summary": "Write a harness's deny policies and its agent files on a host (idempotent), and set",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/search": {
+      "post": {
+        "description": "The project's tasks a query finds, newest change first (29.15): a word of its key or\ntitle (case-insensitive), and every `tag:<name>` term a tag it carries. A query of tags\nalone finds by them; a query of words alone by their key and title.",
+        "operationId": "orch_search",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoundTasks"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The project's tasks a query finds, newest change first (29.15): a word of its key or",
         "tags": [
           "orch"
         ]

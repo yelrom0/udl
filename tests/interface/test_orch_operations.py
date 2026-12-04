@@ -58,6 +58,7 @@ CATALOGUE: Final[dict[str, tuple[str, ...]]] = {
     "orch_list_features": ("orch", "features"),
     "orch_get_feature": ("orch", "features", "show"),
     "orch_set_feature": ("orch", "features", "set"),
+    "orch_search": ("orch", "search"),
     "orch_list_tasks": ("orch", "tasks"),
     "orch_get_task": ("orch", "tasks", "show"),
     "orch_set_task": ("orch", "tasks", "set"),
@@ -301,6 +302,7 @@ TAKEN: Final = ("queue", "add", "26.1", "--agent", "boss")
             (AN_AGENT, A_TASK, TAKEN),
             ("queue", "set", "boss", "--keys", "26.1"),
         ),
+        ("orch_search", (A_TASK,), ("search", "One")),
         ("orch_unassign", (AN_AGENT, A_TASK, TAKEN), ("queue", "rm", "26.1")),
         ("orch_suggest", (AN_AGENT, A_TASK), ("suggest",)),
     ],
@@ -318,6 +320,55 @@ def test_the_owner_runs_each_operation_over_the_cli(
 
     assert result.exit_code == 0, result.output
     assert isinstance(json.loads(result.stdout), dict), f"{name} answered no JSON"
+
+
+def test_tag_bug_lists_exactly_the_two_tagged_tasks_over_the_cli(
+    with_a_project: Harness,
+) -> None:
+    """29.15's Done when, on the CLI: with two tasks tagged `bug`, `tag:bug` lists exactly those
+    two (newest change first), and a word of a title finds its task."""
+    for argv in (
+        ("tasks", "set", "26.1", "--feature", "26", "--title", "A bug one"),
+        ("tasks", "set", "26.2", "--feature", "26", "--title", "Another one"),
+        ("tasks", "set", "26.3", "--feature", "26", "--title", "Not a bug"),
+        ("tasks", "set", "26.1", "--tags", "bug"),
+        ("tasks", "set", "26.2", "--tags", "bug"),
+    ):
+        made = CLI(with_a_project)("orch", *argv, "--json")
+        assert made.exit_code == 0, made.output
+
+    found = CLI(with_a_project)("orch", "search", "tag:bug", "--json")
+    assert found.exit_code == 0, found.output
+    assert [one["key"] for one in json.loads(found.stdout)["tasks"]] == ["26.2", "26.1"]
+
+    word = CLI(with_a_project)("orch", "search", "another", "--json")
+    assert word.exit_code == 0, word.output
+    assert [one["key"] for one in json.loads(word.stdout)["tasks"]] == ["26.2"]
+
+
+async def test_tag_bug_lists_exactly_the_two_tagged_tasks_over_the_api_and_mcp(
+    with_a_project: Harness,
+) -> None:
+    """The same, over the API and MCP."""
+    async with with_a_project.service() as service:
+        for key, title in (("26.1", "A bug one"), ("26.2", "Another one")):
+            await service.call("orch_set_task", {"feature": "26", "key": key, "title": title})
+        await service.call("orch_set_task", {"feature": "26", "key": "26.3", "title": "Not a bug"})
+        await service.call("orch_set_task", {"key": "26.1", "tags": ["bug"]})
+        await service.call("orch_set_task", {"key": "26.2", "tags": ["bug"]})
+
+    async with api_client_for(with_a_project) as client:
+        answered = await client.post("/plugins/orch/search", json={"query": "tag:bug"})
+    assert answered.status_code == 200, answered.text
+    assert [one["key"] for one in answered.json()["tasks"]] == ["26.2", "26.1"]
+
+    async with mcp_client_for(with_a_project) as client:
+        answer = await client.call_tool("orch_search", {"query": "tag:bug"})
+
+    assert not answer.is_error
+    [found] = answer.content
+    assert isinstance(found, TextContent)
+    assert [one["key"] for one in json.loads(found.text)["tasks"]] == ["26.2", "26.1"]
 
 
 async def test_the_owner_runs_each_operation_over_the_api(harness: Harness) -> None:

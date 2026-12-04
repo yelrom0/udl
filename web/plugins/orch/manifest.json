@@ -21,6 +21,7 @@
 			"progress",
 			"features/$key",
 			"tasks/$key",
+			"search",
 			"agents",
 			"agents/$name",
 			"questions",
