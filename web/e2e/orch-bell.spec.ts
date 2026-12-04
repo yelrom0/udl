@@ -56,17 +56,25 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 }, testInfo) => {
 	await page.goto("/ui/");
 	await seeded(page);
-	// (The bell is drawn before the inbox answers, and says 0 until it does: the page's own
-	// read is waited for — the response to `orch_inbox` — so `settled` is that read's count,
-	// on a fresh udl or a busy one.)
+	// (The bell is drawn before the inbox answers, and says 0 until it does: the expected count
+	// is worked out from the response body, and the bell's own read is waited for with a poll
+	// that can fail — the page's read and the bell's are two POSTs, so the poll is what waits.)
 	const read = page.waitForResponse(
 		(one) => one.url().includes("/plugins/orch/inbox") && one.request().method() === "POST",
 		{ timeout: 30_000 },
 	);
 	await page.goto("/ui/p/orch/inbox");
-	expect((await read).ok(), "the inbox answered").toBeTruthy();
+	const said = (await (await read).json()) as {
+		questions?: { state: string }[];
+		actions?: { when: string }[];
+		merge?: { ready?: unknown[] };
+	};
+	const open = (said.questions ?? []).filter((one) => one.state === "open").length;
+	const due = (said.actions ?? []).filter((one) => one.when === "now").length;
+	const ready = (said.merge?.ready ?? []).length;
+	const settled = open + due + ready;
 	await expect(bell(page)).toBeVisible();
-	const settled = await counted(page);
+	await expect.poll(async () => await counted(page), { timeout: 15_000 }).toBe(settled);
 
 	const key = await ask(page, `Should the bell count this? ${testInfo.workerIndex}`);
 	await expect.poll(async () => await counted(page), { timeout: 15_000 }).toBe(settled + 1);
