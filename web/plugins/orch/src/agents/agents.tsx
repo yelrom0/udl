@@ -150,7 +150,7 @@ export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
 		setEditing(agent);
 	};
 	return (
-		<Page crumbs={pageCrumbs("Agents")} title="Agents">
+		<Page ctx={ctx} crumbs={pageCrumbs("Agents")} title="Agents">
 			<Said>Who reports to whom, what each is doing, and the tasks queued for it.</Said>
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the agents…</Said>}

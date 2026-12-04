@@ -34,7 +34,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	const project = feature?.project ?? "";
 	const reading = info === null && error === null;
 	return (
-		<Page crumbs={featureCrumbs(key, feature)} title={`Feature ${key}`}>
+		<Page ctx={ctx} crumbs={featureCrumbs(key, feature)} title={`Feature ${key}`}>
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the feature…</Said>}
 			{feature !== null && info !== null && (

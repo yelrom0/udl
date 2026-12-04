@@ -16,6 +16,7 @@ import { type InboxState, inboxStore, type Loaded } from "./stores/inbox";
 import { type ProgressState, progressStore } from "./stores/progress";
 import { type QuestionsState, questionsStore } from "./stores/questions";
 import { type RunnersState, runnersStore } from "./stores/runners";
+import { type SearchState, searchStore } from "./stores/search";
 import { type SessionsState, sessionsStore } from "./stores/sessions";
 import { type TaskState, taskStore } from "./stores/task";
 
@@ -126,6 +127,15 @@ export function useFeature(ctx: UIContext, key: string): Refreshable<FeatureStat
 export function useTask(ctx: UIContext, key: string): Refreshable<TaskState> {
 	const make = useCallback((inner: UIContext) => taskStore(inner, key), [key]);
 	return useLoaded(ctx, make, NO_TASK);
+}
+
+/** A search before it is answered. */
+const NO_SEARCH: SearchState = { project: "", query: "", tasks: null, error: null };
+
+/** What a search finds (29.15): one read per query, again when a task changes. */
+export function useSearch(ctx: UIContext, query: string): Refreshable<SearchState> {
+	const make = useCallback((inner: UIContext) => searchStore(inner, query), [query]);
+	return useLoaded(ctx, make, NO_SEARCH);
 }
 
 /** Every question, as the Q&A page reads them (29.7). */

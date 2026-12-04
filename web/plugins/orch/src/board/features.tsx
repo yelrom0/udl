@@ -3,6 +3,7 @@ import { useState } from "react";
 import { LinkChip } from "../linkChip";
 import type { Agent, Feature, MergeList, Progress, Task } from "../model";
 import { SizeChip } from "../sizeChip";
+import { TagChips } from "../tagChip";
 import { carry, carrying, drop } from "./drops";
 
 /** Where a task's own page is (`29.5` draws it). */
@@ -95,6 +96,7 @@ function TaskCard({
 				<span className="font-mono">{task.key}</span> {task.title}
 			</a>
 			<SizeChip size={task.size} />
+			<TagChips tags={task.tags} />
 			<span className="badge badge-sm badge-ghost">{task.state}</span>
 			{pull !== null && <LinkChip kind="pull" url={pull} />}
 			<AssignMenu

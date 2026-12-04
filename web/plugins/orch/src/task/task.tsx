@@ -10,6 +10,7 @@ import { Notes } from "../parts/notes";
 import { SpecCard } from "../parts/spec";
 import { wrote } from "../parts/writing";
 import { SizeChip } from "../sizeChip";
+import { TagChips } from "../tagChip";
 import { Keys, PullCard, SessionLine, StateBox } from "./parts";
 
 /**
@@ -37,6 +38,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 					<div className="flex flex-wrap items-baseline gap-2">
 						<h2 className="text-xl font-semibold">{task.title}</h2>
 						<SizeChip size={task.size} />
+						<TagChips tags={task.tags} />
 						{estimate !== null && estimate.estimate !== null && (
 							<span className="text-xs opacity-70">{`${durationOf(estimate.estimate)} expected`}</span>
 						)}

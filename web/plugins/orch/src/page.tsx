@@ -1,4 +1,6 @@
+import type { UIContext } from "@udl/ui-sdk";
 import type { ReactNode } from "react";
+import { SearchBox } from "./searchBox";
 
 /** A crumb: a page on the way here, or (the last) the page itself, which is never a link. */
 export interface Crumb {
@@ -12,6 +14,10 @@ export interface PageProps {
 	readonly title: string;
 	/** Where the reader is, from the plugin's home down (29.13): the last is the page itself. */
 	readonly crumbs?: readonly Crumb[] | undefined;
+	/** The shell's context, for the header's search box (29.15); without it, no box. */
+	readonly ctx?: UIContext | undefined;
+	/** The query the page is showing, if it is the search page (the box's text). */
+	readonly query?: string | undefined;
 	readonly children?: ReactNode;
 }
 
@@ -20,7 +26,7 @@ export interface PageProps {
  * manifest contributes is drawn inside one, so a route that renders is a route that says where
  * the reader is — and every crumb but the last steps back up a page.
  */
-export function Page({ title, crumbs, children }: PageProps) {
+export function Page({ title, crumbs, ctx, query, children }: PageProps) {
 	return (
 		<section className="flex flex-col gap-4">
 			{crumbs !== undefined && crumbs.length > 0 && (
@@ -42,6 +48,7 @@ export function Page({ title, crumbs, children }: PageProps) {
 			)}
 			<header className="flex flex-wrap items-baseline justify-between gap-2">
 				<h1 className="text-2xl font-semibold">{title}</h1>
+				{ctx !== undefined && <SearchBox value={query} navigate={ctx.navigate} />}
 			</header>
 			{children}
 		</section>

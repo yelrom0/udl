@@ -245,6 +245,15 @@ def _not_empty(text: str) -> str:
 Title = Annotated[str, StringConstraints(min_length=1), AfterValidator(_not_empty)]
 """A title: not empty, not only spaces."""
 
+TAG_MAX: Final = 32
+"""What a tag may be (characters): a word to search for, not a sentence."""
+
+Tag = Annotated[
+    str,
+    StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]*$", min_length=1, max_length=TAG_MAX),
+]
+"""A task's tag (29.15): a lowercase slug — `bug`, `docs`, `ui` — as `#bug` would be written."""
+
 
 class OwnerKind(StrEnum):
     """What a note (or a link) is about: a feature or a task (26.4-26.5); a question or an
@@ -735,6 +744,10 @@ class Task(_Model):
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
     """How big it is (None: not sized yet)."""
+    tags: list[Tag] = Field(default_factory=list)
+    """What it is, for finding it again (29.15): lowercase slugs, sorted and without repeats, so
+    two tasks with the same tags read the same. A set in meaning; a list in storage, as `needs`
+    is, because every database plugin keeps a record as JSON."""
 
     @computed_field
     @property
@@ -1985,6 +1998,8 @@ class ListTasksRequest(_Model):
     """Only the tasks of this agent (or `human:<name>`)."""
     text: str | None = None
     """Only the tasks whose title or spec holds this text."""
+    tag: Tag | None = None
+    """Only the tasks carrying this tag (29.15)."""
 
 
 class Tasks(_Model):
@@ -1994,6 +2009,42 @@ class Tasks(_Model):
     """The project they are of."""
     tasks: list[Task] = Field(default_factory=list[Task])
     """The tasks themselves."""
+
+
+class SearchRequest(_Model):
+    """Finding tasks by a word of their key or title, or by a tag (29.15)."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    query: Text
+    """What to look for: words matched against a task's key and title, and `tag:<name>` terms
+    that a task must carry (several all apply; the words beside them still match)."""
+
+
+class Found(_Model):
+    """A task a search found: enough to know it, and to follow it."""
+
+    key: Key
+    """Its key."""
+    title: Title
+    """What it is, in a line."""
+    feature: Key
+    """The feature it is part of."""
+    state: State
+    """Where it is."""
+    tags: list[Tag] = Field(default_factory=list)
+    """What it is tagged with."""
+
+
+class FoundTasks(_Model):
+    """What a search found, newest change first."""
+
+    project: Name
+    """The project it searched."""
+    query: str
+    """What it was asked for, as it was given."""
+    tasks: list[Found] = Field(default_factory=list[Found])
+    """The tasks it found, the one changed last first."""
 
 
 class RateInfo(_Model):
@@ -2182,6 +2233,9 @@ class SetTaskRequest(_Model):
     """Why it is held (built now, merged later)."""
     size: Size | None = None
     """How big it is: S, M, L or XL (an agent sets it only with the `plan` power, 26.8)."""
+    tags: set[Tag] | None = None
+    """What it is, for finding it again (29.15), as a set: what is given replaces what it had,
+    and an empty set clears them (none given keeps them)."""
 
 
 class MoveTaskRequest(_Model):

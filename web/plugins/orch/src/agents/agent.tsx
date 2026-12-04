@@ -63,6 +63,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 	return (
 		<Page
 			crumbs={agentCrumbs(agent?.name ?? name)}
+			ctx={ctx}
 			title={
 				agent === null
 					? name === ""
