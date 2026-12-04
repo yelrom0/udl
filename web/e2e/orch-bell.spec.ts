@@ -26,9 +26,8 @@ async function seeded(page: Page): Promise<void> {
 	await call(page, "set_task", { key: "29.9", feature: "29", title: "The bell" });
 }
 
-/** The bell, by what it says (its label is the count, so the same lookup finds it at any count).
- * (The header slot is the shell's own, so the bell is the only thing in it: a page's plugin slots
- * are `.udl-plugin-slot`, and this one is `.udl-header-slot`.) */
+/** The bell, by what it says (its label is the count, so the same lookup finds it at any count;
+ * the header point's own wrapper is `.udl-header-slot`, a page's plugin slots `.udl-plugin-slot`). */
 function bell(page: Page) {
 	return page.getByRole("button", { name: /thing(s)? wait(s)? on you|Nothing waits on you/ });
 }
@@ -58,10 +57,10 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 	await page.goto("/ui/");
 	await seeded(page);
 	await page.goto("/ui/p/orch/inbox");
-	// (The bell is drawn before the inbox answers: the count is read once the page has
-	// settled, so the question is added to the page's own.)
+	// (The bell is drawn before the inbox answers: wait for the inbox's own first read — the
+	// nav's Q&A badge is set by the same read — so the question is added to the page's own count.)
 	await expect(bell(page)).toBeVisible();
-	await page.waitForTimeout(1_500);
+	await expect.poll(async () => await counted(page)).toBeGreaterThan(0);
 	const settled = await counted(page);
 
 	const key = await ask(page, `Should the bell count this? ${testInfo.workerIndex}`);

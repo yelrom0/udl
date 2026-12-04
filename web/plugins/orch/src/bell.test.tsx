@@ -15,7 +15,15 @@ const INBOX = {
 		project: "udl",
 		auto_merge: false,
 		merger: null,
-		ready: [{ task: "29.2", title: "A pull", number: 7, repo: "yelrom0/udl" }],
+		ready: [
+			{
+				task: "29.2",
+				title: "A pull",
+				number: 7,
+				repo: "yelrom0/udl",
+				url: "https://github.com/yelrom0/udl/pull/7",
+			},
+		],
 		coming: [],
 		held: [],
 		done: [],
@@ -24,7 +32,7 @@ const INBOX = {
 		{ key: "Q-2", project: "udl", title: "Which one?", state: "open", blocking: false },
 		{ key: "Q-1", project: "udl", title: "The blocker", state: "open", blocking: true },
 	],
-	actions: [{ key: "A-1", title: "A due one", when: "now" }],
+	actions: [{ key: "A-1", title: "A due one", when: "now", task: "29.1" }],
 	agents: [],
 	updated_at: "2026-11-30T00:00:00Z",
 };
@@ -71,13 +79,31 @@ describe("the bell", () => {
 	});
 
 	it("counts the same open questions the nav's Q&A badge does (29.7)", async () => {
-		const fake = fakeCtx(() => INBOX);
+		const fake = fakeCtx(() => ({
+			...INBOX,
+			questions: [
+				...INBOX.questions,
+				{ key: "Q-3", project: "udl", title: "Answered", state: "answered", blocking: false },
+			],
+		}));
 
 		render(<Bell ctx={fake.ctx} />);
 		await settle();
 
-		// (The inbox store sets the nav's count; the bell reads the same open questions.)
-		expect(INBOX.questions.filter((one) => one.state === "open")).toHaveLength(2);
+		// (The inbox store sets the nav's count from the open questions; the bell counts the
+		// same ones — the answered one is not counted by either.)
+		expect(fake.navCounts).toContainEqual({ route: "questions", count: 2 });
 		expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
+	});
+
+	it("links a to-action item to its task, and a pull to its page", async () => {
+		const fake = fakeCtx(() => INBOX);
+		render(<Bell ctx={fake.ctx} />);
+		await settle();
+		fireEvent.click(screen.getByLabelText("4 things wait on you"));
+
+		expect(screen.getByRole("link", { name: /29.1/ })).toBeTruthy();
+		const pull = screen.getByRole("link", { name: "A pull" }) as HTMLAnchorElement;
+		expect(pull.getAttribute("href")).toBe("https://github.com/yelrom0/udl/pull/7");
 	});
 });

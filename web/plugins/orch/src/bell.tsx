@@ -5,7 +5,7 @@
  * inbox for the rest. The count is the inbox's own, so it moves on the events the inbox reads.
  */
 
-import type { HeaderProps, UIContext } from "@udl/ui-sdk";
+import type { HeaderProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
 import { useInbox } from "./hooks";
@@ -21,11 +21,11 @@ interface Waiting {
 
 /** The three lists, blocking questions first (as the inbox pins them). */
 function waiting(inbox: Inbox): Waiting {
-	const questions = [...inbox.questions].sort(
-		(one, two) => Number(two.blocking) - Number(one.blocking),
-	);
+	const questions = inbox.questions
+		.filter((one) => one.state === "open")
+		.sort((one, two) => Number(two.blocking) - Number(one.blocking));
 	return {
-		questions,
+		questions: [...questions],
 		actions: inbox.actions.filter((one) => one.when === "now"),
 		ready: inbox.merge.ready,
 	};
@@ -36,7 +36,7 @@ function count(things: Waiting): number {
 	return things.questions.length + things.actions.length + things.ready.length;
 }
 
-export const Bell: Component<HeaderProps> = ({ ctx }: { ctx: UIContext }) => {
+export const Bell: Component<HeaderProps> = ({ ctx }) => {
 	const { inbox } = useInbox(ctx);
 	const [open, setOpen] = useState(false);
 	const things = inbox === null ? null : waiting(inbox);
@@ -75,7 +75,13 @@ export const Bell: Component<HeaderProps> = ({ ctx }: { ctx: UIContext }) => {
 							<h3 className="menu-title">To action</h3>
 							<ul>
 								{things.actions.map((one) => (
-									<li key={one.key}>{one.title}</li>
+									<li key={one.key}>
+										{one.task === null ? (
+											one.title
+										) : (
+											<KeyLink kind="task" label={one.task} title={one.title} />
+										)}
+									</li>
 								))}
 							</ul>
 						</li>
@@ -85,7 +91,9 @@ export const Bell: Component<HeaderProps> = ({ ctx }: { ctx: UIContext }) => {
 							<h3 className="menu-title">Ready to merge</h3>
 							<ul>
 								{things.ready.map((one) => (
-									<li key={`${one.repo}#${one.number}`}>{one.title}</li>
+									<li key={`${one.repo}#${one.number}`}>
+										<a href={one.url}>{one.title}</a>
+									</li>
 								))}
 							</ul>
 						</li>

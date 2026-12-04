@@ -219,12 +219,9 @@ export type ResultViewProps = {
 	value: JsonValue;
 };
 
-/** What a plugin draws in the navbar, beside the theme switch (29.16): the context, as every
- * point's props carry, and it is drawn on every page. */
-export type HeaderProps = {
-	/** The page's context: the API, the live events and the theme. */
-	ctx: UIContext;
-};
+/** What a plugin draws in the navbar, beside the theme switch (29.16): `Component` gives it the
+ * page's own context, so it asks for nothing of its own — and it is drawn on every page. */
+export type HeaderProps = Record<never, never>;
 
 /** What a UI plugin's entry exports: its contributions, by point. */
 export type UIPluginSpec = {

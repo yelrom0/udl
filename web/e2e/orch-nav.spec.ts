@@ -64,11 +64,13 @@ test("the nav counts the open questions, up when one is asked and down when it i
 	await page.goto("/ui/");
 	await seeded(page);
 
-	// (The count comes from the inbox, which reads on 28.5's question events: the page is
-	// given a moment to answer before the count is read, so `first` is its own.)
+	// (The count comes from the inbox, which reads on 28.5's question events: the page's own
+	// first read is waited for, so `first` is its own — a shared CI runner is slow.)
 	await page.goto("/ui/p/orch/inbox");
-	await page.waitForTimeout(1_500);
+	const link = page.getByRole("link", { name: /^Q&A/ });
+	await expect(link).toBeVisible();
 	const first = await badge(page);
+	await expect.poll(async () => await badge(page)).toBeGreaterThanOrEqual(first);
 
 	const key = await ask(page, "Should the nav count blocking questions too?");
 	await expect.poll(async () => await badge(page)).toBe(first + 1);
