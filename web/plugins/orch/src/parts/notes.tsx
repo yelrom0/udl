@@ -2,6 +2,7 @@ import { useState } from "react";
 import { messageOf } from "../json";
 import { Markdown } from "../markdown";
 import type { Note } from "../model";
+import { Section } from "../sections";
 
 /** The kinds of note a person may write (26.5): `system` is udl's own. */
 const KINDS: readonly string[] = ["progress", "decision", "finding", "review"];
@@ -13,6 +14,8 @@ export interface NotesProps {
 	readonly onAdd?: ((note: { note_kind: string; text: string }) => Promise<void>) | undefined;
 	/** Where the section is, for a page that links to it (29.14's contents list). */
 	readonly id?: string | undefined;
+	/** The page it is a section of, which remembers what was folded (29.14). */
+	readonly page?: string | undefined;
 }
 
 /** When a note was written, in the reader's own clock, to the minute. */
@@ -26,7 +29,7 @@ function atOf(at: string): string {
  * when and what kind. A box at the bottom adds one. The list's accessible name is "Notes",
  * which is how a page (and 29.7's proof) finds it.
  */
-export function Notes({ notes, onAdd, id }: NotesProps) {
+export function Notes({ page, notes, onAdd, id }: NotesProps) {
 	const [kind, setKind] = useState("progress");
 	const [text, setText] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -47,8 +50,7 @@ export function Notes({ notes, onAdd, id }: NotesProps) {
 		}
 	};
 	return (
-		<section className="flex flex-col gap-2" id={id}>
-			<h2 className="text-sm font-semibold">Notes</h2>
+		<Section id={id ?? ""} page={page ?? ""} title="Notes">
 			{error !== null && <p className="text-xs text-error">{error}</p>}
 			{notes.length === 0 ? (
 				<p className="text-sm opacity-70">No notes yet.</p>
@@ -109,6 +111,6 @@ export function Notes({ notes, onAdd, id }: NotesProps) {
 					</button>
 				</div>
 			)}
-		</section>
+		</Section>
 	);
 }

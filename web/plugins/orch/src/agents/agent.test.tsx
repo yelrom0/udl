@@ -318,7 +318,7 @@ describe("an agent's page (29.6)", () => {
 		);
 		await read();
 
-		const queue = within(screen.getByLabelText("Queue"));
+		const queue = within(screen.getByRole("region", { name: "Its queue" }));
 		const now = within(queue.getByLabelText("29.6"));
 		expect(now.getByText("now")).toBeTruthy();
 		expect(now.getByText("L")).toBeTruthy();
@@ -351,8 +351,12 @@ describe("an agent's page (29.6)", () => {
 		);
 		await read();
 
-		fireEvent.dragStart(within(screen.getByLabelText("Queue")).getByLabelText("29.12"));
-		fireEvent.drop(within(screen.getByLabelText("Queue")).getByLabelText("29.6"));
+		fireEvent.dragStart(
+			within(screen.getByRole("region", { name: "Its queue" })).getByLabelText("29.12"),
+		);
+		fireEvent.drop(
+			within(screen.getByRole("region", { name: "Its queue" })).getByLabelText("29.6"),
+		);
 		await settle();
 
 		expect(fake.calls.find((one) => one.name === "orch_reorder_queue")?.request).toEqual({
@@ -757,5 +761,35 @@ describe("an agent's page: a session a task sent it to (29.6)", () => {
 		expect(session.getByText("turn 7")).toBeTruthy();
 		expect(session.getByText(/not its current one/)).toBeTruthy();
 		expect(session.queryByRole("button", { name: "Send" })).toBeNull();
+	});
+});
+
+describe("an agent's contents (29.14)", () => {
+	it("lists its sections, each an anchor on the page", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		render(
+			<AgentPage ctx={fake.ctx} params={{ name: "deepseek-a" }} path="agents/$name" search={{}} />,
+		);
+		await settle();
+		const nav = screen.getByRole("navigation", { name: "Contents" });
+		const hrefs = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
+		expect(hrefs).toEqual(["#queue", "#session", "#usage", "#brief", "#powers"]);
+		for (const href of hrefs) {
+			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
+		}
+	});
+
+	it("lists no usage when there is no usage to say", async () => {
+		const fake = fakeCtx((name) => (name === "orch_usage" ? null : ANSWERS[name]) as never);
+		render(
+			<AgentPage ctx={fake.ctx} params={{ name: "deepseek-a" }} path="agents/$name" search={{}} />,
+		);
+		await settle();
+		const nav = screen.getByRole("navigation", { name: "Contents" });
+		const hrefs = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
+		expect(hrefs).toEqual(["#queue", "#session", "#brief", "#powers"]);
+		for (const href of hrefs) {
+			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
+		}
 	});
 });

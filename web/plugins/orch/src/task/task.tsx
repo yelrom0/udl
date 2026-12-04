@@ -1,14 +1,17 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
 import { useTask } from "../hooks";
 import { KeyLink } from "../keyLink";
+import { specHeadings } from "../markdown";
 import { durationOf, isQuestionKey } from "../model";
 import { Page, Said } from "../page";
 import { Links } from "../parts/links";
 import { Notes } from "../parts/notes";
 import { SpecCard } from "../parts/spec";
 import { wrote } from "../parts/writing";
+import { Contents, entryOf, Section, specEntry } from "../sections";
 import { SizeChip } from "../sizeChip";
 import { TagChips } from "../tagChip";
 import { Keys, PullCard, SessionLine, StateBox } from "./parts";
@@ -26,6 +29,20 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	// (Every write names the project: the task's feature says which one it is.)
 	const project = info?.feature?.project ?? "";
 	const reading = info === null && error === null;
+	// (What the page is made of, in its order: a spec's own headings under the spec.)
+	const page = `task/${key}`;
+	const entries: readonly Entry[] = [
+		specEntry(specHeadings(task?.spec ?? "")),
+		entryOf("notes", "Notes"),
+		entryOf("state", "State"),
+		entryOf("assignee", "Assignee"),
+		entryOf("needs", "Needs"),
+		entryOf("unblocks", "Unblocks"),
+		entryOf("pull", "Pull"),
+		entryOf("links", "Links"),
+		entryOf("questions", "Questions"),
+		entryOf("session", "Session"),
+	];
 	return (
 		<Page
 			crumbs={taskCrumbs(key, task?.title ?? null, info?.feature ?? null)}
@@ -33,6 +50,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 		>
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the task…</Said>}
+			{task !== null && <Contents entries={entries} page={page} />}
 			{task !== null && info !== null && (
 				<>
 					<div className="flex flex-wrap items-baseline gap-2">
@@ -50,6 +68,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 						<div className="flex flex-col gap-4 lg:col-span-2">
 							<SpecCard
 								id="spec"
+								page={page}
 								onSave={async (spec) => {
 									await ctx.call("orch_set_task", { key, project, spec });
 									await refresh();
@@ -59,6 +78,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 							/>
 							<Notes
 								id="notes"
+								page={page}
 								notes={info.notes}
 								onAdd={async (note) => {
 									await ctx.call("orch_add_note", {
@@ -74,6 +94,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 						<div className="flex flex-col gap-4">
 							<StateBox
 								id="state"
+								page={page}
 								onMove={(to) =>
 									wrote(
 										ctx,
@@ -85,8 +106,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								}
 								state={task.state}
 							/>
-							<section className="flex flex-col gap-1">
-								<h2 className="text-sm font-semibold">Assignee</h2>
+							<Section id="assignee" page={page} title="Assignee">
 								{task.assignee === null ? (
 									<p className="text-sm opacity-70">Nobody.</p>
 								) : agents.includes(task.assignee) ? (
@@ -118,10 +138,11 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								{task.branch !== "" && (
 									<p className="font-mono text-xs opacity-70">{task.branch}</p>
 								)}
-							</section>
+							</Section>
 							<Keys
 								empty="Nothing: it waits on no other task."
 								id="needs"
+								page={page}
 								keys={task.needs}
 								kind="task"
 								name="Needs"
@@ -129,13 +150,15 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 							<Keys
 								empty="Nothing waits on it."
 								id="unblocks"
+								page={page}
 								keys={info.unblocks}
 								kind="task"
 								name="Unblocks"
 							/>
-							<PullCard id="pull" links={info.links} readiness={readiness} />
+							<PullCard id="pull" links={info.links} page={page} readiness={readiness} />
 							<Links
 								id="links"
+								page={page}
 								links={info.links}
 								onAdd={async (link) => {
 									await ctx.call("orch_add_link", {
@@ -150,11 +173,12 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 							<Keys
 								empty="No questions about it."
 								id="questions"
+								page={page}
 								keys={info.questions.map((question) => question.key)}
 								kind="question"
 								name="Questions"
 							/>
-							<SessionLine session={session} />
+							<SessionLine page={page} session={session} />
 						</div>
 					</div>
 				</>

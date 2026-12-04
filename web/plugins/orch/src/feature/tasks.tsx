@@ -3,6 +3,7 @@ import { messageOf } from "../json";
 import { KeyLink } from "../keyLink";
 import { LinkChip } from "../linkChip";
 import type { Task } from "../model";
+import { Section } from "../sections";
 import { SizeChip } from "../sizeChip";
 import type { OpenPull } from "../stores/feature";
 import { TagChips } from "../tagChip";
@@ -18,6 +19,8 @@ export interface TasksProps {
 	readonly onSplit?: ((key: string, into: readonly string[]) => Promise<void>) | undefined;
 	/** Where the section is, for a page that links to it (29.14's contents list). */
 	readonly id?: string | undefined;
+	/** The page it is a section of, which remembers what was folded (29.14). */
+	readonly page?: string | undefined;
 }
 
 /** The lines a box was given, without the blank ones: one task a line. */
@@ -32,7 +35,7 @@ function linesOf(text: string): string[] {
  * A feature's tasks (29.5), in udl's order: each key a link to its page, its title, its state
  * and its size. A box adds a task, and a task can be split into pieces — one title a line.
  */
-export function Tasks({ tasks, pulls, onAdd, onSplit, id }: TasksProps) {
+export function Tasks({ tasks, pulls, onAdd, onSplit, id, page }: TasksProps) {
 	const [title, setTitle] = useState("");
 	const [splitting, setSplitting] = useState<string | null>(null);
 	const [pieces, setPieces] = useState("");
@@ -50,8 +53,7 @@ export function Tasks({ tasks, pulls, onAdd, onSplit, id }: TasksProps) {
 		}
 	};
 	return (
-		<section className="flex flex-col gap-2" id={id}>
-			<h2 className="text-sm font-semibold">Tasks</h2>
+		<Section id={id ?? ""} page={page ?? ""} title="Tasks">
 			{error !== null && <p className="text-xs text-error">{error}</p>}
 			{tasks.length === 0 ? (
 				<p className="text-sm opacity-70">No tasks yet.</p>
@@ -159,6 +161,6 @@ export function Tasks({ tasks, pulls, onAdd, onSplit, id }: TasksProps) {
 					</button>
 				</div>
 			)}
-		</section>
+		</Section>
 	);
 }

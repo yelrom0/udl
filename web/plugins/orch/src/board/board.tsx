@@ -3,11 +3,20 @@ import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
 import { useBoard } from "../hooks";
 import { Page, Said } from "../page";
+import { Contents, entryOf } from "../sections";
+
 import { AgentsPane } from "./agents";
 import { assigned, drop } from "./drops";
 import { FeaturesPane } from "./features";
 import { Filters } from "./filtersRow";
 import { SuggestedPane } from "./suggested";
+
+/** What the board is made of, in its order (29.14's contents list). */
+const ENTRIES = [
+	entryOf("features", "Features"),
+	entryOf("agents", "Agents"),
+	entryOf("suggested", "Suggested"),
+];
 
 /** What a task is filtered by: its state, and text in its title. */
 function matches(
@@ -40,6 +49,7 @@ export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 		<Page ctx={ctx} crumbs={pageCrumbs("Board")} title="Board">
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the board…</Said>}
+			{!reading && error === null && <Contents entries={ENTRIES} page="board" />}
 			{!reading && error === null && (
 				<>
 					<Filters navigate={ctx.navigate} search={search} />

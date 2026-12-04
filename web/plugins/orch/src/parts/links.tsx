@@ -2,6 +2,7 @@ import { useState } from "react";
 import { messageOf } from "../json";
 import { LinkChip } from "../linkChip";
 import type { Link } from "../model";
+import { Section } from "../sections";
 
 /** The kinds of link a person may add (26.4's own). */
 const KINDS: readonly string[] = [
@@ -26,13 +27,15 @@ export interface LinksProps {
 	readonly onAdd?: ((link: { link_kind: string; url: string }) => Promise<void>) | undefined;
 	/** Where the section is, for a page that links to it (29.14's contents list). */
 	readonly id?: string | undefined;
+	/** The page it is a section of, which remembers what was folded (29.14). */
+	readonly page?: string | undefined;
 }
 
 /**
  * What points at a feature or a task (29.5), one chip per link, in the kinds 26.4 knows: a pull
  * its number and its checks, a commit its SHA, a task its key. A box adds one by kind and URL.
  */
-export function Links({ links, onAdd, id }: LinksProps) {
+export function Links({ links, onAdd, id, page }: LinksProps) {
 	const [kind, setKind] = useState("pull");
 	const [url, setUrl] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -53,8 +56,7 @@ export function Links({ links, onAdd, id }: LinksProps) {
 		}
 	};
 	return (
-		<section className="flex flex-col gap-2" id={id}>
-			<h2 className="text-sm font-semibold">Links</h2>
+		<Section id={id ?? ""} page={page ?? ""} title="Links">
 			{error !== null && <p className="text-xs text-error">{error}</p>}
 			{links.length === 0 ? (
 				<p className="text-sm opacity-70">No links yet.</p>
@@ -113,6 +115,6 @@ export function Links({ links, onAdd, id }: LinksProps) {
 					</button>
 				</div>
 			)}
-		</section>
+		</Section>
 	);
 }
