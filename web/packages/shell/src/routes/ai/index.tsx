@@ -1,15 +1,18 @@
 /**
- * The ai page. Phase 19 and 20 fill it: the shell makes it reachable now.
+ * The ai page: what works today (24.10) is drawn here — the generated operations for
+ * this area — until its own task builds the page.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { Placeholder } from "../../components/Placeholder";
+import { AreaSection } from "../../components/AreaSection";
 
 export const Route = createFileRoute("/ai/")({
 	component: () => (
-		<Placeholder
+		<AreaSection
 			title="AI"
-			note="The local model's answers, and the pages that ask it, arrive with Phase 20."
+			task="20.5"
+			note="The local model's answers, and the pages that ask it — what works here now is below."
+			operations={["list_ai_providers", "list_ai_models", "set_ai_provider"]}
 		/>
 	),
 });
