@@ -297,6 +297,26 @@ def test_the_trace_report_drops_the_test_runner_s_frames() -> None:
     assert "leaks_trace.py" in said
 
 
+def test_a_stale_graph_is_dropped_before_a_new_one_is_recorded() -> None:
+    """(12.6-leak-deeper-trace: `graphs` is keyed by `id()`, which a freed socket's successor
+    can reuse. A socket created outside a task has no graph, so without the pop the old entry
+    would name the wrong opener. `record` runs outside a loop here, so the new graph fails —
+    the stale one must still be gone.)"""
+    from support import trace_sockets
+
+    class _Fake:
+        pass
+
+    fake = _Fake()
+    trace_sockets.graphs[id(fake)] = "stale graph"
+    trace_sockets.active = True
+    try:
+        trace_sockets.record("socket.__new__", (fake,))
+    finally:
+        trace_sockets.active = False
+    assert id(fake) not in trace_sockets.graphs
+
+
 def test_a_test_s_temporary_folders_stay_in_the_run_s_own_folder(tmp_path: Path) -> None:
     """(30 Nov: test_hosts.py's folder strategy made a `mkdtemp` folder for every example and never
     removed one, and 146,049 of them filled most of /tmp's inodes. A test's temporary folders,

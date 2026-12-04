@@ -32,6 +32,7 @@ async def _open_in_a_child_task(held: list[object]) -> None:
 
 
 async def _open(held: list[object]) -> None:
+    """(Await the child task, as the udl caller awaits anyio's connect.)"""
     async with asyncio.TaskGroup() as group:
         group.create_task(_open_in_a_child_task(held))
 

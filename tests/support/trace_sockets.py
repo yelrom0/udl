@@ -31,10 +31,10 @@ log = logging.getLogger(__name__)
 _NOISE = ("/pluggy/", "/_pytest/", "/asyncio/")
 """Path fragments of the test runner's frames: dropped so the udl caller shows."""
 
-_graphs: dict[int, str] = {}
+graphs: dict[int, str] = {}
 """The asyncio call graph that opened each socket, by `id(socket)`, while the fixture is active."""
 
-_active = False
+active = False
 """Whether sockets are being recorded (only while a module's fixture is running)."""
 
 _hook_installed = False
@@ -53,14 +53,18 @@ def frames_text(frames: Iterable[tracemalloc.Frame]) -> str:
     return "".join(said)
 
 
-def _record(event: object, args: tuple[object, ...]) -> None:
+def record(event: object, args: tuple[object, ...]) -> None:
     """(An audit hook: as a socket is created, record the call graph that opened it — which,
     unlike the allocation stack, crosses into the task that awaited the connect.)"""
-    if event != "socket.__new__" or not _active:
+    if event != "socket.__new__" or not active:
         return
+    # (A freed socket's id can be reused, so drop any stale graph first: a socket created
+    # outside a task has no graph, and the old entry would name the wrong opener.)
+    key = id(args[0])
+    graphs.pop(key, None)
     # (Best effort: a graph that fails is no graph — never let recording break a test.)
     with contextlib.suppress(BaseException):
-        _graphs[id(args[0])] = asyncio.format_call_graph()
+        graphs[key] = asyncio.format_call_graph()
 
 
 def _unclosed() -> list[str]:
@@ -71,13 +75,11 @@ def _unclosed() -> list[str]:
     for one in gc.get_objects():
         if not isinstance(one, socket.socket) or one.fileno() == -1:
             continue
-        graph = _graphs.get(id(one))
+        graph = graphs.get(id(one))
         trace = tracemalloc.get_object_traceback(one)
         allocation = frames_text(trace) if trace is not None else "  (no allocation trace)\n"
-        said.append(
-            f"UNCLOSED SOCKET {one!r}\n  allocated at:\n{allocation}"
-            f"  opened by:\n{graph or '  (no call graph; not created under the fixture)'}\n"
-        )
+        opened = graph or "  (no call graph: created outside a task, or before the fixture)\n"
+        said.append(f"UNCLOSED SOCKET {one!r}\n  allocated at:\n{allocation}  opened by:\n{opened}")
     return said
 
 
@@ -86,22 +88,22 @@ def trace_sockets() -> Iterator[None]:
     """(Trace this module's allocations, record the call graph of each socket it opens, and as it
     ends name any socket still open. A no-op when tracing is already on, so a worker-wide trace is
     left alone.)"""
-    global _active, _hook_installed
+    global active, _hook_installed
     tracing = tracemalloc.is_tracing()
     if not tracing:
         tracemalloc.start(60)
     if not _hook_installed:
-        sys.addaudithook(_record)
+        sys.addaudithook(record)
         _hook_installed = True
-    _active = True
+    active = True
     try:
         yield
     finally:
-        _active = False
+        active = False
         try:
             for said in _unclosed():
                 log.warning("%s", said)
         finally:
-            _graphs.clear()
+            graphs.clear()
             if not tracing:
                 tracemalloc.stop()
