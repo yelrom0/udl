@@ -7,25 +7,38 @@
  * the line that says what the dedicated page will add and the task that builds it.
  */
 
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { GeneratedOperation, GeneratedPlugin } from "../generated/spec";
 import { setGenerated } from "../stores/generated";
 import { AreaSection } from "./AreaSection";
 
-const OP = (name: string): GeneratedOperation =>
-	({
-		name,
-		title: name,
-		summary: "",
-		description: "",
-		hints: { read_only: true, destructive: false, idempotent: false, open_world: false },
-		ui: { hidden: false, group: null, order: 0 },
-		method: null,
-		path: null,
-		request_schema: {},
-		response_schema: {},
-	}) as unknown as GeneratedOperation;
+const OP = (name: string): GeneratedOperation => ({
+	name,
+	title: name,
+	summary: "",
+	description: "",
+	hints: {
+		read_only: true,
+		destructive: false,
+		idempotent: false,
+		open_world: false,
+		admin: false,
+		mcp: false,
+	},
+	ui: {
+		hidden: false,
+		group: null,
+		order: 0,
+		view: "list",
+		icon: null,
+		confirm_field: null,
+	},
+	method: null,
+	path: null,
+	request_schema: {},
+	response_schema: {},
+});
 const PLUGIN: GeneratedPlugin = {
 	name: "udl",
 	kind: null,
@@ -36,10 +49,10 @@ const PLUGIN: GeneratedPlugin = {
 	settings: null,
 	accounts: null,
 	event_types: [],
-} as unknown as GeneratedPlugin;
+};
 
 beforeEach(() => {
-	setGenerated({ plugins: [PLUGIN] } as never, null);
+	setGenerated({ plugins: [PLUGIN] }, null);
 });
 
 describe("the area section", () => {
