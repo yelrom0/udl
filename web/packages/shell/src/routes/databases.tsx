@@ -1,15 +1,18 @@
 /**
- * The databases page. The shell makes it reachable now; its own task fills it.
+ * The databases page: what works today (24.10) is drawn here — the generated operations for
+ * this area — until its own task builds the page.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { Placeholder } from "../components/Placeholder";
+import { AreaSection } from "../components/AreaSection";
 
 export const Route = createFileRoute("/databases")({
 	component: () => (
-		<Placeholder
+		<AreaSection
 			title="Databases"
-			note="The database connections, their migrations and their settings arrive with Phase 19."
+			task="19.5"
+			note="The database connections, their migrations and their settings — what works here now is below."
+			operations={["list_databases", "sync_databases"]}
 		/>
 	),
 });
