@@ -14,6 +14,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -532,6 +533,15 @@ def test_the_default_port_is_a_free_one(monkeypatch: pytest.MonkeyPatch) -> None
         assert main(make_site=nothing) == 1
 
 
+def _homes(pid: int) -> list[Path]:
+    """The `udl-e2e-*` folders in the temp dir that a run `pid` recorded as its own."""
+    return [
+        one
+        for one in Path(tempfile.gettempdir()).glob("udl-e2e-*")
+        if one.is_dir() and (one / "pid").exists() and (one / "pid").read_text().strip() == str(pid)
+    ]
+
+
 def test_main_stops_on_sigterm() -> None:
     port = free_port()
     # (Run as a script rather than `-m`, so the harness is told this checkout's web tree is not
@@ -556,6 +566,52 @@ def test_main_stops_on_sigterm() -> None:
         # and on the port it was given.)
         line = started.stdout.readline()
         assert line.startswith(f"e2e: udl serve on http://127.0.0.1:{port}/docs"), line
+        # (Its home is there while it runs — the assertion below would pass on `main` if it were
+        # never made, so say it was.)
+        assert _homes(started.pid), "the run's home was there before the SIGTERM"
+        started.send_signal(signal.SIGTERM)
+        assert started.wait(timeout=30) == 0
+        started.stdout.close()
+    finally:
+        if started.poll() is None:  # pragma: no cover - the server must have stopped
+            started.kill()
+            started.wait(timeout=10)
+    # (The home it made was there while it ran, and is gone after: a SIGTERM runs the `with`.)
+    assert _homes(started.pid) == []
+
+
+def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
+    # (A server killed before its cleanup leaves a `udl-e2e-*` home behind: the next server
+    # reaps the runs that are gone as it starts, so the temp dir's inodes do not fill up. The
+    # stale home has no pid, so its age is the only tell — and TMPDIR points the child here.)
+    stale = tmp_path / "udl-e2e-stale"
+    stale.mkdir()
+    (stale / "file.txt").write_text("x")
+    old = time.time() - 2 * 86_400
+    os.utime(stale, (old, old))
+    port = free_port()
+    script = (
+        "import pathlib\n"
+        "import support.e2e as e2e\n"
+        "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
+        f"raise SystemExit(e2e.main(port={port}))\n"
+    )
+    env = environment_for_the_test()
+    env["TMPDIR"] = str(tmp_path)
+    started = subprocess.Popen(  # noqa: S603 - the module under test
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert started.stdout is not None
+        line = started.stdout.readline()
+        assert line.startswith(f"e2e: udl serve on http://127.0.0.1:{port}/docs"), line
+        # (The reap ran before the server came up: the stale home is gone.)
+        assert not stale.exists()
         started.send_signal(signal.SIGTERM)
         assert started.wait(timeout=30) == 0
         started.stdout.close()

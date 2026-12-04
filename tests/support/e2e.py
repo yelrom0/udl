@@ -44,6 +44,7 @@ from typing import Final
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 # Local Imports
+from support.e2e_tmp import reap, record
 from support.fixture_site import FixtureSite
 from support.git import git
 from support.github import FakeGitHub
@@ -572,12 +573,17 @@ def main(
     signal.signal(signal.SIGTERM, by_signal)
     signal.signal(signal.SIGINT, by_signal)
 
+    # (A server that is killed leaves its home behind: reap the runs that are gone as this
+    # one starts, so /tmp's inodes do not fill up (30 Nov: 771 of them did).)
+    reap(Path(tempfile.gettempdir()))
+
     with (
         tempfile.TemporaryDirectory(prefix="udl-e2e-") as work,
         github() as (gh, gh_port),
         (make_site or FixtureSite.serve)(),
     ):
         home = Path(work)
+        record(home)
         control = Control(home)
         with serving(control, controls or 0) as controls_port, repo(home) as made:
             # (A port somebody else holds is said, not fought over: Playwright passes the free one
