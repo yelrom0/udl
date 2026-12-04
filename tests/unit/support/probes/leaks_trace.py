@@ -5,9 +5,9 @@
 
 A probe for `test_conftest.py`, never collected on its own (its name isn't `test_*`): a test that
 leaves an open socket in a reference cycle, with the fixture `test_fetch.py` has, so a child pytest
-shows what it reports. The socket is opened 40 frames deep inside an asyncio task, as anyio's
-connect is: the udl caller is far back in the stack, so only a deep trace that drops the asyncio
-noise names it.
+shows what it reports. The socket is opened in a TaskGroup child task, as anyio's happy-eyeballs
+connect does: the udl caller awaits the group in the parent task, so its frame is not on the
+allocation stack at any depth — only the asyncio call graph names it.
 """
 
 # System Imports
@@ -24,21 +24,19 @@ trace_sockets = _trace.trace_sockets
 gc.disable()
 
 
-def _open(depth: int, held: list[object]) -> None:
-    """(A deep stack, as anyio's happy-eyeballs connect has, so the udl caller is far back.)"""
-    if depth:
-        _open(depth - 1, held)
-        return
+async def _open_in_a_child_task(held: list[object]) -> None:
+    """(Open the socket in a child task, as anyio's connect does, and keep it in a cycle so only
+    a collection frees it.)"""
     held.append(socket.socket())
+    held.append(held)
 
 
-async def _inside_a_task(held: list[object]) -> None:
-    """(Open it as a task does, so asyncio's own frames fill the stack above the udl caller.)"""
-    _open(40, held)
+async def _open(held: list[object]) -> None:
+    async with asyncio.TaskGroup() as group:
+        group.create_task(_open_in_a_child_task(held))
 
 
 def test_a_socket_is_left_open() -> None:
     """(The list holds itself and the socket, so only a collection frees them.)"""
     held: list[object] = []
-    held.append(held)
-    asyncio.run(_inside_a_task(held))
+    asyncio.run(_open(held))

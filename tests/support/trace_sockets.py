@@ -3,19 +3,22 @@
 - trace_sockets.py -
 --------------------
 
-The fixture `tests/interface/api/test_fetch.py` has, shared with the probe that tests it: trace
-allocations for one module, and as it ends report any socket still open with the traceback that
-opened it, sockets a session fixture opened for the whole run included. The trace is deep (60
-frames) and the report drops the test runner's own frames (pluggy, _pytest, asyncio), so a real
-leak's udl caller — far back under anyio's connect — is named, not buried. Temporary
+The fixture `tests/interface/api/test_fetch.py` has, shared with the probe that tests it: as the
+module ends, report any socket still open — where it was allocated (tracemalloc) and, more to the
+point, the asyncio call graph that opened it. anyio's happy-eyeballs connect opens the socket in a
+`start_soon` child task, so the udl caller is not on the recorded stack at any depth;
+`asyncio.format_call_graph()` follows awaiters across tasks and names it. Temporary
 (fetch-leak-trace): once the `::1` socket leak names its opener, remove it.
 """
 
 # System Imports
+import asyncio
+import contextlib
 import gc
 import linecache
 import logging
 import socket
+import sys
 import tracemalloc
 from collections.abc import Iterable, Iterator
 
@@ -27,6 +30,15 @@ log = logging.getLogger(__name__)
 
 _NOISE = ("/pluggy/", "/_pytest/", "/asyncio/")
 """Path fragments of the test runner's frames: dropped so the udl caller shows."""
+
+_graphs: dict[int, str] = {}
+"""The asyncio call graph that opened each socket, by `id(socket)`, while the fixture is active."""
+
+_active = False
+"""Whether sockets are being recorded (only while a module's fixture is running)."""
+
+_hook_installed = False
+"""Whether the audit hook is in place (it is permanent, so installed once a process)."""
 
 
 def frames_text(frames: Iterable[tracemalloc.Frame]) -> str:
@@ -41,32 +53,55 @@ def frames_text(frames: Iterable[tracemalloc.Frame]) -> str:
     return "".join(said)
 
 
+def _record(event: object, args: tuple[object, ...]) -> None:
+    """(An audit hook: as a socket is created, record the call graph that opened it — which,
+    unlike the allocation stack, crosses into the task that awaited the connect.)"""
+    if event != "socket.__new__" or not _active:
+        return
+    # (Best effort: a graph that fails is no graph — never let recording break a test.)
+    with contextlib.suppress(BaseException):
+        _graphs[id(args[0])] = asyncio.format_call_graph()
+
+
 def _unclosed() -> list[str]:
-    """What is still open, each with the traceback that opened it, as text (never the socket
-    itself: a logged socket is kept alive by the record, and the leak would be hidden)."""
+    """What is still open, each with where it was allocated and the call graph that opened it, as
+    text (never the socket itself: a logged socket is kept alive by the record, and the leak would
+    be hidden)."""
     said: list[str] = []
     for one in gc.get_objects():
         if not isinstance(one, socket.socket) or one.fileno() == -1:
             continue
+        graph = _graphs.get(id(one))
         trace = tracemalloc.get_object_traceback(one)
-        if trace is not None:
-            said.append(f"UNCLOSED SOCKET {one!r} allocated at:\n{frames_text(trace)}")
+        allocation = frames_text(trace) if trace is not None else "  (no allocation trace)\n"
+        said.append(
+            f"UNCLOSED SOCKET {one!r}\n  allocated at:\n{allocation}"
+            f"  opened by:\n{graph or '  (no call graph; not created under the fixture)'}\n"
+        )
     return said
 
 
 @pytest.fixture(scope="module", autouse=True)
 def trace_sockets() -> Iterator[None]:
-    """(Trace this module's allocations, and as it ends name where any unclosed socket was
-    opened. A no-op when tracing is already on, so a worker-wide trace is left alone.)"""
+    """(Trace this module's allocations, record the call graph of each socket it opens, and as it
+    ends name any socket still open. A no-op when tracing is already on, so a worker-wide trace is
+    left alone.)"""
+    global _active, _hook_installed
     tracing = tracemalloc.is_tracing()
     if not tracing:
         tracemalloc.start(60)
+    if not _hook_installed:
+        sys.addaudithook(_record)
+        _hook_installed = True
+    _active = True
     try:
         yield
     finally:
+        _active = False
         try:
             for said in _unclosed():
                 log.warning("%s", said)
         finally:
+            _graphs.clear()
             if not tracing:
                 tracemalloc.stop()

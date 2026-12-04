@@ -248,10 +248,11 @@ def test_a_leaked_socket_names_its_opener_under_the_fixture() -> None:
     assert "ResourceWarning: unclosed <socket.socket" in out, out
     assert "UNCLOSED SOCKET" in out, out
     assert "socket.socket()" in out, out
-    # (The udl caller: the test's own frame that called asyncio.run, far back under the asyncio
-    # frames and the 40-deep recursion. A 25-frame trace kept only the recursion, so this line
-    # is named only by the deep trace.)
-    assert 'leaks_trace.py", line 44' in out, out
+    # (The udl caller: the parent coroutine that awaits the group while the socket is opened in a
+    # child task. It is not on the allocation stack at any depth — the allocation is the child's —
+    # so only the asyncio call graph's "Awaited by" chain names it.)
+    assert "Awaited by" in out, out
+    assert "in async _open" in out, out
 
 
 def test_a_leaked_socket_names_nothing_without_the_fixture() -> None:
@@ -269,22 +270,29 @@ def test_a_leaked_socket_names_nothing_without_the_fixture() -> None:
 def test_the_trace_report_drops_the_test_runner_s_frames() -> None:
     """(12.6-leak-deeper-trace: a real leak's stack is full of asyncio/pluggy/_pytest frames, and
     the udl caller sits far back among them. The report drops that noise so the udl frames show;
-    without this, a 60-frame trace is 60 lines of the runner and the caller is still hidden.)"""
+    the library frames that name the connect — anyio, pytest_asyncio — are kept.)"""
+    import tracemalloc
+
     from support import trace_sockets
 
     frames = [
-        trace_sockets.tracemalloc.Frame(("/x/_pytest/python.py", 10)),
-        trace_sockets.tracemalloc.Frame(("/x/pluggy/_hooks.py", 20)),
-        trace_sockets.tracemalloc.Frame(("/x/asyncio/tasks.py", 30)),
-        trace_sockets.tracemalloc.Frame(("/udl/fetch/ladder.py", 40)),
-        trace_sockets.tracemalloc.Frame(("tests/support/probes/leaks_trace.py", 50)),
+        tracemalloc.Frame(("/x/_pytest/python.py", 10)),
+        tracemalloc.Frame(("/x/pluggy/_hooks.py", 20)),
+        tracemalloc.Frame(("/x/asyncio/tasks.py", 30)),
+        tracemalloc.Frame(("/x/pytest_asyncio/plugin.py", 35)),
+        tracemalloc.Frame(("/x/anyio/_sockets.py", 36)),
+        tracemalloc.Frame(("/udl/fetch/ladder.py", 40)),
+        tracemalloc.Frame(("tests/support/probes/leaks_trace.py", 50)),
     ]
 
     said = trace_sockets.frames_text(frames)
 
-    assert "_pytest" not in said
-    assert "pluggy" not in said
-    assert "asyncio" not in said
+    assert "/_pytest/python.py" not in said
+    assert "/pluggy/_hooks.py" not in said
+    assert "/asyncio/tasks.py" not in said
+    # (Kept: pytest_asyncio's path is not /asyncio/, and anyio names the connect.)
+    assert "pytest_asyncio/plugin.py" in said
+    assert "anyio/_sockets.py" in said
     assert "udl/fetch/ladder.py" in said
     assert "leaks_trace.py" in said
 
