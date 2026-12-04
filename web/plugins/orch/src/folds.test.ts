@@ -38,7 +38,6 @@ describe("what a reader folded", () => {
 	});
 
 	it("reads nothing from a store it cannot parse, rather than failing", () => {
-		// (The module reads the store once, so this test's own file is read first.)
 		localStorage.setItem("udl.orch.folded", "{not json");
 		expect(foldedOf("feature/29")).toEqual(new Set());
 		fold("feature/29", "notes");
@@ -46,9 +45,23 @@ describe("what a reader folded", () => {
 	});
 
 	it("unfolds a fold it could not write, when the store reads but refuses to write", () => {
-		// (Reads work, writes throw — a full disk. The page's own copy must win, both ways.)
-		const refusing = {
-			...localStorage,
+		// (A full disk: reads work, writes throw. A fold the store already holds must still be
+		// unfoldable, and the page's own copy must win over the store's — both ways.)
+		const page = "feature/disk-full";
+		localStorage.setItem("udl.orch.folded", JSON.stringify({ [page]: ["notes"] }));
+		const real = window.localStorage;
+		const refusing: Storage = {
+			clear: () => {
+				real.clear();
+			},
+			getItem: (key: string) => real.getItem(key),
+			key: (index: number) => real.key(index),
+			get length() {
+				return real.length;
+			},
+			removeItem: (key: string) => {
+				real.removeItem(key);
+			},
 			setItem: () => {
 				throw new Error("refused");
 			},
@@ -56,10 +69,13 @@ describe("what a reader folded", () => {
 		const original = Object.getOwnPropertyDescriptor(window, "localStorage");
 		Object.defineProperty(window, "localStorage", { configurable: true, value: refusing });
 		try {
-			expect(toggleFold("feature/29", "notes")).toBe(true);
-			expect(foldedOf("feature/29")).toEqual(new Set(["notes"]));
-			expect(toggleFold("feature/29", "notes")).toBe(false);
-			expect(foldedOf("feature/29")).toEqual(new Set());
+			expect(foldedOf(page)).toEqual(new Set(["notes"]));
+			// (Unfolded, though the store still says otherwise…)
+			expect(toggleFold(page, "notes")).toBe(false);
+			expect(foldedOf(page)).toEqual(new Set());
+			// (…and folded again.)
+			expect(toggleFold(page, "notes")).toBe(true);
+			expect(foldedOf(page)).toEqual(new Set(["notes"]));
 		} finally {
 			if (original !== undefined) {
 				Object.defineProperty(window, "localStorage", original);
