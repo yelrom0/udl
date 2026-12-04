@@ -45,6 +45,30 @@ const RENAMED = TASKS.map((one) =>
 	one.key === "29.3" ? { ...one, title: "Inbox, renamed" } : one,
 );
 
+/** How many programmatic writes reach the box's value after this is put on it (a person's own
+ * typing is not one: it sets the node before this is called). A write of the same value is
+ * invisible on screen but clears the browser's undo history for the box, so it is counted. */
+function writesTo(box: HTMLInputElement): { readonly count: () => number } {
+	const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+	if (descriptor?.get === undefined || descriptor.set === undefined) {
+		throw new Error("an input's value has no accessor");
+	}
+	const read = descriptor.get;
+	const write = descriptor.set;
+	let count = 0;
+	Object.defineProperty(box, "value", {
+		configurable: true,
+		get(): string {
+			return String(read.call(box));
+		},
+		set(value: string) {
+			count += 1;
+			write.call(box, value);
+		},
+	});
+	return { count: () => count };
+}
+
 /** What the board's six calls answer: one feature with three tasks, one agent, one suggestion. */
 const ANSWERS: Record<string, unknown> = {
 	orch_list_features: {
@@ -472,6 +496,30 @@ describe("the board's other paths (29.4)", () => {
 
 		const box = screen.getByRole("searchbox", { name: /text/i }) as HTMLInputElement;
 		expect(box.value).toBe("pages");
+	});
+
+	it("leaves the box alone when the URL comes to hold what it already says", async () => {
+		// (The box's own search — Enter — writes the URL, and the URL then holds what the box
+		// already says. Writing it back is invisible on screen but clears the browser's undo
+		// history for the box, so the box is left alone: no programmatic write at all.)
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		const props = (search: Record<string, string>) => ({
+			path: "board",
+			params: {},
+			search,
+			ctx: fake.ctx,
+		});
+		const { rerender } = render(<BoardPage {...props({ state: "", text: "" })} />);
+		await read();
+
+		const box = screen.getByRole("searchbox", { name: /text/i }) as HTMLInputElement;
+		fireEvent.change(box, { target: { value: "inbox" } });
+		const written = writesTo(box);
+		fireEvent.keyDown(box, { key: "Enter" });
+		rerender(<BoardPage {...props({ state: "", text: "inbox" })} />);
+
+		expect(written.count()).toBe(0);
+		expect(box.value).toBe("inbox");
 	});
 
 	it("keeps the focus in the box after Enter, with the URL's text now its own", async () => {

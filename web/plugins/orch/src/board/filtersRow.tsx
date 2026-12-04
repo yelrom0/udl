@@ -34,7 +34,11 @@ export function Filters({
 		const node = box.current;
 		if (node !== null && given.current !== text) {
 			given.current = text;
-			node.value = text;
+			// (A search the box made itself leaves the node alone: a programmatic write of the
+			// value it already holds is invisible on screen but clears the browser's undo history.)
+			if (node.value !== text) {
+				node.value = text;
+			}
 		}
 	}, [text]);
 	const go = (change: Parameters<typeof filterPath>[2]): void => {
