@@ -151,6 +151,20 @@ async def find(service: UDLService, request: ThingRequest) -> Thing:
     return Thing(key=request.key, said=said.upper() if request.loud else said)
 
 
+class ModelledRequest(_Model):
+    """A thing's model, and how many of it: `model` is named like `parse`'s own parameter."""
+
+    model: str
+    """The model."""
+    count: int = 1
+    """How many."""
+
+
+async def modelled(service: UDLService, request: ModelledRequest) -> Thing:
+    """Say which model a thing is (its request has a field named `model`)."""
+    return Thing(key="modelled", said=f"{request.model} x{request.count}")
+
+
 class Things(_Model):
     """Every thing."""
 

@@ -86,9 +86,13 @@ def operation_of(command: Callable[..., Any]) -> str | None:
 # ---------------------------------------------------------------------------------------------
 
 
-def parse[M: BaseModel](model: type[M], **fields: object) -> M:
+def parse[M: BaseModel](model: type[M], /, **fields: object) -> M:
     """The request that `fields` (the command's arguments) make; a usage error says what is
-    wrong with them."""
+    wrong with them.
+
+    `model` is positional-only: a request's own field is given as a keyword, and one named `model`
+    (a chat's, an agent's) would otherwise take its place — `udl orch agents set --model …` died
+    with "parse() got multiple values for argument 'model'" (8.2)."""
     try:
         return model.model_validate(fields)
     except ValidationError as e:
