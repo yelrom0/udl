@@ -235,11 +235,11 @@ LEAKS_PLAIN = "tests/unit/support/probes/leaks_plain.py"
 
 def test_a_leaked_socket_names_its_opener_under_the_fixture() -> None:
     """(fetch-leak-trace: the fixture `test_fetch.py` has — tracemalloc, and a look for unclosed
-    sockets as the module ends — reports where the socket was allocated, so the next CI failure
-    says where it was opened. The child still fails: the fixture reports the socket without
-    keeping it alive, so the collector finds it too. The socket is opened 40 frames deep inside
-    an asyncio task, as anyio's connect is: a 25-frame trace cut the udl caller off, so this
-    also says the deep trace names it.)"""
+    sockets as the module ends — reports where a leaked socket was allocated and the asyncio call
+    graph that opened it, so the next CI failure says where it was opened. The child still fails:
+    the fixture reports the socket without keeping it alive, so the collector finds it too. The
+    socket is opened in a TaskGroup child task, as anyio's connect is: the udl caller awaits the
+    group in the parent task, so only the call graph's "Awaited by" chain names it.)"""
     done = child_pytest("--log-cli-level=WARNING", LEAKS_TRACE)
 
     out = done.stdout + done.stderr
