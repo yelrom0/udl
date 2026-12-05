@@ -235,9 +235,11 @@ LEAKS_PLAIN = "tests/unit/support/probes/leaks_plain.py"
 
 def test_a_leaked_socket_names_its_opener_under_the_fixture() -> None:
     """(fetch-leak-trace: the fixture `test_fetch.py` has — tracemalloc, and a look for unclosed
-    sockets as the module ends — reports where the socket was allocated, so the next CI failure
-    says where it was opened. The child still fails: the fixture reports the socket without
-    keeping it alive, so the collector finds it too.)"""
+    sockets as the module ends — reports where a leaked socket was allocated and the asyncio call
+    graph that opened it, so the next CI failure says where it was opened. The child still fails:
+    the fixture reports the socket without keeping it alive, so the collector finds it too. The
+    socket is opened in a TaskGroup child task, as anyio's connect is: the udl caller awaits the
+    group in the parent task, so only the call graph's "Awaited by" chain names it.)"""
     done = child_pytest("--log-cli-level=WARNING", LEAKS_TRACE)
 
     out = done.stdout + done.stderr
@@ -246,6 +248,11 @@ def test_a_leaked_socket_names_its_opener_under_the_fixture() -> None:
     assert "ResourceWarning: unclosed <socket.socket" in out, out
     assert "UNCLOSED SOCKET" in out, out
     assert "socket.socket()" in out, out
+    # (The udl caller: the parent coroutine that awaits the group while the socket is opened in a
+    # child task. It is not on the allocation stack at any depth — the allocation is the child's —
+    # so only the asyncio call graph's "Awaited by" chain names it.)
+    assert "Awaited by" in out, out
+    assert "in async _open" in out, out
 
 
 def test_a_leaked_socket_names_nothing_without_the_fixture() -> None:
@@ -258,6 +265,56 @@ def test_a_leaked_socket_names_nothing_without_the_fixture() -> None:
     assert "ERROR at teardown of test_a_socket_is_left_open" in out, out
     assert "ResourceWarning: unclosed <socket.socket" in out, out
     assert "UNCLOSED SOCKET" not in out
+
+
+def test_the_trace_report_drops_the_test_runner_s_frames() -> None:
+    """(12.6-leak-deeper-trace: a real leak's stack is full of asyncio/pluggy/_pytest frames, and
+    the udl caller sits far back among them. The report drops that noise so the udl frames show;
+    the library frames that name the connect — anyio, pytest_asyncio — are kept.)"""
+    import tracemalloc
+
+    from support import trace_sockets
+
+    frames = [
+        tracemalloc.Frame(("/x/_pytest/python.py", 10)),
+        tracemalloc.Frame(("/x/pluggy/_hooks.py", 20)),
+        tracemalloc.Frame(("/x/asyncio/tasks.py", 30)),
+        tracemalloc.Frame(("/x/pytest_asyncio/plugin.py", 35)),
+        tracemalloc.Frame(("/x/anyio/_sockets.py", 36)),
+        tracemalloc.Frame(("/udl/fetch/ladder.py", 40)),
+        tracemalloc.Frame(("tests/support/probes/leaks_trace.py", 50)),
+    ]
+
+    said = trace_sockets.frames_text(frames)
+
+    assert "/_pytest/python.py" not in said
+    assert "/pluggy/_hooks.py" not in said
+    assert "/asyncio/tasks.py" not in said
+    # (Kept: pytest_asyncio's path is not /asyncio/, and anyio names the connect.)
+    assert "pytest_asyncio/plugin.py" in said
+    assert "anyio/_sockets.py" in said
+    assert "udl/fetch/ladder.py" in said
+    assert "leaks_trace.py" in said
+
+
+def test_a_stale_graph_is_dropped_before_a_new_one_is_recorded() -> None:
+    """(12.6-leak-deeper-trace: `graphs` is keyed by `id()`, which a freed socket's successor
+    can reuse. A socket created outside a task has no graph, so without the pop the old entry
+    would name the wrong opener. `record` runs outside a loop here, so the new graph fails —
+    the stale one must still be gone.)"""
+    from support import trace_sockets
+
+    class _Fake:
+        pass
+
+    fake = _Fake()
+    trace_sockets.graphs[id(fake)] = "stale graph"
+    trace_sockets.active = True
+    try:
+        trace_sockets.record("socket.__new__", (fake,))
+    finally:
+        trace_sockets.active = False
+    assert id(fake) not in trace_sockets.graphs
 
 
 def test_a_test_s_temporary_folders_stay_in_the_run_s_own_folder(tmp_path: Path) -> None:
