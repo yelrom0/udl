@@ -45,6 +45,7 @@ $ udl https://youtu.be/jNQXAC9IVRw
 - [Configuration](#configuration)
 - [Security](#security)
 - [Development](#development)
+- [Licence](#licence)
 
 ## What udl is becoming
 
@@ -740,4 +741,26 @@ in [01-core.md](planning/archive/01-core.md).
 **Contributing.** `main` is locked: every change is a branch and a pull request naming its task, and it
 merges once CI's `make check` and the Claude review bot both pass with nothing left open. Much of udl is
 built by AI agents working through that same flow, which udl's orchestrator is being built to run.
-[CLAUDE.md](CLAUDE.md) has the rules agents (and people) follow.
+[CLAUDE.md](CLAUDE.md) has the rules agents (and people) follow, and [CONTRIBUTING.md](CONTRIBUTING.md)
+the licence terms a contribution is accepted on.
+
+## Licence
+
+udl is source-available: anyone can read its code, and most people can use it free. [LICENSE](LICENSE)
+has the full terms. In short:
+
+- **Individuals, and organisations under US$2M a year in revenue,** can use udl for anything, under BSD
+  3-Clause terms. An organisation's revenue is its gross revenue over the last 12 months, counted
+  together with its parent and subsidiaries.
+- **Larger organisations** can use udl free to evaluate, develop and test it. Running it in production
+  needs a **commercial licence**. That licence covers the whole organisation rather than seats, runs for
+  1, 3 or 5 years and can be renewed, and lets the organisation change the code however its business
+  needs.
+- **Hosted udl (planned):** a subscription service hosted in Australia, paid monthly or yearly. A seat
+  is one person, and one seat covers every workspace that person works in.
+
+udl has no licence keys, usage checks or upgrade prompts. Staying within the terms is up to you.
+
+For a commercial licence, contact the licensors, Daniel Morley and Norbert Herrmann, through
+[github.com/yelrom0](https://github.com/yelrom0). Versions published before 13 December 2026 were
+released under the MIT License, and copies of those versions stay under it.

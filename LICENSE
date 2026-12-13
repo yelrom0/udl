@@ -1,21 +1,128 @@
-MIT License
+udl Licence
 
-Copyright (c) 2026 yelrom0
+Copyright (c) 2026 Daniel Morley and Norbert Herrmann. All rights reserved, except as set out below.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+udl is source-available. Whether you can use it free, and on which terms, depends on who you are:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+- Individuals using it personally, and individuals or organisations with less than US$2,000,000 a
+  year in revenue, can use it for any purpose under the BSD 3-Clause terms in Part 2.
+- Everyone else can use it free to evaluate, develop and test under Part 3. Using it in production
+  needs a commercial licence (Part 4).
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+
+PART 1. DEFINITIONS
+
+"Licensors" means Daniel Morley and Norbert Herrmann.
+
+"Software" means the source code, documentation and other files published in this repository, any
+compiled or packaged form of them, and any work based on them.
+
+"You" means whoever exercises rights under this licence. If You act for an Organisation, for
+example as its employee, contractor or agent, "You" means that Organisation.
+
+"Organisation" means a company, partnership, trust, government body, non-profit or any other entity
+that is not an individual, together with its Affiliates.
+
+"Affiliate" means an entity that controls, is controlled by, or is under common control with
+another entity. "Control" means owning, directly or indirectly, more than 50% of an entity's voting
+interests, or having the power to direct its management.
+
+"Annual Revenue" means the total gross revenue, over the most recent 12 months, of an Organisation
+(combined across it and its Affiliates) or of an individual's business, converted to US dollars at
+the exchange rate on the last day of that period.
+
+"Eligible User" means:
+  (a) an individual using the Software for personal purposes; or
+  (b) an Organisation, or an individual in business on their own account (for example a sole
+      trader or freelancer), whose Annual Revenue is less than US$2,000,000.
+
+"Production Use" means running the Software, or anything based on it, in a live environment: to
+process real data in the course of business, to serve customers or other users, or otherwise for
+the operations or commercial benefit of a business, rather than to evaluate, develop or test it.
+
+
+PART 2. ELIGIBLE USERS: BSD 3-CLAUSE TERMS
+
+2.1 If You are an Eligible User, the Licensors license the Software to You on these terms (the
+    BSD 3-Clause License):
+
+    Copyright (c) 2026, Daniel Morley and Norbert Herrmann
+
+    Redistribution and use in source and binary forms, with or without modification, are
+    permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this list of
+       conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright notice, this list of
+       conditions and the following disclaimer in the documentation and/or other materials
+       provided with the distribution.
+
+    3. Neither the name of the copyright holder nor the names of its contributors may be used to
+       endorse or promote products derived from this software without specific prior written
+       permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+    IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+    AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+    CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+    CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+    OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+
+2.2 The terms in 2.1 are granted only to Eligible Users. Anyone who receives the Software from You
+    gets rights under Part 2 only if they are an Eligible User themselves, and otherwise under
+    Part 3.
+
+2.3 If You stop being an Eligible User, for example because Your Annual Revenue reaches
+    US$2,000,000, Part 2 stops applying to You from that day. Part 3 applies instead, and
+    continued Production Use needs a commercial licence under Part 4.
+
+
+PART 3. EVERYONE ELSE: EVALUATION, DEVELOPMENT AND TESTING
+
+3.1 If You are not an Eligible User, the Licensors grant You a free, worldwide, non-exclusive
+    licence to use, copy and modify the Software for any purpose except Production Use: for
+    example to evaluate it, develop with or on it, test it, or contribute to it.
+
+3.2 Production Use needs a commercial licence under Part 4.
+
+
+PART 4. COMMERCIAL LICENCE
+
+4.1 An Organisation that is not an Eligible User needs a commercial licence from the Licensors for
+    Production Use.
+
+4.2 A commercial licence covers the Organisation named in it, not individual users or seats. It
+    runs for a term of 1, 3 or 5 years and can be renewed.
+
+4.3 Under a commercial licence, You may modify the Software however Your business needs, including
+    removing or changing anything in it that checks or limits how it is used.
+
+4.4 The term, price and any other conditions of a commercial licence are set out in a written
+    agreement between You and the Licensors. Where that agreement differs from this file, the
+    agreement applies. To ask about one, contact the Licensors through https://github.com/yelrom0.
+
+
+PART 5. FOR EVERYONE
+
+5.1 Passing it on. You may redistribute the Software, modified or not, as long as this whole
+    licence goes with it unchanged and You place no further restrictions on it. Each recipient gets
+    their rights directly from the Licensors under this licence; You cannot grant them more.
+
+5.2 No enforcement in the Software. The Software does not check or enforce these terms. That does
+    not change them: using it in a way this licence does not allow is a breach of it.
+
+5.3 No warranty. To the extent the law allows, the disclaimer in Part 2 applies to all use of the
+    Software under this licence, whichever Part that use falls under.
+
+5.4 Contributions. Contributions to the Software are accepted on the terms in CONTRIBUTING.md.
+
+5.5 Earlier versions. Versions of the Software published before 13 December 2026 were released
+    under the MIT License. Copies of those versions remain available under the MIT License. This
+    licence applies to versions published from 13 December 2026.
+
+5.6 Governing law. This licence is governed by the laws of Victoria, Australia, and the courts of
+    Victoria have non-exclusive jurisdiction over any dispute about it.
