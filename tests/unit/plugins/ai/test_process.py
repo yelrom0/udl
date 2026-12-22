@@ -455,7 +455,19 @@ async def test_a_stop_that_is_cancelled_still_ends_and_reaps_its_program(
     # (A program that ignores SIGTERM makes the wait a real one; the cancel is what a pool's
     # close() does to the idle keeper, mid-stop. The program must still end and be reaped, or it
     # is left running (or a zombie) for as long as udl is.)
+    from udl.plugins.ai import process as ai_process
+    from udl.process import stop_process as original
+
+    calls: list[bool] = []
+
+    async def spy(
+        proc: asyncio.subprocess.Process, grace: float, *, terminate: bool = True
+    ) -> None:
+        calls.append(terminate)
+        await original(proc, grace, terminate=terminate)
+
     monkeypatch.setattr("udl.plugins.ai.process.GRACE", 0.2)
+    monkeypatch.setattr(ai_process, "stop_process", spy)
     provider = Tiny(options(stubborn), clock=FakeClock(), pool=pool(stubborn))
     process = started(provider)
     await process.ensure()
@@ -468,6 +480,7 @@ async def test_a_stop_that_is_cancelled_still_ends_and_reaps_its_program(
     with pytest.raises(asyncio.CancelledError):
         await stopper
 
+    assert calls == [False]
     for _ in range(100):
         if _gone(pid):
             break

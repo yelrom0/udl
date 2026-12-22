@@ -416,8 +416,22 @@ async def test_a_local_shell_keeps_only_as_much_output_as_udl_keeps() -> None:
     assert result.truncated is True
 
 
-async def test_a_stream_is_stopped_and_killed_when_a_program_ignores_the_ask() -> None:
+async def test_a_stream_is_stopped_and_killed_when_a_program_ignores_the_ask(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A program that ignores the ask to end is killed, so a stream never hangs."""
+    from udl.hosts import shell as shell_module
+    from udl.process import stop_process as original
+
+    calls: list[tuple[float, bool]] = []
+
+    async def spy(
+        proc: asyncio.subprocess.Process, grace: float, *, terminate: bool = True
+    ) -> None:
+        calls.append((grace, terminate))
+        await original(proc, grace, terminate=terminate)
+
+    monkeypatch.setattr(shell_module, "stop_process", spy)
     shell = local()
     stubborn = (
         "import signal, time;"
@@ -431,6 +445,8 @@ async def test_a_stream_is_stopped_and_killed_when_a_program_ignores_the_ask() -
     assert first.strip() == b"started"
     await streamed.aclose()  # (asks it to end; it ignores that, so it is killed)
 
+    assert calls
+    assert calls[-1][1] is True
     # (The stream ended, so the process is gone: a later run works.)
     assert (await shell.run([sys.executable, "-c", "print('after')"])).stdout.strip() == "after"
 

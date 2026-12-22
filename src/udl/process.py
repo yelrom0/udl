@@ -16,7 +16,7 @@ import logging
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, overload
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict
@@ -98,15 +98,23 @@ def close_pipes(process: asyncio.subprocess.Process) -> None:
     process._transport.close()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType] - (Process has no public close for its pipes)
 
 
-async def wait_ended(process: asyncio.subprocess.Process, limit: float | None = None) -> bool:
-    """Wait up to `limit` seconds (None: no limit) for the program to end: True once its
-    `returncode` is set or `wait()` returns, whichever says so first; False if `limit` passes
+@overload
+async def wait_ended(process: asyncio.subprocess.Process, limit: None = None) -> int: ...
+
+
+@overload
+async def wait_ended(process: asyncio.subprocess.Process, limit: float) -> int | None: ...
+
+
+async def wait_ended(process: asyncio.subprocess.Process, limit: float | None = None) -> int | None:
+    """Wait up to `limit` seconds (None: no limit) for the program to end: its return code once
+    its `returncode` is set or `wait()` returns, whichever says so first; None if `limit` passes
     first.
 
     Python 3.14.4 wakes wait() only when the pipes close, which a child holding the output puts
     off, though `returncode` is already set when the program exits (23.9)."""
     if process.returncode is not None:
-        return True
+        return process.returncode
     waiter = asyncio.ensure_future(process.wait())
     loop = asyncio.get_running_loop()
     deadline = None if limit is None else loop.time() + limit
@@ -118,32 +126,44 @@ async def wait_ended(process: asyncio.subprocess.Process, limit: float | None = 
             else:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
-                    return False
+                    return None
                 wait_for = min(remaining, poll)
             done, _ = await asyncio.wait({waiter}, timeout=wait_for)
             if waiter in done or process.returncode is not None:
-                return True
+                break
             poll = min(poll * 2, 0.5)
-        return True
+        return process.returncode
     finally:
         if not waiter.done():
             waiter.cancel()
         await asyncio.gather(waiter, return_exceptions=True)
 
 
+async def stop_process(
+    process: asyncio.subprocess.Process, grace: float, *, terminate: bool = True
+) -> None:
+    """End the program: ask it to exit (SIGTERM) when `terminate` is set, wait up to `grace`
+    seconds, kill it if it has not ended, and wait again; warn when even a killed program does
+    not end."""
+    if process.returncode is not None:
+        return
+    if terminate:
+        with contextlib.suppress(ProcessLookupError):
+            process.terminate()
+    if await wait_ended(process, grace) is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        process.kill()
+    # (SIGKILL ends it at once; the limit is only a guard against a stuck process, so the wait
+    # cannot hang on a transport whose waiters are not woken.)
+    if await wait_ended(process, grace) is None:
+        log.warning("The program (pid %d) did not end after being killed", process.pid)
+
+
 async def _stop(process: asyncio.subprocess.Process, grace: float) -> None:
     """Ask the program to exit (SIGTERM), then kill it if it has not within `grace` seconds, and
     close its pipes once it has ended (see close_pipes)."""
-    if process.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
-            process.terminate()
-        if not await wait_ended(process, grace):
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            # (SIGKILL ends it at once; the limit is only a guard against a stuck process, so
-            # the wait cannot hang on a transport whose waiters are not woken.)
-            if not await wait_ended(process, grace):
-                log.warning("The program (pid %d) did not end after being killed", process.pid)
+    await stop_process(process, grace)
     close_pipes(process)
 
 

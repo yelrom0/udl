@@ -21,7 +21,6 @@ error message.
 # System Imports
 import asyncio
 import contextlib
-import logging
 import os
 import re
 import shlex
@@ -51,9 +50,14 @@ from pydantic import Field, model_validator
 from udl.db.records import Name, Record
 from udl.errors import OverCap, PluginFailed, ToolUnavailable
 from udl.plugins.requirements import Requirement
-from udl.process import CancelToken, ProcessResult, close_pipes, run_process, wait_ended
-
-log = logging.getLogger(__name__)
+from udl.process import (
+    CancelToken,
+    ProcessResult,
+    close_pipes,
+    run_process,
+    stop_process,
+    wait_ended,
+)
 
 type HostName = Name
 """What a host is called (local, thevault): letters, digits, `_`, `.`, `:` and `-`."""
@@ -661,16 +665,7 @@ async def _stopped(process: asyncio.subprocess.Process) -> None:
     and close its pipes once it has ended: a child it started can still hold the write end of
     its output, so asyncio would never see EOF and would leave the pipe's transport open until
     garbage collection (a ResourceWarning, 23.8)."""
-    if process.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
-            process.terminate()
-        if not await wait_ended(process, GRACE.total_seconds()):
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            # (SIGKILL ends it at once; the limit is only a guard against a stuck process, so
-            # the wait cannot hang on a transport whose waiters are not woken.)
-            if not await wait_ended(process, GRACE.total_seconds()):
-                log.warning("The program (pid %d) did not end after being killed", process.pid)
+    await stop_process(process, GRACE.total_seconds())
     close_pipes(process)
 
 
@@ -834,11 +829,7 @@ class _Interaction:
 
     async def wait(self) -> int:
         """Wait for it to end, and give its exit code."""
-        await wait_ended(self._process)
-        code = self._process.returncode
-        if code is None:  # pragma: no cover - (wait_ended returns once it has ended)
-            raise PluginFailed("The program has not ended")
-        return code
+        return await wait_ended(self._process)
 
 
 # ---------------------------------------------------------------------------------------------

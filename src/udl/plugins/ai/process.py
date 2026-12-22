@@ -37,7 +37,7 @@ from udl.clock import Clock, pause
 from udl.config import Duration, Settings
 from udl.errors import ConfigError, NotAllowed, ProviderUnavailable
 from udl.plugins.ai.base import AnAI, ProviderOptions
-from udl.process import wait_ended
+from udl.process import stop_process, wait_ended
 
 log = logging.getLogger(__name__)
 
@@ -256,14 +256,9 @@ class ProviderProcess:
             self._ending = None
 
     async def _ended(self, process: asyncio.subprocess.Process) -> None:
-        """Wait for the program to end, and kill it if it will not (the grace is its own)."""
-        if not await wait_ended(process, GRACE):
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            # (SIGKILL ends it at once; the limit is only a guard against a stuck process, so
-            # the wait cannot hang on a transport whose waiters are not woken.)
-            if not await wait_ended(process, GRACE):
-                log.warning("The program (pid %d) did not end after being killed", process.pid)
+        """Wait for the program to end, and kill it if it will not (the grace is its own; the
+        caller has already asked it to end)."""
+        await stop_process(process, GRACE, terminate=False)
 
     async def _shutdown(self) -> None:
         """End the program and forget it. (What the idle keeper calls too: it must not call
@@ -306,7 +301,7 @@ class ProviderProcess:
                 # (It has to be the program udl started that answers: one that exited while
                 # something else answers on its port has not started at all. So give it POLL
                 # seconds to die, which costs a start half a second and finds the dead ones.)
-                if await wait_ended(process, POLL):
+                if await wait_ended(process, POLL) is not None:
                     await self._drained()
                     raise self._exited(process)
                 return
@@ -335,7 +330,7 @@ class ProviderProcess:
         if process is None:
             await asyncio.sleep(0)
             return
-        if await wait_ended(process, POLL):
+        if await wait_ended(process, POLL) is not None:
             await self._drained()
             raise self._exited(process)
 
