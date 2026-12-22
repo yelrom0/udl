@@ -11,6 +11,13 @@ a public URL with no api_key.
 """
 
 # System Imports
+import asyncio
+import os
+import socket
+import subprocess
+import sys
+import textwrap
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -28,8 +35,10 @@ from support.interfaces import Harness
 from udl.config import APISettings, Settings
 from udl.errors import ConfigError
 from udl.hub.config import HubSettings
+from udl.interfaces.api import app as app_module
 from udl.interfaces.api import serve
 from udl.interfaces.api.app import create_app
+from udl.interfaces.proxy import client_from_forwarded, parse_networks
 
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 INITIALIZE = {
@@ -260,3 +269,274 @@ def test_serve_allows_a_public_url_with_a_key_or_loopback(
         )
     )
     serve.serve(Settings(hub=hub(public_url="http://127.0.0.1:8765")))
+
+
+@pytest.mark.parametrize("bind", ["127.0.0.1", "0.0.0.0"])  # noqa: S104
+async def test_mcp_answers_the_public_host_and_origin_but_refuses_a_foreign_origin(
+    tmp_path: Path, bind: str
+) -> None:
+    settings = Settings(
+        hub=hub(public_url="https://hub.example.com"),
+        api=APISettings(host=bind),
+    )
+    async with client_for(settings, tmp_path=tmp_path, peer="127.0.0.1") as client:
+        host = {"Host": "hub.example.com"}
+        no_origin = await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **host})
+        public_origin = await client.post(
+            "/mcp",
+            json=INITIALIZE,
+            headers={**MCP_HEADERS, **host, "Origin": "https://hub.example.com"},
+        )
+        foreign = await client.post(
+            "/mcp",
+            json=INITIALIZE,
+            headers={**MCP_HEADERS, **host, "Origin": "https://evil.example"},
+        )
+
+    assert no_origin.status_code == 200, no_origin.text
+    assert public_origin.status_code == 200, public_origin.text
+    assert foreign.status_code == 403
+
+
+@pytest.mark.parametrize("entry", ["0.0.0.0/0", "::/0"])
+def test_trusted_proxies_refuses_a_network_that_trusts_everyone(entry: str) -> None:
+    with pytest.raises(ValidationError, match="trusted_proxies"):
+        hub(trusted=[entry])
+
+
+async def test_ipv4_mapped_ipv6_peer_and_entries_are_matched_as_ipv4(tmp_path: Path) -> None:
+    settings = Settings(hub=hub(trusted=["172.18.0.0/16"]))
+    async with client_for(
+        settings, tmp_path=tmp_path, peer="::ffff:172.18.0.2", whoami=True
+    ) as client:
+        found = await whoami(
+            client,
+            headers={"X-Forwarded-For": "203.0.113.5, ::ffff:172.18.0.3"},
+        )
+
+    assert found["client"] == "203.0.113.5"
+    assert (
+        client_from_forwarded(
+            "::ffff:172.18.0.2",
+            "::ffff:203.0.113.9, ::ffff:172.18.0.3",
+            parse_networks(["172.18.0.0/16"]),
+        )
+        == "203.0.113.9"
+    )
+
+
+async def test_readyz_is_unavailable_when_the_primary_database_is_not_healthy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = Harness(tmp_path)
+    app = create_app(harness.settings, make_service=harness.service)
+    database = harness.db.database(harness.db.primary)
+
+    async def unhealthy() -> bool:
+        return False
+
+    monkeypatch.setattr(database, "health", unhealthy)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=BASE_URL) as client,
+    ):
+        response = await client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+
+
+async def test_readyz_is_unavailable_when_the_health_check_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = Harness(tmp_path)
+    app = create_app(harness.settings, make_service=harness.service)
+    database = harness.db.database(harness.db.primary)
+
+    async def broken() -> bool:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(database, "health", broken)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=BASE_URL) as client,
+    ):
+        response = await client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+
+
+async def test_readyz_is_unavailable_when_the_health_check_takes_over_two_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert app_module.READY_TIMEOUT == 2.0
+    monkeypatch.setattr(app_module, "READY_TIMEOUT", 0.05)
+    harness = Harness(tmp_path)
+    app = create_app(harness.settings, make_service=harness.service)
+    database = harness.db.database(harness.db.primary)
+    never = asyncio.Event()
+
+    async def slow() -> bool:
+        await never.wait()
+        return True
+
+    monkeypatch.setattr(database, "health", slow)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=BASE_URL) as client,
+    ):
+        response = await client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+
+
+async def test_healthz_never_touches_the_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = Harness(tmp_path)
+    app = create_app(harness.settings, make_service=harness.service)
+    database = harness.db.database(harness.db.primary)
+
+    async def broken() -> bool:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(database, "health", broken)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=BASE_URL) as client,
+    ):
+        response = await client.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+async def test_readyz_checks_the_hubs_database_on_a_hub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(
+        hub=HubSettings.model_validate(
+            {
+                "enabled": True,
+                "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            }
+        )
+    )
+    harness = Harness(tmp_path, hub=settings.hub)
+    app = create_app(harness.settings, make_service=harness.service)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=BASE_URL) as client,
+    ):
+        hub_db = app.state.hub_db
+        assert (await client.get("/readyz")).status_code == 200
+
+        async def unhealthy() -> bool:
+            return False
+
+        monkeypatch.setattr(hub_db.database(hub_db.primary), "health", unhealthy)
+        response = await client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def test_real_granian_does_not_believe_forwarded_headers_without_trusted_proxies(
+    tmp_path: Path,
+) -> None:
+    port = _free_port()
+    script = tmp_path / "granian_probe.py"
+    script.write_text(
+        textwrap.dedent(
+            f"""
+            from fastapi import Request
+            from granian import Granian
+            from granian.constants import Interfaces
+            from udl.config import (
+                APISettings,
+                AutomationsSettings,
+                DBConnectionConfig,
+                DBSettings,
+                SecretsSettings,
+                Settings,
+            )
+            from udl.interfaces.api.app import create_app
+
+            settings = Settings(
+                api=APISettings(host="127.0.0.1", port={port}),
+                db=DBSettings(
+                    connections=[
+                        DBConnectionConfig(
+                            name="local", plugin="memory", url="memory://", primary=True
+                        )
+                    ]
+                ),
+                automations=AutomationsSettings(enabled=False),
+                secrets=SecretsSettings(store="memory"),
+            )
+            app = create_app(settings)
+
+            @app.get("/_whoami")
+            async def whoami(request: Request) -> dict[str, str]:
+                return {{
+                    "client": request.client.host if request.client else "",
+                    "scheme": request.url.scheme,
+                }}
+
+            if __name__ == "__main__":
+                Granian(
+                    "granian_probe:app",
+                    address="127.0.0.1",
+                    port={port},
+                    interface=Interfaces.ASGI,
+                    workers=1,
+                ).serve()
+            """
+        )
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(tmp_path), env["PYTHONPATH"]] if env.get("PYTHONPATH") else [str(tmp_path)]
+    )
+    process = subprocess.Popen(  # noqa: S603 - the interpreter running the tests
+        [sys.executable, str(script)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=env,
+    )
+    url = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                httpx.get(f"{url}/healthz", timeout=1).raise_for_status()
+                break
+            except httpx.HTTPError:
+                if process.poll() is not None or time.monotonic() > deadline:
+                    output = process.stdout.read().decode() if process.stdout else ""
+                    pytest.fail(f"Granian did not start:\n{output}")
+                time.sleep(0.1)
+        response = httpx.get(
+            f"{url}/_whoami",
+            headers={"X-Forwarded-For": "203.0.113.5", "X-Forwarded-Proto": "https"},
+            timeout=5,
+        )
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        if process.stdout is not None:
+            process.stdout.close()
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"client": "127.0.0.1", "scheme": "http"}
