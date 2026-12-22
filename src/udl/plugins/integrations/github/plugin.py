@@ -847,7 +847,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         if not isinstance(credentials, GitHubToken):
             raise ReauthRequired(
                 "A github account is connected with a token, and this one has none",
-                hint="Connect it again: `udl accounts connect github <name>`.",
+                hint="Connect it again: `udl accounts add github <name> --reconnect`.",
             )
         return new_client(
             credentials.token, api_url=options.api_url, http=self.http, clock=self.clock

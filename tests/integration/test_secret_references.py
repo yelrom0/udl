@@ -10,6 +10,8 @@ is 25.1's Done-when: `secrets.json` (or the keyring) never holds the secret itse
 """
 
 # System Imports
+import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Final
 
@@ -20,14 +22,21 @@ from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
 
 # Local Imports
+from support.ai_servers import OPENROUTER_BASE, FakeOpenRouter
 from support.clock import FakeClock
 from support.engine import registry
+from support.github import BASE as GITHUB_BASE
+from support.github import FakeGitHub
 from support.interfaces import Harness
 from udl.automations.models import RunActionRequest, SetActionRequest
 from udl.config import OnePasswordSettings, SecretsSettings
 from udl.errors import ConfigError
+from udl.integrations.models import ConnectAccountRequest
 from udl.plugins.actions.webhook import WebhookAction
-from udl.plugins.registry import ACTIONS, SECRET_RESOLVERS
+from udl.plugins.ai.models import ListAIProvidersRequest, SetAIProviderRequest
+from udl.plugins.ai.openrouter import OpenRouterProvider
+from udl.plugins.integrations.github.plugin import GitHubIntegration
+from udl.plugins.registry import ACTIONS, AI, INTEGRATIONS, SECRET_RESOLVERS
 from udl.plugins.secrets.base import SecretRef
 from udl.plugins.secrets.onepassword import OnePasswordResolver
 from udl.plugins.secrets.resolvers import ResolvingStore, open_secret_store
@@ -185,3 +194,76 @@ async def test_a_secret_header_that_is_a_reference_works_and_keeps_only_it(
         )
         assert stored is not None
         assert stored.get_secret_value() == REFERENCE
+
+
+# ---------------------------------------------------------------------------------------------
+# A github account and an OpenRouter provider, each connected by a reference
+# ---------------------------------------------------------------------------------------------
+
+
+async def test_a_github_account_connected_by_a_reference_answers_healthy(
+    harness: Harness, op_on_path: Path
+) -> None:
+    """(30.4: a github account's token given as `op://…` is read when it is used, the store
+    keeps only the reference, and the account answers healthy.)"""
+    fake = FakeGitHub(token=VALUE)
+    harness.registry.register(INTEGRATIONS, GitHubIntegration)
+    harness.http = fake.http()
+    async with harness.service() as service:
+        connection = await service.connect_account(
+            ConnectAccountRequest.model_validate(
+                {
+                    "integration": "github",
+                    "name": "work",
+                    "tokens": {"token": REFERENCE},
+                    "options": {"repos": ["acme/widgets"], "api_url": GITHUB_BASE},
+                }
+            )
+        )
+        health = await service.accounts.check("github:work")
+        assert isinstance(service.secrets, ResolvingStore)
+        kept = await service.secrets.wrapped.get(
+            SecretRef.of("accounts", connection.account.id, "credentials")
+        )
+
+    assert connection.account.identity is not None
+    assert connection.account.identity.display == "udl-bot (acme/widgets)"
+    assert health.ok, health.problems
+    assert kept is not None
+    assert json.loads(kept.get_secret_value()) == {"token": REFERENCE}
+    assert VALUE not in kept.get_secret_value()
+
+
+async def test_an_openrouter_provider_connected_by_a_reference_answers_healthy(
+    harness: Harness, op_on_path: Path
+) -> None:
+    """(30.4: an OpenRouter provider's key given as `op://…` is read when it is used, the store
+    keeps only the reference, and the provider answers healthy with the key's fields read.)"""
+    fake = FakeOpenRouter()
+    harness.registry.register(AI, OpenRouterProvider)
+    harness.http = fake.http()
+    async with harness.service() as service:
+        await service.set_ai_provider(
+            SetAIProviderRequest(
+                name="openrouter",
+                plugin="openrouter",
+                options={"url": OPENROUTER_BASE},
+                api_key=SecretStr(REFERENCE),
+            )
+        )
+        listed = await service.list_ai_providers(ListAIProvidersRequest())
+        assert isinstance(service.secrets, ResolvingStore)
+        kept = await service.secrets.wrapped.get(
+            SecretRef.of("ai", "providers", "openrouter", "api_key")
+        )
+
+    [found] = listed.providers
+    assert found.health is not None
+    assert found.health.ok, found.health.problems
+    assert found.health.key is not None
+    assert found.health.key.spent == Decimal("1.25")
+    assert found.health.key.free_model_daily_requests == 217
+    assert f"Bearer {VALUE}" in fake.keys
+    assert kept is not None
+    assert kept.get_secret_value() == REFERENCE
+    assert VALUE not in kept.get_secret_value()

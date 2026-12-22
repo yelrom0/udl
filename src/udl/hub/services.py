@@ -159,12 +159,15 @@ class WorkspaceServices:
             return service
 
     def _build(self, workspace: Workspace) -> UDLService:
-        connections = (
-            workspace.db
-            if workspace.db is not None
-            else workspace_connections(self.settings.hub, workspace.name)
-        )
-        config = self.settings.model_copy(update={"db": DBSettings(connections=connections)})
+        if workspace.node_db:
+            config = self.settings.model_copy(update={"db": self.settings.db})
+        else:
+            connections = (
+                workspace.db
+                if workspace.db is not None
+                else workspace_connections(self.settings.hub, workspace.name)
+            )
+            config = self.settings.model_copy(update={"db": DBSettings(connections=connections)})
         if self._make_service is UDLService:
             service = UDLService(
                 config,
@@ -214,6 +217,13 @@ class WorkspaceServices:
             await db.close()
 
     def _manager_for(self, workspace: Workspace) -> DBManager:
+        if workspace.node_db:
+            return DBManager(
+                self.settings.db,
+                self.registry,
+                clock=self.clock,
+                role=DBRole.WORKSPACE,
+            )
         if workspace.db is not None:
             return DBManager(
                 DBSettings(connections=workspace.db),
