@@ -14,7 +14,7 @@ from uuid import uuid4
 
 # Package Imports
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 # Local Imports
 from support.clock import FakeClock
@@ -342,6 +342,13 @@ async def test_issuing_validates_its_name_and_scopes(
                 await tokens.issue("alice", name, scopes=["read"])
         with pytest.raises(NotAllowed, match="scope"):
             await tokens.issue("alice", "laptop", scopes=[])
+
+        class ScopeRequest(BaseModel):
+            scopes: list[str]
+
+        untyped = ScopeRequest.model_validate_json('{"scopes": ["read", "unknown"]}')
+        with pytest.raises(NotAllowed, match="Unknown token scope 'unknown'"):
+            await tokens.issue("alice", "laptop", scopes=untyped.scopes)
         issued = await tokens.issue("alice", "laptop", scopes=["read", "read", "write"])
         assert issued.access_token.scopes == ["read", "write"]
 
