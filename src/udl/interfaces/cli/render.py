@@ -55,7 +55,7 @@ from udl.automations.models import (
     SubscriptionTestReport,
 )
 from udl.automations.runs import RunStatus
-from udl.automations.runtime import AutomationState, RuntimeStatus
+from udl.automations.runtime import AutomationState, RuntimeStatus, WorkspaceRuntimeStatus
 from udl.automations.schedules import Misfire
 from udl.chains.models import FetchMode, TagChain
 from udl.chains.shorthand import format_steps
@@ -92,6 +92,7 @@ from udl.fetch.models import (
     SolveReport,
 )
 from udl.hosts.models import HostCheck, HostInfo, HostList
+from udl.hub.records import WorkspaceStatus
 from udl.integrations.models import AccountInfo, AccountList, Disconnected
 from udl.integrations.watchers import WatcherState, WatcherStatus
 from udl.plugins.ai.models import AIModelList, AIProviderInfo, AIProviderList
@@ -878,7 +879,24 @@ def status(console: Console, shown: RuntimeStatus) -> None:
         )
     if shown.watchers:
         rows.append(("Watchers", "\n".join(_watcher(found) for found in shown.watchers)))
+    if shown.workspaces:
+        rows.append(
+            ("Workspaces", "\n".join(_workspace_runtime(found) for found in shown.workspaces))
+        )
     _lines(console, rows)
+
+
+def _workspace_runtime(found: WorkspaceRuntimeStatus) -> str:
+    said = {
+        AutomationState.RUNNING: "[green]running here[/]",
+        AutomationState.ELSEWHERE: f"running in [bold]{escape(found.holder or '')}[/]",
+        AutomationState.STOPPED: "[yellow]stopped[/]",
+        AutomationState.DISABLED: "disabled",
+    }[found.automations]
+    label = escape(found.name)
+    if found.status is not WorkspaceStatus.ACTIVE:
+        label += f" ({found.status.value})"
+    return f"{label}  {said}"
 
 
 def _watcher(found: WatcherStatus) -> str:

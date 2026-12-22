@@ -54,6 +54,7 @@ from udl.config import Settings
 from udl.db.manager import DBManager
 from udl.db.records import Lease, Record, RecordQuery
 from udl.errors import ConfigError, DatabaseError
+from udl.hub.records import WorkspaceStatus
 from udl.integrations.watchers import WatcherStatus, watcher_statuses
 
 if TYPE_CHECKING:
@@ -98,6 +99,25 @@ class UpcomingSchedule(BaseModel):
     """When it fires next (without its jitter)."""
 
 
+class WorkspaceRuntimeStatus(BaseModel):
+    """One workspace's runtime on a hub: its own automations lease and state."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+    name: str
+    """The workspace's name."""
+    status: WorkspaceStatus
+    """The workspace's own status (active, suspended or deleting)."""
+    automations: AutomationState
+    """Who runs this workspace's automations."""
+    holder: str | None = None
+    """The udl that holds (or last held) this workspace's automations lease."""
+    lease_expires_at: AwareDatetime | None = None
+    """When this workspace's lease expires unless its holder renews it."""
+    here: str | None = None
+    """This udl's own name, when it runs this workspace's runtime."""
+
+
 class RuntimeStatus(BaseModel):
     """Who runs the automations, and what waits."""
 
@@ -128,6 +148,8 @@ class RuntimeStatus(BaseModel):
     """How each account's watcher is (stopped, all, while nothing runs the automations)."""
     apps: list[AppStatus] = Field(default_factory=list[AppStatus])
     """How each app's service is (stopped, all, while nothing runs the automations)."""
+    workspaces: list[WorkspaceRuntimeStatus] = Field(default_factory=list[WorkspaceRuntimeStatus])
+    """Each workspace's runtime on a hub (empty on a standalone udl)."""
 
 
 def check_scripts_dir(settings: Settings) -> None:
@@ -166,6 +188,10 @@ class AutomationRuntime:
         """Whether it holds the lease (and runs the automations)."""
         self._task: asyncio.Task[None] | None = None
         self._stopping = asyncio.Event()
+        self._scheduler_ready = asyncio.Event()
+        self.ready = asyncio.Event()
+        """Set once the first lease claim has been answered (and its work started, if it got
+        the lease), or when the runtime could not start at all."""
 
     @staticmethod
     def name_holder() -> str:
@@ -211,8 +237,10 @@ class AutomationRuntime:
                     log.warning("This udl lost the automations' lease: it stops running them")
                     await self._end(work)
                     work = None
+                self.ready.set()
                 await self._pause(settings.lease_ttl / 3, self._stopping)
         finally:
+            self.ready.set()
             if work is not None:
                 await self._end(work)
             with contextlib.suppress(DatabaseError):
@@ -231,13 +259,15 @@ class AutomationRuntime:
 
     async def _begin(self) -> _Work:
         log.info("This udl runs the automations (as %s)", self.holder)
-        self.active = True
         try:
             await self.service.runner.recover()
         except DatabaseError as e:
             log.warning("Could not read the runs to clean them up: %s", e)
         stop = asyncio.Event()
-        return _Work(asyncio.create_task(self._serve(stop), name="udl automations' work"), stop)
+        work = _Work(asyncio.create_task(self._serve(stop), name="udl automations' work"), stop)
+        await self._scheduler_ready.wait()
+        self.active = True
+        return work
 
     async def _end(self, work: _Work) -> None:
         self.active = False
@@ -250,7 +280,13 @@ class AutomationRuntime:
             group.create_task(self._dispatcher(stop))
             group.create_task(self._forever("run", self.service.runner.serve, stop))
             group.create_task(self._retention(stop))
-            group.create_task(self._forever("schedule", self.service.scheduler.serve, stop))
+            group.create_task(
+                self._forever(
+                    "schedule",
+                    lambda stop: self.service.scheduler.serve(stop, ready=self._scheduler_ready),
+                    stop,
+                )
+            )
             group.create_task(self._forever("watch", self.service.watchers.serve, stop))
             group.create_task(self._forever("apps", self.service.apps.serve, stop))
 
@@ -289,6 +325,8 @@ class AutomationRuntime:
                 await work(stop)
             except Exception:
                 log.exception("The automations' %s loop failed: starting it again", what)
+                if what == "schedule":
+                    self._scheduler_ready.set()
                 await self._pause(timedelta(seconds=1), stop)
 
 

@@ -240,6 +240,7 @@ from udl.plugins.sites.base import SitePlugin
 
 if TYPE_CHECKING:
     from udl.fetch.window import Person
+    from udl.hub.services import WorkspaceRuntimes
 
 log = logging.getLogger(__name__)
 
@@ -279,8 +280,13 @@ class UDLService:
         lock: InstanceLock | None = None,
         progress_interval: float = 0.25,
         person: Person | None = None,
+        workspace: str | None = None,
     ) -> None:
         self.settings = settings
+        self.workspace = workspace
+        """The workspace this service belongs to on a hub, or None on a standalone udl."""
+        self.workspace_runtimes: WorkspaceRuntimes | None = None
+        """The hub's workspace runtime supervisor, when this service is a hub's (`udl serve`)."""
         self.clock: Clock = clock or SystemClock()
         if registry is None:
             registry = PluginRegistry.discover(settings.plugin_dirs)
@@ -1388,8 +1394,18 @@ class UDLService:
         """Say which udl runs the automations (running here, elsewhere, stopped: start `udl
         serve`, or disabled) and what waits: queued, running and waiting runs, pending events,
         when an event was last dispatched, the next schedules, and how each account's watcher
-        is (running, or failing and started again after a while)."""
-        return await self.automations.status(request)
+        is (running, or failing and started again after a while). On a hub, also each
+        workspace's runtime separately."""
+        status = await self.automations.status(request)
+        if self.workspace is None and self.settings.hub.enabled:
+            if self.workspace_runtimes is not None:
+                workspaces = await self.workspace_runtimes.statuses()
+            else:
+                from udl.hub.services import workspace_statuses
+
+                workspaces = await workspace_statuses(self.settings, self.registry, self.clock)
+            status = status.model_copy(update={"workspaces": workspaces})
+        return status
 
     # -- schedules -----------------------------------------------------------------------------
 

@@ -73,8 +73,9 @@ class Scheduler:
         """Read the schedules again now (this udl saved one)."""
         self._changed.set()
 
-    async def serve(self, stop: asyncio.Event) -> None:
-        """Fire the schedules as they come due, until `stop` is set."""
+    async def serve(self, stop: asyncio.Event, *, ready: asyncio.Event | None = None) -> None:
+        """Fire the schedules as they come due, until `stop` is set. `ready` is set once the
+        schedules are read and it is waiting for the next one."""
         starting = True
         while not stop.is_set():
             self._changed.clear()
@@ -98,6 +99,8 @@ class Scheduler:
             if due:
                 continue
             soonest = [at - now for schedule in schedules if (at := schedule.due_at()) is not None]
+            if ready is not None:
+                ready.set()
             await pause(self.clock, min([self.recheck, *soonest]), self._changed, stop)
 
     async def fire(
