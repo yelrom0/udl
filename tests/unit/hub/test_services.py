@@ -35,7 +35,7 @@ from udl.automations.runtime import (
     runtime_status,
 )
 from udl.automations.schedules import EverySpec, Schedule
-from udl.config import AutomationsSettings, DBConnectionConfig, DBSettings, Settings
+from udl.config import AutomationsSettings, DBConnectionConfig, DBSettings, Settings, data_dir
 from udl.core.models import JobRequest
 from udl.core.service import UDLService
 from udl.db.models import DownloadRecord, JobStatus
@@ -554,6 +554,90 @@ async def test_stopping_cancels_a_reconcile_that_hangs(
         await services.hub.close()
 
 
+async def test_stopping_runtimes_stops_them_side_by_side(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    runtimes = WorkspaceRuntimes(services, workspace_timeout=1)
+    tasks = {
+        "a": asyncio.create_task(asyncio.sleep(60)),
+        "b": asyncio.create_task(asyncio.sleep(60)),
+    }
+    monkeypatch.setattr(runtimes, "_tasks", tasks)
+    started: set[str] = set()
+    both = asyncio.Event()
+
+    async def slow_stop(name: str) -> None:
+        started.add(name)
+        if len(started) == 2:
+            both.set()
+        await both.wait()
+
+    monkeypatch.setattr(runtimes, "_stop_runtime", slow_stop)
+    try:
+        start = time.monotonic()
+        await asyncio.wait_for(runtimes._stop_all(), timeout=0.5)  # pyright: ignore[reportPrivateUsage]
+        assert time.monotonic() - start < 0.5
+        assert started == {"a", "b"}
+    finally:
+        for task in tasks.values():
+            task.cancel()
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_hub_error_times_out_a_hanging_hub_database(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(
+        settings_for(tmp_path, hub), found, clock=clock, workspace_timeout=0.05
+    )
+    hung = asyncio.Event()
+
+    async def hang(*args: object, **kwargs: object) -> list[object]:
+        await hung.wait()
+        return []
+
+    monkeypatch.setattr(services.hub, "list_records", hang)
+    try:
+        error = await asyncio.wait_for(services.hub_error(), timeout=1)
+        assert error is not None
+        assert "timed out" in error
+    finally:
+        hung.set()
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_statuses_time_out_a_hanging_hub_database(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(
+        settings_for(tmp_path, hub), found, clock=clock, workspace_timeout=0.05
+    )
+    await seed_workspaces(services, Workspace(name="a"))
+    hung = asyncio.Event()
+
+    async def hang(*args: object, **kwargs: object) -> list[object]:
+        await hung.wait()
+        return []
+
+    monkeypatch.setattr(services.hub, "list_records", hang)
+    try:
+        statuses = await asyncio.wait_for(services.statuses(), timeout=1)
+        assert statuses == []
+    finally:
+        hung.set()
+        await services.close_all()
+        await services.hub.close()
+
+
 async def test_a_node_db_workspace_keeps_the_nodes_lock(tmp_path: Path, clock: FakeClock) -> None:
     found = plugins()
     hub = hub_settings(tmp_path)
@@ -567,6 +651,8 @@ async def test_a_node_db_workspace_keeps_the_nodes_lock(tmp_path: Path, clock: F
     await hub_service.start()
     try:
         default = await services.get("default")
+        assert default.workspace == "default"
+        assert default._lock.path == data_dir() / "udl.lock"  # pyright: ignore[reportPrivateUsage]
         record = DownloadRecord(
             url="https://example.com/a", site_key="example.com", status=JobStatus.RUNNING
         )
@@ -638,7 +724,45 @@ async def test_get_status_reports_a_hub_database_that_fails(
     assert status.automations is AutomationState.STOPPED
 
 
-async def test_an_unexpected_error_hides_a_password_with_an_at_sign(
+@pytest.mark.parametrize(
+    ("url", "hidden", "secret"),
+    [
+        ("postgresql://udl:p@ss@db/udl", "postgresql://udl:***@db/udl", "p@ss"),
+        ("postgresql://u:SEC/RET@h/db", "postgresql://u:***@h/db", "SEC/RET"),
+        ("postgresql://u:SEC/R@T@h/db?x=1", "postgresql://u:***@h/db?x=1", "SEC/R@T"),
+        ("redis://:SECRET@h/0", "redis://:***@h/0", "SECRET"),
+    ],
+)
+async def test_an_unexpected_error_hides_a_password(
+    tmp_path: Path,
+    clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    url: str,
+    hidden: str,
+    secret: str,
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a", status=WorkspaceStatus.SUSPENDED))
+
+    async def bad_close(name: str) -> None:
+        raise RuntimeError(f"could not close {url}")
+
+    monkeypatch.setattr(services, "close", bad_close)
+    runtimes = WorkspaceRuntimes(services)
+    try:
+        with caplog.at_level(logging.ERROR):
+            await runtimes.reconcile()
+        assert hidden in caplog.text
+        assert secret not in caplog.text
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_an_unexpected_error_hides_a_password_in_its_cause(
     tmp_path: Path,
     clock: FakeClock,
     monkeypatch: pytest.MonkeyPatch,
@@ -650,7 +774,10 @@ async def test_an_unexpected_error_hides_a_password_with_an_at_sign(
     await seed_workspaces(services, Workspace(name="a", status=WorkspaceStatus.SUSPENDED))
 
     async def bad_close(name: str) -> None:
-        raise RuntimeError("could not close postgresql://udl:p@ss@db/udl")
+        try:
+            raise RuntimeError("inner postgresql://udl:secret@db/udl")
+        except RuntimeError as e:
+            raise ValueError("outer failure") from e
 
     monkeypatch.setattr(services, "close", bad_close)
     runtimes = WorkspaceRuntimes(services)
@@ -658,7 +785,7 @@ async def test_an_unexpected_error_hides_a_password_with_an_at_sign(
         with caplog.at_level(logging.ERROR):
             await runtimes.reconcile()
         assert "postgresql://udl:***@db/udl" in caplog.text
-        assert "p@ss" not in caplog.text
+        assert "secret" not in caplog.text
     finally:
         await services.close_all()
         await services.hub.close()
