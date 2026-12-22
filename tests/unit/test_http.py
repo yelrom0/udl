@@ -14,6 +14,7 @@ error taken) when it does.
 # System Imports
 import asyncio
 import gc
+import ssl
 import subprocess
 import sys
 import warnings
@@ -47,6 +48,29 @@ class _Stream(httpcore.AsyncNetworkStream):
 
     async def aclose(self) -> None:
         self.closed.set()
+
+
+class _TlsStream(_Stream):
+    """A stream whose TLS handshake waits for `release`, and (like httpcore's AnyIOStream)
+    does not close itself when the handshake is cancelled."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tls_started = asyncio.Event()
+        self.tls_release = asyncio.Event()
+
+    async def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> httpcore.AsyncNetworkStream:
+        self.tls_started.set()
+        try:
+            await self.tls_release.wait()
+        except asyncio.CancelledError:
+            raise
+        return self
 
 
 class _Stuck(httpcore.AsyncNetworkBackend):
@@ -263,6 +287,44 @@ async def main():
 
 asyncio.run(main())
 """
+
+
+async def test_cancelling_a_tls_handshake_closes_its_stream() -> None:
+    """(httpcore's AnyIOStream closes only on Exception, so a cancelled handshake leaves the
+    TCP stream open unless the stream `_Settling` returns closes it on BaseException.)"""
+    stream = _TlsStream()
+    inner = _Stuck(stream=stream)
+    settling = _Settling(inner)
+    connecting = asyncio.create_task(settling.connect_tcp("host", 443))
+    await inner.started.wait()
+    inner.release.set()
+    connected = await connecting
+
+    handshake = asyncio.create_task(connected.start_tls(ssl.create_default_context(), "host"))
+    await stream.tls_started.wait()
+    handshake.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await handshake
+
+    assert stream.closed.is_set()
+    await settling.aclose()
+
+
+async def test_closing_the_backend_does_not_cancel_a_live_connect() -> None:
+    """(A close cancels only abandoned connects: a connect a live request still awaits is not
+    sent a CancelledError it never asked for.)"""
+    inner = _Stuck(stream=_Stream())
+    settling = _Settling(inner)
+    live = asyncio.create_task(settling.connect_tcp("host", 80))
+    await inner.started.wait()
+
+    await settling.aclose()
+
+    assert not live.cancelled()
+    assert not live.done()
+    inner.release.set()
+    stream = await asyncio.wait_for(live, timeout=1)
+    await stream.aclose()
 
 
 def test_a_request_cancelled_as_a_real_socket_opens_leaves_no_unclosed_socket() -> None:

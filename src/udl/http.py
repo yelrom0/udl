@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import http.cookiejar
 import importlib.metadata
+import ssl
 from collections.abc import AsyncGenerator, Coroutine, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Final, Protocol
@@ -50,6 +51,44 @@ stream (the original socket leak); a connect that finishes in this time closes i
 through `_abandoned`. Only a host that does not answer costs a close this wait."""
 
 
+class _SettlingStream(httpcore.AsyncNetworkStream):
+    """The stream `_Settling` returns: if a TLS handshake (or a proxy's CONNECT) is cancelled,
+    closes the underlying TCP stream first. httpcore's AnyIOStream.start_tls closes only on
+    Exception, so a CancelledError during the handshake would otherwise leave the socket open
+    until garbage collection."""
+
+    def __init__(self, stream: httpcore.AsyncNetworkStream) -> None:
+        self._stream = stream
+
+    async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:  # noqa: ASYNC109
+        return await self._stream.read(max_bytes, timeout=timeout)
+
+    async def write(self, buffer: bytes, timeout: float | None = None) -> None:  # noqa: ASYNC109
+        await self._stream.write(buffer, timeout=timeout)
+
+    async def aclose(self) -> None:
+        await self._stream.aclose()
+
+    async def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> httpcore.AsyncNetworkStream:
+        try:
+            tls = await self._stream.start_tls(
+                ssl_context, server_hostname=server_hostname, timeout=timeout
+            )
+        except BaseException:
+            with contextlib.suppress(BaseException):
+                await self._stream.aclose()
+            raise
+        return _SettlingStream(tls)
+
+    def get_extra_info(self, info: str) -> object:
+        return self._stream.get_extra_info(info)
+
+
 class _Settling(httpcore.AsyncNetworkBackend):
     """httpcore's network backend (anyio's), with each connect in a task of its own: a request
     cancelled as it connects gets its CancelledError at once, and the connect is left to finish
@@ -57,15 +96,17 @@ class _Settling(httpcore.AsyncNetworkBackend):
     neither is lost (a reference to it is kept until it ends). anyio's happy-eyeballs connect
     opens the socket in a child task and returns it to the awaiting task; cancelled at that
     moment, the awaiting task lost the stream and the socket stayed open until garbage
-    collection (the `::1` socket leak in 12.6's CI). A connect still running when the client
-    closes gets CLOSE_GRACE to finish by itself (so its stream is closed, not lost), and is
-    cancelled and awaited only after that (aclose()): an abandoned connect must not outlive its
-    client."""
+    collection (the `::1` socket leak in 12.6's CI). A connect abandoned by a cancelled request
+    gets CLOSE_GRACE to finish by itself when the client closes (so its stream is closed, not
+    lost), and is cancelled and awaited only after that (aclose()): an abandoned connect must
+    not outlive its client. A connect a live request still awaits is not abandoned and is left
+    alone by a close."""
 
     def __init__(self, inner: httpcore.AsyncNetworkBackend) -> None:
         self._inner = inner
-        self._running: set[asyncio.Task[object]] = set()
-        self._connecting: set[asyncio.Task[object]] = set()
+        self._connecting: set[asyncio.Task[httpcore.AsyncNetworkStream]] = set()
+        self._abandoned: set[asyncio.Task[httpcore.AsyncNetworkStream]] = set()
+        self._closing: set[asyncio.Task[None]] = set()
 
     async def connect_tcp(
         self,
@@ -75,13 +116,15 @@ class _Settling(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
     ) -> httpcore.AsyncNetworkStream:
-        return await self._connect(
-            self._inner.connect_tcp(
-                host,
-                port,
-                timeout=timeout,
-                local_address=local_address,
-                socket_options=socket_options,
+        return _SettlingStream(
+            await self._connect(
+                self._inner.connect_tcp(
+                    host,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
             )
         )
 
@@ -91,8 +134,12 @@ class _Settling(httpcore.AsyncNetworkBackend):
         timeout: float | None = None,  # noqa: ASYNC109 - (httpcore's backend interface)
         socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
     ) -> httpcore.AsyncNetworkStream:
-        return await self._connect(
-            self._inner.connect_unix_socket(path, timeout=timeout, socket_options=socket_options)
+        return _SettlingStream(
+            await self._connect(
+                self._inner.connect_unix_socket(
+                    path, timeout=timeout, socket_options=socket_options
+                )
+            )
         )
 
     async def _connect(
@@ -101,38 +148,45 @@ class _Settling(httpcore.AsyncNetworkBackend):
         """`connect` in a task of its own: awaited, or abandoned at once on cancel (see the
         class's docstring)."""
         task = asyncio.create_task(connect)
-        self._running.add(task)
         self._connecting.add(task)
         task.add_done_callback(self._done)
         try:
-            return await asyncio.shield(task)
+            await asyncio.wait({task})
+            return task.result()
         except asyncio.CancelledError:
-            task.add_done_callback(self._abandoned)
+            self._abandoned.add(task)
+            task.add_done_callback(self._abandoned_done)
             raise
 
-    def _done(self, task: asyncio.Task[object]) -> None:
-        self._running.discard(task)
+    def _done(self, task: asyncio.Task[httpcore.AsyncNetworkStream]) -> None:
         self._connecting.discard(task)
 
-    def _abandoned(self, task: asyncio.Task[httpcore.AsyncNetworkStream]) -> None:
-        self._running.discard(task)
+    def _abandoned_done(self, task: asyncio.Task[httpcore.AsyncNetworkStream]) -> None:
         self._connecting.discard(task)
+        self._abandoned.discard(task)
         if task.cancelled() or task.exception() is not None:
             return  # (the error is taken: the loop does not log "exception was never retrieved")
-        closing = asyncio.create_task(self._close(task.result()))
-        self._running.add(closing)
-        closing.add_done_callback(self._done)
+        stream = task.result()
+        closing = asyncio.create_task(self._close(stream))
+        self._closing.add(closing)
+        closing.add_done_callback(self._closing_done)
+
+    def _closing_done(self, task: asyncio.Task[None]) -> None:
+        self._closing.discard(task)
 
     async def aclose(self) -> None:
         """Let the abandoned connects finish for CLOSE_GRACE first (cancelling one just as its
-        socket opens loses the stream), then cancel what still hangs and wait for them to end,
-        and wait for the streams they opened to close."""
-        if self._connecting:
-            await asyncio.wait(list(self._connecting), timeout=CLOSE_GRACE)
-        while self._running:
-            for task in list(self._connecting):
+        socket opens loses the stream), then cancel what still hangs and wait for their streams
+        to close. Connects a live request still awaits are left alone."""
+        if self._abandoned:
+            await asyncio.wait(list(self._abandoned), timeout=CLOSE_GRACE)
+        while self._abandoned or self._closing:
+            for task in list(self._abandoned):
                 task.cancel()
-            await asyncio.gather(*list(self._running), return_exceptions=True)
+            if self._abandoned:
+                await asyncio.gather(*list(self._abandoned), return_exceptions=True)
+            if self._closing:
+                await asyncio.gather(*list(self._closing), return_exceptions=True)
             await asyncio.sleep(0)
 
     async def _close(self, stream: httpcore.AsyncNetworkStream) -> None:
