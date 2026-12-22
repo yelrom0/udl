@@ -6,8 +6,9 @@ name: Image
 # published commit is main's newest at push time. A commit already in the registry is not built
 # or pushed again. One run at a time per branch or tag; a running publish is never cancelled, so
 # GitHub keeps only the newest waiting run and a middle merge of several quick merges may get no
-# image of its own (start one by hand on main, or pin a newer commit). Only the publishing job
-# has packages: write.
+# image of its own (start one by hand on main, or pin a newer commit). All publishing runs share
+# one concurrency group, so a tag run and a main run cannot overlap and move latest backwards.
+# Only the publishing job has packages: write.
 on:
   pull_request:
     paths:
@@ -33,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: image-${{ github.event.pull_request.number || github.ref }}
+  group: image-${{ github.event.pull_request.number || 'publish' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

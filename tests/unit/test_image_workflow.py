@@ -119,8 +119,28 @@ def test_only_the_publishing_job_may_write_packages_and_a_pull_request_never_pub
 
 def test_a_publishing_run_is_never_cancelled() -> None:
     workflow = _workflow()
-    assert "github.ref" in workflow.concurrency.group
+    assert "github.event.pull_request.number" in workflow.concurrency.group
     assert workflow.concurrency.cancel_in_progress == "${{ github.event_name == 'pull_request' }}"
+
+
+def test_all_publishing_runs_share_one_concurrency_group() -> None:
+    workflow = _workflow()
+    # (A tag run and a main run must not overlap, or the tag's older commit could move latest
+    # back after the main run moved it forward.)
+    assert (
+        workflow.concurrency.group == "image-${{ github.event.pull_request.number || 'publish' }}"
+    )
+
+
+def test_the_published_image_revision_is_the_full_commit_sha() -> None:
+    workflow = _workflow()
+    runs = "\n".join(step.run for step in workflow.jobs["publish"].steps)
+    assert "commit=$(git rev-parse HEAD)" in runs
+    assert '--build-arg UDL_REVISION="$commit"' in runs
+    assert "--short" not in runs
+    containerfile = (ROOT / "Containerfile").read_text()
+    assert "ARG UDL_REVISION=unknown" in containerfile
+    assert 'org.opencontainers.image.revision="${UDL_REVISION}"' in containerfile
 
 
 def test_the_workflow_uses_the_publishing_script() -> None:
@@ -262,6 +282,48 @@ def test_the_newest_commit_gets_latest(git_repo: tuple[Path, str], tmp_path: Pat
 
 def test_an_older_commit_does_not_get_latest(git_repo: tuple[Path, str], tmp_path: Path) -> None:
     repo, older = git_repo
+    (repo / "file.txt").write_text("two")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "two")
+    newer = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "push", "origin", "main")
+    _git(repo, "checkout", older)
+
+    done = _run(tmp_path, repo, {"published": {}}, "push")
+
+    assert done.returncode == 0, done.stderr
+    assert _pushed(tmp_path) == [f"{IMAGE}:{older}"]
+    assert newer != older
+
+
+def test_a_version_tag_on_an_older_commit_does_not_move_latest(
+    git_repo: tuple[Path, str], tmp_path: Path
+) -> None:
+    repo, older = git_repo
+    (repo / "file.txt").write_text("two")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "two")
+    newer = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "push", "origin", "main")
+    _git(repo, "checkout", older)
+    tag_ref = "refs/tags/v1.0.0"
+
+    done = _run(tmp_path, repo, {"published": {}}, "push", ref=tag_ref, ref_name="v1.0.0")
+
+    assert done.returncode == 0, done.stderr
+    assert _pushed(tmp_path) == [f"{IMAGE}:{older}", f"{IMAGE}:v1.0.0"]
+    assert newer != older
+
+
+def test_a_delayed_run_for_an_older_commit_does_not_move_latest(
+    git_repo: tuple[Path, str], tmp_path: Path
+) -> None:
+    repo, older = git_repo
+    output = tmp_path / "github-output"
+    prepared = _run(tmp_path, repo, {"published": {}}, "prepare", output=output)
+    assert prepared.returncode == 0, prepared.stderr
+    assert output.read_text().strip() == "exists=false"
+
     (repo / "file.txt").write_text("two")
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "two")
