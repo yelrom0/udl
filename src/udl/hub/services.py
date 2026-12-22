@@ -40,7 +40,7 @@ from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, UDLError
-from udl.hub.manager import hub_manager, workspace_connections, workspace_manager
+from udl.hub.manager import connections_for, hub_manager, workspace_manager
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.secrets.base import SecretStore
@@ -60,7 +60,7 @@ _PASSWORD_IN_URL: Final = re.compile(r"(://[^:/@\s]*:)([^\s]+)(@[^@\s/]+)")
 """The password part of a URL in an error message (through the last @ before the host)."""
 
 
-def _without_passwords(text: str) -> str:
+def without_passwords(text: str) -> str:
     """`text` with the passwords in any URLs in it hidden."""
     return _PASSWORD_IN_URL.sub(r"\1***\3", text)
 
@@ -76,7 +76,7 @@ class _CleanTraceback(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         if record.exc_info is not None and record.exc_info[0] is not None:
-            record.exc_text = _without_passwords(
+            record.exc_text = without_passwords(
                 "".join(traceback.format_exception(*record.exc_info))
             )
         return True
@@ -194,11 +194,7 @@ class WorkspaceServices:
         if workspace.node_db:
             config = self.settings
         else:
-            connections = (
-                workspace.db
-                if workspace.db is not None
-                else workspace_connections(self.settings.hub, workspace.name)
-            )
+            connections = connections_for(self.settings, workspace)
             config = self.settings.model_copy(update={"db": DBSettings(connections=connections)})
         if self._make_service is UDLService:
             service = UDLService(
@@ -277,7 +273,7 @@ class WorkspaceServices:
         except TimeoutError:
             return [], f"timed out after {_seconds(self.workspace_timeout):g}s"
         except Exception as e:  # noqa: BLE001 - a status command must still answer
-            return [], _without_passwords(str(e))
+            return [], without_passwords(str(e))
         return sorted(found, key=lambda workspace: workspace.name), None
 
     async def status_report(self) -> tuple[list[WorkspaceRuntimeStatus], str | None]:
@@ -358,7 +354,7 @@ class WorkspaceServices:
                 name=workspace.name,
                 status=workspace.status,
                 automations=AutomationState.STOPPED,
-                error=_without_passwords(str(e)),
+                error=without_passwords(str(e)),
             )
 
 
@@ -494,7 +490,7 @@ class WorkspaceRuntimes:
         if name in self._failing:
             return
         self._failing.add(name)
-        said = _without_passwords(str(error))
+        said = without_passwords(str(error))
         if isinstance(error, UDLError):
             log.error("Workspace %r failed: %s: %s", name, type(error).__name__, said)
         else:

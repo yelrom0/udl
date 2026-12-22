@@ -104,7 +104,7 @@ MATRIX: dict[str, tuple[str, str]] = {
 
 # Interface-only, so exempt: they run the other interfaces, need a browser on the user's
 # machine, or ask the user (the wizard, which runs suggest_chain, test_chain and set_site_chain).
-CLI_ONLY = {"serve", "mcp", "browser login", "chain wizard", "web open"}
+CLI_ONLY = {"serve", "mcp", "browser login", "chain wizard", "web open", "hub init"}
 # A job's events, and the events and runs, as they happen (SSE): streams, not operations.
 API_ONLY = {
     "GET /downloads/{id}/events": "download_events",
