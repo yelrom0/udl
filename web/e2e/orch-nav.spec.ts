@@ -83,9 +83,18 @@ test("the nav counts the open questions, up when one is asked and down when it i
 
 	// (And answering **that** question takes it down again: the inbox re-reads on
 	// `orch.question.answered`. `orch_inbox` reads GitHub, so wait for that read's answer
-	// rather than giving the badge only its default five seconds.)
+	// — the one where this question is no longer open — rather than giving the badge only
+	// its default five seconds, and rather than matching an earlier read still in flight.)
 	const reread = page.waitForResponse(
-		(one) => one.url().includes("/plugins/orch/inbox") && one.request().method() === "POST",
+		async (one) => {
+			if (!one.url().includes("/plugins/orch/inbox") || one.request().method() !== "POST") {
+				return false;
+			}
+			const said = (await one.json()) as { questions?: { key: string; state: string }[] };
+			return !(said.questions ?? []).some(
+				(question) => question.key === key && question.state === "open",
+			);
+		},
 		{ timeout: 30_000 },
 	);
 	await call(page, "answer", { key, answer: "Yes, count them" });

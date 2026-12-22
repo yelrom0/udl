@@ -50,7 +50,7 @@ from pydantic import Field, model_validator
 from udl.db.records import Name, Record
 from udl.errors import OverCap, PluginFailed, ToolUnavailable
 from udl.plugins.requirements import Requirement
-from udl.process import CancelToken, ProcessResult, run_process
+from udl.process import CancelToken, ProcessResult, close_pipes, run_process
 
 type HostName = Name
 """What a host is called (local, thevault): letters, digits, `_`, `.`, `:` and `-`."""
@@ -667,7 +667,7 @@ async def _stopped(process: asyncio.subprocess.Process) -> None:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await process.wait()
-    process._transport.close()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType] - (Process has no public close for its pipes)
+    close_pipes(process)
 
 
 def _checked(result: ProcessResult, *, program: str, via_ssh: bool = False) -> ProcessResult:

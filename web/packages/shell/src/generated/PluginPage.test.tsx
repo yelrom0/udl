@@ -328,7 +328,7 @@ describe("a plugin's generated page", () => {
 	it("draws the latest list answer, not an older one that lands after it", async () => {
 		const fake = new FakeUdl();
 		let asked = 0;
-		let finish: ((value: { name: string }[]) => void)[] = [];
+		const finish: ((value: { name: string }[]) => void)[] = [];
 		const api: UdlApi = {
 			...fake.api(),
 			callAt: () => {
@@ -362,7 +362,6 @@ describe("a plugin's generated page", () => {
 		finish[0]?.([{ name: "first" }]);
 		await waitFor(() => expect(screen.queryByText("first")).toBeNull());
 		expect(screen.getByText("second")).toBeDefined();
-		finish = [];
 	});
 
 	it("asks before a destructive operation, and runs it only when told to", async () => {

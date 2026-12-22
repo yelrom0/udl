@@ -20,6 +20,9 @@ from pathlib import Path
 # Package Imports
 import asyncssh
 
+# Local Imports
+from udl.process import close_pipes
+
 # The user the test server lets in, and the `~/.ssh/config` host name it is reached by.
 USER = "udl-test"
 NAME = "udl-test-host"
@@ -101,10 +104,13 @@ async def _serve(process: asyncssh.SSHServerProcess[str]) -> None:
                 with contextlib.suppress(ProcessLookupError):
                     shell.kill()
                 await shell.wait()
-        # (A child the command started can still hold the write end of its output: close our
-        # side of the pipes once the command has ended, as udl does for a stopped program.)
-        shell._transport.close()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType] - (no public Process.close)
-        pumping.cancel()
+        # (A child the command started can still hold the write end of its output: give the
+        # pump up to a second to reach the end, then close our side of the pipes once the
+        # command has ended, as udl does for a stopped program.)
+        await asyncio.wait({pumping}, timeout=1.0)
+        close_pipes(shell)
+        if not pumping.done():
+            pumping.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await pumping
         waiting.cancel()

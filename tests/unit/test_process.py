@@ -10,8 +10,13 @@ environment, its folder, and how much of its output is kept
 
 # System Imports
 import asyncio
+import contextlib
+import gc
+import os
+import signal
 import sys
 import time
+import warnings
 from pathlib import Path
 
 # Package Imports
@@ -19,7 +24,7 @@ import pytest
 
 # Local Imports
 from udl.errors import Cancelled, ToolUnavailable
-from udl.process import CancelToken, ProcessResult, run_process
+from udl.process import CancelToken, ProcessResult, _stop, run_process  # pyright: ignore[reportPrivateUsage]
 
 
 def python(code: str) -> list[str]:
@@ -161,6 +166,46 @@ async def test_cancelling_the_task_stops_a_program_whose_output_has_ended(tmp_pa
         await task
     assert token.cancelled
     assert not await asyncio.to_thread(running, pid_file.read_text())
+
+
+async def test_cancelling_the_task_stops_a_program_whose_child_holds_its_output(
+    tmp_path: Path,
+) -> None:
+    """(A grandchild can hold the write end of the program's output: closing the pipes once the
+    program has ended lets the output reach EOF, instead of waiting for the child to exit.)"""
+    token = CancelToken()
+    pid_file = tmp_path / "child-pid"
+    code = f"sleep 30 & echo $! > {pid_file}; wait"
+    task = asyncio.create_task(run_process(["/bin/sh", "-c", code], cancel=token, interval=0.05))
+    try:
+        await asyncio.to_thread(wait_for, pid_file)
+        start = time.monotonic()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert time.monotonic() - start < 2
+    finally:
+        if pid_file.exists():
+            with contextlib.suppress(ProcessLookupError, ValueError):
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+async def test_stopping_a_program_that_has_already_ended_closes_its_pipes() -> None:
+    """(The already-ended branch of _stop: it does not signal, and closes the pipes.)"""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "print('done')",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    await process.wait()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        await _stop(process, grace=1.0)
+        del process
+        gc.collect()
+    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
 
 
 async def test_cancelling_the_token_stops_a_program_whose_output_has_ended(
