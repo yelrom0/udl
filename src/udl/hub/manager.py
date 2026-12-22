@@ -43,8 +43,11 @@ def plugin_for_url(url: str) -> str:
     """The database plugin a URL names: sqlite, postgres or mongodb."""
     try:
         backend = make_url(url).get_backend_name()
-    except ArgumentError as e:
-        raise ConfigError(f"workspace_db is not a database URL: {e}") from e
+    except ArgumentError, ValueError:
+        raise ConfigError(
+            "workspace_db is not a database URL",
+            hint="Use a sqlite://, postgresql:// or mongodb:// URL.",
+        ) from None
     try:
         return _PLUGINS[backend]
     except KeyError:
