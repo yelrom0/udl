@@ -21,10 +21,16 @@ from support.interfaces import A, Harness
 from support.mcp import client_for as mcp_client_for
 from udl.automations.models import SetActionRequest
 from udl.config import AutomationsSettings, Settings
-from udl.core.operations import OperationHints, operations
+from udl.core.executor import JobSpec
+from udl.core.operations import OperationHints, OperationRegistry, operations
 from udl.core.service import UDLService
+from udl.core.urls import URL
+from udl.db.models import JobStatus
 from udl.db.records import RecordQuery
 from udl.errors import ErrorCode, ErrorInfo, NotAllowed
+from udl.fetch.models import FetchOptions, FetchRequest, ItemStatus
+from udl.plugins.downloaders.base import CancelToken
+from udl.plugins.registry import PluginRegistry
 from udl.hub.config import HubSettings, WorkspaceSettings
 from udl.plugins.actions.base import Action
 from udl.plugins.actions.emit import EmitAction
@@ -46,6 +52,9 @@ LOCAL_OPERATIONS = {
     "solve_challenges",
     "retry_fetch",
     "import_cookies",
+    "list_cookies",
+    "delete_cookies",
+    "list_scripts",
     "list_hosts",
     "set_host",
     "delete_host",
@@ -87,6 +96,17 @@ class LocalHarness(Harness):
 def test_operation_hints_local_defaults_to_false() -> None:
     assert OperationHints().local is False
     assert {name for name, op in operations().items() if op.hints.local} == LOCAL_OPERATIONS
+
+
+def test_plugin_operations_that_run_programs_or_use_the_host_are_local() -> None:
+    ops = OperationRegistry.discover(PluginRegistry.discover(Settings().plugin_dirs))
+    for name in (
+        "orch_chat_start",
+        "orch_chat_send",
+        "orch_chat_permission",
+        "orch_import_plan",
+    ):
+        assert ops.get(name).hints.local, name
 
 
 def test_workspace_local_defaults_to_false_and_is_file_only() -> None:
@@ -140,6 +160,61 @@ async def test_a_workspace_with_local_true_runs_local_operations(tmp_path: Path)
     async with mcp_client_for(harness) as client:
         result = await client.call_tool("list_hosts", {})
     assert not result.is_error
+
+
+async def test_a_hubs_own_service_refuses_local_operations(tmp_path: Path) -> None:
+    harness = Harness(tmp_path, hub=hub_settings(tmp_path, {"a": True}))
+    async with harness.service() as service:
+        with pytest.raises(NotAllowed, match="hub's machine"):
+            await service.call("list_hosts", {})
+
+
+async def test_hosts_shell_refuses_in_a_file_only_workspace(tmp_path: Path) -> None:
+    harness = LocalHarness(tmp_path, "a", hub=hub_settings(tmp_path, {"a": False}))
+    async with harness.service() as service:
+        with pytest.raises(NotAllowed, match="hub's machine"):
+            await service.hosts.shell("local")
+        host = await service.hosts.get("local")
+        with pytest.raises(NotAllowed, match="hub's machine"):
+            service.hosts.shell_of(host)
+
+
+async def test_a_download_job_and_executor_refuse_when_local_is_not_allowed(
+    tmp_path: Path,
+) -> None:
+    harness = LocalHarness(tmp_path, "a", hub=hub_settings(tmp_path, {"a": False}))
+    async with harness.service() as service:
+        with pytest.raises(NotAllowed, match="hub's machine"):
+            await service.executor.run(
+                JobSpec(url=URL.parse(A)), db=service.db, cancel=CancelToken()
+            )
+        batch = await service.jobs.submit([JobSpec(url=URL.parse(A))], db=service.db)
+        await service.jobs.wait(batch.id)
+        [info] = batch.jobs
+        found = service.jobs.get(info.id)
+    assert found is not None
+    assert found.status is JobStatus.FAILED
+    assert found.error is not None
+    assert found.error.code is ErrorCode.NOT_ALLOWED
+
+
+async def test_fetches_and_its_browser_refuse_when_local_is_not_allowed(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    harness = LocalHarness(tmp_path, "a", hub=hub_settings(tmp_path, {"a": False}))
+    async with harness.service() as service:
+        with pytest.raises(NotAllowed, match="hub's machine"):
+            await service.fetches.fetch_pages(FetchRequest(urls=[A]), asks=False)
+        batch = await service.fetches.queue.submit([A], FetchOptions(), asks=False)
+        await service.fetches.queue.wait(batch.id, within=timedelta(seconds=2))
+        [item] = await service.fetches.queue.items(batch.id)
+        with pytest.raises(NotAllowed, match="hub's machine"):
+            service.fetches.browser.lane()
+    assert item.status is ItemStatus.FAILED
+    assert item.error is not None
+    assert item.error.code is ErrorCode.NOT_ALLOWED
 
 
 async def test_a_standalone_node_always_allows_local_operations(tmp_path: Path) -> None:
