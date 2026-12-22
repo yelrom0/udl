@@ -29,8 +29,8 @@ from udl.errors import NotAllowed
 from udl.interfaces.web.sessions import (
     SessionStore,
     authenticate,
+    browser_label,
     check_write_origin,
-    is_https,
     set_session_cookie,
 )
 from udl.people.records import PasskeyCredential, UserHandle
@@ -84,7 +84,6 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
         secrets=lambda: app.state.service.secrets,
     )
     store: SessionStore = app.state.sessions
-    secure = is_https(settings)
 
     async def require_signed_in(request: Request) -> None:
         service = request.app.state.service
@@ -141,8 +140,9 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
         except ValueError:
             return _bad_request('A passkey sign-in is {"credential": {...}}')
         record = await passkeys.verify_authentication(body.credential)
+        token = await store.sign_in(browser_label(request.headers.get("user-agent")))
         answer = JSONResponse(_record_json(record), headers=_NO_STORE)
-        set_session_cookie(answer, store, secure=secure)
+        set_session_cookie(answer, token, settings, store)
         return answer
 
     for route in (
