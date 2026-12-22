@@ -11,6 +11,7 @@ time it passes, in order
 import asyncio
 import heapq
 import itertools
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -37,6 +38,35 @@ class FakeClock:
 
     def now(self) -> datetime:
         return self._now
+
+    async def asleep(
+        self,
+        count: int = 1,
+        *,
+        when: datetime | None = None,
+        within: timedelta = timedelta(0),
+        limit: float = 10,
+    ) -> None:
+        """Wait in real time until at least `count` sleepers are waiting, and, when `when` is
+        given, that many of them are waiting between `when` and `when + within`."""
+        deadline = time.monotonic() + limit
+        while True:
+            matching = [
+                at
+                for at, _, woken in self._sleepers
+                if not woken.done() and (when is None or when <= at <= when + within)
+            ]
+            if len(matching) >= count:
+                return
+            if time.monotonic() >= deadline:
+                waiting = sorted(at for at, _, woken in self._sleepers if not woken.done())
+                span = (
+                    ""
+                    if when is None
+                    else f" from {when.isoformat()} to {(when + within).isoformat()}"
+                )
+                raise AssertionError(f"expected {count} sleeper(s){span}; waiting: {waiting}")
+            await asyncio.sleep(0.01)
 
     async def sleep_until(self, when: datetime) -> None:
         if when <= self._now:
