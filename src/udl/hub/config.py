@@ -13,7 +13,15 @@ import ipaddress
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 
 if TYPE_CHECKING:
     from udl.config import DBConnectionConfig
@@ -104,6 +112,10 @@ class HubSettings(BaseModel):
 
     workspace_db: str = Field(default_factory=_default_workspace_db)
     """The URL template of each workspace's database, with `{workspace}` in it."""
+
+    max_active_runtimes: PositiveInt = 50
+    """How many workspaces' runtimes `udl serve` runs at once. Past it, a workspace with no
+    subscriptions, schedules or apps has its runtime started only when one appears."""
 
     @model_validator(mode="after")
     def _check(self) -> Self:

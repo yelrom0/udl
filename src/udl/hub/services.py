@@ -1,0 +1,659 @@
+"""
+---------------
+- services.py -
+---------------
+
+Workspaces' services and runtimes on a hub. `WorkspaceServices` builds each workspace's
+UDLService on first use (from the hub's Settings, with `db` replaced by the workspace's
+connections, explicit or from the `workspace_db` template) and keeps it; `close(name)` and
+`close_all()` close them. `WorkspaceRuntimes` runs the automations of each active workspace
+under that workspace's own lease while `udl serve` runs on a hub: every active workspace gets a
+runtime (up to `[hub] max_active_runtimes` for workspaces with no subscriptions, schedules or
+apps, which then start only when one appears), and suspending a workspace stops only its
+runtime. `status_report()` (and `workspace_status_report()` for a CLI status) reports each
+workspace's runtime separately, and what is wrong with the hub's own database.
+"""
+
+# System Imports
+import asyncio
+import contextlib
+import logging
+import re
+import traceback
+from datetime import datetime, timedelta
+from types import TracebackType
+from typing import Final, Self
+
+# Local Imports
+from udl.automations.runtime import (
+    LEASE,
+    AutomationRuntime,
+    AutomationState,
+    WorkspaceRuntimeStatus,
+    automations_state,
+)
+from udl.automations.schedules import Schedule
+from udl.automations.subscriptions import Subscription
+from udl.clock import Clock, SystemClock, pause
+from udl.config import DBSettings, Settings
+from udl.core.service import ServiceFactory, UDLService
+from udl.db.manager import DBManager, DBRole
+from udl.db.records import Lease, PluginSettings, RecordQuery
+from udl.errors import DoesNotExist, NotAllowed, UDLError
+from udl.hub.manager import hub_manager, workspace_connections, workspace_manager
+from udl.hub.records import Workspace, WorkspaceStatus
+from udl.plugins.registry import APPS, PluginRegistry
+from udl.plugins.secrets.base import SecretStore
+
+log = logging.getLogger(__name__)
+
+RECHECK: Final = timedelta(seconds=5)
+"""How often the hub's runtime supervisor looks at its workspaces again."""
+IDLE_RECHECK: Final = timedelta(seconds=30)
+"""How often a workspace past `max_active_runtimes` is asked again whether it has work."""
+WORKSPACE_TIMEOUT: Final = timedelta(seconds=15)
+"""How long one workspace may take in a reconcile pass or a status read."""
+STOP_GRACE: Final = timedelta(seconds=5)
+"""How long a stopping supervisor waits for a reconcile pass before cancelling it."""
+
+_PASSWORD_IN_URL: Final = re.compile(r"(://[^:/@\s]*:)([^\s]+)(@[^@\s/]+)")
+"""The password part of a URL in an error message (through the last @ before the host)."""
+
+
+def _without_passwords(text: str) -> str:
+    """`text` with the passwords in any URLs in it hidden."""
+    return _PASSWORD_IN_URL.sub(r"\1***\3", text)
+
+
+def _seconds(timeout: timedelta | float) -> float:
+    """`timeout` as seconds (a timedelta or a number, for tests)."""
+    return timeout.total_seconds() if isinstance(timeout, timedelta) else float(timeout)
+
+
+class _CleanTraceback(logging.Filter):
+    """Hide passwords in the formatted traceback of a log record (the error's message and
+    the source line it came from)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info is not None and record.exc_info[0] is not None:
+            record.exc_text = _without_passwords(
+                "".join(traceback.format_exception(*record.exc_info))
+            )
+        return True
+
+
+log.addFilter(_CleanTraceback())
+
+
+class WorkspaceServices:
+    """The services of a hub's workspaces, each built once on first use and cached."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        registry: PluginRegistry | None = None,
+        clock: Clock | None = None,
+        make_service: ServiceFactory = UDLService,
+        *,
+        hub: DBManager | None = None,
+        secrets: SecretStore | None = None,
+        workspace_timeout: timedelta | float = WORKSPACE_TIMEOUT,
+    ) -> None:
+        self.settings = settings
+        self.clock: Clock = clock or SystemClock()
+        self.workspace_timeout = workspace_timeout
+        if registry is None:
+            registry = PluginRegistry.discover(settings.plugin_dirs)
+        self.registry = registry
+        self._make_service = make_service
+        self._secrets = secrets
+        self._owns_hub = hub is None
+        self._hub = (
+            hub if hub is not None else hub_manager(settings.hub, registry, clock=self.clock)
+        )
+        self._services: dict[str, UDLService] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._connected = False
+
+    def _lock_for(self, name: str) -> asyncio.Lock:
+        lock = self._locks.get(name)
+        if lock is None:
+            lock = self._locks[name] = asyncio.Lock()
+        return lock
+
+    @property
+    def hub(self) -> DBManager:
+        """The hub's own databases (Workspace records and the other HUB kinds)."""
+        return self._hub
+
+    async def __aenter__(self) -> Self:
+        await self._connect()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.close_all()
+        if self._owns_hub:
+            await self._hub.close()
+        self._connected = False
+
+    async def _connect(self) -> None:
+        if not self._connected:
+            await self._hub.connect()
+            self._connected = True
+
+    async def workspaces(self) -> list[Workspace]:
+        """Every workspace of the hub, by name."""
+        await self._connect()
+        found = await self._hub.list_records(Workspace, RecordQuery())
+        return sorted(found, key=lambda workspace: workspace.name)
+
+    async def _workspace(self, name: str) -> Workspace:
+        found = await self._hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
+        if not found:
+            raise DoesNotExist(f"No workspace called {name!r}")
+        return found[0]
+
+    async def get(self, name: str) -> UDLService:
+        """The workspace's service, started on first use and cached. Raises DoesNotExist for an
+        unknown workspace and NotAllowed when it is suspended or being deleted."""
+        await self._connect()
+        async with self._lock_for(name):
+            workspace = await self._workspace(name)
+            if workspace.status is WorkspaceStatus.SUSPENDED:
+                raise NotAllowed(
+                    f"The workspace {name!r} is suspended",
+                    hint="Resume the workspace to use it.",
+                )
+            if workspace.status is WorkspaceStatus.DELETING:
+                raise NotAllowed(
+                    f"The workspace {name!r} is being deleted",
+                    hint="It cannot be used while it is being deleted.",
+                )
+            cached = self._services.get(name)
+            if cached is not None:
+                return cached
+            service = self._build(workspace)
+            try:
+                await service.start()
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    await service.close()
+                raise
+            self._services[name] = service
+            return service
+
+    def _build(self, workspace: Workspace) -> UDLService:
+        """Build the workspace's service. A custom `make_service` factory gets the workspace's
+        Settings only and brings its own registry, clock and secret store (tests and fakes);
+        the default UDLService is given the hub's."""
+        if workspace.node_db:
+            config = self.settings
+        else:
+            connections = (
+                workspace.db
+                if workspace.db is not None
+                else workspace_connections(self.settings.hub, workspace.name)
+            )
+            config = self.settings.model_copy(update={"db": DBSettings(connections=connections)})
+        if self._make_service is UDLService:
+            service = UDLService(
+                config,
+                registry=self.registry,
+                clock=self.clock,
+                secrets=self._secrets,
+                workspace=workspace.name,
+                workspace_lock=not workspace.node_db,
+            )
+        else:
+            service = self._make_service(config)
+            service.workspace = workspace.name
+            if not workspace.node_db:
+                service.use_workspace_lock(workspace.name)
+        return service
+
+    async def close(self, name: str) -> None:
+        """Close one workspace's service (if it is open) and forget it."""
+        async with self._lock_for(name):
+            service = self._services.pop(name, None)
+            if service is not None:
+                await service.close()
+
+    async def close_all(self) -> None:
+        """Close every workspace's service."""
+        for name in sorted(set(self._services) | set(self._locks)):
+            async with self._lock_for(name):
+                service = self._services.pop(name, None)
+                if service is None:
+                    continue
+                try:
+                    await service.close()
+                except Exception:
+                    log.exception("Closing workspace %r failed", name)
+
+    # -- the supervisor's questions -----------------------------------------------------------
+
+    async def has_work(self, workspace: Workspace) -> bool:
+        """Whether `workspace` has subscriptions, schedules or apps (so its runtime should run
+        even past `[hub] max_active_runtimes`)."""
+        cached = self._services.get(workspace.name)
+        if cached is not None:
+            return await _has_work(cached.db, self.settings, self.registry)
+        db = self._manager_for(workspace)
+        try:
+            await db.connect()
+            return await _has_work(db, self.settings, self.registry)
+        finally:
+            await db.close()
+
+    def _manager_for(self, workspace: Workspace) -> DBManager:
+        if workspace.node_db:
+            return DBManager(
+                self.settings.db,
+                self.registry,
+                clock=self.clock,
+                role=DBRole.WORKSPACE,
+            )
+        if workspace.db is not None:
+            return DBManager(
+                DBSettings(connections=workspace.db),
+                self.registry,
+                clock=self.clock,
+                role=DBRole.WORKSPACE,
+            )
+        return workspace_manager(self.settings.hub, workspace.name, self.registry, clock=self.clock)
+
+    async def _workspace_list(self) -> tuple[list[Workspace], str | None]:
+        """The hub's workspaces, or what is wrong with reading the hub's own database, under
+        one limit."""
+        try:
+            async with asyncio.timeout(_seconds(self.workspace_timeout)):
+                await self._connect()
+                found = await self._hub.list_records(Workspace, RecordQuery())
+        except TimeoutError:
+            return [], f"timed out after {_seconds(self.workspace_timeout):g}s"
+        except Exception as e:  # noqa: BLE001 - a status command must still answer
+            return [], _without_passwords(str(e))
+        return sorted(found, key=lambda workspace: workspace.name), None
+
+    async def status_report(self) -> tuple[list[WorkspaceRuntimeStatus], str | None]:
+        """Each workspace's runtime, separately (read from each workspace's database, side by
+        side and with the same limit for each), and what is wrong with the hub's own database,
+        if anything, reading the hub once."""
+        workspaces, error = await self._workspace_list()
+        if error is not None:
+            log.warning("Could not read the hub's workspaces: %s", error)
+            return [], error
+
+        async def one(workspace: Workspace) -> WorkspaceRuntimeStatus:
+            try:
+                async with asyncio.timeout(_seconds(self.workspace_timeout)):
+                    return await self.status_of(workspace)
+            except TimeoutError:
+                return WorkspaceRuntimeStatus(
+                    name=workspace.name,
+                    status=workspace.status,
+                    automations=AutomationState.STOPPED,
+                    error=f"timed out after {_seconds(self.workspace_timeout):g}s",
+                )
+
+        return list(await asyncio.gather(*(one(workspace) for workspace in workspaces))), None
+
+    async def status_of(self, workspace: Workspace) -> WorkspaceRuntimeStatus:
+        """One workspace's runtime status."""
+        return await self._status(workspace)
+
+    async def _status(self, workspace: Workspace) -> WorkspaceRuntimeStatus:
+        if not self.settings.automations.enabled:
+            return WorkspaceRuntimeStatus(
+                name=workspace.name,
+                status=workspace.status,
+                automations=AutomationState.DISABLED,
+            )
+        if workspace.status is not WorkspaceStatus.ACTIVE:
+            return WorkspaceRuntimeStatus(
+                name=workspace.name,
+                status=workspace.status,
+                automations=AutomationState.STOPPED,
+            )
+        try:
+            service = self._services.get(workspace.name)
+            if service is not None:
+                state, lease = await automations_state(service)
+                runtime = service.runtime
+                return WorkspaceRuntimeStatus(
+                    name=workspace.name,
+                    status=workspace.status,
+                    automations=state,
+                    holder=lease.holder if lease is not None else None,
+                    lease_expires_at=lease.expires_at if lease is not None else None,
+                    here=runtime.holder if runtime is not None else None,
+                )
+            db = self._manager_for(workspace)
+            try:
+                await db.connect()
+                found = await db.list_records(Lease, RecordQuery(where={"name": LEASE}, limit=1))
+            finally:
+                await db.close()
+            lease = found[0] if found else None
+            now = self.clock.now()
+            state = (
+                AutomationState.ELSEWHERE
+                if lease is not None and lease.expires_at > now
+                else AutomationState.STOPPED
+            )
+            return WorkspaceRuntimeStatus(
+                name=workspace.name,
+                status=workspace.status,
+                automations=state,
+                holder=lease.holder if lease is not None else None,
+                lease_expires_at=lease.expires_at if lease is not None else None,
+            )
+        except Exception as e:  # noqa: BLE001 - one workspace's failure must not hide the rest
+            return WorkspaceRuntimeStatus(
+                name=workspace.name,
+                status=workspace.status,
+                automations=AutomationState.STOPPED,
+                error=_without_passwords(str(e)),
+            )
+
+
+async def _has_work(db: DBManager, settings: Settings, registry: PluginRegistry) -> bool:
+    """Whether `db` holds a subscription, schedule or app setting."""
+    if await db.list_records(Subscription, RecordQuery(where={"enabled": True}, limit=1)):
+        return True
+    if await db.list_records(Schedule, RecordQuery(where={"enabled": True}, limit=1)):
+        return True
+    if settings.apps:
+        return True
+    app_names = {info.name for info in registry.plugins(APPS)}
+    if app_names:
+        stored = await db.list_records(PluginSettings, RecordQuery())
+        if any(record.plugin in app_names for record in stored):
+            return True
+    return False
+
+
+async def workspace_status_report(
+    settings: Settings, registry: PluginRegistry, clock: Clock
+) -> tuple[list[WorkspaceRuntimeStatus], str | None]:
+    """Each workspace's runtime status and the hub's error, for a command outside `udl serve`
+    (e.g. `udl status`), on one connection."""
+    services = WorkspaceServices(settings, registry, clock=clock)
+    try:
+        return await services.status_report()
+    finally:
+        await services.hub.close()
+
+
+class WorkspaceRuntimes:
+    """Runs the automations of each active workspace under that workspace's own lease (while
+    `udl serve` runs on a hub). Suspended workspaces' runtimes are stopped; past
+    `[hub] max_active_runtimes`, a workspace with no work gets a runtime only when it has one."""
+
+    def __init__(
+        self,
+        services: WorkspaceServices,
+        *,
+        max_active: int | None = None,
+        recheck: timedelta = RECHECK,
+        workspace_timeout: timedelta | float = WORKSPACE_TIMEOUT,
+    ) -> None:
+        self.services = services
+        self.max_active = (
+            max_active if max_active is not None else services.settings.hub.max_active_runtimes
+        )
+        self.recheck = recheck
+        self.workspace_timeout = workspace_timeout
+        self._runtimes: dict[str, AutomationRuntime] = {}
+        self._stops: dict[str, asyncio.Event] = {}
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._stop = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+        self._ready = asyncio.Event()
+        self._failing: set[str] = set()
+        self._idle_checked: dict[str, datetime] = {}
+
+    @property
+    def runtimes(self) -> dict[str, AutomationRuntime]:
+        """The runtimes currently running, by workspace name."""
+        return dict(self._runtimes)
+
+    def runtime(self, name: str) -> AutomationRuntime | None:
+        """The runtime of workspace `name`, if it has one."""
+        return self._runtimes.get(name)
+
+    async def __aenter__(self) -> Self:
+        self._stop.clear()
+        self._ready.clear()
+        self._task = asyncio.create_task(self.serve(self._stop), name="udl hub runtimes")
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._stop.set()
+        if self._task is not None:
+            await self._task
+            self._task = None
+
+    async def status_report(self) -> tuple[list[WorkspaceRuntimeStatus], str | None]:
+        """Each workspace's runtime, separately, and what is wrong with the hub's own database,
+        if anything, reading the hub once."""
+        return await self.services.status_report()
+
+    async def serve(self, stop: asyncio.Event) -> None:
+        """Reconcile the workspaces' runtimes until `stop` is set. A reconcile pass still running
+        when `stop` is set gets `STOP_GRACE` to end before it is cancelled."""
+        try:
+            while not stop.is_set():
+                pass_task = asyncio.create_task(self.reconcile())
+                stopping = asyncio.create_task(stop.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        {pass_task, stopping}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if pass_task in done:
+                        try:
+                            await pass_task
+                        except Exception:
+                            log.exception("Reconciling the hub's workspace runtimes failed")
+                    elif not pass_task.done():
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.shield(pass_task), timeout=_seconds(STOP_GRACE)
+                            )
+                        except TimeoutError:
+                            pass_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, Exception):
+                                await pass_task
+                        except Exception:
+                            log.exception("Reconciling the hub's workspace runtimes failed")
+                finally:
+                    stopping.cancel()
+                    if not pass_task.done():
+                        pass_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await pass_task
+                    self._ready.set()
+                if stop.is_set():
+                    break
+                await pause(self.services.clock, self.recheck, stop)
+        finally:
+            self._ready.set()
+            await self._stop_all()
+
+    def _failed(self, name: str, error: BaseException) -> None:
+        if name in self._failing:
+            return
+        self._failing.add(name)
+        said = _without_passwords(str(error))
+        if isinstance(error, UDLError):
+            log.error("Workspace %r failed: %s: %s", name, type(error).__name__, said)
+        else:
+            log.error("Workspace %r failed: %s", name, said, exc_info=error)
+
+    def _recovered(self, name: str) -> None:
+        if name in self._failing:
+            self._failing.discard(name)
+            log.info("Workspace %r works again", name)
+
+    def timed_out(self, name: str) -> TimeoutError:
+        """The error a workspace that took past the limit is failed with."""
+        return TimeoutError(
+            f"workspace {name!r} took more than {_seconds(self.workspace_timeout):g}s"
+        )
+
+    async def reconcile(self) -> None:
+        """Start the runtimes that should run, and stop those that should not. Each workspace is
+        looked at and started on its own, side by side, so a slow or broken one never holds up
+        the others; those with work start first, then idle ones by name up to the limit."""
+        if not self.services.settings.automations.enabled:
+            for name in list(self._runtimes):
+                await self._try_stop(name)
+            return
+        workspaces = await self.services.workspaces()
+        active = [
+            workspace for workspace in workspaces if workspace.status is WorkspaceStatus.ACTIVE
+        ]
+        active_names = {workspace.name for workspace in active}
+        idle: list[Workspace] = []
+
+        async def retire(workspace: Workspace) -> None:
+            name = workspace.name
+            try:
+                async with asyncio.timeout(_seconds(self.workspace_timeout)):
+                    if name in self._runtimes or name in self._tasks:
+                        await self._stop_runtime(name)
+                    await self.services.close(name)
+            except TimeoutError:
+                self._failed(name, self.timed_out(name))
+            except Exception as e:  # noqa: BLE001 - a broken workspace must not stop the rest
+                self._failed(name, e)
+            else:
+                self._idle_checked.pop(name, None)
+                self._recovered(name)
+
+        async def consider(workspace: Workspace) -> None:
+            name = workspace.name
+            if name in self._runtimes:
+                self._recovered(name)
+                return
+            try:
+                async with asyncio.timeout(_seconds(self.workspace_timeout)):
+                    now = self.services.clock.now()
+                    last = self._idle_checked.get(name)
+                    if last is not None and now - last < IDLE_RECHECK:
+                        idle.append(workspace)
+                        return
+                    self._idle_checked[name] = now
+                    has = await self.services.has_work(workspace)
+                    if has:
+                        await self._try_start(name)
+                    else:
+                        idle.append(workspace)
+            except TimeoutError:
+                self._failed(name, self.timed_out(name))
+            except Exception as e:  # noqa: BLE001 - a broken workspace must not stop the rest
+                self._failed(name, e)
+                idle.append(workspace)
+
+        async with asyncio.TaskGroup() as group:
+            for workspace in workspaces:
+                if workspace.name not in active_names:
+                    group.create_task(retire(workspace))
+            for workspace in active:
+                group.create_task(consider(workspace))
+        available = max(0, self.max_active - len(self._runtimes))
+        to_start = sorted(idle, key=lambda found: found.name)[:available]
+        if to_start:
+            async with asyncio.TaskGroup() as group:
+                for workspace in to_start:
+                    group.create_task(self._try_start(workspace.name))
+
+    async def _try_start(self, name: str) -> None:
+        try:
+            async with asyncio.timeout(_seconds(self.workspace_timeout)):
+                await self._start_runtime(name)
+        except TimeoutError:
+            self._failed(name, self.timed_out(name))
+        except Exception as e:  # noqa: BLE001 - a broken workspace must not stop the rest
+            self._failed(name, e)
+        else:
+            self._idle_checked.pop(name, None)
+            self._recovered(name)
+
+    async def _try_stop(self, name: str) -> None:
+        try:
+            async with asyncio.timeout(_seconds(self.workspace_timeout)):
+                await self._stop_runtime(name)
+        except TimeoutError:
+            self._failed(name, self.timed_out(name))
+        except Exception as e:  # noqa: BLE001 - a broken workspace must not stop the rest
+            self._failed(name, e)
+        else:
+            self._recovered(name)
+
+    async def _start_runtime(self, name: str) -> None:
+        service = await self.services.get(name)
+        runtime = AutomationRuntime(service)
+        stop = asyncio.Event()
+        failure: BaseException | None = None
+        self._runtimes[name] = runtime
+        self._stops[name] = stop
+
+        async def run() -> None:
+            nonlocal failure
+            try:
+                async with runtime:
+                    await stop.wait()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - reported once by reconcile
+                failure = e
+                runtime.ready.set()
+            finally:
+                self._runtimes.pop(name, None)
+                self._stops.pop(name, None)
+                self._tasks.pop(name, None)
+
+        self._tasks[name] = asyncio.create_task(run(), name=f"udl workspace {name} runtime")
+        try:
+            await runtime.ready.wait()
+        except BaseException:
+            stop.set()
+            task = self._tasks.get(name)
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            self._runtimes.pop(name, None)
+            self._stops.pop(name, None)
+            self._tasks.pop(name, None)
+            raise
+        if failure is not None:
+            raise failure
+
+    async def _stop_runtime(self, name: str) -> None:
+        stop = self._stops.get(name)
+        task = self._tasks.get(name)
+        try:
+            if stop is not None:
+                stop.set()
+            if task is not None:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        finally:
+            self._runtimes.pop(name, None)
+            self._stops.pop(name, None)
+            self._tasks.pop(name, None)
+
+    async def _stop_all(self) -> None:
+        await asyncio.gather(*(self._try_stop(name) for name in list(self._tasks)))
