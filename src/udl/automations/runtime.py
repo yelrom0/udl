@@ -276,10 +276,7 @@ class AutomationRuntime:
             for waiter in (ready, stopping):
                 waiter.cancel()
         if self._stopping.is_set():
-            stop.set()
-            work.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await work.task
+            await self._end(work)
             return None
         self.active = True
         return work

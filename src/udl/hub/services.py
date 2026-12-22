@@ -38,7 +38,7 @@ from udl.config import DBSettings, Settings
 from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
-from udl.errors import DoesNotExist, NotAllowed
+from udl.errors import DoesNotExist, NotAllowed, UDLError
 from udl.hub.manager import hub_manager, workspace_connections, workspace_manager
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.plugins.registry import APPS, PluginRegistry
@@ -352,7 +352,6 @@ class WorkspaceRuntimes:
         self._stop.clear()
         self._ready.clear()
         self._task = asyncio.create_task(self.serve(self._stop), name="udl hub runtimes")
-        await self._ready.wait()
         return self
 
     async def __aexit__(
@@ -386,8 +385,17 @@ class WorkspaceRuntimes:
             await self._stop_all()
 
     def _failed(self, name: str, error: BaseException) -> None:
-        if name not in self._failing:
-            self._failing.add(name)
+        if name in self._failing:
+            return
+        self._failing.add(name)
+        if isinstance(error, UDLError):
+            log.error(
+                "Workspace %r failed: %s: %s",
+                name,
+                type(error).__name__,
+                _without_passwords(str(error)),
+            )
+        else:
             log.error("Workspace %r failed: %s", name, error, exc_info=error)
 
     def _recovered(self, name: str) -> None:
@@ -397,8 +405,8 @@ class WorkspaceRuntimes:
 
     async def reconcile(self) -> None:
         """Start the runtimes that should run, and stop those that should not. Each workspace is
-        handled on its own: a broken one is logged once, retried later, and never stops the
-        others."""
+        looked at and started on its own, side by side, so a slow or broken one never holds up
+        the others; those with work start first, then idle ones by name up to the limit."""
         if not self.services.settings.automations.enabled:
             for name in list(self._runtimes):
                 await self._try_stop(name)
@@ -408,9 +416,9 @@ class WorkspaceRuntimes:
             workspace for workspace in workspaces if workspace.status is WorkspaceStatus.ACTIVE
         ]
         active_names = {workspace.name for workspace in active}
-        for workspace in workspaces:
-            if workspace.name in active_names:
-                continue
+        idle: list[Workspace] = []
+
+        async def retire(workspace: Workspace) -> None:
             try:
                 if workspace.name in self._runtimes or workspace.name in self._tasks:
                     await self._stop_runtime(workspace.name)
@@ -420,31 +428,29 @@ class WorkspaceRuntimes:
             else:
                 self._recovered(workspace.name)
 
-        with_work: list[Workspace] = []
-        idle: list[Workspace] = []
-        for workspace in active:
+        async def consider(workspace: Workspace) -> None:
             name = workspace.name
             if name in self._runtimes:
                 self._recovered(name)
-                continue
+                return
             try:
                 has = await self.services.has_work(workspace)
             except Exception as e:  # noqa: BLE001 - a broken workspace must not stop the rest
                 self._failed(name, e)
                 idle.append(workspace)
-                continue
+                return
             if has:
-                with_work.append(workspace)
+                await self._try_start(name)
             else:
                 idle.append(workspace)
 
-        attempted: set[str] = set()
-        for workspace in sorted(with_work, key=lambda found: found.name):
-            attempted.add(workspace.name)
-            await self._try_start(workspace.name)
+        async with asyncio.TaskGroup() as group:
+            for workspace in workspaces:
+                if workspace.name not in active_names:
+                    group.create_task(retire(workspace))
+            for workspace in active:
+                group.create_task(consider(workspace))
         for workspace in sorted(idle, key=lambda found: found.name):
-            if workspace.name in attempted:
-                continue
             if len(self._runtimes) >= self.max_active:
                 break
             await self._try_start(workspace.name)
