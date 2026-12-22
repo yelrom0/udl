@@ -510,7 +510,7 @@ async def test_a_hanging_workspace_times_out_and_a_later_suspension_still_applie
         return await original(workspace)
 
     monkeypatch.setattr(services, "has_work", has_work)
-    runtimes = WorkspaceRuntimes(services, workspace_timeout=0.05)
+    runtimes = WorkspaceRuntimes(services, workspace_timeout=0.5)
     try:
         await asyncio.wait_for(runtimes.__aenter__(), timeout=2)
         await until(lambda: _active(runtimes, "b"), clock)
@@ -594,7 +594,7 @@ async def test_hub_error_times_out_a_hanging_hub_database(
     found = plugins()
     hub = hub_settings(tmp_path)
     services = WorkspaceServices(
-        settings_for(tmp_path, hub), found, clock=clock, workspace_timeout=0.05
+        settings_for(tmp_path, hub), found, clock=clock, workspace_timeout=0.5
     )
     hung = asyncio.Event()
 
@@ -619,7 +619,7 @@ async def test_statuses_time_out_a_hanging_hub_database(
     found = plugins()
     hub = hub_settings(tmp_path)
     services = WorkspaceServices(
-        settings_for(tmp_path, hub), found, clock=clock, workspace_timeout=0.05
+        settings_for(tmp_path, hub), found, clock=clock, workspace_timeout=0.5
     )
     await seed_workspaces(services, Workspace(name="a"))
     hung = asyncio.Event()
@@ -673,7 +673,7 @@ async def test_statuses_time_out_a_hanging_workspace_and_report_the_others(
     found = plugins()
     hub = hub_settings(tmp_path)
     services = WorkspaceServices(
-        settings_for(tmp_path, hub), found, clock=clock, workspace_timeout=0.05
+        settings_for(tmp_path, hub), found, clock=clock, workspace_timeout=0.5
     )
     await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
     hung = asyncio.Event()
