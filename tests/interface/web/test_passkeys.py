@@ -16,20 +16,24 @@ from pathlib import Path
 
 # Package Imports
 import httpx
+import pytest
 from pydantic import SecretStr
 
 # Local Imports
 from support.api import BASE_URL
 from support.interfaces import Harness
 from support.webauthn import SoftAuthenticator
-from udl.config import APISettings, WebSettings
+from udl.config import APISettings, SecretsSettings, WebSettings
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
+from udl.errors import ConfigError, SecretStoreError
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import SESSION_COOKIE
 from udl.people.records import PasskeyCredential, User, UserStatus
+from udl.plugins.secrets.base import SecretRef, SecretStore
+from udl.plugins.secrets.memory import MemorySecretStore
 
 KEY = "s3cret"
 HEADERS = {"X-API-Key": KEY}
@@ -53,6 +57,8 @@ def authenticator() -> SoftAuthenticator:
 @asynccontextmanager
 async def hub_client(
     tmp_path: Path,
+    *,
+    secrets: SecretStore | None = None,
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager]]:
     harness = Harness(
         tmp_path,
@@ -60,6 +66,8 @@ async def hub_client(
         hub=hub_settings(),
         web=WebSettings(enabled=True),
     )
+    if secrets is not None:
+        harness.secrets = secrets
     app = create_app(harness.settings, make_service=harness.service)
     transport = httpx.ASGITransport(app=app)
     async with (
@@ -96,6 +104,23 @@ def session_cookie(answer: httpx.Response) -> str:
         if header.startswith(f"{SESSION_COOKIE}="):
             return header.split(";", 1)[0].split("=", 1)[1]
     raise AssertionError(f"no {SESSION_COOKIE} cookie in {answer.headers.get_list('set-cookie')}")
+
+
+class BrokenStore(MemorySecretStore):
+    def __init__(self, settings: SecretsSettings, *, fail: str, error: type[Exception]) -> None:
+        super().__init__(settings)
+        self.fail = fail
+        self.error = error
+
+    async def get(self, ref: SecretRef) -> SecretStr | None:
+        if self.fail == "get":
+            raise self.error("store unavailable")
+        return await super().get(ref)
+
+    async def set(self, ref: SecretRef, value: SecretStr) -> None:
+        if self.fail == "set":
+            raise self.error("store unavailable")
+        await super().set(ref, value)
 
 
 async def test_registration_needs_a_signed_in_caller(tmp_path: Path) -> None:
@@ -285,3 +310,26 @@ async def test_an_inactive_user_cannot_register_a_passkey(tmp_path: Path) -> Non
 
     assert answer.status_code == 403
     assert "active user" in answer.text
+
+
+@pytest.mark.parametrize("error", [SecretStoreError, ConfigError])
+@pytest.mark.parametrize("fail", ["get", "set"])
+async def test_secret_store_failure_answers_real_and_unknown_names_alike(
+    tmp_path: Path,
+    fail: str,
+    error: type[Exception],
+) -> None:
+    store = BrokenStore(SecretsSettings(), fail=fail, error=error)
+    auth = authenticator()
+    async with hub_client(tmp_path, secrets=store) as (client, _):
+        registered = await register(client, auth)
+        assert registered.status_code == 200, registered.text
+        real = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
+        fake = await client.post("/auth/passkeys/sign-in/options", json={"user": "ghost"})
+
+    assert real.status_code == fake.status_code == 200
+    assert set(real.json()) == set(fake.json())
+    real_entry = real.json()["allowCredentials"][0]
+    fake_entry = fake.json()["allowCredentials"][0]
+    assert set(real_entry) == set(fake_entry)
+    assert real_entry["transports"] == fake_entry["transports"] == ["internal"]

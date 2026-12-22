@@ -11,26 +11,26 @@ refused, and sign-in offers only credentials of the current host.
 
 # System Imports
 import asyncio
-import importlib
+import logging
 from pathlib import Path
 
 # Package Imports
 import pytest
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, SecretStr, TypeAdapter
 
 # Local Imports
 from support.clock import FakeClock
 from support.engine import registry
 from support.webauthn import Algorithm, SoftAuthenticator, b64url
 from udl.auth.passkeys import Passkeys, origin, rp_id
-from udl.config import Settings
+from udl.config import SecretsSettings, Settings
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
-from udl.errors import NotAllowed, Unauthorized
+from udl.errors import ConfigError, NotAllowed, SecretStoreError, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.records import PasskeyCredential, PasswordCredential, User, UserStatus
-from udl.plugins.secrets.base import SecretStore
+from udl.plugins.secrets.base import SecretRef, SecretStore
 from udl.plugins.secrets.memory import MemorySecretStore
 
 
@@ -75,6 +75,23 @@ async def add_user(
     return await hub.upsert_record(
         User(handle=handle, email=email, status=status, hub_admin=hub_admin)
     )
+
+
+class BrokenStore(MemorySecretStore):
+    def __init__(self, settings: SecretsSettings, *, fail: str, error: type[Exception]) -> None:
+        super().__init__(settings)
+        self.fail = fail
+        self.error = error
+
+    async def get(self, ref: SecretRef) -> SecretStr | None:
+        if self.fail == "get":
+            raise self.error("store unavailable")
+        return await super().get(ref)
+
+    async def set(self, ref: SecretRef, value: SecretStr) -> None:
+        if self.fail == "set":
+            raise self.error("store unavailable")
+        await super().set(ref, value)
 
 
 async def register(
@@ -332,15 +349,42 @@ async def test_made_up_credential_is_stable_across_restarts(tmp_path: Path) -> N
     passkeys, hub, _ = await make_passkeys(tmp_path, secrets=store)
     before = _allow_ids(await passkeys.authentication_options("alice"))
 
-    import udl.auth.passkeys as passkey_module
-
-    importlib.reload(passkey_module)
-    restarted = passkey_module.Passkeys(
-        hub, settings_for(), clock=FakeClock(), secrets=lambda: store
-    )
+    restarted = Passkeys(hub, settings_for(), clock=FakeClock(), secrets=lambda: store)
     after = _allow_ids(await restarted.authentication_options("alice"))
 
     assert after == before
+
+
+@pytest.mark.parametrize("error", [SecretStoreError, ConfigError])
+@pytest.mark.parametrize("fail", ["get", "set"])
+async def test_secret_store_failure_does_not_distinguish_real_and_unknown_names(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    fail: str,
+    error: type[Exception],
+) -> None:
+    store = BrokenStore(settings_for().secrets, fail=fail, error=error)
+    passkeys, hub, _ = await make_passkeys(tmp_path, secrets=store)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    await register(passkeys, authenticator)
+
+    with caplog.at_level(logging.WARNING, logger="udl.auth.passkeys"):
+        real = await passkeys.authentication_options("alice")
+        fake = await passkeys.authentication_options("ghost")
+
+    assert set(real) == set(fake)
+    real_entry = _allow_entries(real)[0]
+    fake_entry = _allow_entries(fake)[0]
+    assert set(real_entry) == set(fake_entry) == {"id", "type", "transports"}
+    assert real_entry["transports"] == fake_entry["transports"] == ["internal"]
+    warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "store unavailable" in caplog.text
+
+    store.fail = ""
+    await passkeys.authentication_options("ghost")
+    assert len(await store.list()) == 1
 
 
 async def test_unknown_or_passkeyless_handles_get_a_stable_made_up_credential(

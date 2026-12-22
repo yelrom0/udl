@@ -13,6 +13,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import logging
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -50,7 +51,7 @@ from udl.config import Settings
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
-from udl.errors import DuplicateKey, NotAllowed, Unauthorized
+from udl.errors import ConfigError, DuplicateKey, NotAllowed, SecretStoreError, Unauthorized
 from udl.people.records import PasskeyCredential, PasswordCredential, User, UserHandle, UserStatus
 from udl.plugins.secrets.base import SecretRef, SecretStore
 
@@ -60,8 +61,12 @@ CHALLENGE_LIFETIME: Final = timedelta(minutes=5)
 MAX_CHALLENGES: Final = 1024
 """The most sign-in and registration challenges kept at once (the oldest goes first)."""
 
+log = logging.getLogger(__name__)
+
 _JSON: Final = TypeAdapter(JsonObject)
 _FAKE_KEY_REF: Final = SecretRef.of("hub", "passkeys", "fake_key")
+# (Used only when the hub's secret store is unavailable; one per process.)
+_FALLBACK_KEY: Final = secrets.token_bytes(32)
 
 Kind = Literal["registration", "authentication"]
 
@@ -130,6 +135,7 @@ class Passkeys:
         self._challenges: dict[str, _Pending] = {}
         self._fake_key_value: bytes | None = None
         self._fake_key_lock = asyncio.Lock()
+        self._fake_key_warned = False
 
     def _database_key(self) -> tuple[tuple[str, str, str], ...]:
         """What identifies the hub's database across managers and Passkeys."""
@@ -323,24 +329,36 @@ class Passkeys:
         return await self._hub.upsert_record(record)
 
     async def _fake_key(self) -> bytes:
-        """The hub's own fake-credential key, kept in its secret store so it survives a restart."""
+        """The hub's own fake-credential key, kept in its secret store so it survives a restart.
+
+        If the store cannot be read or written, use a key for this process instead (so sign-in
+        options never fail for that reason) and try the store again next time."""
         if self._fake_key_value is not None:
             return self._fake_key_value
         async with self._fake_key_lock:
             if self._fake_key_value is None:
-                store = self._secrets()
-                stored = await store.get(_FAKE_KEY_REF)
-                if stored is None:
-                    raw = secrets.token_bytes(32)
-                    await store.set(_FAKE_KEY_REF, SecretStr(b64url(raw)))
-                    self._fake_key_value = raw
-                else:
-                    self._fake_key_value = unb64url(stored.get_secret_value())
+                try:
+                    store = self._secrets()
+                    stored = await store.get(_FAKE_KEY_REF)
+                    if stored is None:
+                        raw = secrets.token_bytes(32)
+                        await store.set(_FAKE_KEY_REF, SecretStr(b64url(raw)))
+                        self._fake_key_value = raw
+                    else:
+                        self._fake_key_value = unb64url(stored.get_secret_value())
+                except (SecretStoreError, ConfigError) as error:
+                    if not self._fake_key_warned:
+                        log.warning(
+                            "Could not use the hub's secret store for made-up passkeys; "
+                            "using a key for this process: %s",
+                            error,
+                        )
+                        self._fake_key_warned = True
+                    return _FALLBACK_KEY
         return self._fake_key_value
 
-    async def _fake_credential_id(self, user: str) -> str:
+    def _fake_credential_id(self, user: str, key: bytes) -> str:
         """A stable made-up credential ID for a handle with no passkey (an HMAC of the handle)."""
-        key = await self._fake_key()
         return b64url(hmac.new(key, user.encode("utf-8"), hashlib.sha256).digest())
 
     async def authentication_options(self, user: UserHandle | None = None) -> JsonObject:
@@ -350,6 +368,7 @@ class Passkeys:
         gets a stable made-up credential instead, so an anonymous caller cannot tell whether the
         handle exists."""
         challenge = secrets.token_bytes(32)
+        fake_key = await self._fake_key()
         allow: list[PublicKeyCredentialDescriptor] = []
         if user is not None:
             found = await self._hub.list_records(User, RecordQuery(where={"handle": user}, limit=1))
@@ -360,7 +379,7 @@ class Passkeys:
             else:
                 allow = [
                     PublicKeyCredentialDescriptor(
-                        id=unb64url(await self._fake_credential_id(user)),
+                        id=unb64url(self._fake_credential_id(user, fake_key)),
                         transports=[AuthenticatorTransport.INTERNAL],
                     )
                 ]
