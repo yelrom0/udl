@@ -25,7 +25,7 @@ import respx
 
 # Local Imports
 from udl.errors import NetworkError
-from udl.http import _Settling, api_client  # pyright: ignore[reportPrivateUsage]
+from udl.http import _Settling, api_client, settled  # pyright: ignore[reportPrivateUsage]
 
 API = "https://api.example.com/v1/things"
 
@@ -59,6 +59,7 @@ class _Stuck(httpcore.AsyncNetworkBackend):
         self.error = error
         self.started = asyncio.Event()
         self.release = asyncio.Event()
+        self.cancelled = asyncio.Event()
 
     async def connect_tcp(
         self,
@@ -69,7 +70,11 @@ class _Stuck(httpcore.AsyncNetworkBackend):
         socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
     ) -> httpcore.AsyncNetworkStream:
         self.started.set()
-        await self.release.wait()
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
         if self.error is not None:
             raise self.error
         assert self.stream is not None
@@ -182,6 +187,27 @@ async def test_a_connect_that_finishes_after_the_cancel_closes_its_stream() -> N
     await asyncio.wait_for(stream.closed.wait(), timeout=1)
 
     assert stream.closed.is_set()
+
+
+async def test_closing_the_client_cancels_a_connect_a_cancelled_request_left_running() -> None:
+    """(A cancelled request returns at once and leaves its connect running in the background;
+    closing the client cancels that connect and waits for it to end, so it never outlives the
+    client.)"""
+    inner = _Stuck(stream=_Stream())
+    transport = httpx.AsyncHTTPTransport()
+    transport._pool._network_backend = inner  # pyright: ignore[reportPrivateUsage]
+    client = settled(httpx.AsyncClient(transport=transport))
+    request = asyncio.create_task(client.get("http://host/"))
+    await inner.started.wait()
+
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert not inner.cancelled.is_set()  # (the request did not wait for the connect)
+
+    await asyncio.wait_for(client.aclose(), timeout=1)
+
+    assert inner.cancelled.is_set()
 
 
 @respx.mock
