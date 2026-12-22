@@ -23,6 +23,7 @@ from pydantic import SecretStr
 from support.clock import FakeClock
 from support.secrets import FakeResolver, MemoryKeyring
 from udl.config import SecretsSettings
+from udl.hub.secrets import NamespacedStore
 from udl.plugins.registry import SECRETS, PluginRegistry
 from udl.plugins.secrets.base import SecretRef, SecretStore
 from udl.plugins.secrets.memory import MemorySecretStore
@@ -34,6 +35,7 @@ SECRET = "s3cret-Value_42"  # noqa: S105 - (a test's)
 # references — what udl uses when a resolver is enabled).
 STORES: dict[str, Callable[[Path], SecretsSettings]] = {
     "memory": lambda _: SecretsSettings(store="memory"),
+    "namespaced": lambda _: SecretsSettings(store="memory"),
     "resolving": lambda _: SecretsSettings(store="memory"),
     "file": lambda tmp_path: SecretsSettings(store="file", file=tmp_path / "udl" / "secrets.json"),
     "keyring": lambda _: SecretsSettings(store="keyring", keyring_service="udl-test"),
@@ -65,6 +67,8 @@ def settings(kind: str, tmp_path: Path, backend: MemoryKeyring) -> SecretsSettin
 def store(kind: str, settings: SecretsSettings) -> SecretStore:
     """A store of each kind, found the way udl finds it (by entry point), and the resolving one
     udl uses when a resolver is enabled (over the memory store)."""
+    if kind == "namespaced":
+        return NamespacedStore(MemorySecretStore(settings), "a")
     if kind == "resolving":
         return ResolvingStore(
             MemorySecretStore(settings), [FakeResolver(settings)], clock=FakeClock()

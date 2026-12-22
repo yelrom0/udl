@@ -1,0 +1,238 @@
+"""
+------------------
+- test_secrets.py -
+------------------
+
+Secrets per workspace (31.3): NamespacedStore wraps the hub's store and keeps each workspace's
+secrets under `ws/<workspace>/`, lists only its own with the prefix taken off, and refuses a
+reference that tries to leave its namespace; a workspace's 1Password resolver reads only its
+own allowed vaults, its token is in its own namespace, and one workspace's config and secrets
+status show nothing of another's.
+"""
+
+# System Imports
+from pathlib import Path
+
+# Package Imports
+import pytest
+from pydantic import SecretStr, ValidationError
+
+# Local Imports
+from support.clock import FakeClock
+from support.engine import registry, settings
+from udl.config import AutomationsSettings, SecretsSettings, Settings
+from udl.core.models import GetConfigRequest
+from udl.errors import ConfigError
+from udl.hub.config import HubSettings, WorkspaceOnePasswordSettings, WorkspaceSettings
+from udl.hub.records import Workspace
+from udl.hub.secrets import NamespacedStore
+from udl.hub.services import WorkspaceServices
+from udl.plugins.registry import SECRET_RESOLVERS, PluginRegistry
+from udl.plugins.secrets.base import SecretRef
+from udl.plugins.secrets.memory import MemorySecretStore
+from udl.plugins.secrets.models import GetSecretsStatusRequest
+from udl.plugins.secrets.onepassword import TOKEN_REF, OnePasswordResolver
+from udl.plugins.secrets.resolvers import ResolvingStore
+
+
+def memory() -> tuple[MemorySecretStore, SecretsSettings]:
+    config = SecretsSettings(store="memory")
+    return MemorySecretStore(config), config
+
+
+async def test_a_workspace_keeps_its_secrets_under_its_prefix() -> None:
+    base, _ = memory()
+    a = NamespacedStore(base, "a")
+
+    await a.set(SecretRef("accounts/1/token"), SecretStr("one"))
+
+    found = await base.get(SecretRef("ws/a/accounts/1/token"))
+    assert found is not None
+    assert found.get_secret_value() == "one"
+    assert await a.get(SecretRef("accounts/1/token")) is not None
+
+
+async def test_a_cannot_read_b_secrets_by_any_reference() -> None:
+    base, _ = memory()
+    a = NamespacedStore(base, "a")
+    b = NamespacedStore(base, "b")
+    await a.set(SecretRef("token"), SecretStr("a-secret"))
+    await b.set(SecretRef("token"), SecretStr("b-secret"))
+
+    assert (await b.get(SecretRef("token"))).get_secret_value() == "b-secret"
+    assert (await a.get(SecretRef("token"))).get_secret_value() == "a-secret"
+    for ref in (
+        SecretRef("ws/a/token"),
+        SecretRef("ws/b/token"),
+        SecretRef.model_construct(".."),
+        SecretRef.model_construct("/abs"),
+        SecretRef.model_construct("a/../b"),
+    ):
+        with pytest.raises(ConfigError):
+            await a.get(ref)
+        with pytest.raises(ConfigError):
+            await a.set(ref, SecretStr("x"))
+        with pytest.raises(ConfigError):
+            await a.delete(ref)
+        with pytest.raises(ConfigError):
+            await a.delete_prefix(ref)
+
+
+async def test_listing_answers_only_the_workspace_own_with_the_prefix_taken_off() -> None:
+    base, _ = memory()
+    a = NamespacedStore(base, "a")
+    b = NamespacedStore(base, "b")
+    await a.set(SecretRef("one"), SecretStr("1"))
+    await b.set(SecretRef("two"), SecretStr("2"))
+    await a.set(SecretRef("nested/three"), SecretStr("3"))
+
+    assert set(await a.list()) == {SecretRef("one"), SecretRef("nested/three")}
+    assert set(await b.list()) == {SecretRef("two")}
+
+
+async def test_deleting_a_prefix_stays_in_the_namespace() -> None:
+    base, _ = memory()
+    a = NamespacedStore(base, "a")
+    b = NamespacedStore(base, "b")
+    await a.set(SecretRef("accounts/1/token"), SecretStr("a1"))
+    await b.set(SecretRef("accounts/1/token"), SecretStr("b1"))
+
+    assert await a.delete_prefix(SecretRef("accounts/1")) == 1
+    assert await a.get(SecretRef("accounts/1/token")) is None
+    assert await b.get(SecretRef("accounts/1/token")) is not None
+
+
+def test_the_workspace_onepassword_table_is_file_only() -> None:
+    hub = HubSettings.model_validate(
+        {"workspaces": {"a": {"onepassword": {"vaults": ["Vault A"]}}}}
+    )
+
+    assert hub.workspaces["a"].onepassword.vaults == ["Vault A"]
+    schema = HubSettings.model_json_schema()
+    workspace = schema["$defs"]["WorkspaceSettings"]
+    # (vaults is a nested model's field, checked through WorkspaceOnePasswordSettings.)
+    assert WorkspaceSettings.model_json_schema()["properties"]["onepassword"]
+    assert (
+        WorkspaceOnePasswordSettings.model_json_schema()["properties"]["vaults"]["fileOnly"] is True
+    )
+    assert workspace
+
+
+def test_the_workspace_onepassword_table_refuses_a_bad_type() -> None:
+    with pytest.raises(ValidationError):
+        HubSettings.model_validate({"workspaces": {"a": {"onepassword": {"vaults": "nope"}}}})
+
+
+def hub_settings(
+    tmp_path: Path, workspaces: dict[str, dict[str, object]] | None = None
+) -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "sqlite",
+                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+            "workspaces": workspaces or {},
+        }
+    )
+
+
+def settings_for(tmp_path: Path, hub: HubSettings) -> Settings:
+    return settings(
+        tmp_path,
+        hub=hub,
+        secrets=SecretsSettings(store="memory"),
+        automations=AutomationsSettings(scripts_dir=tmp_path / "scripts"),
+    )
+
+
+def with_resolver(found: PluginRegistry) -> PluginRegistry:
+    found.register(SECRET_RESOLVERS, OnePasswordResolver)
+    return found
+
+
+async def test_one_workspace_status_shows_nothing_of_another(tmp_path: Path) -> None:
+    clock = FakeClock()
+    base, _ = memory()
+    found = registry()
+    services = WorkspaceServices(
+        settings_for(tmp_path, hub_settings(tmp_path, {"a": {}, "b": {}})),
+        found,
+        clock=clock,
+        secrets=base,
+    )
+    await services.hub.connect()
+    await services.hub.upsert_record(Workspace(name="a"))
+    await services.hub.upsert_record(Workspace(name="b"))
+    try:
+        a = await services.get("a")
+        b = await services.get("b")
+        await a.secrets.set(TOKEN_REF, SecretStr("token-a"))
+        await b.secrets.set(TOKEN_REF, SecretStr("token-b"))
+        a_status = await a.get_secrets_status(GetSecretsStatusRequest())
+        b_status = await b.get_secrets_status(GetSecretsStatusRequest())
+        a_config = await a.get_config(GetConfigRequest())
+        b_config = await b.get_config(GetConfigRequest())
+        assert a_status.onepassword is True
+        assert b_status.onepassword is True
+        # (a's own token is under ws/a; b's under ws/b, and neither sees the other's.)
+        assert await base.get(SecretRef("ws/a/secrets/onepassword/token")) is not None
+        assert await base.get(SecretRef("ws/b/secrets/onepassword/token")) is not None
+        assert "token-a" not in a_config.model_dump_json()
+        assert "token-b" not in b_config.model_dump_json()
+        assert set(a_config.settings.hub.workspaces) == {"a"}
+        assert set(b_config.settings.hub.workspaces) == {"b"}
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_each_workspace_has_its_own_onepassword_vaults(tmp_path: Path) -> None:
+    clock = FakeClock()
+    base, _ = memory()
+    found = with_resolver(registry())
+    services = WorkspaceServices(
+        settings_for(
+            tmp_path,
+            hub_settings(
+                tmp_path,
+                {
+                    "a": {"onepassword": {"vaults": ["Vault A"]}},
+                    "b": {"onepassword": {"vaults": ["Vault B"]}},
+                },
+            ),
+        ),
+        found,
+        clock=clock,
+        secrets=base,
+    )
+    await services.hub.connect()
+    await services.hub.upsert_record(Workspace(name="a"))
+    await services.hub.upsert_record(Workspace(name="b"))
+    try:
+        a = await services.get("a")
+        b = await services.get("b")
+        assert isinstance(a.secrets, ResolvingStore)
+        assert isinstance(b.secrets, ResolvingStore)
+        a_resolver = a.secrets.resolvers[0]
+        b_resolver = b.secrets.resolvers[0]
+        assert a_resolver.allows("Vault A/item/field") is True
+        assert a_resolver.allows("Vault B/item/field") is False
+        assert b_resolver.allows("Vault B/item/field") is True
+        assert b_resolver.allows("Vault A/item/field") is False
+        assert a.settings.secrets.onepassword.vaults == ["Vault A"]
+        assert b.settings.secrets.onepassword.vaults == ["Vault B"]
+        await a.secrets.set(TOKEN_REF, SecretStr("token-a"))
+        kept = await base.get(SecretRef("ws/a/secrets/onepassword/token"))
+        assert kept is not None
+        assert kept.get_secret_value() == "token-a"
+        assert await base.get(SecretRef("ws/b/secrets/onepassword/token")) is None
+    finally:
+        await services.close_all()
+        await services.hub.close()
