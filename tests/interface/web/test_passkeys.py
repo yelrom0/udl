@@ -12,6 +12,7 @@ passkey routes.
 # System Imports
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 
 # Package Imports
@@ -21,6 +22,7 @@ from pydantic import SecretStr
 
 # Local Imports
 from support.api import BASE_URL
+from support.clock import FakeClock
 from support.interfaces import Harness
 from support.webauthn import SoftAuthenticator
 from udl.config import APISettings, SecretsSettings, WebSettings
@@ -59,9 +61,11 @@ async def hub_client(
     tmp_path: Path,
     *,
     secrets: SecretStore | None = None,
+    clock: FakeClock | None = None,
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager]]:
     harness = Harness(
         tmp_path,
+        clock=clock,
         api=APISettings(api_key=SecretStr(KEY)),
         hub=hub_settings(),
         web=WebSettings(enabled=True),
@@ -333,3 +337,40 @@ async def test_secret_store_failure_answers_real_and_unknown_names_alike(
     fake_entry = fake.json()["allowCredentials"][0]
     assert set(real_entry) == set(fake_entry)
     assert real_entry["transports"] == fake_entry["transports"] == ["internal"]
+
+
+async def test_a_too_long_or_empty_passkey_name_is_a_400(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, _):
+        too_long = await register(client, auth, name="x" * 101)
+        empty = await register(client, auth, name="")
+
+    assert too_long.status_code == 400
+    assert empty.status_code == 400
+
+
+async def test_a_too_long_credential_id_is_a_400(tmp_path: Path) -> None:
+    auth = SoftAuthenticator(origin=ORIGIN, rp_id="localhost", credential_id=b"x" * 1024)
+    async with hub_client(tmp_path) as (client, _):
+        answer = await register(client, auth)
+
+    assert answer.status_code == 400
+
+
+async def test_a_full_sign_in_challenge_pool_answers_429_and_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CHALLENGES", 2)
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CLIENT_CHALLENGES", 2)
+    clock = FakeClock()
+    async with hub_client(tmp_path, clock=clock) as (client, _):
+        await register(client, authenticator())
+        first = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
+        second = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
+        refused = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
+        await clock.advance(timedelta(minutes=5))
+        recovered = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
+
+    assert first.status_code == second.status_code == 200
+    assert refused.status_code == 429
+    assert recovered.status_code == 200

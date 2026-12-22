@@ -13,20 +13,27 @@ refused, and sign-in offers only credentials of the current host.
 import asyncio
 import logging
 from pathlib import Path
+from uuid import UUID
 
 # Package Imports
 import pytest
-from pydantic import JsonValue, SecretStr, TypeAdapter
+from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 
 # Local Imports
 from support.clock import FakeClock
 from support.engine import registry
 from support.webauthn import Algorithm, SoftAuthenticator, b64url
-from udl.auth.passkeys import Passkeys, origin, rp_id
+from udl.auth.passkeys import CHALLENGE_LIFETIME, Passkeys, origin, rp_id
 from udl.config import SecretsSettings, Settings
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
-from udl.errors import ConfigError, NotAllowed, SecretStoreError, Unauthorized
+from udl.errors import (
+    ConfigError,
+    NotAllowed,
+    RateLimited,
+    SecretStoreError,
+    Unauthorized,
+)
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.records import PasskeyCredential, PasswordCredential, User, UserStatus
@@ -135,7 +142,7 @@ def test_the_rp_id_is_public_urls_host_or_localhost() -> None:
 @pytest.mark.parametrize("algorithm", ["ES256", "Ed25519"])
 async def test_a_passkey_registers_and_signs_in(tmp_path: Path, algorithm: Algorithm) -> None:
     passkeys, hub, clock = await make_passkeys(tmp_path)
-    await add_user(hub)
+    user = await add_user(hub)
     authenticator = SoftAuthenticator(
         algorithm=algorithm,
         origin="https://hub.example.com",
@@ -144,6 +151,7 @@ async def test_a_passkey_registers_and_signs_in(tmp_path: Path, algorithm: Algor
 
     options = await passkeys.registration_options("alice")
     assert _TEXT.validate_python(_object(options["rp"])["id"]) == "hub.example.com"
+    assert _TEXT.validate_python(_object(options["user"])["id"]) == b64url(user.id.bytes)
     assert (
         _TEXT.validate_python(_object(options["authenticatorSelection"])["userVerification"])
         == "required"
@@ -295,7 +303,7 @@ async def test_unknown_or_wrong_user_credentials_are_refused(tmp_path: Path) -> 
     options = await passkeys.registration_options("alice")
     credential = authenticator.register(options)
 
-    with pytest.raises(Unauthorized, match="user"):
+    with pytest.raises(Unauthorized, match="challenge"):
         await passkeys.verify_registration("bob", credential)
 
     record = await register(passkeys, authenticator)
@@ -465,20 +473,180 @@ async def test_a_plain_member_may_not_sign_in_with_a_passkey(tmp_path: Path) -> 
     assert await passkeys.get(record.credential_id) == record
 
 
-async def test_pending_challenges_are_capped_oldest_out_first(
+async def test_a_client_s_oldest_sign_in_challenge_is_evicted_past_the_client_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("udl.auth.passkeys.MAX_CHALLENGES", 2)
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CLIENT_CHALLENGES", 2)
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CHALLENGES", 10)
     passkeys, hub, _ = await make_passkeys(tmp_path)
     await add_user(hub)
     authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
     await register(passkeys, authenticator)
 
-    oldest = await passkeys.authentication_options("alice")
-    await passkeys.authentication_options("alice")
-    newest = await passkeys.authentication_options("alice")
+    oldest = await passkeys.authentication_options("alice", client="203.0.113.1")
+    middle = await passkeys.authentication_options("alice", client="203.0.113.1")
+    newest = await passkeys.authentication_options("alice", client="203.0.113.1")
 
     with pytest.raises(Unauthorized, match="challenge"):
         await passkeys.verify_authentication(authenticator.authenticate(oldest))
+    await passkeys.verify_authentication(authenticator.authenticate(middle))
     updated = await passkeys.verify_authentication(authenticator.authenticate(newest))
     assert updated.sign_count >= 1
+
+
+async def test_a_flood_from_one_address_leaves_another_client_s_and_registration_working(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CLIENT_CHALLENGES", 2)
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CHALLENGES", 100)
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    await register(passkeys, authenticator)
+    registration = await passkeys.registration_options("alice")
+    other = await passkeys.authentication_options("alice", client="198.51.100.1")
+    for _ in range(10):
+        await passkeys.authentication_options("alice", client="203.0.113.1")
+
+    await passkeys.verify_authentication(authenticator.authenticate(other))
+    fresh = SoftAuthenticator(
+        origin="https://hub.example.com",
+        rp_id="hub.example.com",
+        credential_id=b"a different credential",
+    )
+    record = await passkeys.verify_registration(
+        "alice", fresh.register(registration), name="Second"
+    )
+    assert record.name == "Second"
+
+
+async def test_registration_has_one_pending_challenge_per_user(tmp_path: Path) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    first = await passkeys.registration_options("alice")
+    second = await passkeys.registration_options("alice")
+
+    with pytest.raises(Unauthorized, match="challenge"):
+        await passkeys.verify_registration("alice", authenticator.register(first))
+    record = await passkeys.verify_registration(
+        "alice", authenticator.register(second), name="Laptop"
+    )
+    assert record.name == "Laptop"
+
+
+async def test_a_full_sign_in_pool_refuses_and_recovers_after_five_minutes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CHALLENGES", 2)
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CLIENT_CHALLENGES", 2)
+    passkeys, hub, clock = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    await register(passkeys, authenticator)
+
+    first = await passkeys.authentication_options("alice", client="203.0.113.1")
+    await passkeys.authentication_options("alice", client="198.51.100.1")
+    with pytest.raises(RateLimited):
+        await passkeys.authentication_options("alice", client="192.0.2.1")
+    # (The refused request did not evict an existing challenge.)
+    await passkeys.verify_authentication(authenticator.authenticate(first))
+
+    await passkeys.authentication_options("alice", client="203.0.113.1")
+    with pytest.raises(RateLimited):
+        await passkeys.authentication_options("alice", client="192.0.2.1")
+    await clock.advance(CHALLENGE_LIFETIME)
+    recovered = await passkeys.authentication_options("alice", client="192.0.2.1")
+    assert _allow_ids(recovered)
+
+
+async def test_ipv6_clients_in_the_same_64_share_a_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CLIENT_CHALLENGES", 1)
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CHALLENGES", 10)
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    await register(passkeys, authenticator)
+
+    first = await passkeys.authentication_options("alice", client="2001:db8:0:1::1")
+    same_64 = await passkeys.authentication_options("alice", client="2001:db8:0:1::2")
+    other_64 = await passkeys.authentication_options("alice", client="2001:db8:0:2::1")
+    with pytest.raises(Unauthorized, match="challenge"):
+        await passkeys.verify_authentication(authenticator.authenticate(first))
+    await passkeys.verify_authentication(authenticator.authenticate(same_64))
+    await passkeys.verify_authentication(authenticator.authenticate(other_64))
+
+
+async def test_a_stale_passkey_from_another_rp_does_not_count_as_a_way_to_sign_in(
+    tmp_path: Path,
+) -> None:
+    _, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    store = MemorySecretStore(settings_for().secrets)
+    old = SoftAuthenticator(origin="https://old.example.com", rp_id="old.example.com")
+    old_passkeys = Passkeys(hub, settings_for("https://old.example.com"), secrets=lambda: store)
+    await register(old_passkeys, old)
+    new = SoftAuthenticator(origin="https://new.example.com", rp_id="new.example.com")
+    new_passkeys = Passkeys(hub, settings_for("https://new.example.com"), secrets=lambda: store)
+    current = await register(new_passkeys, new)
+
+    with pytest.raises(NotAllowed, match="way to sign in"):
+        await new_passkeys.remove("alice", current.credential_id)
+    assert await new_passkeys.get(current.credential_id) == current
+
+
+async def test_a_passkey_name_and_sizes_are_bounded(tmp_path: Path) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    options = await passkeys.registration_options("alice")
+    with pytest.raises(ValueError, match="name"):
+        await passkeys.verify_registration("alice", authenticator.register(options), name="x" * 101)
+    options = await passkeys.registration_options("alice")
+    with pytest.raises(ValueError, match="name"):
+        await passkeys.verify_registration("alice", authenticator.register(options), name="")
+
+    big = SoftAuthenticator(
+        origin="https://hub.example.com",
+        rp_id="hub.example.com",
+        credential_id=b"x" * 1024,
+    )
+    options = await passkeys.registration_options("alice")
+    with pytest.raises(ValueError, match="credential ID"):
+        await passkeys.verify_registration("alice", big.register(options), name="Laptop")
+
+    with pytest.raises(ValidationError):
+        PasskeyCredential(
+            user="alice",
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            credential_id="AQIDBA",
+            public_key="x" * 4097,
+            rp_id="hub.example.com",
+        )
+    with pytest.raises(ValidationError):
+        PasskeyCredential(
+            user="alice",
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            credential_id="AQIDBA",
+            public_key="oWJhZ2Vjb2Rl",
+            transports=[f"t{i}" for i in range(17)],
+            rp_id="hub.example.com",
+        )
+
+
+async def test_a_removed_users_passkey_does_not_work_for_a_new_user_with_their_handle(
+    tmp_path: Path,
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    old = await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    record = await register(passkeys, authenticator)
+    await hub.delete_record(User, old.id)
+    await add_user(hub)
+
+    options = await passkeys.authentication_options("alice")
+    assert _allow_ids(options) != [record.credential_id]
+    with pytest.raises(Unauthorized, match="Unknown passkey"):
+        await passkeys.verify_authentication(authenticator.authenticate(options))

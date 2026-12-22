@@ -11,15 +11,19 @@ the RP ID and origin of `public_url` (localhost without one).
 # System Imports
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
+import ipaddress
 import logging
 import secrets
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 from weakref import WeakValueDictionary
 
 # Package Imports
@@ -51,7 +55,14 @@ from udl.config import Settings
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
-from udl.errors import ConfigError, DuplicateKey, NotAllowed, SecretStoreError, Unauthorized
+from udl.errors import (
+    ConfigError,
+    DuplicateKey,
+    NotAllowed,
+    RateLimited,
+    SecretStoreError,
+    Unauthorized,
+)
 from udl.people.records import PasskeyCredential, PasswordCredential, User, UserHandle, UserStatus
 from udl.plugins.secrets.base import SecretRef, SecretStore
 
@@ -59,7 +70,10 @@ CHALLENGE_LIFETIME: Final = timedelta(minutes=5)
 """How long a passkey challenge works."""
 
 MAX_CHALLENGES: Final = 1024
-"""The most sign-in and registration challenges kept at once (the oldest goes first)."""
+"""The most pending sign-in challenges kept at once: a new one past this is refused."""
+
+MAX_CLIENT_CHALLENGES: Final = 32
+"""The most pending sign-in challenges one client (an IPv6 /64) may have; its oldest goes."""
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +129,22 @@ class _Pending:
     user: str | None
     kind: Kind
     expires_at: datetime
+    client: str | None = None
+
+
+def _client_key(client: str | None) -> str:
+    """The pool key for a client address: an IPv6 address counts as its /64."""
+    if not client:
+        return "unknown"
+    try:
+        address = ipaddress.ip_address(client)
+    except ValueError:
+        return client
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.IPv6Network((address, 64), strict=False))
+    return str(address)
 
 
 class Passkeys:
@@ -132,7 +162,9 @@ class Passkeys:
         self._settings = settings
         self._clock = clock or SystemClock()
         self._secrets = secrets
-        self._challenges: dict[str, _Pending] = {}
+        self._registration: dict[str, _Pending] = {}
+        self._sign_in: dict[str, _Pending] = {}
+        self._sign_in_by_client: dict[str, deque[str]] = {}
         self._fake_key_value: bytes | None = None
         self._fake_key_lock = asyncio.Lock()
         self._fake_key_warned = False
@@ -164,20 +196,50 @@ class Passkeys:
 
     def _prune(self) -> None:
         now = self._clock.now()
-        for key, pending in list(self._challenges.items()):
+        for user, pending in list(self._registration.items()):
             if pending.expires_at <= now:
-                del self._challenges[key]
+                del self._registration[user]
+        for key, pending in list(self._sign_in.items()):
+            if pending.expires_at <= now:
+                del self._sign_in[key]
+        for client, queue in list(self._sign_in_by_client.items()):
+            kept = deque(key for key in queue if key in self._sign_in)
+            if kept:
+                self._sign_in_by_client[client] = kept
+            else:
+                del self._sign_in_by_client[client]
 
-    def _remember(self, challenge: bytes, user: str | None, kind: Kind) -> None:
+    def _remember_registration(self, challenge: bytes, user: str) -> None:
+        """Keep one pending registration challenge per user; a new one replaces the old."""
         self._prune()
-        while len(self._challenges) >= MAX_CHALLENGES:
-            del self._challenges[next(iter(self._challenges))]
-        self._challenges[b64url(challenge)] = _Pending(
+        self._registration[user] = _Pending(
             challenge=challenge,
             user=user,
-            kind=kind,
+            kind="registration",
             expires_at=self._clock.now() + CHALLENGE_LIFETIME,
         )
+
+    def _remember_sign_in(self, challenge: bytes, user: str | None, client: str) -> None:
+        """Keep a sign-in challenge for `client`; at the pool's cap refuse, never evict others."""
+        self._prune()
+        if len(self._sign_in) >= MAX_CHALLENGES:
+            raise RateLimited(
+                "Too many passkey sign-in requests right now",
+                hint="Wait a few minutes and try again.",
+            )
+        key = b64url(challenge)
+        queue = self._sign_in_by_client.setdefault(client, deque())
+        while len(queue) >= MAX_CLIENT_CHALLENGES:
+            oldest = queue.popleft()
+            self._sign_in.pop(oldest, None)
+        self._sign_in[key] = _Pending(
+            challenge=challenge,
+            user=user,
+            kind="authentication",
+            expires_at=self._clock.now() + CHALLENGE_LIFETIME,
+            client=client,
+        )
+        queue.append(key)
 
     def _take(self, credential: JsonObject, kind: Kind, user: str | None) -> _Pending:
         """The pending challenge the credential answers, consumed so it works only once."""
@@ -193,7 +255,22 @@ class Passkeys:
             raise Unauthorized(
                 "The passkey challenge is invalid", hint="Start the passkey flow again."
             ) from exc
-        pending = self._challenges.pop(b64url(client_data.challenge), None)
+        challenge_key = b64url(client_data.challenge)
+        pending: _Pending | None = None
+        if kind == "registration":
+            if user is not None:
+                candidate = self._registration.get(user)
+                if candidate is not None and candidate.challenge == client_data.challenge:
+                    pending = self._registration.pop(user, None)
+        else:
+            pending = self._sign_in.pop(challenge_key, None)
+            if pending is not None and pending.client is not None:
+                queue = self._sign_in_by_client.get(pending.client)
+                if queue is not None:
+                    with contextlib.suppress(ValueError):
+                        queue.remove(challenge_key)
+                    if not queue:
+                        self._sign_in_by_client.pop(pending.client, None)
         if pending is None or pending.kind != kind:
             raise Unauthorized(
                 "The passkey challenge is unknown or was already used",
@@ -228,17 +305,25 @@ class Passkeys:
             raise NotAllowed("Only an active hub admin can sign in with a passkey")
         return found
 
-    async def _credentials(self, user: str, *, rp: str | None = None) -> list[PasskeyCredential]:
+    async def _credentials(
+        self, user: str, *, rp: str | None = None, user_id: UUID | None = None
+    ) -> list[PasskeyCredential]:
         where: JsonObject = {"user": user}
         if rp is not None:
             where["rp_id"] = rp
+        if user_id is not None:
+            where["user_id"] = str(user_id)
         return await self._hub.list_records(PasskeyCredential, RecordQuery(where=where))
 
     async def for_user(
-        self, user: UserHandle, *, rp_id: str | None = None
+        self,
+        user: UserHandle,
+        *,
+        rp_id: str | None = None,
+        user_id: UUID | None = None,
     ) -> list[PasskeyCredential]:
-        """A user's passkeys, optionally only those of one RP ID."""
-        return await self._credentials(user, rp=rp_id)
+        """A user's passkeys, optionally only those of one RP ID (or one User id)."""
+        return await self._credentials(user, rp=rp_id, user_id=user_id)
 
     async def get(self, credential_id: str) -> PasskeyCredential | None:
         """The passkey with `credential_id`, if one is stored."""
@@ -263,14 +348,14 @@ class Passkeys:
 
     async def registration_options(self, user: UserHandle) -> JsonObject:
         """The WebAuthn registration options for `user`."""
-        await self._require_active_user(user)
+        found = await self._require_active_user(user)
         challenge = secrets.token_bytes(32)
-        existing = await self._credentials(user, rp=self.rp_id)
+        existing = await self._credentials(user, rp=self.rp_id, user_id=found.id)
         options = generate_registration_options(
             rp_id=self.rp_id,
             rp_name="udl",
             user_name=user,
-            user_id=user.encode("utf-8"),
+            user_id=found.id.bytes,
             user_display_name=user,
             challenge=challenge,
             attestation=AttestationConveyancePreference.NONE,
@@ -280,7 +365,7 @@ class Passkeys:
             ),
             exclude_credentials=[self._descriptor(credential) for credential in existing],
         )
-        self._remember(challenge, user, "registration")
+        self._remember_registration(challenge, user)
         return _JSON.validate_json(options_to_json(options))
 
     @staticmethod
@@ -301,7 +386,9 @@ class Passkeys:
         name: str = "Passkey",
     ) -> PasskeyCredential:
         """Verify a registration response and store the new passkey."""
-        await self._require_active_user(user)
+        found = await self._require_active_user(user)
+        if not 1 <= len(name) <= 100:
+            raise ValueError("A passkey's name must be 1 to 100 characters")
         pending = self._take(credential, "registration", user)
         try:
             verified = verify_registration_response(
@@ -313,17 +400,25 @@ class Passkeys:
             )
         except InvalidRegistrationResponse as exc:
             raise Unauthorized(f"Passkey registration refused: {exc}") from exc
+        if len(verified.credential_id) > 1023:
+            raise ValueError("The passkey's credential ID is too long")
         credential_id = b64url(verified.credential_id)
         if await self.get(credential_id) is not None:
             raise DuplicateKey("A passkey with this credential ID is already registered")
+        public_key = b64url(verified.credential_public_key)
+        if len(public_key) > 4096:
+            raise ValueError("The passkey's public key is too long")
         transports = self._transports(credential)
+        if len(transports) > 16 or any(len(value) > 64 for value in transports):
+            raise ValueError("The passkey's transports are not valid")
         record = PasskeyCredential(
             user=user,
+            user_id=found.id,
             credential_id=credential_id,
-            public_key=b64url(verified.credential_public_key),
+            public_key=public_key,
             sign_count=verified.sign_count,
             transports=transports,
-            name=name or "Passkey",
+            name=name,
             rp_id=self.rp_id,
         )
         return await self._hub.upsert_record(record)
@@ -361,19 +456,29 @@ class Passkeys:
         """A stable made-up credential ID for a handle with no passkey (an HMAC of the handle)."""
         return b64url(hmac.new(key, user.encode("utf-8"), hashlib.sha256).digest())
 
-    async def authentication_options(self, user: UserHandle | None = None) -> JsonObject:
+    async def authentication_options(
+        self, user: UserHandle | None = None, *, client: str | None = None
+    ) -> JsonObject:
         """The WebAuthn sign-in options, offering only the current host's passkeys.
 
         A named handle with no passkey here (unknown, inactive, or only passkeys of another host)
         gets a stable made-up credential instead, so an anonymous caller cannot tell whether the
         handle exists."""
+        self._prune()
+        if len(self._sign_in) >= MAX_CHALLENGES:
+            raise RateLimited(
+                "Too many passkey sign-in requests right now",
+                hint="Wait a few minutes and try again.",
+            )
         challenge = secrets.token_bytes(32)
         fake_key = await self._fake_key()
         allow: list[PublicKeyCredentialDescriptor] = []
         if user is not None:
             found = await self._hub.list_records(User, RecordQuery(where={"handle": user}, limit=1))
             active = bool(found) and found[0].status is UserStatus.ACTIVE
-            existing = await self._credentials(user, rp=self.rp_id) if active else []
+            existing = (
+                await self._credentials(user, rp=self.rp_id, user_id=found[0].id) if active else []
+            )
             if existing:
                 allow = [self._descriptor(credential) for credential in existing]
             else:
@@ -389,7 +494,7 @@ class Passkeys:
             allow_credentials=allow,
             user_verification=UserVerificationRequirement.REQUIRED,
         )
-        self._remember(challenge, user, "authentication")
+        self._remember_sign_in(challenge, user, _client_key(client))
         return _JSON.validate_json(options_to_json(options))
 
     async def verify_authentication(self, credential: JsonObject) -> PasskeyCredential:
@@ -401,10 +506,10 @@ class Passkeys:
         record = await self.get(credential_id)
         if record is None or record.rp_id != self.rp_id:
             raise Unauthorized("Unknown passkey", hint="Register this passkey on this hub first.")
-        await self._require_signer(record.user)
+        signer = await self._require_signer(record.user)
+        if signer.id != record.user_id:
+            raise Unauthorized("Unknown passkey", hint="Register this passkey on this hub first.")
         pending = self._take(credential, "authentication", record.user)
-        if pending.user is not None and pending.user != record.user:
-            raise Unauthorized("The passkey belongs to another user")
         try:
             verified = verify_authentication_response(
                 credential=credential,
@@ -431,7 +536,7 @@ class Passkeys:
             record = await self.get(credential_id)
             if record is None or record.user != user:
                 return False
-            passkeys = await self._credentials(user)
+            passkeys = await self._credentials(user, rp=self.rp_id)
             password = await self._hub.list_records(
                 PasswordCredential,
                 RecordQuery(where={"user": user}, limit=1),
