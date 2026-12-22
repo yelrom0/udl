@@ -48,6 +48,6 @@ web/examples/*/coverage/
 web/plugins/*/coverage/
 
 # 39.1: the compose files' filled-in secrets and config (the examples are committed)
-env
-postgres.env
-config.toml
+/deploy/env
+/deploy/postgres.env
+/deploy/config.toml

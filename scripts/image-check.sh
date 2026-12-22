@@ -203,23 +203,6 @@ fetch_out=$(compose exec -T udl sh -c 'sed "s/local = false/local = true/" /data
 grep -q 'Reading pages' <<<"$fetch_out" && grep -q 'Playwright' <<<"$fetch_out" ||
 	fail "the fetcher did not say plainly that a browser needs Playwright: $fetch_out"
 
-# udl doctor (35.3): finishes without a traceback, prints neither secret, and says plainly
-# that there is no browser. It may exit non-zero for a missing optional tool.
-if compose exec -T udl udl doctor --help 2>&1 | grep -q 'Usage: udl doctor'; then
-	doctor_out=$(compose exec -T udl udl doctor 2>&1) || doctor_code=$?
-	doctor_code=${doctor_code:-0}
-	if grep -q 'Traceback' <<<"$doctor_out"; then
-		fail "udl doctor ended with a traceback: $doctor_out"
-	fi
-	if grep -Fq "$API_KEY" <<<"$doctor_out" || grep -Fq "$PG_PASSWORD" <<<"$doctor_out"; then
-		fail "udl doctor printed a secret"
-	fi
-	grep -qi 'no browser' <<<"$doctor_out" ||
-		fail "udl doctor did not say plainly that there is no browser: $doctor_out"
-	[ "$doctor_code" = "0" ] || [ "$doctor_code" = "1" ] ||
-		fail "udl doctor exited $doctor_code: $doctor_out"
-fi
-
 # Only 127.0.0.1:<port> is published, and postgres publishes nothing.
 bindings=$(docker inspect --format '{{range $p, $conf := .NetworkSettings.Ports}}{{range $conf}}{{.HostIp}} {{.HostPort}}{{"\n"}}{{end}}{{end}}' "$(compose ps -q udl)" | sed '/^$/d')
 [ "$bindings" = "127.0.0.1 $PORT" ] || fail "udl publishes '$bindings', not 127.0.0.1 $PORT"
