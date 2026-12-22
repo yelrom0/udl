@@ -182,7 +182,7 @@ def test_a_workspace_can_name_its_own_database_connections() -> None:
 
 
 def test_a_workspace_db_refuses_a_url_with_a_password() -> None:
-    with pytest.raises(ValueError, match="password"):
+    with pytest.raises(ValueError, match="workspace_db.*environment"):
         Workspace(
             name="a",
             db=[
