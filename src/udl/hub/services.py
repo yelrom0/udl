@@ -40,7 +40,7 @@ from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, UDLError
-from udl.hub.manager import hub_manager, workspace_connections, workspace_manager
+from udl.hub.manager import connections_for, hub_manager, workspace_manager
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.secrets.base import SecretStore
@@ -200,11 +200,7 @@ class WorkspaceServices:
         if workspace.node_db:
             config = self.settings
         else:
-            connections = (
-                workspace.db
-                if workspace.db is not None
-                else workspace_connections(self.settings.hub, workspace.name)
-            )
+            connections = connections_for(self.settings, workspace)
             config = self.settings.model_copy(update={"db": DBSettings(connections=connections)})
         if self._make_service is UDLService:
             service = UDLService(
@@ -240,15 +236,24 @@ class WorkspaceServices:
         self._pending_authorizations.pop(state, None)
 
     def workspace_for_state(self, state: str) -> str | None:
-        """The workspace that started the OAuth authorization `state`, consuming it; None when
-        no flow this hub started is waiting for it."""
-        found = self._pending_authorizations.pop(state, None)
+        """The workspace that started the OAuth authorization `state`; None when no flow this
+        hub started is waiting for it. The workspace's own `complete()` forgets the state, so a
+        retry after a failed start (e.g. a suspended workspace) can still find it."""
+        found = self._pending_authorizations.get(state)
         return found[0] if found is not None else None
+
+    def _forget_workspace_authorizations(self, name: str) -> None:
+        self._pending_authorizations = {
+            state: (workspace, until)
+            for state, (workspace, until) in self._pending_authorizations.items()
+            if workspace != name
+        }
 
     async def close(self, name: str) -> None:
         """Close one workspace's service (if it is open) and forget it."""
         async with self._lock_for(name):
             service = self._services.pop(name, None)
+            self._forget_workspace_authorizations(name)
             if service is not None:
                 await service.close()
 
@@ -257,6 +262,7 @@ class WorkspaceServices:
         for name in sorted(set(self._services) | set(self._locks)):
             async with self._lock_for(name):
                 service = self._services.pop(name, None)
+                self._forget_workspace_authorizations(name)
                 if service is None:
                     continue
                 try:

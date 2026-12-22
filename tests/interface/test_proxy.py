@@ -32,21 +32,20 @@ from starlette.types import Message
 
 # Local Imports
 from support.api import BASE_URL
+from support.engine import registry
 from support.granian import FakeGranian
 from support.interfaces import Harness
 from udl.config import APISettings, Settings, normalise_public_url
-from udl.db.records import RecordQuery
 from udl.errors import ConfigError, NotAllowed
 from udl.hub.config import HubSettings
-from udl.hub.manager import hub_manager
-from udl.hub.records import Workspace
+from udl.hub.init import init_hub
 from udl.interfaces.api import app as app_module
 from udl.interfaces.api import serve
 from udl.interfaces.api.app import create_app
 from udl.interfaces.proxy import ForwardedHeaders, client_from_forwarded, parse_networks
 from udl.interfaces.web.sessions import check_write_origin
 from udl.plugins.databases.sqlite import SQLitePlugin
-from udl.plugins.registry import DATABASES, PluginRegistry
+from udl.plugins.registry import DATABASES
 
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 INITIALIZE = {
@@ -72,42 +71,30 @@ def hub(*, public_url: str | None = None, trusted: list[str] | None = None) -> H
     )
 
 
-async def seeded_hub(
-    tmp_path: Path, *, public_url: str | None = None, trusted: list[str] | None = None
-) -> HubSettings:
-    """A file-backed hub with a default workspace (so its API can be called)."""
-    found = HubSettings.model_validate(
-        {
-            "enabled": True,
-            "db": [
-                {
-                    "name": "hub",
-                    "plugin": "sqlite",
-                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
-                    "primary": True,
-                }
-            ],
-            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
-            "public_url": public_url,
-            "trusted_proxies": trusted or [],
-        }
-    )
-
-    plugins = PluginRegistry()
-    plugins.register(DATABASES, SQLitePlugin)
-    db = hub_manager(found, plugins)
-    await db.connect()
-    if not await db.list_records(Workspace, RecordQuery(where={"name": "default"})):
-        await db.upsert_record(Workspace(name="default"))
-    await db.close()
-    return found
-
-
 @asynccontextmanager
 async def client_for(
     settings: Settings, *, tmp_path: Path, peer: str = "127.0.0.1", whoami: bool = False
 ) -> AsyncGenerator[httpx.AsyncClient]:
-    harness = Harness(tmp_path, api=settings.api, hub=settings.hub, web=settings.web)
+    hub_settings = settings.hub
+    if hub_settings.enabled and any(
+        connection.url == "memory://" for connection in hub_settings.db
+    ):
+        data = hub_settings.model_dump()
+        data["db"] = [
+            {
+                "name": "hub",
+                "plugin": "sqlite",
+                "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                "primary": True,
+            }
+        ]
+        data["workspace_db"] = f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}"
+        hub_settings = HubSettings.model_validate(data)
+        plugins = registry()
+        plugins.register(DATABASES, SQLitePlugin)
+        await init_hub(Settings(hub=hub_settings), plugins)
+        settings = settings.model_copy(update={"hub": hub_settings})
+    harness = Harness(tmp_path, api=settings.api, hub=hub_settings, web=settings.web)
     harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)
     if whoami:
@@ -220,7 +207,7 @@ async def test_an_untrusted_proxy_is_ignored(tmp_path: Path) -> None:
 
 async def test_the_host_check_follows_public_url_on_a_0000_bind(tmp_path: Path) -> None:
     settings = Settings(
-        hub=await seeded_hub(tmp_path, public_url="https://hub.example.com"),
+        hub=hub(public_url="https://hub.example.com"),
         api=APISettings(host="0.0.0.0"),  # noqa: S104
     )
     async with client_for(settings, tmp_path=tmp_path, peer="127.0.0.1") as client:
@@ -285,8 +272,30 @@ def test_a_hub_public_url_is_used_for_oauth_callbacks(tmp_path: Path) -> None:
     assert app.state.service.accounts.callback_url == "https://hub.example.com/accounts/callback"
 
 
-def test_serve_refuses_a_public_url_with_no_api_key() -> None:
-    settings = Settings(hub=hub(public_url="https://hub.example.com"))
+def initialized_hub(tmp_path: Path, *, public_url: str | None = None) -> HubSettings:
+    found = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "sqlite",
+                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+            "public_url": public_url,
+        }
+    )
+    plugins = registry()
+    plugins.register(DATABASES, SQLitePlugin)
+    asyncio.run(init_hub(Settings(hub=found), plugins))
+    return found
+
+
+def test_serve_refuses_a_public_url_with_no_api_key(tmp_path: Path) -> None:
+    settings = Settings(hub=initialized_hub(tmp_path, public_url="https://hub.example.com"))
     with pytest.raises(ConfigError, match=r"api\.api_key"):
         serve.serve(settings)
 
@@ -298,16 +307,16 @@ def test_serve_refuses_a_standalone_public_url_with_no_api_key() -> None:
 
 
 def test_serve_allows_a_public_url_with_a_key_or_loopback(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(serve, "Granian", FakeGranian)
     serve.serve(
         Settings(
-            hub=asyncio.run(seeded_hub(tmp_path, public_url="https://hub.example.com")),
+            hub=initialized_hub(tmp_path / "a", public_url="https://hub.example.com"),
             api=APISettings(api_key=SecretStr("s3cret")),
         )
     )
-    serve.serve(Settings(hub=asyncio.run(seeded_hub(tmp_path, public_url="http://127.0.0.1:8765"))))
+    serve.serve(Settings(hub=initialized_hub(tmp_path / "b", public_url="http://127.0.0.1:8765")))
 
 
 @pytest.mark.parametrize("bind", ["127.0.0.1", "0.0.0.0"])  # noqa: S104
@@ -365,7 +374,7 @@ async def test_ipv4_mapped_ipv6_peer_and_entries_are_matched_as_ipv4(tmp_path: P
 
 
 async def test_readyz_is_unavailable_when_the_primary_database_is_not_healthy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     harness = Harness(tmp_path)
     app = create_app(harness.settings, make_service=harness.service)
@@ -383,6 +392,7 @@ async def test_readyz_is_unavailable_when_the_primary_database_is_not_healthy(
 
     assert response.status_code == 503
     assert response.json() == {"status": "unavailable"}
+    assert "The primary database failed its readiness check" in caplog.text
 
 
 async def test_readyz_is_unavailable_when_the_health_check_raises(
@@ -461,6 +471,7 @@ async def test_readyz_checks_the_hubs_database_and_shows_no_password(
     assert response.json() == {"status": "unavailable"}
     assert "s3cret" not in response.text
     assert "s3cret" not in caplog.text
+    assert "The hub database failed its readiness check" in caplog.text
 
 
 async def test_healthz_never_touches_the_database(

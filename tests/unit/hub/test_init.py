@@ -10,6 +10,7 @@ hub database stops with a hint naming `udl hub init`.
 """
 
 # System Imports
+import tomllib
 from pathlib import Path
 
 # Package Imports
@@ -27,9 +28,9 @@ from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, PluginError
 from udl.hub.config import HubSettings
-from udl.hub.init import config_lines, init_hub, require_hub_ready
-from udl.hub.manager import hub_manager
-from udl.hub.records import Workspace
+from udl.hub.init import config_lines, init_hub, primary_sqlite_file, require_hub_ready
+from udl.hub.manager import hub_manager, plugin_for_url
+from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceServices
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
@@ -122,6 +123,13 @@ async def test_running_init_twice_changes_nothing(tmp_path: Path) -> None:
         assert len(await hub.list_records(Workspace, RecordQuery())) == 1
 
 
+def test_plugin_for_url_refuses_an_invalid_port_without_a_password() -> None:
+    with pytest.raises(ConfigError) as caught:
+        plugin_for_url("postgresql://udl:SECRET@db:notaport/x")
+    assert "SECRET" not in caught.value.message
+    assert "not a database URL" in caught.value.message
+
+
 def test_config_lines_hide_a_hub_database_password(tmp_path: Path) -> None:
     hub = HubSettings.model_validate(
         {
@@ -202,6 +210,33 @@ def test_config_lines_print_the_whole_hub_config(tmp_path: Path) -> None:
     comment = next(line for line in lines if line.startswith("# local = true"))
     assert "programs" in comment
     assert "false" in comment
+
+
+def test_config_lines_round_trip_through_tomllib_and_hub_settings(tmp_path: Path) -> None:
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "sqlite",
+                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+            "public_url": "https://hub.example.com/",
+            "trusted_proxies": ["10.0.0.0/8", "127.0.0.1/32"],
+            "max_active_runtimes": 7,
+            "workspaces": {"default": {"local": True}, "acme": {}},
+        }
+    )
+
+    assert hub.model_fields_set == set(HubSettings.model_fields)
+    parsed = tomllib.loads(config_lines(hub))
+    again = HubSettings.model_validate(parsed["hub"])
+
+    assert again == hub
 
 
 def test_config_lines_use_the_configured_workspaces_when_none_are_given(
@@ -331,8 +366,8 @@ async def test_init_refuses_a_workspace_connection_named_like_a_hub_connection(
     assert not (tmp_path / "hub.db").exists()
 
 
-async def test_require_hub_ready_refuses_a_workspace_repeating_a_hub_connection_name(
-    tmp_path: Path,
+async def test_require_hub_ready_warns_about_a_broken_workspace_and_serves(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     config = sqlite_settings(tmp_path, hub_settings(tmp_path))
     found = plugins()
@@ -355,11 +390,140 @@ async def test_require_hub_ready_refuses_a_workspace_repeating_a_hub_connection_
             )
         )
 
-    with pytest.raises(ConfigError) as caught:
-        await require_hub_ready(config, found)
+    caplog.set_level("WARNING", logger="udl.hub.init")
+    await require_hub_ready(config, found)
+    assert "default" in caplog.text
+    assert "hub" in caplog.text
 
-    assert "hub" in caught.value.message
-    assert caught.value.hint
+
+async def test_require_hub_ready_ignores_suspended_and_deleting_workspaces(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = sqlite_settings(tmp_path, hub_settings(tmp_path))
+    found = plugins()
+    await init_hub(config, found, clock=FakeClock())
+    async with hub_manager(config.hub, found, clock=FakeClock()) as hub:
+        stored = (await hub.list_records(Workspace, RecordQuery(where={"name": "default"})))[0]
+        await hub.upsert_record(
+            stored.model_copy(
+                update={
+                    "name": "paused",
+                    "status": WorkspaceStatus.SUSPENDED,
+                    "node_db": False,
+                    "db": [
+                        DBConnectionConfig(
+                            name="hub",
+                            plugin="sqlite",
+                            url=f"sqlite:///{tmp_path / 'paused.db'}",
+                            primary=True,
+                        )
+                    ],
+                }
+            )
+        )
+        await hub.upsert_record(
+            stored.model_copy(
+                update={
+                    "name": "leaving",
+                    "status": WorkspaceStatus.DELETING,
+                    "node_db": False,
+                    "db": [
+                        DBConnectionConfig(
+                            name="hub",
+                            plugin="sqlite",
+                            url=f"sqlite:///{tmp_path / 'leaving.db'}",
+                            primary=True,
+                        )
+                    ],
+                }
+            )
+        )
+
+    caplog.set_level("WARNING", logger="udl.hub.init")
+    await require_hub_ready(config, found)
+    assert "paused" not in caplog.text
+    assert "leaving" not in caplog.text
+
+
+async def test_require_hub_ready_succeeds_after_init_hub(tmp_path: Path) -> None:
+    config = sqlite_settings(tmp_path, hub_settings(tmp_path))
+    found = plugins()
+    await init_hub(config, found, clock=FakeClock())
+    await require_hub_ready(config, found)
+
+
+async def test_require_hub_ready_refuses_a_hub_database_with_no_workspaces(
+    tmp_path: Path,
+) -> None:
+    config = sqlite_settings(tmp_path, hub_settings(tmp_path))
+    found = plugins()
+    async with hub_manager(config.hub, found, clock=FakeClock()) as hub:
+        await hub.connect()
+
+    with pytest.raises(ConfigError, match="no workspaces") as caught:
+        await require_hub_ready(config, found)
+    assert "udl hub init" in (caught.value.hint or "")
+
+
+async def test_require_hub_ready_checks_a_workspace_using_the_template(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = sqlite_settings(tmp_path, hub_settings(tmp_path))
+    found = plugins()
+    await init_hub(config, found, clock=FakeClock())
+    async with hub_manager(config.hub, found, clock=FakeClock()) as hub:
+        await hub.upsert_record(Workspace(name="templated"))
+    caplog.set_level("WARNING", logger="udl.hub.init")
+    await require_hub_ready(config, found)
+    assert "templated" not in caplog.text
+
+
+async def test_init_hub_refuses_an_invalid_workspace_name(tmp_path: Path) -> None:
+    config = sqlite_settings(tmp_path, hub_settings(tmp_path))
+    with pytest.raises(ConfigError, match="not valid"):
+        await init_hub(config, plugins(), workspace="Bad Name", clock=FakeClock())
+
+
+def test_cli_init_fails_on_an_invalid_workspace_name(tmp_path: Path) -> None:
+    hub = hub_settings(tmp_path)
+    harness = Harness(tmp_path, hub=hub)
+    harness.registry.register(DATABASES, SQLitePlugin)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[hub]\n"
+        "enabled = true\n"
+        "db = [\n"
+        f'  {{ name = "hub", plugin = "sqlite", url = "sqlite:///{tmp_path / "hub.db"}", '
+        "primary = true },\n"
+        "]\n"
+        f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"\n'
+    )
+    result = CLI(harness)("--config", config, "hub", "init", "--workspace", "Bad Name")
+    assert result.exit_code != 0
+    assert "not valid" in result.output
+    assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize(
+    "connection",
+    [
+        DBConnectionConfig(name="hub", plugin="postgres", url="postgresql://db/udl", primary=True),
+        DBConnectionConfig(name="hub", plugin="sqlite", url="sqlite:///:memory:", primary=True),
+        DBConnectionConfig(name="hub", plugin="sqlite", url="not a url", primary=True),
+        DBConnectionConfig(name="hub", plugin="sqlite", url="postgresql://db/udl", primary=True),
+    ],
+)
+def test_primary_sqlite_file_returns_none_for_other_databases(
+    tmp_path: Path, connection: DBConnectionConfig
+) -> None:
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [connection.model_dump()],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+    assert primary_sqlite_file(hub) is None
 
 
 def test_cli_init_fails_on_a_bad_workspace_db(tmp_path: Path) -> None:
@@ -457,6 +621,25 @@ def test_cli_serve_reports_a_missing_hub_database_as_a_usage_error(tmp_path: Pat
 
     assert result.exit_code == 2
     assert "udl hub init" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_cli_serve_reports_a_missing_plugin_as_an_error(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[hub]\n"
+        "enabled = true\n"
+        "db = [\n"
+        f'  {{ name = "hub", plugin = "missing", url = "sqlite:///{tmp_path / "hub.db"}", '
+        "primary = true },\n"
+        "]\n"
+        f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"\n'
+    )
+
+    result = CLI(Harness(tmp_path))("--config", config, "serve")
+
+    assert result.exit_code != 0
+    assert "missing" in result.output
     assert "Traceback" not in result.output
 
 

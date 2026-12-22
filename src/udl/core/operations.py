@@ -442,9 +442,10 @@ class Operation:
 
 
 def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> OperationMethod:
-    """`method`, refusing an agent any operation its role does not allow. The table is orch's
-    (27.2); this is the only thing that reads it for a call. It is the decorator's own wrapper
-    (so a service's method is bound once, and `UDLService.download` is the guarded method), and
+    """`method`, refusing an agent any operation its role does not allow, and refusing local
+    operations in a workspace that is not allowed local work. The role table is orch's (27.2);
+    this is the only thing that reads it for a call. It is the decorator's own wrapper (so a
+    service's method is bound once, and `UDLService.download` is the guarded method), and
     UDLService.call checks too, before it validates a request.
 
     Whatever else the method takes (an operation may have keyword-only parameters of its own,

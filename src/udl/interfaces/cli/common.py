@@ -27,6 +27,7 @@ from udl.core.operations import Caller, current_caller, current_workspace, opera
 from udl.core.service import ServiceFactory, UDLService
 from udl.core.urls import URL
 from udl.errors import ConfigError, UDLError
+from udl.hub.config import not_a_hub
 
 EXIT_FAILED = 1
 EXIT_USAGE = 2
@@ -158,8 +159,9 @@ def run[T](
     async def main() -> T:
         current_caller.set(Caller.CLI)  # (for this run's context only)
         if not chosen.hub.enabled and runtime.workspace not in (None, "default"):
+            error = not_a_hub(runtime.workspace)
             raise ConfigError(
-                f"This udl isn't a hub, so it has no workspace called {runtime.workspace!r}",
+                error.message,
                 hint="A standalone udl has only the default workspace; leave --workspace out.",
             )
         workspace = "default" if node else (runtime.workspace or "default")
@@ -168,6 +170,8 @@ def run[T](
 
             called = current_workspace.set(workspace)
             try:
+                # (Never started: only its registry and clock are borrowed for the hub's
+                # workspace services.)
                 node_service = runtime.make_service(chosen)
                 services = WorkspaceServices(
                     chosen,

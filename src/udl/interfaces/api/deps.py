@@ -15,7 +15,8 @@ from fastapi import Depends, Request
 # Local Imports
 from udl.core.operations import Operation, current_workspace, operations
 from udl.core.service import UDLService
-from udl.errors import DoesNotExist, ErrorInfo
+from udl.errors import ErrorInfo
+from udl.hub.config import not_a_hub
 
 
 async def service(request: Request) -> UDLService:
@@ -25,10 +26,7 @@ async def service(request: Request) -> UDLService:
     name = current_workspace.get() or "default"
     if workspaces is None:
         if name != "default":
-            raise DoesNotExist(
-                f"This udl isn't a hub, so it has no workspace called {name!r}",
-                hint="A standalone udl has only the default workspace.",
-            )
+            raise not_a_hub(name)
         return request.app.state.service
     return await workspaces.get(name)
 

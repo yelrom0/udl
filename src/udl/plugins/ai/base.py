@@ -355,6 +355,12 @@ class AIProvider[O: ProviderOptions](ABC):
         return f"<{type(self).__name__} {self.name}>"
 
     @classmethod
+    def local_for(cls, options: ProviderOptions) -> bool:
+        """Whether using `options` starts a program or touches files on this machine. A
+        provider that does says so here (refused in a hub workspace without local work)."""
+        return False
+
+    @classmethod
     def options_of(cls, values: JsonObject) -> O:
         """`values` (a connection's options, as JSON) as this provider's options. Raises
         ConfigError when they are not."""

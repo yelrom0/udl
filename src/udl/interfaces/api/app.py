@@ -43,6 +43,7 @@ from udl.core.operations import Caller, current_caller, current_workspace
 from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager
 from udl.errors import DoesNotExist, ErrorCode, ErrorInfo, NotAllowed, UDLError, Unauthorized
+from udl.hub.config import not_a_hub
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_routes
@@ -96,7 +97,8 @@ _LOCAL_HOSTS: Final = frozenset({"localhost"})
 MCP_PATH: Final = "/mcp"
 
 READY_TIMEOUT: Final = 2.0
-"""How long /readyz waits for the primary database's health check before answering 503."""
+"""How long /readyz waits for each database's health check (the primary, and a hub's) before
+answering 503."""
 
 _DESCRIPTION: Final = """\
 udl works out how to download a URL (yt-dlp, gallery-dl, a plain HTTP download, the page's
@@ -169,6 +171,8 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         return await workspace_services.get(current_workspace.get() or "default")
 
     mcp = create_server(mcp_service, service.operations)
+    # (Called for its side effect: it creates mcp.session_manager, which the ASGI app below
+    # serves with the transport-security settings for host.)
     mcp.streamable_http_app(
         streamable_http_path=MCP_PATH,
         host=settings.api.host,
@@ -222,7 +226,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     # (A route rather than a mount, which would answer only /mcp/...)
     tokens = _WorkspaceTokens(service, workspace_services)
     app.router.routes.append(
-        Route(MCP_PATH, McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens), "default"))
+        Route(MCP_PATH, McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens)))
     )
     app.router.routes.append(
         Route("/w/{workspace}/mcp", McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens)))
@@ -302,18 +306,24 @@ async def _ready(request: Request) -> JSONResponse:
     """Readiness: the service's primary database, and on a hub the hub's own database, answer
     their health checks."""
     service: UDLService = request.app.state.service
-    managers: list[DBManager] = [service.db]
+    targets: list[tuple[str, DBManager]] = [("primary", service.db)]
     workspaces = request.app.state.workspace_services
     if request.app.state.settings.hub.enabled and workspaces is not None:
-        managers.append(workspaces.hub)
+        targets.append(("hub", workspaces.hub))
     healthy = True
-    for manager in managers:
+    for name, manager in targets:
         try:
             async with asyncio.timeout(READY_TIMEOUT):
-                healthy = healthy and await manager.database(manager.primary).health()
+                ok = await manager.database(manager.primary).health()
         except Exception as error:  # noqa: BLE001 - readiness reports it, never raises
-            log.warning("The primary database failed its readiness check: %s", type(error).__name__)
+            log.warning(
+                "The %s database failed its readiness check: %s", name, type(error).__name__
+            )
             healthy = False
+        else:
+            if not ok:
+                log.warning("The %s database failed its readiness check", name)
+                healthy = False
     if healthy:
         return JSONResponse({"status": "ok"})
     return JSONResponse({"status": "unavailable"}, 503)
@@ -328,9 +338,8 @@ class McpWorkspace:
     """Sets the workspace an MCP request is for (current_workspace): `/mcp` is the default
     workspace, and `/w/{workspace}/mcp` the workspace its path names."""
 
-    def __init__(self, app: ASGIApp, default: str | None = None) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        self.default = default
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -338,7 +347,7 @@ class McpWorkspace:
             return
         path = scope.get("path", "")
         name = workspace_in_path(path) if isinstance(path, str) else None
-        chosen = current_workspace.set(name or self.default or "default")
+        chosen = current_workspace.set(name or "default")
         try:
             await self.app(scope, receive, send)
         finally:
@@ -372,13 +381,9 @@ class KeyRequired:
             refused = JSONResponse(e.to_info().model_dump(mode="json"), 403)
             await refused(scope, receive, send)
             return
-        if not self.settings.hub.enabled and (current_workspace.get() or "default") != "default":
-            name = current_workspace.get() or "default"
-            error = DoesNotExist(
-                f"This udl isn't a hub, so it has no workspace called {name!r}",
-                hint="A standalone udl has only the default workspace.",
-            )
-            refused = JSONResponse(error.to_info().model_dump(mode="json"), 404)
+        name = current_workspace.get() or "default"
+        if not self.settings.hub.enabled and name != "default":
+            refused = JSONResponse(not_a_hub(name).to_info().model_dump(mode="json"), 404)
             await refused(scope, receive, send)
             return
         called = current_principal.set(principal)
