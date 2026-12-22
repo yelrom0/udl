@@ -331,10 +331,6 @@ class Dispatcher:
         self._loops: dict[str, asyncio.Task[None]] = {}
         """The loop of each agent being dispatched to, by name: an agent that has none gets one
         on the next read (a person's make, enable or un-pause needs no restart)."""
-        self._resting: set[str] = set()
-        """The agent loops currently resting on their clock tick."""
-        self.rests = 0
-        """How many times every agent loop has reached its rest (a test waits for a tick)."""
         self._checks: dict[tuple[str, str], asyncio.Task[None]] = {}
         """The host check of each agent, by its name and its host: started with its loop, and
         ended when the agent is deleted, disabled or moved to another host — a check is one
@@ -353,11 +349,6 @@ class Dispatcher:
         """The agents this dispatcher has a loop for, in name order: what a person's change to an
         agent is read back as, and what `stop` empties."""
         return tuple(sorted(self._loops))
-
-    @property
-    def turns_waiting(self) -> int:
-        """How many turns are waiting for a `max_agents_running` place."""
-        return self._turns_made.waiting
 
     # -- running -------------------------------------------------------------------------------
 
@@ -394,7 +385,6 @@ class Dispatcher:
             await asyncio.gather(*everything, return_exceptions=True)
             self._all.clear()
             self._loops.clear()
-            self._resting.clear()
             self._checks.clear()
 
     def _spawn(self, coro: Coroutine[object, object, None]) -> asyncio.Task[None]:
@@ -447,7 +437,6 @@ class Dispatcher:
         task = self._loops.get(name)
         if task is not None and task.done():
             del self._loops[name]
-            self._resting.discard(name)
 
     async def _ticked_or_changed(self) -> None:
         """Wait for the tick, or for an agent's write to say one changed: whichever is first."""
@@ -556,16 +545,12 @@ class Dispatcher:
         """Wait for a wake, or for the tick: whichever comes first."""
         wake = self._wakes.setdefault(agent.name, asyncio.Event())
         wake.clear()
-        self._resting.add(agent.name)
-        if self._loops and self._resting >= set(self._loops):
-            self.rests += 1
         ticking = asyncio.ensure_future(self._clock.sleep(self._tick))
         woken = asyncio.ensure_future(wake.wait())
         waiting = (ticking, woken)
         try:
             await asyncio.wait(set(waiting), return_when=asyncio.FIRST_COMPLETED)
         finally:
-            self._resting.discard(agent.name)
             for task in waiting:
                 task.cancel()
             await asyncio.gather(*waiting, return_exceptions=True)
@@ -1711,8 +1696,6 @@ class Turns:
         """Who holds this `Turns`' turns: unique to the process and to it, so a second `Turns` in
         one process is a second holder — as another process's is — and the lease tells them
         apart."""
-        self.waiting = 0
-        """How many turns are waiting for one of the dispatcher's `max_agents_running` places."""
 
     async def one(
         self, agent: stored.Agent, session: stored.AgentSession, prompt: str, *, wait: bool = True
@@ -1732,18 +1715,8 @@ class Turns:
             async with turn_lock(session.id):
                 if self._place is None:
                     return await self._one_turn(agent, session, prompt)
-                if self._place.locked():
-                    self.waiting += 1
-                    try:
-                        await self._place.acquire()
-                    finally:
-                        self.waiting -= 1
-                else:
-                    await self._place.acquire()
-                try:  # (at most `max_agents_running` turns at once)
+                async with self._place:  # (at most `max_agents_running` turns at once)
                     return await self._one_turn(agent, session, prompt)
-                finally:
-                    self._place.release()
 
     @asynccontextmanager
     async def _leased(self, session: UUID, *, wait: bool) -> AsyncGenerator[bool]:

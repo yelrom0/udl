@@ -57,28 +57,15 @@ class SystemClock:
             await asyncio.sleep(min(left, _STEP).total_seconds())
 
 
-async def pause(
-    clock: Clock,
-    delay: timedelta,
-    *until: asyncio.Event,
-    ready: asyncio.Event | None = None,
-) -> None:
+async def pause(clock: Clock, delay: timedelta, *until: asyncio.Event) -> None:
     """Wait on `clock` for `delay`, or until one of `until` is set (what a loop that also
-    wakes for news waits with).
-
-    When `ready` is given, it is set once the clock's sleeper is registered (and cleared when
-    the wait ends): what a test waits on before moving a fake clock."""
+    wakes for news waits with)."""
     waits = [
         asyncio.ensure_future(clock.sleep(delay)),
         *(asyncio.ensure_future(event.wait()) for event in until),
     ]
     try:
-        if ready is not None:
-            await asyncio.sleep(0)  # (let clock.sleep register its sleeper first)
-            ready.set()
         await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        if ready is not None:
-            ready.clear()
         for wait in waits:
             wait.cancel()

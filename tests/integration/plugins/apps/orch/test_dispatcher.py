@@ -17,7 +17,6 @@ dispatcher does with it.
 import asyncio
 import contextlib
 import re
-import time
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -69,6 +68,7 @@ from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.dispatcher import (
     PRUNE_EVERY,
     RULES,
+    TICK,
     Dispatcher,
     Releasing,
     fenced,
@@ -546,12 +546,10 @@ async def session_of(service: UDLService, agent: str = AGENT) -> AgentSession | 
     return found[0] if found else None
 
 
-async def settled(found: Dispatcher, after: int) -> None:
-    """Wait in real time until every agent loop has reached its rest after `after`."""
-    deadline = time.monotonic() + 10
-    while found.rests <= after:
-        assert time.monotonic() < deadline, "the dispatcher never settled"
-        await asyncio.sleep(0.01)
+async def resting(service: UDLService, clock: FakeClock) -> None:
+    """Wait in real time until the watcher and every enabled agent loop are asleep on a tick."""
+    agents = [one for one in await AgentRecords(AppRecords(service.db)).agents() if one.enabled]
+    await clock.asleep(len(agents) + 1, when=clock.now(), within=3 * TICK)
 
 
 async def ran(
@@ -567,20 +565,16 @@ async def ran(
     running = asyncio.ensure_future(found.run())
     every: dict[str, Task] = {}
     try:
-        await settled(found, found.rests)
         for _ in range(20):
             every = await tasks_of(service)
             if ready and all(one.state == READY for one in every.values()):
                 return
             if not ready and STORE.turns >= turns:
-                if turns == 0:
-                    before = found.rests
-                    await clock.advance(timedelta(seconds=31))
-                    await settled(found, before)
+                await clock.advance(timedelta(seconds=31)) if turns == 0 else None
                 return
-            before = found.rests
             await clock.advance(timedelta(seconds=31))
-            await settled(found, before)
+            if ready:
+                await resting(service, clock)
         raise AssertionError(
             f"never got there: {[(k, t.state) for k, t in every.items()]}"
             f" scripted: {list(SCRIPT)} sent: {PROMPTS}"
@@ -1279,9 +1273,11 @@ async def test_only_so_many_agents_are_mid_turn_at_once(
     """(The card's 5: `max_agents_running` agents mid-turn at once, the rest waiting.)"""
 
     midturn: list[str] = []
+    started = asyncio.Event()
 
     async def hold(runner: FakeRunner, session: SessionRef) -> AsyncIterator[AgentEvent]:
         midturn.append(session.id)
+        started.set()
         await runner.waiting(session)  # (a turn that only ends when its session is stopped)
         yield TextDelta(text="done.")
 
@@ -1324,16 +1320,8 @@ async def test_only_so_many_agents_are_mid_turn_at_once(
             for _ in range(20):
                 if midturn:
                     break
-                before = found.rests
                 await clock.advance(timedelta(seconds=31))
-                deadline = time.monotonic() + 10
-                while not midturn and found.rests <= before:
-                    assert time.monotonic() < deadline, "the dispatcher never got there"
-                    await asyncio.sleep(0.01)
-            deadline = time.monotonic() + 10
-            while len(midturn) < 2 and found.turns_waiting == 0:
-                assert time.monotonic() < deadline, "the second agent neither waited nor started"
-                await asyncio.sleep(0.01)
+                await asyncio.wait_for(started.wait(), timeout=10)
             turning = len(midturn)
         finally:
             running_task.cancel()

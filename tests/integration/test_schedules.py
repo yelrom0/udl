@@ -27,10 +27,8 @@ from support.databases import PLUGINS, connection_for
 from support.interfaces import Harness
 from udl.automations.models import SetActionRequest, SetScheduleRequest
 from udl.automations.runtime import AutomationRuntime
-from udl.automations.schedules import Schedule
 from udl.config import AutomationsSettings, DBConnectionConfig
 from udl.core.service import UDLService
-from udl.db.records import RecordQuery
 from udl.plugins.actions.script import ScriptAction
 from udl.plugins.registry import ACTIONS
 
@@ -41,7 +39,8 @@ DAY = timedelta(days=1)
 
 @pytest.fixture
 def clock() -> FakeClock:
-    return FakeClock(MONDAY)
+    # (A minute past the hour, so the runtime's own hourly loops do not sleep near 08:00.)
+    return FakeClock(MONDAY + timedelta(minutes=1))
 
 
 @pytest.fixture
@@ -89,7 +88,7 @@ def harness(tmp_path: Path, clock: FakeClock, database: DBConnectionConfig) -> H
 @pytest.fixture
 async def service(harness: Harness, out: Path) -> AsyncIterator[UDLService]:
     async with harness.service() as found:
-        found.scheduler.recheck = HOUR  # (nothing else saves schedules here)
+        found.scheduler.recheck = DAY  # (long enough that it sleeps until the next due time)
         await found.set_action(
             SetActionRequest(
                 name="record",
@@ -140,23 +139,12 @@ async def test_the_recording_script_writes_a_complete_file_atomically(
     assert written(out) == [{"scheduled_for": "2026-01-05T08:00:00Z"}]
 
 
-async def until_waiting(service: UDLService) -> None:
-    """Wait until the scheduler has read its schedules and is asleep on the fake clock."""
-    await asyncio.wait_for(service.scheduler.waiting.wait(), timeout=10)
-
-
 async def until_recorded(service: UDLService, clock: FakeClock, out: Path, count: int) -> None:
     """Let the runtime dispatch and run what was fired until the script has run `count` times
     (the script runs in real time)."""
     deadline = time.monotonic() + 10
     while runs_recorded(out) < count:
-        if time.monotonic() >= deadline:
-            schedules = await service.db.list_records(Schedule, RecordQuery())
-            waiting = service.scheduler.waiting.is_set()
-            planned = [(one.name, one.next_run_at, one.last_run_at) for one in schedules]
-            raise AssertionError(
-                f"the script never ran: now={clock.now()} waiting={waiting} schedules={planned}"
-            )
+        assert time.monotonic() < deadline, "the script never ran"
         await clock.advance(timedelta(0))
         await service.runner.idle()
         await asyncio.sleep(0.01)
@@ -171,8 +159,9 @@ async def test_a_cron_job_runs_its_script_each_weekday_at_eight(
 
     async with AutomationRuntime(service, holder="here:1:a"):
         for day in range(3):
-            await until_waiting(service)
-            await clock.advance(MONDAY + day * DAY + timedelta(hours=1, minutes=1) - clock.now())
+            due = MONDAY + day * DAY + HOUR
+            await clock.asleep(when=due, within=timedelta(seconds=10))
+            await clock.advance(due + timedelta(seconds=10) - clock.now())
             await until_recorded(service, clock, out, day + 1)
 
     assert [data["scheduled_for"] for data in recorded(out)] == [
@@ -197,15 +186,15 @@ async def test_a_runtime_stopped_over_a_due_time_follows_the_misfire_policy(
         )
 
     async with AutomationRuntime(service, holder="here:1:a"):
-        await until_waiting(service)
+        await clock.asleep(when=MONDAY + HOUR, within=timedelta(seconds=10))
         await clock.advance(timedelta(minutes=30))
     await clock.advance(HOUR)  # (08:30: udl was stopped at 08:00)
     async with AutomationRuntime(service, holder="here:1:b"):
-        await until_waiting(service)
         await until_recorded(service, clock, out, 1)
 
-        await until_waiting(service)
-        await clock.advance(MONDAY + DAY + timedelta(hours=1, minutes=1) - clock.now())
+        due = MONDAY + DAY + HOUR
+        await clock.asleep(when=due, within=timedelta(minutes=2))
+        await clock.advance(due + timedelta(minutes=1) - clock.now())
         await until_recorded(service, clock, out, 3)
 
     assert [(data["schedule"], data["scheduled_for"], data["late"]) for data in recorded(out)] == [
