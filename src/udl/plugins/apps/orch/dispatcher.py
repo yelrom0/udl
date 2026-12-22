@@ -264,6 +264,13 @@ def manager_prompt(agent: stored.Agent, reports: Sequence[str], items: Sequence[
     )
 
 
+def _described(error: Exception) -> str:
+    """What a dispatcher failure says: its message and hint, no traceback."""
+    if isinstance(error, UDLError):
+        return f"{error.message}" + (f" ({error.hint})" if error.hint else "")
+    return f"{type(error).__name__}: {error}"
+
+
 class Dispatcher:
     """The dispatcher: one loop per enabled agent, until udl's app stops (the lease going)."""
 
@@ -526,7 +533,7 @@ class Dispatcher:
             except Exception as error:  # noqa: BLE001 - (one agent's trouble is not another's)
                 if agent.name not in self._failing:
                     self._failing.add(agent.name)
-                    log.warning("dispatching to %s: %s", agent.name, error)
+                    log.warning("dispatching to %s: %s", agent.name, _described(error))
             else:
                 if agent.name in self._failing:
                     self._failing.discard(agent.name)
