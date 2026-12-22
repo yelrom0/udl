@@ -81,6 +81,12 @@ class SecretStore(ABC):
         when it can."""
         return None
 
+    async def resolved(self, value: SecretStr, *, fresh: bool = False) -> SecretStr:
+        """`value`, resolved when it names a reference: a store without resolvers has none to
+        read, so it is the value itself (see ResolvingStore.resolved). `fresh` reads the
+        reference again rather than answering from the cache."""
+        return value
+
     @abstractmethod
     async def get(self, ref: SecretRef) -> SecretStr | None:
         """The secret `ref` names, if it is kept. Raises SecretStoreError when the store fails."""

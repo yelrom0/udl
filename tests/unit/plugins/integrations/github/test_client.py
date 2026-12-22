@@ -600,6 +600,7 @@ async def test_a_refused_token_is_reauthentication(gh: FakeGitHub) -> None:
 
     assert "Bad credentials" in raised.value.message
     assert raised.value.hint is not None
+    assert "udl accounts add github <name> --reconnect" in raised.value.hint
 
 
 async def test_a_secondary_rate_limit_says_how_long(client: GitHubClient, gh: FakeGitHub) -> None:
