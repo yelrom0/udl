@@ -23,6 +23,7 @@ from udl.errors import DuplicateKey
 from udl.people.records import (
     Invite,
     Membership,
+    PasskeyCredential,
     PasswordCredential,
     Role,
     TotpCredential,
@@ -473,7 +474,14 @@ async def test_hub_records_are_stored_in_batches_and_pruned(db: DatabasePlugin) 
 
 
 async def test_people_records_round_trip_their_examples(db: DatabasePlugin) -> None:
-    for kind in (User, Membership, Invite, PasswordCredential, TotpCredential):
+    for kind in (
+        User,
+        Membership,
+        Invite,
+        PasswordCredential,
+        TotpCredential,
+        PasskeyCredential,
+    ):
         example = kind.example()
         assert await db.upsert_record(example) == example
         assert await db.get_record(kind, example.id) == example

@@ -158,6 +158,37 @@ class PasswordCredential(Record):
         return cls(user="alice", hash=hash_password("example password"))
 
 
+class PasskeyCredential(Record):
+    """A user's WebAuthn passkey (32.3): its credential ID and COSE public key, the RP ID it
+    was registered for, its signature counter and the transports it can use."""
+
+    kind = "passkey_credential"
+    indexed = ("user", "rp_id", "credential_id")
+    unique = (("credential_id",),)
+    scope = RecordScope.HUB
+
+    user: UserHandle
+    credential_id: str
+    public_key: str
+    sign_count: Annotated[int, Field(ge=0)] = 0
+    transports: list[str] = Field(default_factory=list)
+    name: str = "Passkey"
+    rp_id: str
+    last_used_at: AwareDatetime | None = None
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            user="alice",
+            credential_id="AQIDBA",
+            public_key="oWJhZ2Vjb2Rl",
+            sign_count=1,
+            transports=["internal"],
+            name="Laptop",
+            rp_id="hub.example.com",
+        )
+
+
 class TotpCredential(Record):
     """A user's TOTP second factor: its secret lives in the hub's secret store, and `confirmed`
     becomes true on the first good code; `last_step` refuses a code used again."""

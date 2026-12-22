@@ -1,0 +1,321 @@
+"""
+-------------
+- passkeys.py -
+-------------
+
+WebAuthn passkeys (32.3): registration and sign-in verified with `webauthn` (py_webauthn), with
+one-use challenges, `user_verification = "required"`, no attestation, and credentials tied to
+the RP ID and origin of `public_url` (localhost without one).
+"""
+
+# System Imports
+import asyncio
+import base64
+import json
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Final, Literal
+from urllib.parse import urlsplit
+
+# Package Imports
+from webauthn import (
+    generate_authentication_options,
+    generate_registration_options,
+    options_to_json,
+    verify_authentication_response,
+    verify_registration_response,
+)
+from webauthn.helpers import parse_client_data_json
+from webauthn.helpers.exceptions import (
+    InvalidAuthenticationResponse,
+    InvalidRegistrationResponse,
+)
+from webauthn.helpers.structs import (
+    AttestationConveyancePreference,
+    AuthenticatorSelectionCriteria,
+    AuthenticatorTransport,
+    PublicKeyCredentialDescriptor,
+    ResidentKeyRequirement,
+    UserVerificationRequirement,
+)
+
+# Local Imports
+from udl.clock import Clock, SystemClock
+from udl.config import Settings
+from udl.db.manager import DBManager
+from udl.db.records import RecordQuery
+from udl.errors import DuplicateKey, NotAllowed, Unauthorized
+from udl.people.records import PasswordCredential, PasskeyCredential, User, UserHandle
+
+CHALLENGE_LIFETIME: Final = timedelta(minutes=5)
+"""How long a passkey challenge works."""
+
+Kind = Literal["registration", "authentication"]
+
+
+def b64url(data: bytes) -> str:
+    """`data` as unpadded base64url (what WebAuthn's JSON uses)."""
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def unb64url(text: str) -> bytes:
+    """The bytes of unpadded (or padded) base64url `text`."""
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def origin(settings: Settings) -> str:
+    """The origin passkeys must come from: `public_url`'s, or localhost's default."""
+    public = settings.public_url
+    if public is None:
+        return f"http://localhost:{settings.api.port}"
+    parts = urlsplit(public)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def rp_id(settings: Settings) -> str:
+    """The RP ID passkeys are tied to: `public_url`'s host, or `localhost`."""
+    public = settings.public_url
+    if public is None:
+        return "localhost"
+    host = urlsplit(public).hostname
+    if not host:
+        raise ValueError(f"public_url has no host: {public!r}")
+    return host
+
+
+@dataclass(frozen=True)
+class _Pending:
+    """A challenge waiting for its answer."""
+
+    challenge: bytes
+    user: str | None
+    kind: Kind
+    expires_at: datetime
+
+
+class Passkeys:
+    """The hub's passkeys: registration and sign-in options, verification and removal."""
+
+    def __init__(
+        self,
+        hub: DBManager,
+        settings: Settings,
+        *,
+        clock: Clock | None = None,
+    ) -> None:
+        self._hub = hub
+        self._settings = settings
+        self._clock = clock or SystemClock()
+        self._challenges: dict[str, _Pending] = {}
+        self._lock = asyncio.Lock()
+
+    @property
+    def rp_id(self) -> str:
+        return rp_id(self._settings)
+
+    @property
+    def origin(self) -> str:
+        return origin(self._settings)
+
+    def _prune(self) -> None:
+        now = self._clock.now()
+        for key, pending in list(self._challenges.items()):
+            if pending.expires_at <= now:
+                del self._challenges[key]
+
+    def _remember(self, challenge: bytes, user: str | None, kind: Kind) -> None:
+        self._prune()
+        self._challenges[b64url(challenge)] = _Pending(
+            challenge=challenge,
+            user=user,
+            kind=kind,
+            expires_at=self._clock.now() + CHALLENGE_LIFETIME,
+        )
+
+    def _take(self, credential: dict[str, Any], kind: Kind, user: str | None) -> _Pending:
+        """The pending challenge the credential answers, consumed so it works only once."""
+        try:
+            response = credential["response"]
+            client_data = parse_client_data_json(unb64url(str(response["clientDataJSON"])))
+        except Exception as exc:
+            raise Unauthorized(
+                "The passkey challenge is invalid", hint="Start the passkey flow again."
+            ) from exc
+        pending = self._challenges.pop(b64url(client_data.challenge), None)
+        if pending is None or pending.kind != kind:
+            raise Unauthorized(
+                "The passkey challenge is unknown or was already used",
+                hint="Start the passkey flow again.",
+            )
+        if pending.expires_at <= self._clock.now():
+            raise Unauthorized(
+                "The passkey challenge has expired", hint="Start the passkey flow again."
+            )
+        if user is not None and pending.user is not None and pending.user != user:
+            raise Unauthorized(
+                "The passkey belongs to another user",
+                hint="Sign in as the user this passkey was registered to.",
+            )
+        return pending
+
+    async def _require_user(self, user: str) -> User:
+        found = await self._hub.list_records(User, RecordQuery(where={"handle": user}, limit=1))
+        if not found:
+            raise Unauthorized(f"Unknown user {user!r}")
+        return found[0]
+
+    async def _credentials(self, user: str, *, rp: str | None = None) -> list[PasskeyCredential]:
+        where: dict[str, Any] = {"user": user}
+        if rp is not None:
+            where["rp_id"] = rp
+        return await self._hub.list_records(PasskeyCredential, RecordQuery(where=where))
+
+    async def for_user(
+        self, user: UserHandle, *, rp_id: str | None = None
+    ) -> list[PasskeyCredential]:
+        """A user's passkeys, optionally only those of one RP ID."""
+        return await self._credentials(user, rp=rp_id)
+
+    async def get(self, credential_id: str) -> PasskeyCredential | None:
+        """The passkey with `credential_id`, if one is stored."""
+        found = await self._hub.list_records(
+            PasskeyCredential,
+            RecordQuery(where={"credential_id": credential_id}, limit=1),
+        )
+        return found[0] if found else None
+
+    @staticmethod
+    def _descriptor(credential: PasskeyCredential) -> PublicKeyCredentialDescriptor:
+        transports: list[AuthenticatorTransport] = []
+        for value in credential.transports:
+            try:
+                transports.append(AuthenticatorTransport(value))
+            except ValueError:
+                continue
+        return PublicKeyCredentialDescriptor(
+            id=unb64url(credential.credential_id),
+            transports=transports or None,
+        )
+
+    async def registration_options(self, user: UserHandle) -> dict[str, Any]:
+        """The WebAuthn registration options for `user`."""
+        await self._require_user(user)
+        challenge = secrets.token_bytes(32)
+        existing = await self._credentials(user, rp=self.rp_id)
+        options = generate_registration_options(
+            rp_id=self.rp_id,
+            rp_name="udl",
+            user_name=user,
+            user_id=user.encode("utf-8"),
+            user_display_name=user,
+            challenge=challenge,
+            attestation=AttestationConveyancePreference.NONE,
+            authenticator_selection=AuthenticatorSelectionCriteria(
+                resident_key=ResidentKeyRequirement.PREFERRED,
+                user_verification=UserVerificationRequirement.REQUIRED,
+            ),
+            exclude_credentials=[self._descriptor(credential) for credential in existing],
+        )
+        self._remember(challenge, user, "registration")
+        return json.loads(options_to_json(options))
+
+    async def verify_registration(
+        self,
+        user: UserHandle,
+        credential: dict[str, Any],
+        *,
+        name: str = "Passkey",
+    ) -> PasskeyCredential:
+        """Verify a registration response and store the new passkey."""
+        await self._require_user(user)
+        pending = self._take(credential, "registration", user)
+        try:
+            verified = verify_registration_response(
+                credential=credential,
+                expected_challenge=pending.challenge,
+                expected_rp_id=self.rp_id,
+                expected_origin=self.origin,
+                require_user_verification=True,
+            )
+        except InvalidRegistrationResponse as exc:
+            raise Unauthorized(f"Passkey registration refused: {exc}") from exc
+        credential_id = b64url(verified.credential_id)
+        if await self.get(credential_id) is not None:
+            raise DuplicateKey("A passkey with this credential ID is already registered")
+        raw_transports = credential.get("response", {}).get("transports", [])
+        transports = [value for value in raw_transports if isinstance(value, str)]
+        record = PasskeyCredential(
+            user=user,
+            credential_id=credential_id,
+            public_key=b64url(verified.credential_public_key),
+            sign_count=verified.sign_count,
+            transports=transports,
+            name=name or "Passkey",
+            rp_id=self.rp_id,
+        )
+        return await self._hub.upsert_record(record)
+
+    async def authentication_options(self, user: UserHandle | None = None) -> dict[str, Any]:
+        """The WebAuthn sign-in options, offering only the current host's passkeys."""
+        challenge = secrets.token_bytes(32)
+        existing = await self._credentials(user, rp=self.rp_id) if user is not None else []
+        options = generate_authentication_options(
+            rp_id=self.rp_id,
+            challenge=challenge,
+            allow_credentials=[self._descriptor(credential) for credential in existing],
+            user_verification=UserVerificationRequirement.REQUIRED,
+        )
+        self._remember(challenge, user, "authentication")
+        return json.loads(options_to_json(options))
+
+    async def verify_authentication(self, credential: dict[str, Any]) -> PasskeyCredential:
+        """Verify a sign-in response, advancing the passkey's signature counter."""
+        try:
+            credential_id = str(credential["id"])
+        except (KeyError, TypeError) as exc:
+            raise Unauthorized("The passkey response has no credential ID") from exc
+        record = await self.get(credential_id)
+        if record is None or record.rp_id != self.rp_id:
+            raise Unauthorized("Unknown passkey", hint="Register this passkey on this hub first.")
+        pending = self._take(credential, "authentication", record.user)
+        if pending.user is not None and pending.user != record.user:
+            raise Unauthorized("The passkey belongs to another user")
+        try:
+            verified = verify_authentication_response(
+                credential=credential,
+                expected_challenge=pending.challenge,
+                expected_rp_id=self.rp_id,
+                expected_origin=self.origin,
+                credential_public_key=unb64url(record.public_key),
+                credential_current_sign_count=record.sign_count,
+                require_user_verification=True,
+            )
+        except InvalidAuthenticationResponse as exc:
+            raise Unauthorized(f"Passkey sign-in refused: {exc}") from exc
+        updated = record.model_copy(
+            update={
+                "sign_count": verified.new_sign_count,
+                "last_used_at": self._clock.now(),
+            }
+        )
+        return await self._hub.upsert_record(updated)
+
+    async def remove(self, user: UserHandle, credential_id: str) -> bool:
+        """Remove one of a user's passkeys, refusing to remove their last way to sign in."""
+        async with self._lock:
+            record = await self.get(credential_id)
+            if record is None or record.user != user:
+                return False
+            passkeys = await self._credentials(user)
+            password = await self._hub.list_records(
+                PasswordCredential,
+                RecordQuery(where={"user": user}, limit=1),
+            )
+            if len(passkeys) <= 1 and not password:
+                raise NotAllowed(
+                    "A user must keep a way to sign in: this is their last passkey and they "
+                    "have no password",
+                    hint="Add another passkey or a password before removing this one.",
+                )
+            return await self._hub.delete_record(PasskeyCredential, record.id)
