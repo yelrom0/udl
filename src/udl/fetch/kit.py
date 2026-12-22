@@ -14,6 +14,7 @@ browser can show one.
 """
 
 # System Imports
+import asyncio
 import logging
 import os
 import secrets
@@ -101,15 +102,39 @@ def no_display() -> str | None:
     return "there is no display ($DISPLAY or $WAYLAND_DISPLAY) for a window"
 
 
+class _SharedLane:
+    """One browser lane per profile folder, shared by every LazyBrowser that opens it."""
+
+    def __init__(self, lane: BrowserLane) -> None:
+        self.lane = lane
+        self.users = 0
+        self.closing = False
+        self.closing_task: asyncio.Task[None] | None = None
+
+
+_SHARED_LANES: dict[Path, _SharedLane] = {}
+"""The open lanes, by profile folder. The first LazyBrowser that opens a profile decides the
+lane's `settings` and `clock` for every later user of it (the profile folder is the key)."""
+
+
 class LazyBrowser:
     """udl's browser for the fetcher (udl.fetch.browser's BrowserLane, as udl.fetch.ladder's
     Tabs), and its profile's cookies (as udl.fetch.cookies' Profile), made when first wanted."""
 
-    def __init__(self, profile_dir: Path, settings: FetchSettings, clock: Clock) -> None:
+    def __init__(
+        self,
+        profile_dir: Path,
+        settings: FetchSettings,
+        clock: Clock,
+        guard: Callable[[], None] | None = None,
+    ) -> None:
         self.profile_dir = profile_dir
         self.settings = settings
         self.clock = clock
+        self._guard = guard or (lambda: None)
         self._lane: BrowserLane | None = None
+        self._lane_key: Path | None = None
+        self._holds_lane = False
         self._profile: ProfileCookies | None = None
         self._closing = False
         """Whether the browser is closed for good (udl is stopping): `lane()` opens nothing
@@ -117,17 +142,35 @@ class LazyBrowser:
         self.window_context: Callable[[], BrowserContext | None] = lambda: None
         """The challenge window's context, while it is open (it has the profile then)."""
 
-    def lane(self) -> BrowserLane:
+    async def lane(self) -> BrowserLane:
+        """The browser lane for this profile, waiting for any close of it to finish first: a
+        lane closing for good is never joined."""
+        self._guard()
         if self._closing:
             raise ToolUnavailable("The browser lane is closed", tool="browser")
-        if self._lane is not None:
-            return self._lane
-        browser = _browser_module()
-        lane: BrowserLane = browser.BrowserLane(
-            self.profile_dir, settings=self.settings, clock=self.clock
-        )
-        self._lane = lane
-        return lane
+        key = self.profile_dir.resolve()
+        while True:
+            if self._closing:
+                raise ToolUnavailable("The browser lane is closed", tool="browser")
+            if self._lane is not None:
+                return self._lane
+            shared = _SHARED_LANES.get(key)
+            task = shared.closing_task if shared is not None else None
+            if task is not None and not task.done():
+                await asyncio.shield(task)
+                continue
+            if shared is None:
+                browser = _browser_module()
+                lane: BrowserLane = browser.BrowserLane(
+                    self.profile_dir, settings=self.settings, clock=self.clock
+                )
+                shared = _SharedLane(lane)
+                _SHARED_LANES[key] = shared
+            shared.users += 1
+            self._lane_key = key
+            self._holds_lane = True
+            self._lane = shared.lane
+            return shared.lane
 
     def context(self) -> BrowserContext | None:
         """The context of the browser that has the profile open (the fetcher's, or the
@@ -150,10 +193,12 @@ class LazyBrowser:
 
     @asynccontextmanager
     async def _tab(self, headers: Mapping[str, str], cancel: CancelToken) -> AsyncGenerator[Tab]:
-        async with self.lane().tab(headers=headers, cancel=cancel) as tab:
+        lane = await self.lane()
+        async with lane.tab(headers=headers, cancel=cancel) as tab:
             yield tab
 
     def profile(self) -> ProfileCookies:
+        self._guard()
         if self._profile is not None:
             return self._profile
         browser = _browser_module()
@@ -165,7 +210,8 @@ class LazyBrowser:
 
     async def pause(self) -> None:
         """Let go of the profile (for the window), taking no tabs meanwhile."""
-        await self.lane().pause()
+        lane = await self.lane()
+        await lane.pause()
 
     def resume(self) -> None:
         if self._lane is not None:
@@ -174,8 +220,33 @@ class LazyBrowser:
     async def close(self, *, closing: bool = False) -> None:
         if closing:
             self._closing = True
-        if self._lane is not None:
-            await self._lane.close(closing=closing)
+        if not self._holds_lane or self._lane_key is None:
+            return
+        key = self._lane_key
+        self._holds_lane = False
+        self._lane = None
+        self._lane_key = None
+        shared = _SHARED_LANES.get(key)
+        if shared is None:
+            return
+        shared.users -= 1
+        shared.closing = shared.closing or closing
+        if shared.users > 0:
+            return
+        task = shared.closing_task
+        if task is None:
+
+            async def finish() -> None:
+                try:
+                    await shared.lane.close(closing=shared.closing)
+                finally:
+                    shared.closing_task = None
+                    if shared.users <= 0 and _SHARED_LANES.get(key) is shared:
+                        _SHARED_LANES.pop(key, None)
+
+            task = asyncio.create_task(finish())
+            shared.closing_task = task
+        await asyncio.shield(task)
 
 
 class LazyAsker:
@@ -265,12 +336,14 @@ class FetchKit:
         runner: str | None = None,
         person: Person | None = None,
         display: Callable[[], str | None] = no_display,
+        guard: Callable[[], None] | None = None,
     ) -> None:
         fetch = settings.fetch
         self.settings = fetch
         self.db = db
         self.sites = FetchSites(db, clock)
-        self.browser = LazyBrowser(settings.browser.profile_dir, fetch, clock)
+        self.guard = guard or (lambda: None)
+        self.browser = LazyBrowser(settings.browser.profile_dir, fetch, clock, guard=self.guard)
         self.asker = LazyAsker(self.browser, person=person, display=display)
         self.browser.window_context = lambda: self.asker.context
         self.profile = LazyProfile(self.browser)
@@ -286,6 +359,7 @@ class FetchKit:
             tabs=self.browser,
             sites=self.sites,
             clock=clock,
+            guard=self.guard,
         )
         self.store = PageStore(fetch.store_dir)
         self.queue = FetchQueue(
@@ -305,6 +379,7 @@ class FetchKit:
     async def fetch_pages(self, request: FetchRequest, *, asks: bool) -> FetchBatchInfo:
         """Fetch a request's URLs, waiting for them as it says (`asks`: whether a window may
         open for the person, which an automation never asks for)."""
+        self.guard()
         batch = await self.queue.submit(
             request.urls,
             request.options(),
@@ -334,6 +409,7 @@ class FetchKit:
         return await self.info(await self.queue.cancel(request.id), max_chars=request.max_chars)
 
     async def retry_fetch(self, request: RetryFetchRequest) -> FetchBatchInfo:
+        self.guard()
         batch = await self.queue.retry(request.id, items=request.items, via=request.via)
         return await self.info(batch, max_chars=0)
 
@@ -497,6 +573,7 @@ class FetchKit:
         """Show the person the checks that wait now (or only `sites`'), in one window here,
         whichever udl's fetches wait for them, telling `told` of each site passed. Raises
         ToolUnavailable when no window can open."""
+        self.guard()
         waiting = await self._waiting_items(sites)
         if not waiting:
             log.debug(

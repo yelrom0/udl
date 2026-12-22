@@ -61,6 +61,7 @@ from udl.plugins.ai.base import (
     DoneReason,
     ModelInfo,
     ProviderHealth,
+    ProviderOptions,
     ToolCall,
     Usage,
 )
@@ -173,6 +174,10 @@ class OpenAICompatibleProvider(AIProvider[OpenAIOptions]):
     summary = "Any endpoint that speaks OpenAI's /v1/chat/completions and /v1/models."
     options_model = OpenAIOptions
     supports_pull = False  # (it runs no models of its own: it serves them)
+
+    @classmethod
+    def local_for(cls, options: ProviderOptions) -> bool:
+        return isinstance(options, ProcessOptions) and bool(options.command)
 
     def __init__(
         self,

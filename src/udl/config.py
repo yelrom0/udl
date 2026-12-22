@@ -16,6 +16,7 @@ from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Final, Self
+from urllib.parse import urlsplit, urlunsplit
 
 # Package Imports
 import platformdirs
@@ -46,6 +47,27 @@ from udl.errors import ConfigError
 from udl.plugins.downloaders.base import FilenameTemplate
 
 APP_NAME: Final[str] = "udl"
+
+_DEFAULT_URL_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
+
+
+def normalise_public_url(url: str) -> str:
+    """A public URL as compared and matched: scheme and host lower-case, the scheme's default
+    port dropped, and no trailing slash. Raises ValueError for anything but an http(s) URL
+    with a host."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in _DEFAULT_URL_PORTS:
+        raise ValueError(f"{url!r} is not an http(s) URL")
+    if not host:
+        raise ValueError(f"{url!r} has no host")
+    if ":" in host:
+        host = f"[{host}]"
+    port = parts.port
+    if port is not None and port != _DEFAULT_URL_PORTS.get(scheme):
+        host = f"{host}:{port}"
+    return urlunsplit((scheme, host, parts.path.rstrip("/"), parts.query, parts.fragment))
 
 
 def config_dir() -> Path:
@@ -483,6 +505,35 @@ class Settings(BaseSettings):
     # The same for an app's settings, e.g. [apps.orch]: an app is a plugin of udl.apps.
     apps: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)
     _config_file: Path | None = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def _one_public_url(self) -> Self:
+        hub_url = (
+            normalise_public_url(str(self.hub.public_url))
+            if self.hub.public_url is not None
+            else None
+        )
+        web_url = (
+            normalise_public_url(self.web.public_url) if self.web.public_url is not None else None
+        )
+        if self.hub.enabled and hub_url is not None and web_url is not None and hub_url != web_url:
+            raise ValueError(
+                "[hub] public_url and [web] public_url are both set and different: "
+                f"{hub_url!r} and {web_url!r}"
+            )
+        return self
+
+    @property
+    def public_url(self) -> str | None:
+        """The URL other machines reach this udl at: on a hub, [hub] public_url (or [web]'s
+        when only it is set); on a standalone node, [web] public_url."""
+        if self.hub.enabled and self.hub.public_url is not None:
+            return normalise_public_url(str(self.hub.public_url))
+        return (
+            normalise_public_url(self.web.public_url)
+            if self.web.public_url
+            else self.web.public_url
+        )
 
     @property
     def config_file(self) -> Path | None:

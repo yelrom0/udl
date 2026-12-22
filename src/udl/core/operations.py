@@ -303,6 +303,9 @@ class OperationHints(BaseModel):
     """It reaches outside udl: the web, a service, someone else's inbox."""
     admin: bool = False
     """It changes automations, accounts, AI setup or settings: never a tool for an AI action."""
+    local: bool = False
+    """It runs programs, opens a browser, or reads or writes files on the machine that runs it:
+    refused in a hub workspace that is not allowed local work."""
     mcp: bool = True
     """It is an MCP tool (False: a merge, or a power command, is the person's own: no tool, and
     it refuses an MCP or automation caller itself)."""
@@ -439,9 +442,10 @@ class Operation:
 
 
 def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> OperationMethod:
-    """`method`, refusing an agent any operation its role does not allow. The table is orch's
-    (27.2); this is the only thing that reads it for a call. It is the decorator's own wrapper
-    (so a service's method is bound once, and `UDLService.download` is the guarded method), and
+    """`method`, refusing an agent any operation its role does not allow, and refusing local
+    operations in a workspace that is not allowed local work. The role table is orch's (27.2);
+    this is the only thing that reads it for a call. It is the decorator's own wrapper (so a
+    service's method is bound once, and `UDLService.download` is the guarded method), and
     UDLService.call checks too, before it validates a request.
 
     Whatever else the method takes (an operation may have keyword-only parameters of its own,
@@ -453,6 +457,8 @@ def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> Op
     async def refuse(service: UDLService, request: BaseModel, **extra: object) -> BaseModel:
         from udl.interfaces.security import current_principal
 
+        if hints.local:
+            service.require_local()
         who = current_principal.get()
         if who is not None and who.is_agent:
             from udl.plugins.apps.orch.tokens import refused
