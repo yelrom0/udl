@@ -395,8 +395,8 @@ def _web_bases(settings: Settings) -> list[str]:
     """The base URLs this udl's web UI may be reached at: the public URL if set; else the one
     address the API listens on when api.host names one, or loopback and this machine's host name
     when it listens beyond loopback."""
-    if settings.web.public_url:
-        return [settings.web.public_url.rstrip("/")]
+    if settings.public_url:
+        return [settings.public_url.rstrip("/")]
     port = settings.api.port
     host = settings.api.host
     if host and not _is_loopback(host) and not _is_wildcard(host):

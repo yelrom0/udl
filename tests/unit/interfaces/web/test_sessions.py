@@ -15,13 +15,15 @@ from pathlib import Path
 
 # Package Imports
 import pytest
+from fastapi import Response
 from pydantic import SecretStr
 
 # Local Imports
 from support.clock import FakeClock
 from support.interfaces import Harness
-from udl.config import APISettings, WebSettings
+from udl.config import APISettings, DBConnectionConfig, WebSettings
 from udl.db.records import Record, RecordQuery, RecordScope, SyncRule, record_kinds
+from udl.hub.config import HubSettings
 from udl.interfaces.web.records import WebPairing, WebSession
 from udl.interfaces.web.sessions import (
     Attempts,
@@ -30,6 +32,7 @@ from udl.interfaces.web.sessions import (
     browser_label,
     local_host,
     pairing_links,
+    set_session_cookie,
     web_links,
 )
 
@@ -63,6 +66,30 @@ async def test_pairing_and_web_links_use_ipv6_loopback_when_api_host_is_ipv6_loo
     )
     assert pairing_links(harness.settings, "code") == ["http://[::1]:9999/ui/pair#code"]
     assert web_links(harness.settings) == ["http://[::1]:9999/ui/"]
+
+
+def test_pairing_links_and_cookie_use_the_hub_public_url(tmp_path: Path) -> None:
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "public_url": "https://hub.example",
+            "db": [DBConnectionConfig(name="hub", plugin="memory", url="memory://", primary=True)],
+        }
+    )
+    harness = Harness(
+        tmp_path,
+        api=APISettings(api_key=SecretStr(KEY), port=9999),
+        web=WebSettings(enabled=True),
+        hub=hub,
+    )
+
+    assert pairing_links(harness.settings, "code") == ["https://hub.example/ui/pair#code"]
+    assert web_links(harness.settings) == ["https://hub.example/ui/"]
+    answer = Response()
+    set_session_cookie(
+        answer, "token", harness.settings, SessionStore(harness.settings, harness.db)
+    )
+    assert "secure" in answer.headers["set-cookie"].lower()
 
 
 def secured(
