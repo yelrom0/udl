@@ -29,7 +29,7 @@ from udl.db.records import RecordQuery
 from udl.errors import ConfigError, PluginError
 from udl.hub.config import HubSettings
 from udl.hub.init import config_lines, init_hub, primary_sqlite_file, require_hub_ready
-from udl.hub.manager import hub_manager
+from udl.hub.manager import hub_manager, plugin_for_url
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceServices
 from udl.plugins.databases.sqlite import SQLitePlugin
@@ -121,6 +121,13 @@ async def test_running_init_twice_changes_nothing(tmp_path: Path) -> None:
     assert again.updated_at == first.updated_at
     async with hub_manager(config.hub, found, clock=FakeClock()) as hub:
         assert len(await hub.list_records(Workspace, RecordQuery())) == 1
+
+
+def test_plugin_for_url_refuses_an_invalid_port_without_a_password() -> None:
+    with pytest.raises(ConfigError) as caught:
+        plugin_for_url("postgresql://udl:SECRET@db:notaport/x")
+    assert "SECRET" not in caught.value.message
+    assert "not a database URL" in caught.value.message
 
 
 def test_config_lines_hide_a_hub_database_password(tmp_path: Path) -> None:
@@ -456,13 +463,17 @@ async def test_require_hub_ready_refuses_a_hub_database_with_no_workspaces(
     assert "udl hub init" in (caught.value.hint or "")
 
 
-async def test_require_hub_ready_checks_a_workspace_using_the_template(tmp_path: Path) -> None:
+async def test_require_hub_ready_checks_a_workspace_using_the_template(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     config = sqlite_settings(tmp_path, hub_settings(tmp_path))
     found = plugins()
     await init_hub(config, found, clock=FakeClock())
     async with hub_manager(config.hub, found, clock=FakeClock()) as hub:
         await hub.upsert_record(Workspace(name="templated"))
+    caplog.set_level("WARNING", logger="udl.hub.init")
     await require_hub_ready(config, found)
+    assert "templated" not in caplog.text
 
 
 async def test_init_hub_refuses_an_invalid_workspace_name(tmp_path: Path) -> None:

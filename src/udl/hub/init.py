@@ -60,29 +60,60 @@ def _connection_lines(connection: DBConnectionConfig) -> list[str]:
     return lines
 
 
+def _field_default(name: str) -> object:
+    """The default of `HubSettings`' field `name`, read from the model's own field."""
+    field = HubSettings.model_fields[name]
+    value: object = field.get_default(call_default_factory=True)
+    return value
+
+
+def _toml_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return _toml(value)
+    if isinstance(value, list):
+        return json.dumps(value, ensure_ascii=False)
+    return _toml(str(value))
+
+
 def config_lines(
     hub: HubSettings,
     workspaces: Sequence[str] | None = None,
     *,
     local: str | None = None,
 ) -> str:
-    """The whole `[hub]` config: enabled, its db connections, workspace_db and every
-    workspace's table."""
+    """The `[hub]` config: every setting that isn't at its default (its db connections,
+    public_url, trusted_proxies, workspace_db, max_active_runtimes) and every workspace's
+    table."""
     names = list(workspaces) if workspaces is not None else list(hub.workspaces)
     if local is not None and local not in names:
         names.append(local)
-    lines = ["[hub]", "enabled = true", "db = ["]
-    for connection in hub.db:
-        lines.extend(_connection_lines(connection))
-    lines.append("]")
-    if hub.public_url is not None:
-        lines.append(f"public_url = {_toml(str(hub.public_url))}")
-    if hub.max_active_runtimes != 50:
-        lines.append(f"max_active_runtimes = {hub.max_active_runtimes}")
-    workspace_db = without_passwords(hub.workspace_db)
-    if workspace_db != hub.workspace_db:
-        lines.append(_REDACTED_COMMENT)
-    lines.append(f"workspace_db = {_toml(workspace_db)}")
+    lines = ["[hub]"]
+    for name in HubSettings.model_fields:
+        if name == "workspaces":
+            continue
+        if name == "enabled":
+            lines.append("enabled = true")
+            continue
+        value = getattr(hub, name)
+        if name == "db":
+            lines.append("db = [")
+            for connection in hub.db:
+                lines.extend(_connection_lines(connection))
+            lines.append("]")
+            continue
+        if name == "workspace_db":
+            workspace_db = without_passwords(str(value))
+            if workspace_db != value:
+                lines.append(_REDACTED_COMMENT)
+            lines.append(f"workspace_db = {_toml(workspace_db)}")
+            continue
+        if value == _field_default(name):
+            continue
+        lines.append(f"{name} = {_toml_value(value)}")
     for name in names:
         lines.append("")
         lines.append(f"[hub.workspaces.{name}]")
