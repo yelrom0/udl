@@ -113,6 +113,8 @@ class _SharedLane:
 
 
 _SHARED_LANES: dict[Path, _SharedLane] = {}
+"""The open lanes, by profile folder. The first LazyBrowser that opens a profile decides the
+lane's `settings` and `clock` for every later user of it (the profile folder is the key)."""
 
 
 class LazyBrowser:
@@ -140,26 +142,35 @@ class LazyBrowser:
         self.window_context: Callable[[], BrowserContext | None] = lambda: None
         """The challenge window's context, while it is open (it has the profile then)."""
 
-    def lane(self) -> BrowserLane:
+    async def lane(self) -> BrowserLane:
+        """The browser lane for this profile, waiting for any close of it to finish first: a
+        lane closing for good is never joined."""
         self._guard()
         if self._closing:
             raise ToolUnavailable("The browser lane is closed", tool="browser")
-        if self._lane is not None:
-            return self._lane
         key = self.profile_dir.resolve()
-        shared = _SHARED_LANES.get(key)
-        if shared is None:
-            browser = _browser_module()
-            lane: BrowserLane = browser.BrowserLane(
-                self.profile_dir, settings=self.settings, clock=self.clock
-            )
-            shared = _SharedLane(lane)
-            _SHARED_LANES[key] = shared
-        shared.users += 1
-        self._lane_key = key
-        self._holds_lane = True
-        self._lane = shared.lane
-        return shared.lane
+        while True:
+            if self._closing:
+                raise ToolUnavailable("The browser lane is closed", tool="browser")
+            if self._lane is not None:
+                return self._lane
+            shared = _SHARED_LANES.get(key)
+            task = shared.closing_task if shared is not None else None
+            if task is not None and not task.done():
+                await asyncio.shield(task)
+                continue
+            if shared is None:
+                browser = _browser_module()
+                lane: BrowserLane = browser.BrowserLane(
+                    self.profile_dir, settings=self.settings, clock=self.clock
+                )
+                shared = _SharedLane(lane)
+                _SHARED_LANES[key] = shared
+            shared.users += 1
+            self._lane_key = key
+            self._holds_lane = True
+            self._lane = shared.lane
+            return shared.lane
 
     def context(self) -> BrowserContext | None:
         """The context of the browser that has the profile open (the fetcher's, or the
@@ -180,16 +191,10 @@ class LazyBrowser:
     ) -> AbstractAsyncContextManager[Tab]:
         return self._tab(headers, cancel)
 
-    async def _wait_for_shared_close(self) -> None:
-        shared = _SHARED_LANES.get(self.profile_dir.resolve())
-        task = shared.closing_task if shared is not None else None
-        if task is not None and not task.done():
-            await asyncio.shield(task)
-
     @asynccontextmanager
     async def _tab(self, headers: Mapping[str, str], cancel: CancelToken) -> AsyncGenerator[Tab]:
-        await self._wait_for_shared_close()
-        async with self.lane().tab(headers=headers, cancel=cancel) as tab:
+        lane = await self.lane()
+        async with lane.tab(headers=headers, cancel=cancel) as tab:
             yield tab
 
     def profile(self) -> ProfileCookies:
@@ -205,8 +210,8 @@ class LazyBrowser:
 
     async def pause(self) -> None:
         """Let go of the profile (for the window), taking no tabs meanwhile."""
-        await self._wait_for_shared_close()
-        await self.lane().pause()
+        lane = await self.lane()
+        await lane.pause()
 
     def resume(self) -> None:
         if self._lane is not None:
@@ -233,10 +238,7 @@ class LazyBrowser:
 
             async def finish() -> None:
                 try:
-                    closed_for_good = shared.closing
-                    await shared.lane.close(closing=closed_for_good)
-                    if shared.closing and not closed_for_good:
-                        await shared.lane.close(closing=True)
+                    await shared.lane.close(closing=shared.closing)
                 finally:
                     shared.closing_task = None
                     if shared.users <= 0 and _SHARED_LANES.get(key) is shared:
