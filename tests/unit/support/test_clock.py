@@ -1,7 +1,7 @@
 """
-------------------
+----------------
 - test_clock.py -
-------------------
+----------------
 
 FakeClock's `asleep` helper waits in real time for the sleepers a test expects before moving
 the clock.
