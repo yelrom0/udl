@@ -240,6 +240,7 @@ from udl.plugins.sites.base import SitePlugin
 
 if TYPE_CHECKING:
     from udl.fetch.window import Person
+    from udl.hub.services import WorkspaceRuntimes
 
 log = logging.getLogger(__name__)
 
@@ -279,8 +280,14 @@ class UDLService:
         lock: InstanceLock | None = None,
         progress_interval: float = 0.25,
         person: Person | None = None,
+        workspace: str | None = None,
+        workspace_lock: bool = True,
     ) -> None:
         self.settings = settings
+        self.workspace = workspace
+        """The workspace this service belongs to on a hub, or None on a standalone udl."""
+        self.workspace_runtimes: WorkspaceRuntimes | None = None
+        """The hub's workspace runtime supervisor, when this service is a hub's (`udl serve`)."""
         self.clock: Clock = clock or SystemClock()
         if registry is None:
             registry = PluginRegistry.discover(settings.plugin_dirs)
@@ -347,11 +354,21 @@ class UDLService:
             progress_interval=progress_interval,
             on_end=self._download_ended,
         )
-        self._lock = lock if lock is not None else InstanceLock(data_dir() / "udl.lock")
+        if lock is not None:
+            self._lock = lock
+        elif workspace is not None and workspace_lock:
+            self._lock = InstanceLock(data_dir() / "workspaces" / f"{workspace}.lock")
+        else:
+            self._lock = InstanceLock(data_dir() / "udl.lock")
         self._secrets = secrets
         self._plugin_settings = PluginSettingsManager(
             settings, registry, self.db, lambda: self.secrets
         )
+
+    def use_workspace_lock(self, workspace: str) -> None:
+        """Hold this workspace's own instance lock (a service a hub made for it)."""
+        self._lock.release()
+        self._lock = InstanceLock(data_dir() / "workspaces" / f"{workspace}.lock")
 
     @property
     def secrets(self) -> SecretStore:
@@ -1388,8 +1405,20 @@ class UDLService:
         """Say which udl runs the automations (running here, elsewhere, stopped: start `udl
         serve`, or disabled) and what waits: queued, running and waiting runs, pending events,
         when an event was last dispatched, the next schedules, and how each account's watcher
-        is (running, or failing and started again after a while)."""
-        return await self.automations.status(request)
+        is (running, or failing and started again after a while). On a hub, also each
+        workspace's runtime separately."""
+        status = await self.automations.status(request)
+        if self.workspace is None and self.settings.hub.enabled:
+            if self.workspace_runtimes is not None:
+                workspaces, hub_error = await self.workspace_runtimes.status_report()
+            else:
+                from udl.hub.services import workspace_status_report
+
+                workspaces, hub_error = await workspace_status_report(
+                    self.settings, self.registry, self.clock
+                )
+            status = status.model_copy(update={"workspaces": workspaces, "hub_error": hub_error})
+        return status
 
     # -- schedules -----------------------------------------------------------------------------
 

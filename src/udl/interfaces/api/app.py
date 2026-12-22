@@ -39,6 +39,7 @@ from udl.config import Settings
 from udl.core.operations import Caller, current_caller
 from udl.core.service import ServiceFactory, UDLService
 from udl.errors import ErrorCode, ErrorInfo, NotAllowed, UDLError, Unauthorized
+from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
@@ -124,10 +125,25 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     service.accounts.callback_url = f"{base.rstrip('/')}{CALLBACK_PATH}"  # (OAuth's answers)
     mcp = create_server(lambda: service, service.operations)
     mcp_app = mcp.streamable_http_app(streamable_http_path=MCP_PATH, host=settings.api.host)
+    workspace_services: WorkspaceServices | None = None
+    workspace_runtimes: WorkspaceRuntimes | None = None
+    if settings.hub.enabled:
+        workspace_services = WorkspaceServices(
+            settings,
+            registry=service.registry,
+            clock=service.clock,
+            make_service=make_service,
+        )
+        workspace_runtimes = WorkspaceRuntimes(workspace_services)
+        service.workspace_runtimes = workspace_runtimes
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         async with service, mcp.session_manager.run():
+            if workspace_services is not None and workspace_runtimes is not None:
+                async with workspace_services, workspace_runtimes:
+                    yield
+                return
             if not settings.automations.enabled:
                 yield
                 return
@@ -143,6 +159,8 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     )
     app.state.settings = settings
     app.state.service = service
+    app.state.workspace_services = workspace_services
+    app.state.workspace_runtimes = workspace_runtimes
     app.state.sessions = session_store(settings)
     # (The event stream before the generated routes: /events/stream is not /events/{id}.)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
