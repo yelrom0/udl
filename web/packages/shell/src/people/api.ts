@@ -225,17 +225,16 @@ export function said(error: unknown): string {
 	return String(error);
 }
 
-export async function signInPerson(
-	user: string,
-	password: string,
-	code: string,
-): Promise<void> {
+export async function signInPerson(user: string, password: string, code: string): Promise<void> {
 	await request("/auth/sign-in", { method: "POST", body: { user, password, code } });
 }
 
 export async function passkeySignInOptions(user: string): Promise<unknown> {
 	const body = user === "" ? {} : { user };
-	const answer = object(await request("/auth/passkeys/sign-in/options", { method: "POST", body }), "options");
+	const answer = object(
+		await request("/auth/passkeys/sign-in/options", { method: "POST", body }),
+		"options",
+	);
 	return answer.options;
 }
 
@@ -244,7 +243,10 @@ export async function passkeySignInVerify(credential: unknown): Promise<void> {
 }
 
 export async function lookupInvite(token: string): Promise<InviteInfo> {
-	const body = object(await request("/auth/invite/lookup", { method: "POST", body: { token } }), "invite");
+	const body = object(
+		await request("/auth/invite/lookup", { method: "POST", body: { token } }),
+		"invite",
+	);
 	return {
 		workspace: text(body.workspace, "workspace"),
 		role: text(body.role, "role"),

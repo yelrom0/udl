@@ -125,7 +125,7 @@ function AccountPage() {
 		if (loading) {
 			return (
 				<div className="mx-auto w-full max-w-3xl p-4">
-					<p role="status">Loading your account…</p>
+					<output>Loading your account…</output>
 				</div>
 			);
 		}
@@ -157,11 +157,7 @@ function AccountPage() {
 					{problem}
 				</p>
 			)}
-			{notice === null ? null : (
-				<p role="status" className="alert alert-success text-sm">
-					{notice}
-				</p>
-			)}
+			{notice === null ? null : <output className="alert alert-success text-sm">{notice}</output>}
 			<Card title="You">
 				<p className="text-lg font-semibold break-words">
 					{account.user.display_name || account.user.handle}{" "}
@@ -191,7 +187,12 @@ function AccountPage() {
 				onProblem={setProblem}
 				onNotice={setNotice}
 			/>
-			<PasswordSection account={account} reload={reload} onProblem={setProblem} onNotice={setNotice} />
+			<PasswordSection
+				account={account}
+				reload={reload}
+				onProblem={setProblem}
+				onNotice={setNotice}
+			/>
 			<SecondFactorSection
 				account={account}
 				reload={reload}
@@ -318,8 +319,7 @@ function PasskeysSection({
 			)}
 			{onlyWayIn ? (
 				<p className="text-xs opacity-70">
-					This is your only way in, so it can't be removed. Add a password or another passkey
-					first.
+					This is your only way in, so it can't be removed. Add a password or another passkey first.
 				</p>
 			) : null}
 			<div className="flex flex-col gap-2 sm:flex-row sm:items-end">
@@ -334,12 +334,7 @@ function PasskeysSection({
 						onChange={(event) => setName(event.target.value)}
 					/>
 				</div>
-				<button
-					type="button"
-					className="btn btn-primary"
-					disabled={busy !== null}
-					onClick={add}
-				>
+				<button type="button" className="btn btn-primary" disabled={busy !== null} onClick={add}>
 					Add a passkey
 				</button>
 			</div>
@@ -656,11 +651,7 @@ function SessionsSection({
 			try {
 				const ended = await endOtherSessions();
 				await reload();
-				onNotice(
-					ended === 1
-						? "Ended 1 other session."
-						: `Ended ${ended} other sessions.`,
-				);
+				onNotice(ended === 1 ? "Ended 1 other session." : `Ended ${ended} other sessions.`);
 			} catch (error) {
 				onProblem(said(error));
 			} finally {
@@ -690,9 +681,7 @@ function SessionsSection({
 							type="button"
 							className="btn btn-sm btn-outline self-start sm:self-auto"
 							disabled={busy !== null}
-							onClick={() =>
-								end(item.id, item.user_agent || "Unknown device", item.current)
-							}
+							onClick={() => end(item.id, item.user_agent || "Unknown device", item.current)}
 						>
 							End session
 						</button>
@@ -799,9 +788,7 @@ function TokensSection({
 		<Card title="Personal tokens">
 			{issued === null ? null : (
 				<div className="alert alert-warning flex-col items-start gap-2">
-					<p className="text-sm font-medium">
-						Copy this token now. It will not be shown again.
-					</p>
+					<p className="text-sm font-medium">Copy this token now. It will not be shown again.</p>
 					<code className="w-full break-all rounded-box bg-base-100 px-2 py-1 text-sm">
 						{issued}
 					</code>
@@ -916,9 +903,7 @@ function TokensSection({
 							))}
 						</div>
 					)}
-					<p className="mt-1 text-xs opacity-60">
-						Leave all unchecked for every workspace.
-					</p>
+					<p className="mt-1 text-xs opacity-60">Leave all unchecked for every workspace.</p>
 				</fieldset>
 				<div>
 					<label className="label" htmlFor="account-token-expires">

@@ -10,8 +10,8 @@ import { useEffect, useRef, useState } from "react";
 import {
 	acceptPasswordInvite,
 	finishPasskeyInvite,
-	lookupInvite,
 	type InviteInfo,
+	lookupInvite,
 	said,
 	startPasskeyInvite,
 	startPasswordInvite,
@@ -102,8 +102,8 @@ function InvitePage() {
 			code,
 		})
 			.then((answer) => {
-				usePeople.getState().setPerson(false);
-				session.setState({ state: "signed-in" });
+				// (The layout changes when the session becomes signed in; wait until the codes
+				// are acknowledged, or the page would remount and lose them before they are read.)
 				setCodes(answer.recovery_codes);
 				setStage("recovery");
 			})
@@ -120,9 +120,7 @@ function InvitePage() {
 			return;
 		}
 		if (!passkeysSupported()) {
-			setProblem(
-				"This browser can't use passkeys. Use a password and authenticator app instead.",
-			);
+			setProblem("This browser can't use passkeys. Use a password and authenticator app instead.");
 			return;
 		}
 		setBusy(true);
@@ -158,7 +156,7 @@ function InvitePage() {
 	if (stage === "loading") {
 		return (
 			<div className="flex min-h-screen items-center justify-center p-4">
-				<p role="status">Reading your invitation…</p>
+				<output>Reading your invitation…</output>
 			</div>
 		);
 	}
@@ -180,7 +178,14 @@ function InvitePage() {
 		return (
 			<div className="mx-auto w-full max-w-2xl p-4">
 				<h1 className="mb-4 text-2xl font-bold">You're in</h1>
-				<RecoveryCodes codes={codes} onDone={() => void navigate({ to: "/account" })} />
+				<RecoveryCodes
+					codes={codes}
+					onDone={() => {
+						usePeople.getState().setPerson(false);
+						session.setState({ state: "signed-in" });
+						void navigate({ to: "/account" });
+					}}
+				/>
 			</div>
 		);
 	}
@@ -260,9 +265,7 @@ function InvitePage() {
 									Scan this QR code with your authenticator app, or enter the secret by hand.
 								</p>
 								{handle.trim() === "" ? (
-									<p className="text-sm opacity-75">
-										Enter your handle above to see your QR code.
-									</p>
+									<p className="text-sm opacity-75">Enter your handle above to see your QR code.</p>
 								) : (
 									<div className="flex flex-col items-start gap-3 sm:flex-row">
 										<QrCode

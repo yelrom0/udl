@@ -82,9 +82,7 @@ export async function getPasskey(options: unknown): Promise<PasskeyResult> {
 	}
 	let parsed: PublicKeyCredentialRequestOptions;
 	try {
-		parsed = statics.parseRequestOptionsFromJSON(
-			options as PublicKeyCredentialRequestOptionsJSON,
-		);
+		parsed = statics.parseRequestOptionsFromJSON(options as PublicKeyCredentialRequestOptionsJSON);
 	} catch {
 		throw new Error("udl sent passkey options this browser could not read.");
 	}

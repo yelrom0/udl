@@ -6,12 +6,7 @@
 
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import {
-	passkeySignInOptions,
-	passkeySignInVerify,
-	said,
-	signInPerson,
-} from "../people/api";
+import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
 import { SignInError, session, signIn } from "../stores/session";

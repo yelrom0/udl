@@ -1,10 +1,4 @@
-export function RecoveryCodes({
-	codes,
-	onDone,
-}: {
-	codes: readonly string[];
-	onDone?: () => void;
-}) {
+export function RecoveryCodes({ codes, onDone }: { codes: readonly string[]; onDone: () => void }) {
 	return (
 		<div className="card border border-warning bg-base-100">
 			<div className="card-body gap-3">
@@ -13,20 +7,21 @@ export function RecoveryCodes({
 					Write these codes down and keep them somewhere safe. Each one signs you in once if you
 					lose your password or authenticator. They are shown only this once.
 				</p>
-				<ul className="grid grid-cols-1 gap-1 font-mono text-sm sm:grid-cols-2" aria-label="Recovery codes">
+				<ul
+					className="grid grid-cols-1 gap-1 font-mono text-sm sm:grid-cols-2"
+					aria-label="Recovery codes"
+				>
 					{codes.map((code) => (
 						<li key={code} className="rounded-box bg-base-200 px-2 py-1">
 							{code}
 						</li>
 					))}
 				</ul>
-				{onDone === undefined ? null : (
-					<div className="card-actions justify-end">
-						<button type="button" className="btn btn-primary" onClick={onDone}>
-							I've saved my recovery codes
-						</button>
-					</div>
-				)}
+				<div className="card-actions justify-end">
+					<button type="button" className="btn btn-primary" onClick={onDone}>
+						I've saved my recovery codes
+					</button>
+				</div>
 			</div>
 		</div>
 	);

@@ -43,12 +43,7 @@ export const Route = createRootRoute({
 			await usePeople.getState().loadMethods();
 		}
 		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
-		if (
-			state === "signed-out" &&
-			path !== "/login" &&
-			path !== "/pair" &&
-			path !== "/invite"
-		) {
+		if (state === "signed-out" && path !== "/login" && path !== "/pair" && path !== "/invite") {
 			throw redirect({ to: "/login" });
 		}
 	},
@@ -162,8 +157,7 @@ function Layout() {
 										This page isn't available for your account yet.
 									</h1>
 									<p>
-										You can manage your own account while the rest of this udl is prepared for
-										you.
+										You can manage your own account while the rest of this udl is prepared for you.
 									</p>
 									<div className="card-actions justify-end">
 										<Link to="/account" className="btn btn-primary">
