@@ -304,6 +304,8 @@ class Dispatcher:
         one: a self-merge leaves the worktree the session runs in, and the end is what frees it."""
         self._idle: set[str] = set()
         """The agents already told they have nothing to do (28.5), for this stretch of it."""
+        self._failing: set[str] = set()
+        """The agents already logged as failing: logged once, until a step works again."""
         self._idle_stretches: dict[str, int] = {}
         """How many idle stretches each agent has had: what makes each one's event its own."""
         self._run = uuid4().hex[:8]
@@ -522,7 +524,13 @@ class Dispatcher:
                 agent = fresh
                 await self._step(agent)
             except Exception as error:  # noqa: BLE001 - (one agent's trouble is not another's)
-                log.warning("dispatching to %s: %r", agent.name, error)
+                if agent.name not in self._failing:
+                    self._failing.add(agent.name)
+                    log.warning("dispatching to %s: %s", agent.name, error)
+            else:
+                if agent.name in self._failing:
+                    self._failing.discard(agent.name)
+                    log.info("dispatching to %s works again", agent.name)
             await self._rest(agent)
 
     async def _rest(self, agent: stored.Agent) -> None:
