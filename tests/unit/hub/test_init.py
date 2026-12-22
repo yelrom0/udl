@@ -183,11 +183,21 @@ def test_serve_stops_with_a_hint_when_the_hub_database_is_missing(
     assert called == []
 
 
-async def test_workspace_services_enter_refuses_a_missing_hub_database(tmp_path: Path) -> None:
+def test_serve_api_refuses_a_missing_hub_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.interfaces.api.serve import serve
+
     config = sqlite_settings(tmp_path, hub_settings(tmp_path))
-    services = WorkspaceServices(config, plugins())
+    called: list[object] = []
+
+    def fake_granian(*args: object, **kwargs: object) -> None:
+        called.append((args, kwargs))
+
+    monkeypatch.setattr("udl.interfaces.api.serve.Granian", fake_granian)
 
     with pytest.raises(ConfigError) as caught:
-        await services.__aenter__()
+        serve(config)
 
     assert "udl hub init" in (caught.value.hint or "")
+    assert called == []
