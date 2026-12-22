@@ -24,6 +24,7 @@ from pydantic import SecretStr
 from support.browser import needs_chromium
 from udl.config import APISettings, Settings, WebSettings
 from udl.hub.config import HubSettings
+from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import SESSION_COOKIE
 from udl.people.records import User, UserStatus
@@ -101,6 +102,7 @@ async def origin() -> AsyncIterator[str]:
             while not server.started:  # noqa: ASYNC110 - (a server has no event for it)
                 await asyncio.sleep(0.01)
         hub = app.state.workspace_services.hub
+        await hub.upsert_record(Workspace(name="default"))
         await hub.upsert_record(User(handle="alice", status=UserStatus.ACTIVE, hub_admin=True))
         yield f"http://localhost:{port}"
     finally:
