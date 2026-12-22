@@ -169,7 +169,13 @@ class HubSettings(BaseModel):
 
 # (Imported here, after HubSettings is defined: udl.config imports HubSettings at the bottom of
 # its module, so either module may be imported first.)
-from udl.config import AuthSettings, DBConnectionConfig, DBSettings, OnePasswordSettings, Settings  # noqa: E402
+from udl.config import (  # noqa: E402
+    AuthSettings,
+    DBConnectionConfig,
+    DBSettings,
+    OnePasswordSettings,
+    Settings,
+)
 from udl.plugins.settings import FileOnly  # noqa: E402
 
 
