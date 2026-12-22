@@ -68,7 +68,7 @@ from udl.fetch.content import (
     is_javascript_shell,
     media_type,
 )
-from udl.http import USER_AGENT
+from udl.http import USER_AGENT, settled
 from udl.plugins.downloaders.base import CancelToken, Cookie, cancellable
 from udl.plugins.downloaders.errors import http_status_error, httpx_error
 
@@ -357,15 +357,15 @@ class HttpStatic:
     ) -> Snapshot:
         limit = self._settings.max_page
         try:
-            async with (
+            client = settled(
                 httpx.AsyncClient(
                     headers=dict(headers),
                     cookies=jar,  # (shared: what the site sets is kept in it)
                     follow_redirects=True,
                     timeout=self._settings.timeout.total_seconds(),
-                ) as client,
-                client.stream("GET", url) as response,
-            ):
+                )
+            )
+            async with client, client.stream("GET", url) as response:
                 body = bytearray()
                 truncated = False
                 async for chunk in response.aiter_bytes():
