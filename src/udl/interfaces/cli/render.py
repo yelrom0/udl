@@ -852,7 +852,7 @@ def status(console: Console, shown: RuntimeStatus) -> None:
         AutomationState.RUNNING: "[green]running here[/]",
         AutomationState.ELSEWHERE: f"running in [bold]{escape(shown.holder or '')}[/]",
         AutomationState.STOPPED: "[yellow]stopped[/]: nothing runs them (start `udl serve`)",
-        AutomationState.DISABLED: "disabled ([automations] enabled = false)",
+        AutomationState.DISABLED: f"disabled ({escape('[automations] enabled = false')})",
     }[shown.automations]
     rows = [
         ("Automations", said),
