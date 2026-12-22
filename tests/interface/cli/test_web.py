@@ -53,6 +53,16 @@ def test_web_pair_gives_a_link_with_the_code_in_the_fragment(tmp_path: Path) -> 
     assert len(code) >= 43
 
 
+def test_web_pair_without_a_key_prints_a_usable_link(tmp_path: Path) -> None:
+    config = tmp_path / "open.toml"
+    config.write_text("[web]\nenabled = true\n")
+    harness = Harness(tmp_path, web=WebSettings(enabled=True))
+    result = CLI(harness)("--config", config, "web", "pair")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == f"http://127.0.0.1:{harness.settings.api.port}/ui/"
+
+
 def test_web_browsers_lists_and_forget_ends_a_session(tmp_path: Path) -> None:
     harness = secured(tmp_path)
 

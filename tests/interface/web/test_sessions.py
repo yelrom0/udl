@@ -14,12 +14,13 @@ import socket
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TypedDict
+from typing import Any, TypedDict
 from uuid import UUID
 
 # Package Imports
 import httpx
 import pytest
+from fastapi.sse import EventSourceResponse
 from pydantic import SecretStr
 from starlette.requests import Request
 
@@ -28,10 +29,9 @@ from support.api import client_for
 from support.clock import FakeClock
 from support.interfaces import A, Harness
 from udl.config import APISettings, WebSettings
-from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
+from udl.interfaces.api.app import create_app
 from udl.interfaces.security import Principal, PrincipalKind, current_principal
-from udl.interfaces.web.records import WebSession
 from udl.interfaces.web.sessions import (
     CSRF_HEADER,
     SESSION_COOKIE,
@@ -148,6 +148,17 @@ async def test_signing_out_ends_the_session(tmp_path: Path) -> None:
     # (The browser is told to drop it too.)
     assert "set-cookie" in signed_out.headers
     assert sites.status_code == 401
+
+
+async def test_signing_out_from_another_origin_is_refused(tmp_path: Path) -> None:
+    async with client_for(secured(tmp_path)) as client:
+        token = session_cookie(await sign_in(client))
+        keep(client, token)
+        refused = await client.delete("/session", headers={"Origin": "https://evil.example"})
+        sites = await client.get("/sites")
+
+    assert refused.status_code == 403
+    assert sites.status_code == 200
 
 
 async def test_a_write_with_a_session_needs_the_csrf_header(tmp_path: Path) -> None:
@@ -272,6 +283,15 @@ async def test_a_body_that_is_not_a_sign_in_is_a_400(tmp_path: Path) -> None:
         answer = await client.post("/session", json={"key": KEY})
 
     assert answer.status_code == 400
+
+
+async def test_a_pairing_code_too_long_for_a_real_one_is_refused(tmp_path: Path) -> None:
+    async with client_for(secured(tmp_path)) as client:
+        answer = await client.post("/session", json={"pairing": "x" * 44})
+        real_length = await client.post("/session", json={"pairing": "x" * 43})
+
+    assert answer.status_code == 400
+    assert real_length.status_code == 401
 
 
 async def test_the_mcp_server_takes_the_key_and_not_the_cookie(tmp_path: Path) -> None:
@@ -511,36 +531,61 @@ async def test_a_slid_session_sends_the_cookie_again_with_its_new_max_age(tmp_pa
     assert "set-cookie" not in quiet.headers
 
 
-async def test_the_event_stream_does_not_slide_a_session(tmp_path: Path) -> None:
-    """(The stream's route answers with its own Response, so a cookie set there would be lost;
-    the page's next ordinary call slides the session instead.)"""
+def all_routes(routes: list[Any]) -> list[Any]:
+    """Every route, descending into FastAPI's included routers."""
+    found: list[Any] = []
+    for route in routes:
+        original = getattr(route, "original_router", None)
+        if original is not None:
+            found.extend(all_routes(original.routes))
+        else:
+            found.append(route)
+    return found
+
+
+async def test_every_stream_route_does_not_slide_a_session(tmp_path: Path) -> None:
+    """(A stream's route answers with its own Response, so a cookie set there would be lost;
+    the page's next ordinary call slides the session instead. Every stream route is checked,
+    discovered by its response class, so a new one cannot be forgotten.)"""
     clock = FakeClock()
     harness = secured(tmp_path, session_hours=720, clock=clock)
+    app = create_app(harness.settings, make_service=harness.service)
+    streams = [
+        route
+        for route in all_routes(app.router.routes)
+        if getattr(route, "response_class", None) is EventSourceResponse
+    ]
+    assert {
+        "/events/stream",
+        "/orch/sessions/{session}/stream",
+        "/orch/chats/{chat}/stream",
+        "/downloads/{id}/events",
+    } <= {route.path for route in streams}
     async with harness.db:
         store = SessionStore(harness.settings, harness.db, clock=clock)
-        token = await store.sign_in("Firefox on Linux")
-        await clock.advance(timedelta(hours=1, minutes=1))
-        [before] = await harness.db.list_records(WebSession, RecordQuery())
-        app = SimpleNamespace(state=SimpleNamespace(sessions=store))
-        request = Request(
-            {
+        for route in streams:
+            token = await store.sign_in(route.path)
+            await clock.advance(timedelta(hours=1, minutes=1))
+            before = next(record for record in await store.browsers() if record.label == route.path)
+            scope = {
                 "type": "http",
                 "method": "GET",
-                "path": "/events/stream",
+                "path": route.path,
+                "route": route,
                 "headers": [(b"cookie", f"{SESSION_COOKIE}={token}".encode())],
-                "app": app,
+                "app": SimpleNamespace(state=SimpleNamespace(sessions=store)),
             }
-        )
+            request = Request(scope)
 
-        await authenticate(harness.settings, request)
+            await authenticate(harness.settings, request)
 
-        assert getattr(request.state, "slid_session", None) is None
-        [after] = await harness.db.list_records(WebSession, RecordQuery())
-        assert after.last_seen_at == before.last_seen_at
-        assert after.expires_at == before.expires_at
-        slid = await store.check(token)
-        assert slid.live
-        assert slid.slid
+            assert getattr(request.state, "slid_session", None) is None
+            after = next(record for record in await store.browsers() if record.label == route.path)
+            assert after.last_seen_at == before.last_seen_at
+            assert after.expires_at == before.expires_at
+            slid = await store.check(token)
+            assert slid.live
+            assert slid.slid
 
 
 async def test_list_browsers_and_forget_one(tmp_path: Path) -> None:
@@ -617,7 +662,7 @@ async def test_pairing_without_an_api_key_gives_the_plain_link(tmp_path: Path) -
 
     assert answer.status_code == 200
     body = answer.json()
-    assert body["links"] == ["/ui/"]
+    assert body["links"] == [f"http://127.0.0.1:{harness.settings.api.port}/ui/"]
     assert body["expires_at"] is None
 
 
