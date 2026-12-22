@@ -192,6 +192,25 @@ class MemoryDatabase(DatabasePlugin):
             self._of(type(record))[record.id] = _copy(type(record), record)
         return [record.model_copy() for record in kept]
 
+    async def swap_record[R: Record](self, old: R, new: R) -> bool:
+        if new.id != old.id:
+            raise ValueError("swap_record needs records with the same id")
+        if new.updated_at <= old.updated_at:
+            raise ValueError("swap_record needs new.updated_at later than old.updated_at")
+        kind = type(old)
+        records = self._of(kind)
+        stored = records.get(old.id)
+        if stored is None or (
+            stored.id,
+            stored.created_at,
+            stored.updated_at,
+        ) != (old.id, old.created_at, old.updated_at):
+            return False
+        record = new.model_copy(update={"created_at": stored.created_at})
+        _check_unique(record, records.values())
+        records[record.id] = _copy(kind, record)
+        return True
+
     async def delete_record(self, kind: type[Record], record_id: UUID) -> bool:
         return self._of(kind).pop(record_id, None) is not None
 

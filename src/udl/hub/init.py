@@ -21,7 +21,7 @@ from sqlalchemy.exc import ArgumentError
 
 # Local Imports
 from udl.clock import Clock
-from udl.config import DBConnectionConfig, Settings, expand_path
+from udl.config import DBConnectionConfig, Settings, expand_path, format_duration
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, UDLError
 from udl.plugins.registry import DATABASES, PluginRegistry
@@ -86,8 +86,8 @@ def config_lines(
     local: str | None = None,
 ) -> str:
     """The `[hub]` config: every setting that isn't at its default (its db connections,
-    public_url, trusted_proxies, workspace_db, max_active_runtimes) and every workspace's
-    table."""
+    public_url, trusted_proxies, workspace_db, max_active_runtimes, auth) and every
+    workspace's table."""
     names = list(workspaces) if workspaces is not None else list(hub.workspaces)
     if local is not None and local not in names:
         names.append(local)
@@ -110,6 +110,15 @@ def config_lines(
             if workspace_db != value:
                 lines.append(_REDACTED_COMMENT)
             lines.append(f"workspace_db = {_toml(workspace_db)}")
+            continue
+        if name == "auth":
+            auth = hub.auth
+            if auth == _field_default(name):
+                continue
+            lines.append("")
+            lines.append("[hub.auth]")
+            lines.append(f"max_failures = {auth.max_failures}")
+            lines.append(f"lockout = {_toml(format_duration(auth.lockout))}")
             continue
         if value == _field_default(name):
             continue

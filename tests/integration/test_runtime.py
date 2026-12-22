@@ -26,6 +26,7 @@ from fastapi import FastAPI
 # Local Imports
 from support.actions import fake_action
 from support.api import BASE_URL
+from support.databases import PLUGINS, connection_for
 from support.engine import registry
 from support.tasks import held
 from udl.automations.bus import NewEvent
@@ -44,8 +45,7 @@ from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.interfaces.api.app import create_app
 from udl.plugins.actions.base import Action
-from udl.plugins.databases.sqlite import SQLitePlugin
-from udl.plugins.registry import ACTIONS, DATABASES
+from udl.plugins.registry import ACTIONS
 from udl.plugins.secrets.memory import MemorySecretStore
 
 FAKE = fake_action("fake")
@@ -55,19 +55,16 @@ FAKE = fake_action("fake")
 TTL = timedelta(seconds=1.5)
 
 
-def settings_for(tmp_path: Path) -> Settings:
+@pytest.fixture(params=["sqlite", "postgres"])
+def database(request: pytest.FixtureRequest) -> DBConnectionConfig:
+    """A fresh database of each plugin the runtime runs on."""
+    return connection_for(request, request.param)
+
+
+def settings_for(tmp_path: Path, connection: DBConnectionConfig) -> Settings:
     return Settings(
         download_dir=tmp_path / "downloads",
-        db=DBSettings(
-            connections=[
-                DBConnectionConfig(
-                    name="local",
-                    plugin="sqlite",
-                    url=f"sqlite+aiosqlite:///{tmp_path / 'udl.db'}",
-                    primary=True,
-                )
-            ]
-        ),
+        db=DBSettings(connections=[connection]),
         secrets=SecretsSettings(store="memory"),
         automations=AutomationsSettings(
             scripts_dir=tmp_path / "scripts",
@@ -77,10 +74,11 @@ def settings_for(tmp_path: Path) -> Settings:
     )
 
 
-def make_service(tmp_path: Path) -> Callable[[Settings], UDLService]:
+def make_service(
+    tmp_path: Path, connection: DBConnectionConfig
+) -> Callable[[Settings], UDLService]:
     def make(settings: Settings) -> UDLService:
-        plugins = registry()
-        plugins.register(DATABASES, SQLitePlugin)
+        plugins = registry(databases=[PLUGINS[connection.plugin]])
         plugins.register(ACTIONS, FAKE)
         return UDLService(
             settings,
@@ -93,9 +91,11 @@ def make_service(tmp_path: Path) -> Callable[[Settings], UDLService]:
 
 
 @contextlib.asynccontextmanager
-async def serving(tmp_path: Path) -> AsyncGenerator[FastAPI]:
+async def serving(tmp_path: Path, connection: DBConnectionConfig) -> AsyncGenerator[FastAPI]:
     """A `udl serve` (its app, with its lifespan running), and a request to it answered."""
-    app = create_app(settings_for(tmp_path), make_service=make_service(tmp_path))
+    app = create_app(
+        settings_for(tmp_path, connection), make_service=make_service(tmp_path, connection)
+    )
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=BASE_URL) as client,
@@ -127,10 +127,12 @@ async def state_of(app: FastAPI) -> AutomationState:
     return (await runtime_status(service_of(app))).automations
 
 
-async def test_one_udl_runs_the_automations_and_the_other_says_which(tmp_path: Path) -> None:
-    async with serving(tmp_path) as first:
+async def test_one_udl_runs_the_automations_and_the_other_says_which(
+    tmp_path: Path, database: DBConnectionConfig
+) -> None:
+    async with serving(tmp_path, database) as first:
         await eventually(lambda: _is(first, AutomationState.RUNNING))
-        async with serving(tmp_path) as second:
+        async with serving(tmp_path, database) as second:
             await asyncio.sleep(TTL.total_seconds())
 
             status = await runtime_status(service_of(second))
@@ -144,11 +146,11 @@ async def _is(app: FastAPI, state: AutomationState) -> bool:
 
 
 async def test_the_other_takes_over_when_the_first_stops_renewing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, database: DBConnectionConfig
 ) -> None:
-    async with serving(tmp_path) as first:
+    async with serving(tmp_path, database) as first:
         await eventually(lambda: _is(first, AutomationState.RUNNING))
-        async with serving(tmp_path) as second:
+        async with serving(tmp_path, database) as second:
 
             async def stuck(ttl: timedelta) -> bool:
                 await asyncio.Event().wait()  # (as a udl that hangs: it never renews)
@@ -163,12 +165,14 @@ async def test_the_other_takes_over_when_the_first_stops_renewing(
             assert time.monotonic() - started < 3 * TTL.total_seconds()
 
 
-async def test_the_other_takes_over_at_once_when_the_first_closes(tmp_path: Path) -> None:
+async def test_the_other_takes_over_at_once_when_the_first_closes(
+    tmp_path: Path, database: DBConnectionConfig
+) -> None:
     # (Each in a task of its own, so the first can close while the second goes on.)
     first_one = contextlib.AsyncExitStack()
-    first = await first_one.enter_async_context(held(serving(tmp_path)))
+    first = await first_one.enter_async_context(held(serving(tmp_path, database)))
     await eventually(lambda: _is(first, AutomationState.RUNNING))
-    async with held(serving(tmp_path)) as second:
+    async with held(serving(tmp_path, database)) as second:
         await first_one.aclose()
         started = time.monotonic()
         await eventually(lambda: _is(second, AutomationState.RUNNING))
@@ -179,8 +183,10 @@ async def test_the_other_takes_over_at_once_when_the_first_closes(tmp_path: Path
         assert time.monotonic() - started < TTL.total_seconds() * 2 / 3
 
 
-async def test_an_event_a_cli_publishes_is_dispatched_and_run(tmp_path: Path) -> None:
-    async with serving(tmp_path) as server:
+async def test_an_event_a_cli_publishes_is_dispatched_and_run(
+    tmp_path: Path, database: DBConnectionConfig
+) -> None:
+    async with serving(tmp_path, database) as server:
         await eventually(lambda: _is(server, AutomationState.RUNNING))
         db = service_of(server).db
         await db.upsert_record(Action(name="hello", plugin="fake", options={"output": "hi"}))
@@ -188,7 +194,7 @@ async def test_an_event_a_cli_publishes_is_dispatched_and_run(tmp_path: Path) ->
             Subscription(name="greet", events=["custom.hello"], actions=["hello"])
         )
 
-        async with make_service(tmp_path)(settings_for(tmp_path)) as cli:
+        async with make_service(tmp_path, database)(settings_for(tmp_path, database)) as cli:
             await cli.bus.publish(NewEvent(type="custom.hello", source="cli"))
         runtime = runtime_of(server)
 
