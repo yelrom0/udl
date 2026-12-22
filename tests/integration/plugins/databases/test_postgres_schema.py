@@ -163,9 +163,8 @@ async def test_drop_storage_removes_udl_tables_and_the_empty_schema(
 
 
 async def test_drop_storage_keeps_a_schema_holding_another_application_s_tables(
-    postgres_url: str,
+    postgres_url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from udl.errors import DatabaseError
     from udl.plugins.databases.postgres import PostgresPlugin
 
     with psycopg.connect(plain(postgres_url), autocommit=True) as raw:
@@ -174,8 +173,7 @@ async def test_drop_storage_keeps_a_schema_holding_another_application_s_tables(
     db = PostgresPlugin(connection(with_schema(postgres_url, "ws_shared")))
     async with db:
         await db.upsert_record(HubNote(name="gone"))
-        with pytest.raises(DatabaseError):
-            await db.drop_storage()
+        await db.drop_storage()
     with psycopg.connect(plain(postgres_url), autocommit=True) as raw:
         schema = raw.execute(
             "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'ws_shared'"
@@ -185,19 +183,24 @@ async def test_drop_storage_keeps_a_schema_holding_another_application_s_tables(
     assert schema == (1,)
     assert other == (0,)
     assert ours == (None,)
+    assert any("ws_shared" in record.getMessage() for record in caplog.records)
 
 
-async def test_drop_storage_leaves_a_postgres_database_without_a_schema_alone(
+async def test_drop_storage_drops_udl_tables_in_a_database_without_a_schema(
     postgres_url: str,
 ) -> None:
-    from udl.errors import NotAllowed
     from udl.plugins.databases.postgres import PostgresPlugin
 
+    with psycopg.connect(plain(postgres_url), autocommit=True) as raw:
+        raw.execute("DROP TABLE IF EXISTS other_app")
+        raw.execute("CREATE TABLE other_app (id int)")
     db = PostgresPlugin(connection(postgres_url))
     async with db:
-        await db.upsert_record(HubNote(name="kept"))
-        with pytest.raises(NotAllowed):
-            await db.drop_storage()
+        await db.upsert_record(HubNote(name="gone"))
+        await db.drop_storage()
     with psycopg.connect(plain(postgres_url), autocommit=True) as raw:
-        kept = raw.execute("SELECT name FROM record_test_hub_note").fetchall()
-    assert kept == [("kept",)]
+        ours = raw.execute("SELECT to_regclass('record_test_hub_note')").fetchone()
+        other = raw.execute("SELECT to_regclass('other_app')").fetchone()
+        raw.execute("DROP TABLE IF EXISTS other_app")
+    assert ours == (None,)
+    assert other is not None

@@ -285,6 +285,7 @@ class HubOperations:
                 "cannot be deleted",
                 hint="Remove those records by hand before deleting the workspace.",
             )
+        self._ensure_droppable(workspace)
         # (Mark it first: every udl sees it is deleting and refuses to start it.)
         await self.hub.upsert_record(
             workspace.model_copy(update={"status": WorkspaceStatus.DELETING})
@@ -367,6 +368,7 @@ class HubOperations:
                 "imported into",
                 hint="Choose another workspace name, or remove that storage first.",
             )
+        self._ensure_droppable(candidate)
         try:
             await self.hub.upsert_record(
                 Workspace(
@@ -406,9 +408,26 @@ class HubOperations:
                         await self._drop_databases(workspace[0])
                     except Exception:
                         log.warning("Could not clean up after a failed import", exc_info=True)
-                    await self.hub.delete_record(Workspace, workspace[0].id)
+                        await self.hub.upsert_record(
+                            workspace[0].model_copy(update={"status": WorkspaceStatus.DELETING})
+                        )
+                    else:
+                        await self.hub.delete_record(Workspace, workspace[0].id)
                 raise
         return await self._workspace(request.name)
+
+    def _ensure_droppable(self, workspace: Workspace) -> None:
+        """Refuse before marking or removing anything when a plugin cannot drop its storage
+        at all."""
+        for connection in connections_for(self.settings, workspace):
+            plugin = _plugin(self.services, connection)
+            if type(plugin).drop_storage is DatabasePlugin.drop_storage:
+                raise NotAllowed(
+                    f"The {connection.plugin!r} database plugin cannot drop storage, so "
+                    f"workspace {workspace.name!r} cannot be deleted",
+                    hint="Remove its data by hand, or use a database plugin that supports "
+                    "dropping storage.",
+                )
 
     async def _shares_the_hubs_database(self, workspace: Workspace) -> bool:
         """Whether `workspace`'s storage is also the hub's, the node's, or another
@@ -559,6 +578,8 @@ def _storage_key(url: str) -> StorageKey:
         if isinstance(schema, tuple):
             schema = schema[0] if schema else None
     host = parsed.host.lower() if isinstance(parsed.host, str) else None
+    if host in (None, "") and backend in ("postgres", "mongodb"):
+        host = "localhost"
     if host in _LOCAL_HOSTS:
         host = "localhost"
     try:
@@ -572,7 +593,14 @@ def _storage_key(url: str) -> StorageKey:
 
 def _storage_conflicts(first: StorageKey, second: StorageKey) -> bool:
     """Whether two storage keys name the same storage. A PostgreSQL database named without a
-    schema conflicts with every schema in it; two different schemas of one database do not."""
+    schema conflicts with every schema in it; two different schemas of one database do not.
+    In-memory storage is never shared: each connection has its own."""
+    if first[0] == "memory" or second[0] == "memory":
+        return False
+    if (first[0] == "sqlite" and first[3] == ":memory:") or (
+        second[0] == "sqlite" and second[3] == ":memory:"
+    ):
+        return False
     if first[:4] != second[:4]:
         return False
     if first[0] == "postgres":

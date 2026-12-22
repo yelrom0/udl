@@ -25,7 +25,13 @@ from typer.testing import CliRunner
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import registry, settings
-from udl.config import APISettings, AutomationsSettings, DBConnectionConfig, Settings
+from udl.config import (
+    APISettings,
+    AutomationsSettings,
+    DBConnectionConfig,
+    DBSettings,
+    Settings,
+)
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.models import Site
@@ -46,6 +52,8 @@ from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
 from udl.interfaces.security import Principal, PrincipalKind, current_principal
+from udl.plugins.databases.base import DatabasePlugin
+from udl.plugins.databases.memory import MemoryDatabase
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 
@@ -417,9 +425,15 @@ async def test_delete_refuses_storage_shared_with_the_node_or_another_workspace(
 ) -> None:
     hub = Hub(tmp_path)
     await hub.seed()
+    node_connection = DBConnectionConfig(
+        name="node",
+        plugin="sqlite",
+        url=f"sqlite:///{tmp_path / 'node.db'}",
+        primary=True,
+    )
+    hub.settings = hub.settings.model_copy(update={"db": DBSettings(connections=[node_connection])})
     async with await hub.services() as services:
         ops = HubOperations(services)
-        node_connection = hub.settings.db.connections[0]
         await services.hub.upsert_record(Workspace(name="node-user", db=[node_connection]))
         other_url = f"sqlite:///{tmp_path / 'shared.db'}"
         await services.hub.upsert_record(
@@ -449,7 +463,8 @@ def test_storage_identity_normalizes_hosts_ports_and_schemas() -> None:
     local = _storage_key("postgresql://u@localhost/udl")
     loopback = _storage_key("postgresql://u@127.0.0.1:5432/udl")
     ipv6 = _storage_key("postgresql://u@[::1]:5432/udl")
-    assert local == loopback == ipv6
+    no_host = _storage_key("postgresql:///udl")
+    assert local == loopback == ipv6 == no_host
 
     schema_a = _storage_key("postgresql://u@localhost/udl?udl_schema=a")
     schema_b = _storage_key("postgresql://u@localhost/udl?udl_schema=b")
@@ -773,3 +788,113 @@ def test_read_manifest_does_not_hide_unexpected_errors(
     monkeypatch.setattr(Path, "read_text", explode)
     with pytest.raises(RuntimeError):
         _read_manifest(file)
+
+
+class StuckDatabase(MemoryDatabase):
+    name = "stuck"
+    drop_storage = DatabasePlugin.drop_storage
+
+
+async def test_delete_removes_an_in_memory_sqlite_workspace(hub: Hub) -> None:
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await services.hub.upsert_record(
+            Workspace(
+                name="memory",
+                db=[
+                    DBConnectionConfig(
+                        name="workspace", plugin="sqlite", url="sqlite://", primary=True
+                    )
+                ],
+            )
+        )
+        await ops.delete_workspace(DeleteWorkspaceRequest(name="memory", confirm="memory"))
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "memory"}, limit=1)
+        )
+        assert not found
+
+
+async def test_delete_removes_a_memory_plugin_workspace(tmp_path: Path) -> None:
+    hub = Hub(tmp_path)
+    hub.registry.register(DATABASES, MemoryDatabase)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await services.hub.upsert_record(
+            Workspace(
+                name="memory",
+                db=[
+                    DBConnectionConfig(
+                        name="workspace", plugin="memory", url="memory://", primary=True
+                    )
+                ],
+            )
+        )
+        await ops.delete_workspace(DeleteWorkspaceRequest(name="memory", confirm="memory"))
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "memory"}, limit=1)
+        )
+        assert not found
+
+
+async def test_delete_refuses_a_plugin_that_cannot_drop_before_marking_or_removing(
+    tmp_path: Path,
+) -> None:
+    from udl.plugins.secrets.base import SecretRef
+
+    hub = Hub(tmp_path)
+    hub.registry.register(DATABASES, StuckDatabase)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await services.hub.upsert_record(
+            Workspace(
+                name="stuck",
+                db=[
+                    DBConnectionConfig(
+                        name="workspace", plugin="stuck", url="memory://", primary=True
+                    )
+                ],
+            )
+        )
+        service = await services.get("stuck")
+        await service.secrets.set(SecretRef("accounts/acme/token"), SecretStr("kept-secret"))
+        with pytest.raises(NotAllowed):
+            await ops.delete_workspace(DeleteWorkspaceRequest(name="stuck", confirm="stuck"))
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "stuck"}, limit=1)
+        )
+        assert found
+        assert found[0].status is WorkspaceStatus.ACTIVE
+        assert await service.secrets.get(SecretRef("accounts/acme/token")) is not None
+
+
+async def test_a_failed_import_whose_cleanup_fails_leaves_the_workspace_deleting(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"this is not a sqlite database")
+    failing = True
+    original_drop = SQLitePlugin.drop_storage
+
+    async def drop(self: SQLitePlugin) -> None:
+        if failing:
+            raise NotAllowed("cleanup refused", hint="Try again.")
+        await original_drop(self)
+
+    monkeypatch.setattr(SQLitePlugin, "drop_storage", drop)
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        with pytest.raises(DatabaseError):
+            await ops.import_workspace(ImportWorkspaceRequest(file=bad, name="bad"))
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "bad"}, limit=1)
+        )
+        assert found
+        assert found[0].status is WorkspaceStatus.DELETING
+        failing = False
+        await ops.delete_workspace(DeleteWorkspaceRequest(name="bad", confirm="bad"))
+        assert not await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "bad"}, limit=1)
+        )

@@ -7,6 +7,7 @@ PostgreSQL, through psycopg (udl's `postgres` extra): a database several machine
 """
 
 # System Imports
+import logging
 from collections.abc import Callable
 from typing import ClassVar
 
@@ -19,7 +20,7 @@ from sqlalchemy.pool import ConnectionPoolEntry
 
 # Local Imports
 from udl.config import DBConnectionConfig
-from udl.errors import ConfigError, NotAllowed
+from udl.errors import ConfigError
 from udl.plugins.requirements import Requirement
 
 from .sqlalchemy import SQLAlchemyDatabase, udl_table_names
@@ -31,6 +32,8 @@ _BACKENDS = ("postgresql", "postgres")
 # The advisory lock udls hold while they migrate a database: any number will do, as long as
 # every udl uses the same one ("udl.sch" in ASCII).
 _SCHEMA_LOCK = 0x75_64_6C_2E_73_63_68
+
+log = logging.getLogger(__name__)
 
 
 def _search_path_listener(schema: str) -> Callable[[DBAPIConnection, ConnectionPoolEntry], None]:
@@ -104,18 +107,25 @@ class PostgresPlugin(SQLAlchemyDatabase):
         conn.execute(select(func.pg_advisory_xact_lock(_SCHEMA_LOCK)))
 
     async def drop_storage(self) -> None:
-        """Drop udl's tables in the workspace's `udl_schema`, then the schema itself with
-        RESTRICT (so another application's tables keep it), or leave a database with no
-        `udl_schema` alone since it may be shared."""
+        """Drop udl's own tables, leaving the database itself; with a `udl_schema`, also drop
+        the schema with RESTRICT (so another application's tables keep it, and that is logged,
+        not an error)."""
         from psycopg import sql
 
         if self._schema is None:
-            await self.close()
-            raise NotAllowed(
-                f"The PostgreSQL connection {self.connection.name!r} names no udl_schema, so "
-                "its database may be shared and is left alone",
-                hint="Name a udl_schema in its URL, or remove its data by hand.",
-            )
+            try:
+                async with self.engine.begin() as conn:
+                    for table in udl_table_names():
+                        await conn.exec_driver_sql(
+                            sql.SQL("DROP TABLE IF EXISTS {}")
+                            .format(sql.Identifier(table))
+                            .as_string()
+                        )
+            except SQLAlchemyError as e:
+                raise self._error(e) from e
+            finally:
+                await self.close()
+            return
         schema = self._schema
         try:
             async with self.engine.begin() as conn:
@@ -136,9 +146,21 @@ class PostgresPlugin(SQLAlchemyDatabase):
                     )
             # (A separate transaction: udl's tables are gone even when the schema is kept by
             # another application's objects and DROP SCHEMA RESTRICT refuses.)
-            async with self.engine.begin() as conn:
-                await conn.exec_driver_sql(
-                    sql.SQL("DROP SCHEMA {} RESTRICT").format(sql.Identifier(schema)).as_string()
+            try:
+                async with self.engine.begin() as conn:
+                    await conn.exec_driver_sql(
+                        sql.SQL("DROP SCHEMA {} RESTRICT")
+                        .format(sql.Identifier(schema))
+                        .as_string()
+                    )
+            except SQLAlchemyError as e:
+                sqlstate = getattr(getattr(e, "orig", None), "sqlstate", None)
+                if sqlstate != "2BP01":
+                    raise self._error(e) from e
+                log.warning(
+                    "The PostgreSQL schema %r still holds other application's objects, so it "
+                    "is kept; udl's tables were dropped",
+                    schema,
                 )
         except SQLAlchemyError as e:
             raise self._error(e) from e
