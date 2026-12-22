@@ -615,4 +615,7 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "github_comment": False,
         "github_rerun_checks": False,
         "github_merge_pull": False,
+        "pair_browser": False,
+        "list_browsers": False,
+        "forget_browser": False,
     }
