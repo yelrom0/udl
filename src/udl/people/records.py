@@ -303,11 +303,13 @@ class PasskeyCredential(Record):
 
     user: UserHandle
     user_id: UUID
-    credential_id: str
-    public_key: str
+    credential_id: Annotated[str, Field(min_length=1, max_length=1364)]
+    public_key: Annotated[str, Field(min_length=1, max_length=4096)]
     sign_count: Annotated[int, Field(ge=0)] = 0
-    transports: list[str] = Field(default_factory=list)
-    name: str = "Passkey"
+    transports: Annotated[list[Annotated[str, Field(max_length=64)]], Field(max_length=16)] = Field(
+        default_factory=list
+    )
+    name: Annotated[str, Field(min_length=1, max_length=100)] = "Passkey"
     rp_id: str
     last_used_at: AwareDatetime | None = None
 

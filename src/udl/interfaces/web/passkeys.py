@@ -1,7 +1,7 @@
 """
------------------
+------------------
 - passkeys.py -
------------------
+------------------
 
 The passkey routes (32.3): registration options and verification for a signed-in caller, and
 sign-in options and verification for a browser. A successful sign-in answers with the same
@@ -16,7 +16,7 @@ from typing import Final
 
 # Package Imports
 from fastapi import FastAPI
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -50,7 +50,7 @@ class RegisterVerifyRequest(BaseModel):
 
     user: UserHandle
     credential: JsonObject
-    name: str = "Passkey"
+    name: str = Field(default="Passkey", min_length=1, max_length=100)
 
 
 class SignInOptionsRequest(BaseModel):
@@ -123,7 +123,10 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
         except ValueError:
             return _bad_request('A passkey registration is {"user", "credential", "name"}')
         await require_signed_in(request, body.user)
-        record = await passkeys.verify_registration(body.user, body.credential, name=body.name)
+        try:
+            record = await passkeys.verify_registration(body.user, body.credential, name=body.name)
+        except ValueError as error:
+            return _bad_request(str(error))
         return JSONResponse(_record_json(record), headers=_NO_STORE)
 
     async def sign_in_options(request: Request) -> Response:
@@ -137,7 +140,8 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
             )
         except ValueError:
             return _bad_request('Passkey sign-in options are {"user": "handle"} or {}')
-        options = await passkeys.authentication_options(body.user)
+        client = request.client.host if request.client else "unknown"
+        options = await passkeys.authentication_options(body.user, client=client)
         return JSONResponse(options, headers=_NO_STORE)
 
     async def sign_in_verify(request: Request) -> Response:
