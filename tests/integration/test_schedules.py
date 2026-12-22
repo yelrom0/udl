@@ -100,9 +100,8 @@ def written(out: Path) -> list[dict[str, Any]]:
 
 def recorded(out: Path) -> list[dict[str, Any]]:
     """The schedule.fired data the script read, by the time each was for."""
-    events = [json.loads(path.read_text()) for path in out.glob("*.json")]
     return sorted(
-        (event["data"] for event in events),
+        (event["data"] for event in written(out)),
         key=lambda data: (data["scheduled_for"], data["schedule"]),
     )
 
