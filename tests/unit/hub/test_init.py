@@ -22,11 +22,12 @@ from support.clock import FakeClock
 from support.engine import registry
 from support.interfaces import Harness
 from support.records import Note
+from support.threads import aiosqlite_workers
 from udl.clock import Clock
 from udl.config import DBConnectionConfig, DBSettings, Settings
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import ConfigError, PluginError
+from udl.errors import ConfigError, DatabaseError, PluginError
 from udl.hub.config import HubSettings
 from udl.hub.init import config_lines, init_hub, primary_sqlite_file, require_hub_ready
 from udl.hub.manager import hub_manager, plugin_for_url
@@ -443,6 +444,19 @@ async def test_require_hub_ready_ignores_suspended_and_deleting_workspaces(
     await require_hub_ready(config, found)
     assert "paused" not in caplog.text
     assert "leaving" not in caplog.text
+
+
+async def test_require_hub_ready_with_a_broken_hub_database_leaves_no_aiosqlite_worker(
+    tmp_path: Path,
+) -> None:
+    config = sqlite_settings(tmp_path, hub_settings(tmp_path))
+    (tmp_path / "hub.db").mkdir()
+    before = aiosqlite_workers()
+
+    with pytest.raises(DatabaseError, match="'hub' database"):
+        await require_hub_ready(config, plugins(), clock=FakeClock())
+
+    assert aiosqlite_workers() == before
 
 
 async def test_require_hub_ready_succeeds_after_init_hub(tmp_path: Path) -> None:
