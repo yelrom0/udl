@@ -1,0 +1,140 @@
+"""
+--------------
+- records.py -
+--------------
+
+People records (RecordScope.HUB): the hub's users, their memberships of workspaces and the
+invitations that bring them in (32.1). They live in the hub's database, never in a workspace's.
+"""
+
+# System Imports
+import hashlib
+from datetime import timedelta
+from enum import StrEnum
+from typing import Annotated, Self
+
+# Package Imports
+from pydantic import AwareDatetime, Field, StringConstraints, field_validator
+
+# Local Imports
+from udl.db.models import utcnow
+from udl.db.records import Record, RecordScope
+from udl.hub.records import WorkspaceName
+
+USER_HANDLE_PATTERN = r"^[a-z0-9][a-z0-9_-]{1,38}$"
+"""A user's handle: 2 to 39 lowercase letters, digits, `_` and `-`."""
+
+type UserHandle = Annotated[str, StringConstraints(pattern=USER_HANDLE_PATTERN)]
+"""What a person is called on a hub (lowercase, and unique)."""
+
+INVITE_LIFETIME = timedelta(days=7)
+"""How long an invitation works."""
+
+
+def _lower_email(value: str | None) -> str | None:
+    """An email address as it is stored: trimmed and lowercased (None when empty or absent)."""
+    if value is None:
+        return None
+    return value.strip().lower() or None
+
+
+class UserStatus(StrEnum):
+    """Where a user's account is: invited, serving, locked by failed sign-ins, or disabled."""
+
+    INVITED = "invited"
+    ACTIVE = "active"
+    LOCKED = "locked"
+    DISABLED = "disabled"
+
+
+class Role(StrEnum):
+    """What a member of a workspace may do there."""
+
+    OWNER = "owner"
+    ADMIN = "admin"
+    MEMBER = "member"
+    GUEST = "guest"
+
+
+class User(Record):
+    """A person with an account on a hub."""
+
+    kind = "user"
+    indexed = ("handle", "email", "status", "default_workspace")
+    unique = (("handle",), ("email",))
+    scope = RecordScope.HUB
+
+    handle: UserHandle
+    display_name: str = ""
+    email: str | None = None
+    status: UserStatus = UserStatus.INVITED
+    hub_admin: bool = False
+    default_workspace: WorkspaceName | None = None
+
+    @field_validator("email", mode="after")
+    @classmethod
+    def _normalize_email(cls, value: str | None) -> str | None:
+        return _lower_email(value)
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            handle="alice",
+            display_name="Alice",
+            email="alice@example.com",
+            status=UserStatus.ACTIVE,
+            hub_admin=True,
+            default_workspace="default",
+        )
+
+
+class Membership(Record):
+    """A user's role in a workspace. A workspace always keeps at least one owner."""
+
+    kind = "membership"
+    indexed = ("user", "workspace", "role")
+    unique = (("user", "workspace"),)
+    scope = RecordScope.HUB
+
+    user: UserHandle
+    workspace: WorkspaceName
+    role: Role
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(user="alice", workspace="acme", role=Role.OWNER)
+
+
+class Invite(Record):
+    """An invitation to join a workspace, for an email address; it lasts seven days."""
+
+    kind = "invite"
+    indexed = ("workspace", "role", "email", "token_hash", "expires_at", "created_by", "used_by")
+    unique = (("token_hash",),)
+    scope = RecordScope.HUB
+
+    workspace: WorkspaceName
+    role: Role
+    email: str
+    token_hash: str
+    expires_at: AwareDatetime = Field(default_factory=lambda: utcnow() + INVITE_LIFETIME)
+    created_by: UserHandle
+    used_by: UserHandle | None = None
+
+    @field_validator("email", mode="after")
+    @classmethod
+    def _normalize_email(cls, value: str) -> str:
+        normalized = _lower_email(value)
+        if normalized is None:
+            raise ValueError("An invite needs an email address")
+        return normalized
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            workspace="acme",
+            role=Role.MEMBER,
+            email="bob@example.com",
+            token_hash=hashlib.sha256(b"example-invite-token").hexdigest(),
+            created_by="admin",
+        )

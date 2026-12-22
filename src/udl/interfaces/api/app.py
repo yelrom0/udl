@@ -44,9 +44,10 @@ from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager
 from udl.errors import DoesNotExist, ErrorCode, ErrorInfo, NotAllowed, UDLError, Unauthorized
 from udl.hub.config import not_a_hub
+from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
-from udl.interfaces.adapters import add_routes
+from udl.interfaces.adapters import add_hub_routes, add_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
 from udl.interfaces.mcp.server import create_server
 from udl.interfaces.proxy import ForwardedHeaders
@@ -176,7 +177,17 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
             return service
         return await workspace_services.get(current_workspace.get() or "default")
 
-    mcp = create_server(mcp_service, service.operations)
+    def hub_operations_for() -> HubOperations | None:
+        if workspace_services is None:
+            return None
+        return HubOperations(workspace_services, workspace_runtimes)
+
+    mcp = create_server(
+        mcp_service,
+        service.operations,
+        hub_operations_for if settings.hub.enabled else None,
+        auth_service=lambda: service,
+    )
     # (Called for its side effect: it creates mcp.session_manager, which the ASGI app below
     # serves with the transport-security settings for host.)
     mcp.streamable_http_app(
@@ -229,6 +240,8 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)
     add_routes(app, service.operations)  # (the operations plugins add)
+    if settings.hub.enabled:
+        add_hub_routes(app, hub_operations())  # (the hub's workspace operations)
     # (A route rather than a mount, which would answer only /mcp/...)
     tokens = _WorkspaceTokens(service, workspace_services)
     app.router.routes.append(

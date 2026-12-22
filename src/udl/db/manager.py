@@ -7,6 +7,7 @@ DBManager: the configured database connections ([db] in the config), used as one
 """
 
 # System Imports
+import contextlib
 import copy
 import logging
 from collections.abc import Awaitable, Callable, Collection, Hashable, Iterable, Sequence
@@ -168,13 +169,22 @@ class DBManager:
         await self.close()
 
     async def connect(self) -> None:
-        for connection in self._connections:
-            try:
-                await self._databases[connection.name].connect()
-            except Exception as e:  # noqa: BLE001 - only the primary's failure is fatal
-                self._failed(connection.name, e, fatal=connection.name == self._primary)
-            else:
-                self._live.add(connection.name)
+        opened: list[str] = []
+        try:
+            for connection in self._connections:
+                try:
+                    await self._databases[connection.name].connect()
+                except Exception as e:  # noqa: BLE001 - only the primary's failure is fatal
+                    self._failed(connection.name, e, fatal=connection.name == self._primary)
+                else:
+                    self._live.add(connection.name)
+                    opened.append(connection.name)
+        except BaseException:
+            for name in opened:
+                self._live.discard(name)
+                with contextlib.suppress(Exception):
+                    await self._databases[name].close()
+            raise
 
     async def close(self) -> None:
         self._live.clear()

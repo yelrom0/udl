@@ -1,9 +1,14 @@
 name: Image
 
 # Builds and checks the image on pull requests that touch it or its inputs (never pushing), and
-# publishes it to GHCR on version tags or by hand on main, tagged with the full commit SHA (and
-# the version, on a tag). `latest` is only added when the published commit is main's newest.
-# Only the publishing job has packages: write.
+# publishes it to GHCR after every merge into main, on version tags, or by hand on main. A run
+# publishes the full commit SHA (and the version, on a tag); only a run on main moves `latest`,
+# and only when the commit is main's newest at push time. A commit already in the registry is
+# not built or pushed again (a version tag is still made from it). One run at a time per branch
+# or tag; the publish job also serialises runs for the same commit (a merge and a tag made at
+# once), so the immutable SHA tag is never pushed twice. A running publish is never cancelled,
+# so a middle merge of several quick merges may get no image of its own (start one by hand on
+# main, or pin a newer commit). Only the publishing job has packages: write.
 on:
   pull_request:
     paths:
@@ -21,6 +26,7 @@ on:
       - web/**
       - .github/workflows/image.yml
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -45,7 +51,10 @@ jobs:
         run: make image-check
 
   publish:
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    concurrency:
+      group: image-publish-${{ github.sha }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -60,21 +69,22 @@ jobs:
           GHCR_USER: ${{ github.actor }}
         run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
 
+      - name: Check if the commit is already published
+        id: published
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: scripts/publish-image.sh prepare
+
       - name: Build
         id: build
+        if: steps.published.outputs.exists != 'true'
         env:
           IMAGE: ghcr.io/${{ github.repository }}
         run: |
           set -euo pipefail
           commit=$(git rev-parse HEAD)
-          names=("$IMAGE:$commit")
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            names+=("$IMAGE:${GITHUB_REF_NAME}")
-          fi
-          main=$(git ls-remote origin refs/heads/main | awk '{print $1}')
-          if [[ -n "$main" && "$commit" == "$main" ]]; then
-            names+=("$IMAGE:latest")
-          fi
+          tags=$(scripts/publish-image.sh tags)
+          mapfile -t names <<<"$tags"
           args=()
           for name in "${names[@]}"; do
             args+=(-t "$name")
@@ -85,24 +95,13 @@ jobs:
           printf 'tag=%s\n' "$IMAGE:$commit" >> "$GITHUB_OUTPUT"
 
       - name: Check the built image
+        if: steps.published.outputs.exists != 'true'
         env:
           UDL_CHECK_IMAGE: ${{ steps.build.outputs.tag }}
         run: make image-check
 
       - name: Push
+        if: steps.published.outputs.exists != 'true'
         env:
           IMAGE: ghcr.io/${{ github.repository }}
-        run: |
-          set -euo pipefail
-          commit=$(git rev-parse HEAD)
-          names=("$IMAGE:$commit")
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            names+=("$IMAGE:${GITHUB_REF_NAME}")
-          fi
-          main=$(git ls-remote origin refs/heads/main | awk '{print $1}')
-          if [[ -n "$main" && "$commit" == "$main" ]]; then
-            names+=("$IMAGE:latest")
-          fi
-          for name in "${names[@]}"; do
-            docker push "$name"
-          done
+        run: scripts/publish-image.sh push

@@ -43,6 +43,7 @@ from udl.interfaces.cli.commands import (
     sites,
     system,
     web,
+    workspaces,
 )
 from udl.interfaces.cli.common import EXIT_USAGE, Runtime, fail
 from udl.log import configure_logging
@@ -234,6 +235,7 @@ app.add_typer(system.db, name="db")
 app.add_typer(system.plugins, name="plugins")
 app.add_typer(system.config, name="config")
 app.add_typer(hub.app, name="hub")
+app.add_typer(workspaces.app, name="workspaces")
 app.command("serve")(servers.serve)
 app.command("mcp")(servers.mcp)
 app.add_typer(browser.app, name="browser")

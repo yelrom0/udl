@@ -20,10 +20,11 @@ import contextlib
 import logging
 import re
 import traceback
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 from datetime import datetime, timedelta
 from types import TracebackType
 from typing import Final, Self
+from uuid import UUID
 
 # Package Imports
 from pydantic import SecretStr
@@ -169,6 +170,9 @@ class WorkspaceServices:
             hub if hub is not None else hub_manager(settings.hub, registry, clock=self.clock)
         )
         self._services: dict[str, UDLService] = {}
+        self._workspace_ids: dict[str, UUID] = {}
+        """The Workspace record id each cached service was built for (a delete and create of
+        the same name by another process makes a cached service stale)."""
         self._locks: dict[str, asyncio.Lock] = {}
         self._connected = False
 
@@ -233,7 +237,11 @@ class WorkspaceServices:
                 )
             cached = self._services.get(name)
             if cached is not None:
-                return cached
+                if self._workspace_ids.get(name) == workspace.id:
+                    return cached
+                self._services.pop(name, None)
+                self._workspace_ids.pop(name, None)
+                await cached.close()
             service = self._build(workspace)
             try:
                 await service.start()
@@ -242,6 +250,7 @@ class WorkspaceServices:
                     await service.close()
                 raise
             self._services[name] = service
+            self._workspace_ids[name] = workspace.id
             return service
 
     def _workspace_config(self, workspace: Workspace) -> Settings:
@@ -324,6 +333,36 @@ class WorkspaceServices:
         service.accounts.authorization_finished = self._forget_authorization
         return service
 
+    @contextlib.asynccontextmanager
+    async def temporary(self, workspace: Workspace) -> AsyncGenerator[UDLService]:
+        """A workspace's service for a one-off read (export), not cached, even when the
+        workspace is suspended. Only its database is opened: nothing runs, recovers or starts."""
+        service = self._build(workspace)
+        try:
+            await service.db.connect()
+            yield service
+        finally:
+            await service.db.close()
+
+    async def resume(self, name: str) -> Workspace:
+        """Mark a suspended workspace active again. Raises DoesNotExist when it is unknown and
+        NotAllowed when it is being deleted."""
+        workspace = await self._workspace(name)
+        if workspace.status is WorkspaceStatus.ACTIVE:
+            return workspace
+        if workspace.status is WorkspaceStatus.DELETING:
+            raise NotAllowed(
+                f"The workspace {name!r} is being deleted",
+                hint="It cannot be resumed while it is being deleted.",
+            )
+        return await self.hub.upsert_record(
+            workspace.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+        )
+
+    async def delete_workspace_secrets(self, name: str) -> int:
+        """Forget every secret under the workspace's `ws/<name>/` namespace."""
+        return await self._base_store().delete_prefix(SecretRef.of("ws", name))
+
     def _remember_authorization(self, workspace: str, state: str, until: datetime) -> None:
         now = self.clock.now()
         for old, (_, old_until) in list(self._pending_authorizations.items()):
@@ -352,6 +391,7 @@ class WorkspaceServices:
         """Close one workspace's service (if it is open) and forget it."""
         async with self._lock_for(name):
             service = self._services.pop(name, None)
+            self._workspace_ids.pop(name, None)
             self._forget_workspace_authorizations(name)
             if service is not None:
                 await service.close()
@@ -361,6 +401,7 @@ class WorkspaceServices:
         for name in sorted(set(self._services) | set(self._locks)):
             async with self._lock_for(name):
                 service = self._services.pop(name, None)
+                self._workspace_ids.pop(name, None)
                 self._forget_workspace_authorizations(name)
                 if service is None:
                     continue
@@ -788,6 +829,10 @@ class WorkspaceRuntimes:
             self._runtimes.pop(name, None)
             self._stops.pop(name, None)
             self._tasks.pop(name, None)
+
+    async def stop(self, name: str) -> None:
+        """Stop the workspace's runtime, if it has one."""
+        await self._try_stop(name)
 
     async def _stop_all(self) -> None:
         await asyncio.gather(*(self._try_stop(name) for name in list(self._tasks)))
