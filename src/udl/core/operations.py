@@ -707,6 +707,9 @@ class Caller(StrEnum):
 current_caller: ContextVar[Caller | None] = ContextVar("udl_current_caller", default=None)
 """Who is calling the operation that runs: set by each interface; None for udl's own Python."""
 
+current_workspace: ContextVar[str | None] = ContextVar("udl_current_workspace", default=None)
+"""The workspace an operation on a hub runs for: set by each interface; None on a standalone udl."""
+
 
 def checks_paths() -> bool:
     """Whether the operation that runs checks the paths it is given against their roots (such

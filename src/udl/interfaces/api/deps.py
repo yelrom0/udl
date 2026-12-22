@@ -13,14 +13,18 @@ from typing import Annotated, Any
 from fastapi import Depends, Request
 
 # Local Imports
-from udl.core.operations import Operation, operations
+from udl.core.operations import Operation, current_workspace, operations
 from udl.core.service import UDLService
 from udl.errors import ErrorInfo
 
 
-def service(request: Request) -> UDLService:
-    """The app's service (its lifespan starts and closes it)."""
-    return request.app.state.service
+async def service(request: Request) -> UDLService:
+    """The app's service (its lifespan starts and closes it), or on a hub the service of the
+    workspace the request asks for."""
+    workspaces = request.app.state.workspace_services
+    if workspaces is None:
+        return request.app.state.service
+    return await workspaces.get(current_workspace.get() or "default")
 
 
 ServiceDep = Annotated[UDLService, Depends(service)]

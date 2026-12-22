@@ -20,15 +20,17 @@ default), it answers only requests for localhost: a web page that points its own
 import importlib.metadata
 import ipaddress
 import logging
+import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 # Package Imports
 from fastapi import FastAPI, Request, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
+from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from starlette.datastructures import Headers
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -36,7 +38,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 # Local Imports
 from udl.automations.runtime import AutomationRuntime
 from udl.config import Settings
-from udl.core.operations import Caller, current_caller
+from udl.core.operations import Caller, current_caller, current_workspace
 from udl.core.service import ServiceFactory, UDLService
 from udl.errors import ErrorCode, ErrorInfo, NotAllowed, UDLError, Unauthorized
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
@@ -46,6 +48,7 @@ from udl.interfaces.api.routes import accounts, chains, downloads, events, sites
 from udl.interfaces.mcp.server import create_server
 from udl.interfaces.security import (
     API_KEY_HEADER,
+    WORKSPACE_HEADER,
     AgentTokens,
     api_key_of,
     current_principal,
@@ -123,10 +126,17 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     service = make_service(settings)
     base = settings.web.public_url or f"http://127.0.0.1:{settings.api.port}"
     service.accounts.callback_url = f"{base.rstrip('/')}{CALLBACK_PATH}"  # (OAuth's answers)
-    mcp = create_server(lambda: service, service.operations)
-    mcp_app = mcp.streamable_http_app(streamable_http_path=MCP_PATH, host=settings.api.host)
     workspace_services: WorkspaceServices | None = None
     workspace_runtimes: WorkspaceRuntimes | None = None
+
+    async def mcp_service() -> UDLService:
+        if workspace_services is None:
+            return service
+        return await workspace_services.get(current_workspace.get() or "default")
+
+    mcp = create_server(mcp_service, service.operations)
+    mcp.streamable_http_app(streamable_http_path=MCP_PATH, host=settings.api.host)
+    mcp_endpoint = StreamableHTTPASGIApp(mcp.session_manager)
     if settings.hub.enabled:
         workspace_services = WorkspaceServices(
             settings,
@@ -169,7 +179,18 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     # (A route rather than a mount, which would answer only /mcp/...)
     from udl.plugins.apps.orch.tokens import tokens_for
 
-    app.router.routes.append(Route(MCP_PATH, KeyRequired(mcp_app, settings, tokens_for(service))))
+    app.router.routes.append(
+        Route(
+            MCP_PATH,
+            KeyRequired(McpWorkspace(mcp_endpoint, "default"), settings, tokens_for(service)),
+        )
+    )
+    app.router.routes.append(
+        Route(
+            "/w/{workspace}/mcp",
+            KeyRequired(McpWorkspace(mcp_endpoint), settings, tokens_for(service)),
+        )
+    )
     # (Before /accounts/{account}; and a route of Starlette's, so no API key is asked for: the
     # authorization's one-time state is what it is checked by.)
     app.router.routes.insert(0, Route(CALLBACK_PATH, accounts.callback, methods=["GET"]))
@@ -199,6 +220,31 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
 # ---------------------------------------------------------------------------------------------
 # Who is answered
 # ---------------------------------------------------------------------------------------------
+
+
+class McpWorkspace:
+    """Sets the workspace an MCP request is for (current_workspace): `/mcp` is the default
+    workspace, and `/w/{workspace}/mcp` the workspace its path names."""
+
+    def __init__(self, app: ASGIApp, default: str | None = None) -> None:
+        self.app = app
+        self.default = default
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        name = self.default
+        if name is None:
+            path = scope.get("path", "")
+            found = re.match(r"^/w/([^/]+)/mcp/?$", path) if isinstance(path, str) else None
+            if found is not None:
+                name = unquote(found.group(1))
+        chosen = current_workspace.set(name or "default")
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            current_workspace.reset(chosen)
 
 
 class KeyRequired:
@@ -257,9 +303,11 @@ class CalledThroughTheAPI:
             await self.app(scope, receive, send)
             return
         called = current_caller.set(Caller.API)
+        chosen = current_workspace.set(Headers(scope=scope).get(WORKSPACE_HEADER) or "default")
         try:
             await self.app(scope, receive, send)
         finally:
+            current_workspace.reset(chosen)
             current_caller.reset(called)
 
 

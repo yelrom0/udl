@@ -30,6 +30,9 @@ from udl.errors import Unauthorized
 API_KEY_HEADER = "X-API-Key"
 """The header a request sends udl's key in (an agent's token goes in it too, or in a bearer)."""
 
+WORKSPACE_HEADER = "X-UDL-Workspace"
+"""The header a request sends the workspace it asks for in, on a hub."""
+
 
 def api_key_of(headers: Mapping[str, str]) -> str | None:
     """The API key a request sends: `X-API-Key`, or `Authorization: Bearer …`.
