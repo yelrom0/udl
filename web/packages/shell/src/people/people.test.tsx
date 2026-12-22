@@ -209,7 +209,7 @@ describe("signing in to a hub", () => {
 		expect(await screen.findByLabelText("Handle")).toBeTruthy();
 		expect(screen.getByLabelText("Password")).toBeTruthy();
 		expect(screen.getByLabelText("Code or recovery code")).toBeTruthy();
-		expect(screen.getByRole("button", { name: "Sign in with a passkey" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Use a passkey" })).toBeTruthy();
 		expect(screen.queryByText("udl web open")).toBeNull();
 		expect(screen.queryByLabelText("API key")).toBeNull();
 
@@ -305,7 +305,7 @@ describe("signing in to a hub", () => {
 		});
 		draw("/ui/login");
 		fireEvent.change(await screen.findByLabelText("Handle"), { target: { value: "alice" } });
-		fireEvent.click(screen.getByRole("button", { name: "Sign in with a passkey" }));
+		fireEvent.click(screen.getByRole("button", { name: "Use a passkey" }));
 
 		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();
 		expect(keys.get).toHaveBeenCalled();
@@ -339,7 +339,7 @@ describe("signing in to a hub", () => {
 		});
 		draw("/ui/login");
 		fireEvent.change(await screen.findByLabelText("Handle"), { target: { value: "alice" } });
-		fireEvent.click(screen.getByRole("button", { name: "Sign in with a passkey" }));
+		fireEvent.click(screen.getByRole("button", { name: "Use a passkey" }));
 
 		expect(await screen.findByRole("alert")).toHaveProperty(
 			"textContent",
@@ -360,7 +360,7 @@ describe("signing in to a hub", () => {
 		});
 		draw("/ui/login");
 		fireEvent.change(await screen.findByLabelText("Handle"), { target: { value: "alice" } });
-		fireEvent.click(screen.getByRole("button", { name: "Sign in with a passkey" }));
+		fireEvent.click(screen.getByRole("button", { name: "Use a passkey" }));
 
 		expect(await screen.findByRole("alert")).toHaveProperty(
 			"textContent",
@@ -491,6 +491,24 @@ describe("accepting an invitation", () => {
 			code: "123456",
 		});
 		expect(localStorage.length).toBe(0);
+
+		const writeText = vi.fn(async () => undefined);
+		Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+		const createObjectURL = vi.fn(() => "blob:recovery");
+		const revokeObjectURL = vi.fn();
+		Object.defineProperty(URL, "createObjectURL", {
+			value: createObjectURL,
+			configurable: true,
+		});
+		Object.defineProperty(URL, "revokeObjectURL", {
+			value: revokeObjectURL,
+			configurable: true,
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+		expect(writeText).toHaveBeenCalledWith("AAAAA-BBBBB\nCCCCC-DDDDD");
+		fireEvent.click(screen.getByRole("button", { name: "Download" }));
+		expect(createObjectURL).toHaveBeenCalled();
+		expect(revokeObjectURL).toHaveBeenCalledWith("blob:recovery");
 
 		fireEvent.click(screen.getByRole("button", { name: "I've saved my recovery codes" }));
 		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();

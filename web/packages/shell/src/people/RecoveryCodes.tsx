@@ -1,4 +1,22 @@
 export function RecoveryCodes({ codes, onDone }: { codes: readonly string[]; onDone: () => void }) {
+	const text = codes.join("\n");
+
+	const copy = () => {
+		if (typeof navigator !== "undefined" && navigator.clipboard) {
+			void navigator.clipboard.writeText(text);
+		}
+	};
+
+	const download = () => {
+		const blob = new Blob([`${text}\n`], { type: "text/plain" });
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement("a");
+		link.href = url;
+		link.download = "udl-recovery-codes.txt";
+		link.click();
+		URL.revokeObjectURL(url);
+	};
+
 	return (
 		<div className="card border border-warning bg-base-100">
 			<div className="card-body gap-3">
@@ -17,7 +35,13 @@ export function RecoveryCodes({ codes, onDone }: { codes: readonly string[]; onD
 						</li>
 					))}
 				</ul>
-				<div className="card-actions justify-end">
+				<div className="card-actions flex-wrap justify-end">
+					<button type="button" className="btn btn-outline btn-sm" onClick={copy}>
+						Copy
+					</button>
+					<button type="button" className="btn btn-outline btn-sm" onClick={download}>
+						Download
+					</button>
 					<button type="button" className="btn btn-primary" onClick={onDone}>
 						I've saved my recovery codes
 					</button>

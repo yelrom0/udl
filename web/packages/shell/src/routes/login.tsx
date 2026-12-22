@@ -266,7 +266,7 @@ function HubLogin() {
 					disabled={busy}
 					onClick={signInWithPasskey}
 				>
-					Sign in with a passkey
+					Use a passkey
 				</button>
 				{passkeysSupported() ? null : (
 					<p className="mt-2 text-xs opacity-70">
