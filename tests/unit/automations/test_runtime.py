@@ -182,6 +182,60 @@ async def test_a_runtime_that_loses_its_lease_stops_the_automations(
         assert run.status is RunStatus.FAILED  # (interrupted)
 
 
+async def test_the_runtime_waits_for_its_scheduler_again_after_regaining_the_lease(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = service.scheduler.serve
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    calls = 0
+
+    async def serve(stop: asyncio.Event, *, ready: asyncio.Event | None = None) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            entered.set()
+            await gate.wait()
+        await original(stop, ready=ready)
+
+    monkeypatch.setattr(service.scheduler, "serve", serve)
+    async with AutomationRuntime(service, holder="here:1:a") as runtime:
+        await clock.advance(timedelta(0))
+        assert runtime.active
+        [lease] = await leases(service)
+        await service.db.upsert_record(lease.model_copy(update={"holder": "thief:2:b"}))
+        await until(lambda: _not(runtime), clock)
+        await service.db.delete_record(Lease, lease.id)
+        await until(lambda: _reached(calls, 2), clock)
+        await asyncio.wait_for(entered.wait(), timeout=2)
+
+        assert not runtime.active
+        gate.set()
+        await until(lambda: _active(runtime), clock)
+
+
+async def _reached(found: int, expected: int) -> bool:
+    return found >= expected
+
+
+async def test_a_stop_while_the_runtime_is_beginning_ends_promptly(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+
+    async def serve(stop: asyncio.Event, *, ready: asyncio.Event | None = None) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(service.scheduler, "serve", serve)
+    runtime = AutomationRuntime(service, holder="here:1:a")
+    await runtime.__aenter__()
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    await asyncio.wait_for(runtime.stop(), timeout=2)
+    assert not runtime.active
+    assert await leases(service) == []
+
+
 async def _running(service: UDLService) -> bool:
     return any(run.status is RunStatus.RUNNING for run in await runs(service))
 

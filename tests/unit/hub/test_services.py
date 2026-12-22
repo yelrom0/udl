@@ -33,11 +33,15 @@ from udl.automations.runtime import (
     WorkspaceRuntimeStatus,
     runtime_status,
 )
+from udl.automations.schedules import EverySpec, Schedule
 from udl.config import AutomationsSettings, DBConnectionConfig, Settings
+from udl.core.models import JobRequest
 from udl.core.service import UDLService
+from udl.db.models import DownloadRecord, JobStatus
 from udl.db.records import Lease, RecordQuery
-from udl.errors import DoesNotExist, NotAllowed
+from udl.errors import DoesNotExist, ErrorCode, NotAllowed
 from udl.hub.config import HubSettings, workspace_url
+from udl.hub.manager import workspace_manager
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import (
     WorkspaceRuntimes,
@@ -371,10 +375,253 @@ async def test_suspending_a_workspace_stops_only_its_runtime(
             assert a.runtime.active
             assert runtimes.runtime("b") is None
             assert runtimes.runtime("a") is a.runtime
-            leases = await b.db.list_records(Lease, RecordQuery(where={"name": "automations"}))
+            manager = workspace_manager(hub, "b", services.registry, clock=clock)
+            await manager.connect()
+            try:
+                leases = await manager.list_records(
+                    Lease, RecordQuery(where={"name": "automations"})
+                )
+            finally:
+                await manager.close()
             assert leases == []
             a_leases = await a.db.list_records(Lease, RecordQuery(where={"name": "automations"}))
             assert len(a_leases) == 1
+
+            await services.hub.upsert_record(
+                record[0].model_copy(update={"status": WorkspaceStatus.ACTIVE})
+            )
+            await until(lambda: _active(runtimes, "b"), clock)
+            resumed = await services.get("b")
+            assert resumed is not b
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+def _active(runtimes: WorkspaceRuntimes, name: str) -> bool:
+    runtime = runtimes.runtime(name)
+    return runtime is not None and runtime.active
+
+
+async def test_a_broken_workspace_does_not_stop_the_others_and_returns(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    from support.actions import fake_action
+
+    found = plugins(fake_action("fake"))
+    hub = hub_settings(tmp_path)
+    broken = tmp_path / "not-a-file"
+    broken.mkdir()
+    bad = DBConnectionConfig(name="ws", plugin="sqlite", url=f"sqlite:///{broken}", primary=True)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a", db=[bad]), Workspace(name="b"))
+    b = await services.get("b")
+    await add_tick(b, "b")
+    try:
+        async with WorkspaceRuntimes(services) as runtimes:
+            await until(lambda: b.runtime is not None and b.runtime.active, clock)
+            await clock.advance(timedelta(minutes=1, seconds=1))
+            await wait_for(fire_events(b), 1)
+            assert runtimes.runtime("a") is None
+
+            broken.rmdir()
+            await until(lambda: _active(runtimes, "a"), clock)
+            assert runtimes.runtime("b") is b.runtime
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_closing_while_a_service_is_being_built_closes_it_afterwards(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    made: list[str] = []
+
+    class SlowService(UDLService):
+        async def start(self) -> None:
+            if self.workspace == "a" and not started.is_set():
+                started.set()
+                await release.wait()
+            await super().start()
+
+    def make(config: Settings) -> UDLService:
+        made.append(config.db.connections[0].url)
+        return SlowService(config, registry=found, clock=clock)
+
+    services = WorkspaceServices(
+        settings_for(tmp_path, hub_settings(tmp_path)),
+        found,
+        clock=clock,
+        make_service=make,
+    )
+    await seed_workspaces(services, Workspace(name="a"))
+    try:
+        building = asyncio.create_task(services.get("a"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        closing = asyncio.create_task(services.close("a"))
+        await asyncio.sleep(0)
+        assert not closing.done()
+        release.set()
+        first = await building
+        await closing
+        again = await services.get("a")
+        assert again is not first
+        assert len(made) == 2
+    finally:
+        release.set()
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_close_all_logs_a_close_that_fails(
+    tmp_path: Path,
+    clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    found = plugins()
+    services = WorkspaceServices(settings_for(tmp_path, hub_settings(tmp_path)), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a"))
+    try:
+        a = await services.get("a")
+
+        original_close = a.close
+
+        async def bad_close() -> None:
+            await original_close()
+            raise RuntimeError("close failed")
+
+        monkeypatch.setattr(a, "close", bad_close)
+        await services.close_all()
+        assert "Closing workspace 'a' failed" in caplog.text
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_a_slow_workspace_does_not_block_another_and_is_built_once(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    made: list[str] = []
+
+    class SlowService(UDLService):
+        async def start(self) -> None:
+            if self.workspace == "a":
+                started.set()
+                await release.wait()
+            await super().start()
+
+    def make(config: Settings) -> UDLService:
+        made.append(config.db.connections[0].url)
+        return SlowService(config, registry=found, clock=clock)
+
+    services = WorkspaceServices(
+        settings_for(tmp_path, hub_settings(tmp_path)),
+        found,
+        clock=clock,
+        make_service=make,
+    )
+    await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
+    try:
+        first = asyncio.create_task(services.get("a"))
+        second = asyncio.create_task(services.get("a"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        b = await asyncio.wait_for(services.get("b"), timeout=2)
+        assert b.workspace == "b"
+        assert not first.done()
+        assert not second.done()
+        release.set()
+        a_one, a_two = await asyncio.gather(first, second)
+        assert a_one is a_two
+        assert sum(1 for url in made if url.endswith("/a.db")) == 1
+    finally:
+        release.set()
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_workspace_locks_let_each_recover_its_interrupted_downloads(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    config = settings_for(tmp_path, hub)
+    services = WorkspaceServices(config, found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
+    a = await services.get("a")
+    b = await services.get("b")
+    a_record = DownloadRecord(
+        url="https://example.com/a", site_key="example.com", status=JobStatus.RUNNING
+    )
+    b_record = DownloadRecord(
+        url="https://example.com/b", site_key="example.com", status=JobStatus.RUNNING
+    )
+    await a.db.add_download(a_record)
+    await b.db.add_download(b_record)
+    await services.close_all()
+    await services.hub.close()
+
+    hub_service = UDLService(config, registry=found, clock=clock)
+    await hub_service.start()
+    restarted = WorkspaceServices(config, found, clock=clock)
+    try:
+        a_again = await restarted.get("a")
+        b_again = await restarted.get("b")
+        for service, record in ((a_again, a_record), (b_again, b_record)):
+            job = await service.get_download(JobRequest(id=record.id))
+            assert job.status is JobStatus.FAILED
+            assert job.error is not None
+            assert job.error.code is ErrorCode.INTERRUPTED
+    finally:
+        await restarted.close_all()
+        await restarted.hub.close()
+        await hub_service.close()
+
+
+async def test_the_status_reports_a_failing_workspace_and_the_others(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    broken = tmp_path / "not-a-file"
+    broken.mkdir()
+    bad = DBConnectionConfig(name="ws", plugin="sqlite", url=f"sqlite:///{broken}", primary=True)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a", db=[bad]), Workspace(name="b"))
+    try:
+        statuses = await services.statuses()
+        assert [status.name for status in statuses] == ["a", "b"]
+        a_status, b_status = statuses
+        assert a_status.error is not None
+        assert b_status.error is None
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_a_disabled_schedule_is_not_work(tmp_path: Path, clock: FakeClock) -> None:
+    from support.actions import fake_action
+
+    found = plugins(fake_action("fake"))
+    hub = hub_settings(tmp_path, max_active=1)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
+    a = await services.get("a")
+    b = await services.get("b")
+    await b.db.upsert_record(
+        Schedule(name="off", spec=EverySpec(every=timedelta(minutes=1)), enabled=False)
+    )
+    try:
+        async with WorkspaceRuntimes(services):
+            await until(lambda: a.runtime is not None and a.runtime.active, clock)
+            await clock.advance(timedelta(seconds=10))
+            assert b.runtime is None
     finally:
         await services.close_all()
         await services.hub.close()

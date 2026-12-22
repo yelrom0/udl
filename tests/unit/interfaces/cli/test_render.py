@@ -35,7 +35,11 @@ from udl.automations.models import (
     SubscriptionInfo,
     SubscriptionTestReport,
 )
-from udl.automations.runtime import AutomationState, RuntimeStatus
+from udl.automations.runtime import (
+    AutomationState,
+    RuntimeStatus,
+    WorkspaceRuntimeStatus,
+)
 from udl.automations.schedules import AtSpec
 from udl.chains.models import FetchMode, StepTrace, TagChain
 from udl.chains.suggest import ChainSuggestion
@@ -58,6 +62,7 @@ from udl.core.models import (
 )
 from udl.db.models import JobStatus, JsonObject, Site, Strategy, StrategySource
 from udl.errors import AuthRequired, ErrorCode, ErrorInfo, NoStrategyFound, PluginError
+from udl.hub.records import WorkspaceStatus
 from udl.integrations.models import AccountInfo
 from udl.integrations.watchers import WatcherState, WatcherStatus
 from udl.interfaces.cli import render
@@ -644,6 +649,36 @@ def test_the_status_says_who_holds_the_lease_and_the_last_dispatch() -> None:
     assert "Last dispatch" in text
     assert "Lease until" in text
     assert "disabled" in shown(render.status, off)
+
+
+def test_the_status_lists_each_workspace_and_a_failing_workspaces_error() -> None:
+    status = RuntimeStatus(
+        automations=AutomationState.RUNNING,
+        workspaces=[
+            WorkspaceRuntimeStatus(
+                name="a",
+                status=WorkspaceStatus.ACTIVE,
+                automations=AutomationState.RUNNING,
+            ),
+            WorkspaceRuntimeStatus(
+                name="b",
+                status=WorkspaceStatus.SUSPENDED,
+                automations=AutomationState.STOPPED,
+            ),
+            WorkspaceRuntimeStatus(
+                name="c",
+                status=WorkspaceStatus.ACTIVE,
+                automations=AutomationState.STOPPED,
+                error="the database is gone",
+            ),
+        ],
+    )
+
+    text = shown(render.status, status)
+
+    assert "a  running here" in text
+    assert "b (suspended)  stopped" in text
+    assert "c  failing: the database is gone" in text
 
 
 def test_the_status_says_how_each_watcher_is() -> None:
