@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 # Local Imports
-from udl.core.operations import OperationHints
+from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -32,7 +32,7 @@ def test_orch_offers_the_notes_operation() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert "add_note" in offered
-    assert offered["add_note"].hints == OperationHints()
+    assert offered["add_note"].hints == OperationHints(resource=project_resource)
     assert offered["add_note"].request is AddNoteRequest
     assert offered["add_note"].response is NoteInfo
     # (Its command is the one the card gives: `udl orch note <key> <text>`.)
