@@ -1,7 +1,7 @@
 """
------------
+----------
 - hub.py -
------------
+----------
 
 udl hub init: create the hub database and the default workspace, and print the config lines to
 add (udl never writes the config file).
