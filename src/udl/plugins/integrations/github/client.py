@@ -95,7 +95,7 @@ _REPO: Final = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_
 
 _REAUTH_HINT: Final = (
     "GitHub refused the token: check it is current, and that it may write pull requests to the "
-    "repository (connect the account again: `udl accounts connect github <name>`)."
+    "repository (connect the account again: `udl accounts add github <name> --reconnect`)."
 )
 _RATE_HINT: Final = "GitHub is limiting requests. Wait for the time it gives, then try again."
 _PERMISSION_HINT: Final = (

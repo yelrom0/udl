@@ -33,6 +33,7 @@ from support.clock import FakeClock
 from support.integrations import REFUSED_KEY, fake_integration
 from support.interfaces import Harness
 from support.mcp import client_for as mcp_client_for
+from support.secrets import FakeResolver
 from support.tasks import held
 from udl.automations.events import EventRecord
 from udl.automations.subscriptions import Subscription
@@ -45,6 +46,7 @@ from udl.integrations.oauth import Tokens
 from udl.plugins.actions.base import Action
 from udl.plugins.integrations.base import Account, AccountStatus, ConnectMethod
 from udl.plugins.registry import INTEGRATIONS
+from udl.plugins.secrets.resolvers import ResolvingStore
 
 CALLBACK = "http://127.0.0.1:8765/accounts/callback"
 
@@ -368,6 +370,61 @@ async def test_the_api_connects_with_tokens(harness: Harness, api: httpx.AsyncCl
     assert shown["identity"]["display"] == "API key ...1234"
     assert answer.json()["authorization_url"] is None
     assert await kept_credentials(harness, await stored(harness, "bot")) == {"api_key": "key-1234"}
+
+
+async def test_the_api_connects_an_account_whose_token_is_a_reference(
+    harness: Harness, fakes: Fakes, clock: FakeClock
+) -> None:
+    """(30.4: a token given as a reference is identified with the secret it names, and the
+    store keeps only the reference.)"""
+    harness.secrets = ResolvingStore(
+        harness.secrets, [FakeResolver(harness.settings.secrets)], clock=clock
+    )
+
+    async with held(client_for(harness)) as api:
+        answer = await api.post(
+            "/accounts",
+            json={
+                "integration": "fake",
+                "name": "bot",
+                "tokens": {"api_key": "fake://allowed/api-key"},
+            },
+        )
+        account = await stored(harness, "bot")
+        assert isinstance(harness.secrets, ResolvingStore)
+        assert account.secret_ref is not None
+        kept = await harness.secrets.wrapped.get(account.secret_ref)
+
+    assert answer.status_code == 201, answer.text
+    assert "resolved:allowed/api-key" not in answer.text
+    shown = answer.json()["account"]
+    assert (shown["method"], shown["status"]) == ("tokens", "connected")
+    assert shown["identity"]["display"] == "API key ...-key"
+    assert kept is not None
+    assert json.loads(kept.get_secret_value()) == {"api_key": "fake://allowed/api-key"}
+
+
+async def test_the_api_refuses_a_reference_outside_the_allow_list_and_saves_no_account(
+    harness: Harness, fakes: Fakes, clock: FakeClock
+) -> None:
+    harness.secrets = ResolvingStore(
+        harness.secrets, [FakeResolver(harness.settings.secrets)], clock=clock
+    )
+
+    async with held(client_for(harness)) as api:
+        answer = await api.post(
+            "/accounts",
+            json={
+                "integration": "fake",
+                "name": "bot",
+                "tokens": {"api_key": "fake://outside/api-key"},
+            },
+        )
+        saved = await harness.db.list_records(Account, RecordQuery())
+
+    assert answer.status_code == 400, answer.text
+    assert "refused" in answer.json()["message"]
+    assert saved == []
 
 
 async def test_tokens_the_service_refuses_connect_nothing(

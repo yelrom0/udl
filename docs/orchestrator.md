@@ -173,11 +173,23 @@ on_breach = "act_and_tell"          # hold the host, and say why
 
 ```sh
 udl secrets onepassword login                       # a service account token, for op:// references
-udl ai providers set openrouter --plugin openrouter --api-key   # asks for the key, hidden
-udl accounts add github work -O repos=yelrom0/udl   # the account udl reaches the repo through
+
+# A token or key given as an op:// reference is read when it is used, and udl keeps only the
+# reference (never the secret). --tokens-stdin reads the tokens as one JSON object:
+printf '{"token": "op://udl/GitHub/credential"}' | \
+  udl accounts add github work -O repos=yelrom0/udl --tokens-stdin
+
+# One connection per agent's key, named as the prefix of the agent's model: the connection
+# `openrouter-ds-a` is the key of the agent whose model is `openrouter-ds-a/deepseek-v4.1-flash-1214`
+# (that name is how udl finds which key is whose, so each agent's usage and limits are its own).
+# --api-key asks for the key hidden: paste its op:// reference.
+udl ai providers set openrouter-ds-a --plugin openrouter --api-key
+
 udl hosts list                                      # `local` is always there; SSH hosts are added here
 udl orch runners                                    # which harnesses each host has, and how they are
 ```
+
+An `op://` reference needs a vault udl may read: `[secrets.onepassword] vaults`.
 
 A runner that is not installed or not signed in says so: `udl orch runners install local claude-code`,
 then `udl orch runners login local claude-code` (the sign-in link it prints is the harness's own; udl
