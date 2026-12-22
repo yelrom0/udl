@@ -140,16 +140,17 @@ def test_config_lines_print_the_whole_hub_config(tmp_path: Path) -> None:
         }
     )
 
-    lines = config_lines(hub, ["default", "acme-corp"], local="default")
+    text = config_lines(hub, ["default", "acme-corp"], local="default")
+    lines = text.splitlines()
 
     assert "[hub]" in lines
     assert "enabled = true" in lines
-    assert 'name = "hub"' in lines
-    assert 'name = "archive"' in lines
-    assert f'url = "sqlite:///{tmp_path / "archive.db"}"' in lines
-    assert "primary = true" in lines
-    assert "priority = 2" in lines
-    assert "read_only = true" in lines
+    assert 'name = "hub"' in text
+    assert 'name = "archive"' in text
+    assert f'url = "sqlite:///{tmp_path / "archive.db"}"' in text
+    assert "primary = true" in text
+    assert "priority = 2" in text
+    assert "read_only = true" in text
     assert f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"' in lines
     assert lines.count("[hub.workspaces.default]") == 1
     assert lines.count("[hub.workspaces.acme-corp]") == 1
