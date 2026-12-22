@@ -20,10 +20,18 @@ import pytest
 
 # Local Imports
 from support.cli import CLI
-from support.engine import cookie
+from support.engine import cookie, registry
+from support.interfaces import Harness
+from udl.config import BrowserSettings, DBConnectionConfig, Settings
 from udl.core.urls import URL
+from udl.db.records import RecordQuery
 from udl.errors import ToolUnavailable
+from udl.hub.init import init_hub
+from udl.hub.manager import hub_manager
+from udl.hub.records import Workspace
+from udl.hub.services import workspace_profile_dir
 from udl.interfaces.cli.commands import browser
+from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.downloaders.base import Cookie
 
 
@@ -64,6 +72,62 @@ def test_login_opens_the_page_on_udl_s_profile(
     assert login.calls == [("https://www.example.com/login", tmp_path / "profile", False)]
     assert "Sign in to example.com" in result.stderr
     assert "2 cookies for example.com" in result.stdout
+
+
+def test_login_on_a_hub_without_a_workspace_uses_the_default_workspaces_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / "profile"
+    expected = workspace_profile_dir(profile, "default")
+    assert expected != profile
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[hub]\n"
+        "enabled = true\n"
+        "db = [\n"
+        f'  {{ name = "hub", plugin = "sqlite", url = "sqlite:///{tmp_path / "hub.db"}", '
+        "primary = true },\n"
+        "]\n"
+        f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"\n'
+        "[browser]\n"
+        f'profile_dir = "{profile}"\n'
+    )
+    loaded = Settings.load(config)
+    found = registry(databases=[SQLitePlugin])
+
+    async def own_default() -> None:
+        await init_hub(loaded, found)
+        async with hub_manager(loaded.hub, found) as hub:
+            [default] = await hub.list_records(Workspace, RecordQuery(where={"name": "default"}))
+            await hub.upsert_record(
+                default.model_copy(
+                    update={
+                        "node_db": False,
+                        "db": [
+                            DBConnectionConfig(
+                                name="local",
+                                plugin="sqlite",
+                                url=f"sqlite:///{tmp_path / 'default.db'}",
+                                primary=True,
+                            )
+                        ],
+                    }
+                )
+            )
+
+    asyncio.run(own_default())
+    # (The harness's own browser setting is the default workspace's folder, so the service's
+    # settings and the folder login opens can be compared without reaching outside tmp_path.)
+    harness = Harness(
+        tmp_path, browser=BrowserSettings(profile_dir=expected), databases=[SQLitePlugin]
+    )
+    login = FakeLogin()
+    monkeypatch.setattr(browser, "browser_login", login)
+
+    result = CLI(harness)("--config", config, "browser", "login", "www.example.com/login")
+
+    assert result.exit_code == 0, result.output
+    assert login.calls == [("https://www.example.com/login", expected, False)]
 
 
 def test_login_to_something_that_is_not_a_url_is_a_usage_error(

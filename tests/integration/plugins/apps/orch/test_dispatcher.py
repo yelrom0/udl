@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar, Literal
@@ -29,12 +30,13 @@ from pydantic import BaseModel, SecretStr
 
 # Local Imports
 from support.clock import FakeClock
+from support.databases import PLUGINS, connection_for
 from support.engine import registry, settings
 from support.git import git
 from support.runners import FakeRunner, FakeRunnerOptions, Sessions, Turn
 from udl.automations.models import EventInfo, EventList
 from udl.clock import Clock
-from udl.config import APISettings, data_dir
+from udl.config import APISettings, DBConnectionConfig, data_dir
 from udl.core.models import PluginSettingsRequest, SetPluginSettingsRequest
 from udl.core.operations import OperationHints
 from udl.core.service import UDLService
@@ -59,6 +61,7 @@ from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.dispatcher import (
     PRUNE_EVERY,
     RULES,
+    TICK,
     Dispatcher,
     Releasing,
     fenced,
@@ -106,6 +109,7 @@ from udl.plugins.apps.orch.records import (
 )
 from udl.plugins.apps.orch.settings import HealthSettings, OrchSettings
 from udl.plugins.apps.orch.tokens import secret_ref
+from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import APPS, RUNNERS, PluginRegistry
 from udl.plugins.runners.base import (
     AgentEvent,
@@ -314,9 +318,12 @@ async def _raising(error: Exception) -> AsyncIterator[AgentEvent]:
     yield TextDelta(text="never")  # pragma: no cover (it is what makes this a generator)
 
 
-def orch_registry() -> PluginRegistry:
-    """The memory database, the secret store, the fake github, the fake runner and orch."""
-    plugins = registry()
+def orch_registry(
+    databases: Sequence[type[DatabasePlugin]] = (),
+) -> PluginRegistry:
+    """The memory database (and `databases` beside it), the secret store, the fake github, the
+    fake runner and orch."""
+    plugins = registry(databases=databases)
     plugins.register(APPS, FakeGitHub)
     plugins.register(APPS, Orch)
     plugins.register(RUNNERS, ScriptedRunner)
@@ -443,12 +450,17 @@ def clean() -> Iterator[None]:
     SERVICE.clear()
 
 
-@pytest.fixture
-async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
-    """A service with a project (with rules), its feature, an agent, and one queued task."""
+@asynccontextmanager
+async def service_for(tmp_path: Path, connection: DBConnectionConfig) -> AsyncGenerator[UDLService]:
+    """A service on `connection` with a project (with rules), its feature, an agent, and two
+    queued tasks."""
     async with UDLService(
-        settings(tmp_path, api=APISettings(api_key=SecretStr("test-key"))),
-        registry=orch_registry(),
+        settings(
+            tmp_path,
+            api=APISettings(api_key=SecretStr("test-key")),
+            connections=[connection],
+        ),
+        registry=orch_registry(databases=[PLUGINS[connection.plugin]]),
     ) as running:
         SERVICE.append(running)
         records = AppRecords(running.db)
@@ -482,6 +494,22 @@ async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
         yield running
 
 
+@pytest.fixture
+async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
+    """A service with a project (with rules), its feature, an agent, and two queued tasks."""
+    async with service_for(
+        tmp_path,
+        DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True),
+    ) as running:
+        yield running
+
+
+@pytest.fixture(params=["memory", "postgres"])
+def database(request: pytest.FixtureRequest) -> DBConnectionConfig:
+    """A fresh database of each plugin the dispatcher's concurrency tests run on."""
+    return connection_for(request, request.param)
+
+
 def first_prompt_of(key: str) -> str:
     """What the dispatcher's first prompt for `key` is (as `first_prompt` writes it)."""
     return first_prompt(Task(project="udl", feature="F-1", key=key, title=f"It {key[-1]}"))
@@ -511,6 +539,12 @@ async def session_of(service: UDLService, agent: str = AGENT) -> AgentSession | 
     return found[0] if found else None
 
 
+async def resting(service: UDLService, clock: FakeClock) -> None:
+    """Wait in real time until the watcher and every enabled agent loop are asleep on a tick."""
+    agents = [one for one in await AgentRecords(AppRecords(service.db)).agents() if one.enabled]
+    await clock.asleep(len(agents) + 1, when=clock.now(), within=3 * TICK)
+
+
 async def ran(
     service: UDLService,
     *,
@@ -532,6 +566,8 @@ async def ran(
                 await clock.advance(timedelta(seconds=31)) if turns == 0 else None
                 return
             await clock.advance(timedelta(seconds=31))
+            if ready:
+                await resting(service, clock)
         raise AssertionError(
             f"never got there: {[(k, t.state) for k, t in every.items()]}"
             f" scripted: {list(SCRIPT)} sent: {PROMPTS}"
@@ -608,17 +644,20 @@ def ready_turn(key: str, *, as_agent: str | None = None) -> Turn:
 # ---------------------------------------------------------------------------------------------
 
 
-async def test_two_queued_tasks_are_taken_to_ready_in_order(service: UDLService) -> None:
+async def test_two_queued_tasks_are_taken_to_ready_in_order(
+    tmp_path: Path, database: DBConnectionConfig
+) -> None:
     """(The card's done-when: a FakeRunner agent takes two queued tasks to `ready` in order with
     nobody prompting it.)"""
-    await scripted(service, "F-1.1")
-    await scripted(service, "F-1.2")
+    async with service_for(tmp_path, database) as service:
+        await scripted(service, "F-1.1")
+        await scripted(service, "F-1.2")
 
-    await ran(service, clock=FakeClock(), ready=True)
+        await ran(service, clock=FakeClock(), ready=True)
 
-    every = await tasks_of(service)
-    assert {key: one.state for key, one in every.items()} == {"F-1.1": READY, "F-1.2": READY}
-    assert len(STORE.specs) == 2, "one session per task, not one per agent"
+        every = await tasks_of(service)
+        assert {key: one.state for key, one in every.items()} == {"F-1.1": READY, "F-1.2": READY}
+        assert len(STORE.specs) == 2, "one session per task, not one per agent"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -704,12 +743,17 @@ async def test_what_the_runner_says_is_the_transcript(service: UDLService) -> No
 async def test_the_session_is_ended_when_its_task_moves_on(service: UDLService) -> None:
     await scripted(service, "F-1.1")
 
-    await ran(service, clock=FakeClock())
+    async def ended() -> bool:
+        sessions = await SessionRecords(AppRecords(service.db)).sessions(AGENT)
+        return any(one.task == "F-1.1" and one.state is SessionState.ENDED for one in sessions)
+
+    await until_there(service, ended)
 
     sessions = await SessionRecords(AppRecords(service.db)).sessions(AGENT)
-
-    assert {one.state for one in sessions} == {SessionState.ENDED}
-    assert {one.ref.id for one in sessions} <= STORE.stopped
+    # (Every session that is done is ended and its ref stopped; F-1.1's is not left open.)
+    assert {one.ref.id for one in sessions if one.state is SessionState.ENDED} <= STORE.stopped
+    assert all(one.state is SessionState.ENDED for one in sessions if one.task == "F-1.1")
+    assert any(one.task == "F-1.1" for one in sessions)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -720,7 +764,11 @@ async def test_the_session_is_ended_when_its_task_moves_on(service: UDLService) 
 async def test_a_task_still_going_is_nudged_and_then_blocked_as_stalled(
     service: UDLService,
 ) -> None:
-    await ran(service, clock=FakeClock(), turns=5)
+    async def stalled() -> bool:
+        every = await tasks_of(service)
+        return all(one.state == BLOCKED for one in every.values())
+
+    await until_there(service, stalled)
 
     every = await tasks_of(service)
     assert every["F-1.1"].state == BLOCKED
@@ -749,6 +797,44 @@ async def test_a_turn_says_what_changed_and_then_nudges_when_nothing_did(
     assert "You are still on F-1.1" in PROMPTS[2]
     assert "orch_add_note" in PROMPTS[2]
     assert "orch_ready" in PROMPTS[2]
+
+
+async def test_a_nudge_waits_for_the_next_tick_instead_of_burning_the_rest_at_once(
+    service: UDLService,
+) -> None:
+    """(A runner whose turns end at once — the scripted e2e agent, or a harness that answers
+    nothing — must not spend every nudge in one step before udl's own view of the task has had a
+    chance to catch up. After a turn that leaves nothing new to say, the next nudge waits for
+    the dispatcher's tick or an event.)"""
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    # (100 yields is far more than the loop needs to send a nudge it would send in the same
+    # tick; a nudge that should wait is still absent after them.)
+    quiet = 100
+
+    async def turns_at(count: int) -> bool:
+        return STORE.turns >= count
+
+    try:
+        await until(lambda: turns_at(2))
+        assert STORE.turns == 2, "the first turn and the change"
+        for _ in range(quiet):
+            await asyncio.sleep(0)
+        assert STORE.turns == 2, "the nudge waits for the tick"
+        assert (await tasks_of(service))["F-1.1"].state == IN_PROGRESS
+        assert not await questions_of(service)
+
+        await clock.advance(timedelta(seconds=31))
+        await until(lambda: turns_at(3))
+        assert STORE.turns == 3, "the next tick sends one nudge"
+        for _ in range(quiet):
+            await asyncio.sleep(0)
+        assert STORE.turns == 3, "and not the next one too"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1221,7 +1307,9 @@ async def test_a_turn_says_what_its_pull_says(tmp_path: Path) -> None:
     assert "```review-bot" in PROMPTS[1]
 
 
-async def test_only_so_many_agents_are_mid_turn_at_once(tmp_path: Path) -> None:
+async def test_only_so_many_agents_are_mid_turn_at_once(
+    tmp_path: Path, database: DBConnectionConfig
+) -> None:
     """(The card's 5: `max_agents_running` agents mid-turn at once, the rest waiting.)"""
 
     midturn: list[str] = []
@@ -1234,8 +1322,12 @@ async def test_only_so_many_agents_are_mid_turn_at_once(tmp_path: Path) -> None:
     SCRIPT[first_prompt_of("F-1.1")] = hold
     SCRIPT[first_prompt_of("F-1.2")] = hold
     async with UDLService(
-        settings(tmp_path, api=APISettings(api_key=SecretStr("test-key"))),
-        registry=orch_registry(),
+        settings(
+            tmp_path,
+            api=APISettings(api_key=SecretStr("test-key")),
+            connections=[database],
+        ),
+        registry=orch_registry(databases=[PLUGINS[database.plugin]]),
     ) as running:
         SERVICE.append(running)
         records = AppRecords(running.db)
@@ -1263,11 +1355,20 @@ async def test_only_so_many_agents_are_mid_turn_at_once(tmp_path: Path) -> None:
         )
         running_task = asyncio.ensure_future(found.run())
         try:
-            for _ in range(20):
-                if midturn:
-                    break
-                await clock.advance(timedelta(seconds=31))
-            await asyncio.sleep(0)
+            async with asyncio.timeout(15):
+                # (Both agents have their session; the second is either in its turn, if the cap is
+                # ignored, or waiting for a place: wait for whichever it is before counting.)
+                for _ in range(2000):
+                    waiting = found._turns._waiters  # pyright: ignore[reportPrivateUsage]
+                    if (
+                        len(midturn) >= 1
+                        and len(STORE.specs) >= 2
+                        and (len(midturn) >= 2 or waiting)
+                    ):
+                        break
+                    await asyncio.sleep(0.005)
+                else:
+                    raise AssertionError("the agents did not reach their turns")
             turning = len(midturn)
         finally:
             running_task.cancel()
@@ -1675,8 +1776,13 @@ async def test_a_turn_s_live_events_publish(service: UDLService) -> None:
     seen: list[AppEvent] = []
     subscription = AppEvents(service.bus, "orch", Orch.event_types()).subscribe("orch.*")
     taking = asyncio.create_task(collecting(subscription, seen))
+
+    async def ended() -> bool:
+        sessions = await SessionRecords(AppRecords(service.db)).sessions(AGENT)
+        return any(one.state is SessionState.ENDED for one in sessions)
+
     try:
-        await ran(service, clock=FakeClock(), turns=1)
+        await until_there(service, ended)
         for _ in range(20):
             await asyncio.sleep(0)
     finally:
