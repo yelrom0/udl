@@ -29,6 +29,7 @@ from support.engine import registry, settings
 from support.records import Tally
 from udl.config import AISettings, AutomationsSettings, Settings
 from udl.core.jobs import InstanceLock
+from udl.core.models import Deleted
 from udl.core.operations import Operation
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
@@ -176,6 +177,12 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
         {"ConfigError"},
         "workspace b has no such action for the subscription to name",
     ),
+}
+
+# delete_* operations in workspace b that may answer Deleted(deleted=True) because they delete
+# b's own record created during the write loop, not workspace a's. Each needs a reason.
+ALLOWED_DELETIONS: dict[str, str] = {
+    "delete_site": "set_site earlier in the loop stores b's own site with the same key",
 }
 
 # The record kinds no read-only operation shows, each with the reason. A new kind must be
@@ -653,6 +660,7 @@ async def _prove(
         key=lambda item: item.name,
     )
     write_errors: dict[str, list[tuple[str, str, str]]] = {}
+    wrong_deletions: set[str] = set()
     for record in [*records, site, strategy, download]:
         identifiers = _identifiers(record)
         for op in writes:
@@ -677,6 +685,12 @@ async def _prove(
                         f"workspace b's {op.name} error mentions workspace a's {leaked}: {e}"
                     ) from None
                 continue
+            if (
+                isinstance(response, Deleted)
+                and response.deleted
+                and op.name not in ALLOWED_DELETIONS
+            ):
+                wrong_deletions.add(op.name)
             text = _text(response)
             for kind, marks in markers_by_kind.items():
                 leaked = sorted(mark for mark in marks if mark not in request_text and mark in text)
@@ -696,6 +710,10 @@ async def _prove(
             write_problems.append(f"{op_name}: refused with an unexpected error: {bad[:4]}")
     if write_problems:
         raise AssertionError("\n".join(write_problems))
+    assert not wrong_deletions, (
+        f"workspace b's delete_* reported deleting data: {sorted(wrong_deletions)}; "
+        "if it deletes b's own record, list it in ALLOWED_DELETIONS with its reason"
+    )
     after = await _snapshot(a, records, site, strategy, download)
     assert after == before, "a set_* or delete_* call in workspace b changed workspace a's data"
 
