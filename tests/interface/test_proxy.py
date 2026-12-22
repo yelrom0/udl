@@ -501,6 +501,50 @@ def test_write_origin_uses_the_normalised_public_url() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "origin", ["null", "", "evil", "file://", "http://", "https://evil.example"]
+)
+@pytest.mark.parametrize("required", [False, True])
+def test_write_origin_refuses_anything_that_is_not_an_http_origin(
+    origin: str, required: bool
+) -> None:
+    settings = Settings.model_validate({"web": {"public_url": "https://hub.example.com"}})
+    with pytest.raises(NotAllowed):
+        check_write_origin(
+            settings,
+            "POST",
+            {"host": "hub.example.com", "origin": origin},
+            required=required,
+        )
+
+
+@pytest.mark.parametrize(
+    ("host", "origin"),
+    [
+        ("hub.example.com", "https://HUB.example.com"),
+        ("hub.example.com", "https://hub.example.com:443"),
+        ("HUB.example.com:443", "https://hub.example.com"),
+    ],
+)
+@pytest.mark.parametrize("required", [False, True])
+def test_write_origin_allows_the_same_host_in_upper_case_or_default_port(
+    host: str, origin: str, required: bool
+) -> None:
+    settings = Settings.model_validate({"web": {"public_url": "https://hub.example.com"}})
+    check_write_origin(
+        settings,
+        "POST",
+        {"host": host, "origin": origin},
+        required=required,
+    )
+
+
+@pytest.mark.parametrize("url", ["null", "", "evil", "file://", "http://", "ftp://hub.example.com"])
+def test_public_url_must_be_http_or_https_with_a_host(url: str) -> None:
+    with pytest.raises(ValidationError, match="public_url"):
+        Settings.model_validate({"web": {"public_url": url}})
+
+
 async def test_forwarded_proto_without_forwarded_for(tmp_path: Path) -> None:
     settings = Settings(hub=hub(trusted=["127.0.0.1/32"]))
     async with client_for(settings, tmp_path=tmp_path, peer="127.0.0.1", whoami=True) as client:
