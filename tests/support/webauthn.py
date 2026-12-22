@@ -15,7 +15,7 @@ import hashlib
 import json
 import secrets
 import struct
-from typing import Any, Final, Literal
+from typing import Final, Literal
 
 # Package Imports
 import cbor2
@@ -23,10 +23,23 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.hazmat.primitives.asymmetric.ec import ECDSA
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from pydantic import TypeAdapter
+from pydantic import JsonValue, TypeAdapter
+
+# Local Imports
+from udl.db.models import JsonObject
 
 Algorithm = Literal["ES256", "Ed25519"]
-_OPTIONS: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
+_OPTIONS: TypeAdapter[JsonObject] = TypeAdapter(JsonObject)
+_TEXT: TypeAdapter[str] = TypeAdapter(str)
+
+
+def _text(value: JsonValue | None) -> str:
+    return _TEXT.validate_python(value)
+
+
+def _object(value: JsonValue | None) -> JsonObject:
+    return _OPTIONS.validate_python(value)
+
 
 UP: Final = 0x01
 UV: Final = 0x04
@@ -90,10 +103,8 @@ class SoftAuthenticator:
         return cbor2.dumps({1: 1, 3: -8, -1: 6, -2: public})  # OKP, EdDSA, Ed25519
 
     @staticmethod
-    def _options(options: str | dict[str, Any]) -> dict[str, Any]:
-        loaded = json.loads(options) if isinstance(options, str) else options
-        if not isinstance(loaded, dict):
-            raise TypeError("WebAuthn options must be a JSON object")
+    def _options(options: str | JsonObject) -> JsonObject:
+        loaded = _OPTIONS.validate_json(options) if isinstance(options, str) else options
         return _OPTIONS.validate_python(loaded)
 
     @staticmethod
@@ -115,18 +126,18 @@ class SoftAuthenticator:
 
     def register(
         self,
-        options: str | dict[str, Any],
+        options: str | JsonObject,
         *,
         origin: str | None = None,
         rp_id: str | None = None,
         user_verified: bool | None = None,
         sign_count: int | None = None,
         transports: list[str] | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonObject:
         """The credential response a browser's authenticator gives to registration options."""
         parsed = self._options(options)
-        challenge = unb64url(parsed["challenge"])
-        claimed_rp_id = rp_id if rp_id is not None else parsed["rp"]["id"]
+        challenge = unb64url(_text(parsed["challenge"]))
+        claimed_rp_id = rp_id if rp_id is not None else _text(_object(parsed["rp"])["id"])
         claimed_origin = origin if origin is not None else self.origin
         count = self.sign_count if sign_count is None else sign_count
         rp_hash = hashlib.sha256(claimed_rp_id.encode("utf-8")).digest()
@@ -141,30 +152,32 @@ class SoftAuthenticator:
         )
         attestation = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": auth_data})
         client_data = self._client_data("webauthn.create", challenge, claimed_origin)
-        return {
-            "id": b64url(self.credential_id),
-            "rawId": b64url(self.credential_id),
-            "type": "public-key",
-            "response": {
-                "clientDataJSON": b64url(client_data),
-                "attestationObject": b64url(attestation),
-                "transports": transports or ["internal"],
-            },
-        }
+        return _OPTIONS.validate_python(
+            {
+                "id": b64url(self.credential_id),
+                "rawId": b64url(self.credential_id),
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": b64url(client_data),
+                    "attestationObject": b64url(attestation),
+                    "transports": transports or ["internal"],
+                },
+            }
+        )
 
     def authenticate(
         self,
-        options: str | dict[str, Any],
+        options: str | JsonObject,
         *,
         origin: str | None = None,
         rp_id: str | None = None,
         user_verified: bool | None = None,
         sign_count: int | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonObject:
         """The assertion a browser's authenticator gives to authentication options."""
         parsed = self._options(options)
-        challenge = unb64url(parsed["challenge"])
-        claimed_rp_id = rp_id if rp_id is not None else parsed["rpId"]
+        challenge = unb64url(_text(parsed["challenge"]))
+        claimed_rp_id = rp_id if rp_id is not None else _text(parsed["rpId"])
         claimed_origin = origin if origin is not None else self.origin
         count = self.sign_count + 1 if sign_count is None else sign_count
         self.sign_count = count
@@ -180,13 +193,15 @@ class SoftAuthenticator:
             signature = self._key.sign(signed, ECDSA(hashes.SHA256()))
         else:
             signature = self._key.sign(signed)
-        return {
-            "id": b64url(self.credential_id),
-            "rawId": b64url(self.credential_id),
-            "type": "public-key",
-            "response": {
-                "clientDataJSON": b64url(client_data),
-                "authenticatorData": b64url(auth_data),
-                "signature": b64url(signature),
-            },
-        }
+        return _OPTIONS.validate_python(
+            {
+                "id": b64url(self.credential_id),
+                "rawId": b64url(self.credential_id),
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": b64url(client_data),
+                    "authenticatorData": b64url(auth_data),
+                    "signature": b64url(signature),
+                },
+            }
+        )

@@ -101,7 +101,7 @@ async def origin() -> AsyncIterator[str]:
             while not server.started:  # noqa: ASYNC110 - (a server has no event for it)
                 await asyncio.sleep(0.01)
         hub = app.state.workspace_services.hub
-        await hub.upsert_record(User(handle="alice", status=UserStatus.ACTIVE))
+        await hub.upsert_record(User(handle="alice", status=UserStatus.ACTIVE, hub_admin=True))
         yield f"http://localhost:{port}"
     finally:
         server.should_exit = True

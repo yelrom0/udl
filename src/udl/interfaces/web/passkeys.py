@@ -12,7 +12,7 @@ replacing, and the challenge/credential JSON is WebAuthn's own shape, not udl's 
 """
 
 # System Imports
-from typing import Any, Final
+from typing import Final
 
 # Package Imports
 from fastapi import FastAPI
@@ -24,6 +24,7 @@ from starlette.routing import Route
 # Local Imports
 from udl.auth.passkeys import Passkeys
 from udl.config import Settings
+from udl.db.models import JsonObject
 from udl.errors import NotAllowed
 from udl.interfaces.web.sessions import (
     SessionStore,
@@ -47,7 +48,7 @@ class RegisterVerifyRequest(BaseModel):
     """A registration response for `user`, with the passkey's display name."""
 
     user: UserHandle
-    credential: dict[str, Any]
+    credential: JsonObject
     name: str = "Passkey"
 
 
@@ -60,14 +61,14 @@ class SignInOptionsRequest(BaseModel):
 class SignInVerifyRequest(BaseModel):
     """A browser's WebAuthn assertion."""
 
-    credential: dict[str, Any]
+    credential: JsonObject
 
 
 def _bad_request(detail: str) -> JSONResponse:
     return JSONResponse({"detail": detail}, 400)
 
 
-def _record_json(record: PasskeyCredential) -> dict[str, Any]:
+def _record_json(record: PasskeyCredential) -> JsonObject:
     return record.model_dump(mode="json")
 
 

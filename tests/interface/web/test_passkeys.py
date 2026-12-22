@@ -66,7 +66,7 @@ async def hub_client(
         httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
     ):
         hub = app.state.workspace_services.hub
-        await hub.upsert_record(User(handle="alice", status=UserStatus.ACTIVE))
+        await hub.upsert_record(User(handle="alice", status=UserStatus.ACTIVE, hub_admin=True))
         yield client, hub
 
 
@@ -235,3 +235,51 @@ async def test_a_standalone_node_has_no_passkey_routes(tmp_path: Path) -> None:
         answer = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
 
     assert answer.status_code == 404
+
+
+async def test_a_plain_member_gets_no_session_from_a_passkey(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub):
+        await hub.upsert_record(User(handle="bob", status=UserStatus.ACTIVE, hub_admin=False))
+        registered = await register(client, auth, user="bob")
+        assert registered.status_code == 200, registered.text
+
+        options = await client.post("/auth/passkeys/sign-in/options", json={"user": "bob"})
+        answer = await client.post(
+            "/auth/passkeys/sign-in/verify",
+            json={"credential": auth.authenticate(options.json())},
+        )
+
+    assert answer.status_code == 403
+    assert "active hub admin" in answer.text
+    assert "set-cookie" not in answer.headers
+
+
+async def test_a_disabled_user_gets_no_session_from_a_passkey(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub):
+        registered = await register(client, auth)
+        assert registered.status_code == 200, registered.text
+        alice = (await hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+        await hub.upsert_record(alice.model_copy(update={"status": UserStatus.DISABLED}))
+
+        options = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
+        answer = await client.post(
+            "/auth/passkeys/sign-in/verify",
+            json={"credential": auth.authenticate(options.json())},
+        )
+
+    assert answer.status_code == 403
+    assert "active hub admin" in answer.text
+    assert "set-cookie" not in answer.headers
+
+
+async def test_an_inactive_user_cannot_register_a_passkey(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub):
+        await hub.upsert_record(User(handle="bob", status=UserStatus.DISABLED, hub_admin=True))
+        answer = await client.post(
+            "/auth/passkeys/register/options", json={"user": "bob"}, headers=HEADERS
+        )
+
+    assert answer.status_code == 403
+    assert "active user" in answer.text

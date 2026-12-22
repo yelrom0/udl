@@ -11,15 +11,17 @@ the RP ID and origin of `public_url` (localhost without one).
 # System Imports
 import asyncio
 import base64
-import json
+import hashlib
+import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final, Literal
+from typing import Final, Literal
 from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
 # Package Imports
+from pydantic import TypeAdapter
 from webauthn import (
     generate_authentication_options,
     generate_registration_options,
@@ -45,12 +47,19 @@ from webauthn.helpers.structs import (
 from udl.clock import Clock, SystemClock
 from udl.config import Settings
 from udl.db.manager import DBManager
+from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import DuplicateKey, NotAllowed, Unauthorized
-from udl.people.records import PasskeyCredential, PasswordCredential, User, UserHandle
+from udl.people.records import PasskeyCredential, PasswordCredential, User, UserHandle, UserStatus
 
 CHALLENGE_LIFETIME: Final = timedelta(minutes=5)
 """How long a passkey challenge works."""
+
+MAX_CHALLENGES: Final = 1024
+"""The most sign-in and registration challenges kept at once (the oldest goes first)."""
+
+_JSON: Final = TypeAdapter(JsonObject)
+_FAKE_KEY: Final = secrets.token_bytes(32)
 
 Kind = Literal["registration", "authentication"]
 
@@ -149,6 +158,8 @@ class Passkeys:
 
     def _remember(self, challenge: bytes, user: str | None, kind: Kind) -> None:
         self._prune()
+        while len(self._challenges) >= MAX_CHALLENGES:
+            del self._challenges[next(iter(self._challenges))]
         self._challenges[b64url(challenge)] = _Pending(
             challenge=challenge,
             user=user,
@@ -156,11 +167,16 @@ class Passkeys:
             expires_at=self._clock.now() + CHALLENGE_LIFETIME,
         )
 
-    def _take(self, credential: dict[str, Any], kind: Kind, user: str | None) -> _Pending:
+    def _take(self, credential: JsonObject, kind: Kind, user: str | None) -> _Pending:
         """The pending challenge the credential answers, consumed so it works only once."""
         try:
             response = credential["response"]
-            client_data = parse_client_data_json(unb64url(str(response["clientDataJSON"])))
+            if not isinstance(response, dict):
+                raise ValueError("the response is not an object")
+            client_data_json = response["clientDataJSON"]
+            if not isinstance(client_data_json, str):
+                raise ValueError("clientDataJSON is not a string")
+            client_data = parse_client_data_json(unb64url(client_data_json))
         except Exception as exc:
             raise Unauthorized(
                 "The passkey challenge is invalid", hint="Start the passkey flow again."
@@ -188,8 +204,20 @@ class Passkeys:
             raise Unauthorized(f"Unknown user {user!r}")
         return found[0]
 
+    async def _require_active_user(self, user: str) -> User:
+        found = await self._require_user(user)
+        if found.status is not UserStatus.ACTIVE:
+            raise NotAllowed("Only an active user can register a passkey")
+        return found
+
+    async def _require_signer(self, user: str) -> User:
+        found = await self._require_user(user)
+        if found.status is not UserStatus.ACTIVE or not found.hub_admin:
+            raise NotAllowed("Only an active hub admin can sign in with a passkey")
+        return found
+
     async def _credentials(self, user: str, *, rp: str | None = None) -> list[PasskeyCredential]:
-        where: dict[str, Any] = {"user": user}
+        where: JsonObject = {"user": user}
         if rp is not None:
             where["rp_id"] = rp
         return await self._hub.list_records(PasskeyCredential, RecordQuery(where=where))
@@ -221,9 +249,9 @@ class Passkeys:
             transports=transports or None,
         )
 
-    async def registration_options(self, user: UserHandle) -> dict[str, Any]:
+    async def registration_options(self, user: UserHandle) -> JsonObject:
         """The WebAuthn registration options for `user`."""
-        await self._require_user(user)
+        await self._require_active_user(user)
         challenge = secrets.token_bytes(32)
         existing = await self._credentials(user, rp=self.rp_id)
         options = generate_registration_options(
@@ -241,17 +269,27 @@ class Passkeys:
             exclude_credentials=[self._descriptor(credential) for credential in existing],
         )
         self._remember(challenge, user, "registration")
-        return json.loads(options_to_json(options))
+        return _JSON.validate_json(options_to_json(options))
+
+    @staticmethod
+    def _transports(credential: JsonObject) -> list[str]:
+        response = credential.get("response")
+        if not isinstance(response, dict):
+            return []
+        raw = response.get("transports", [])
+        if not isinstance(raw, list):
+            return []
+        return [value for value in raw if isinstance(value, str)]
 
     async def verify_registration(
         self,
         user: UserHandle,
-        credential: dict[str, Any],
+        credential: JsonObject,
         *,
         name: str = "Passkey",
     ) -> PasskeyCredential:
         """Verify a registration response and store the new passkey."""
-        await self._require_user(user)
+        await self._require_active_user(user)
         pending = self._take(credential, "registration", user)
         try:
             verified = verify_registration_response(
@@ -266,8 +304,7 @@ class Passkeys:
         credential_id = b64url(verified.credential_id)
         if await self.get(credential_id) is not None:
             raise DuplicateKey("A passkey with this credential ID is already registered")
-        raw_transports = credential.get("response", {}).get("transports", [])
-        transports = [value for value in raw_transports if isinstance(value, str)]
+        transports = self._transports(credential)
         record = PasskeyCredential(
             user=user,
             credential_id=credential_id,
@@ -279,25 +316,42 @@ class Passkeys:
         )
         return await self._hub.upsert_record(record)
 
-    async def authentication_options(self, user: UserHandle | None = None) -> dict[str, Any]:
-        """The WebAuthn sign-in options, offering only the current host's passkeys."""
+    @staticmethod
+    def _fake_credential_id(user: str) -> str:
+        """A stable made-up credential ID for a handle with no passkey (an HMAC of the handle)."""
+        return b64url(hmac.new(_FAKE_KEY, user.encode("utf-8"), hashlib.sha256).digest())
+
+    async def authentication_options(self, user: UserHandle | None = None) -> JsonObject:
+        """The WebAuthn sign-in options, offering only the current host's passkeys.
+
+        A named handle with no passkey here (unknown, inactive, or only passkeys of another host)
+        gets a stable made-up credential instead, so an anonymous caller cannot tell whether the
+        handle exists."""
         challenge = secrets.token_bytes(32)
-        existing = await self._credentials(user, rp=self.rp_id) if user is not None else []
+        allow: list[PublicKeyCredentialDescriptor] = []
+        if user is not None:
+            found = await self._hub.list_records(User, RecordQuery(where={"handle": user}, limit=1))
+            active = bool(found) and found[0].status is UserStatus.ACTIVE
+            existing = await self._credentials(user, rp=self.rp_id) if active else []
+            if existing:
+                allow = [self._descriptor(credential) for credential in existing]
+            else:
+                allow = [PublicKeyCredentialDescriptor(id=unb64url(self._fake_credential_id(user)))]
         options = generate_authentication_options(
             rp_id=self.rp_id,
             challenge=challenge,
-            allow_credentials=[self._descriptor(credential) for credential in existing],
+            allow_credentials=allow,
             user_verification=UserVerificationRequirement.REQUIRED,
         )
         self._remember(challenge, user, "authentication")
-        return json.loads(options_to_json(options))
+        return _JSON.validate_json(options_to_json(options))
 
-    async def verify_authentication(self, credential: dict[str, Any]) -> PasskeyCredential:
+    async def verify_authentication(self, credential: JsonObject) -> PasskeyCredential:
         """Verify a sign-in response, advancing the passkey's signature counter."""
-        try:
-            credential_id = str(credential["id"])
-        except (KeyError, TypeError) as exc:
-            raise Unauthorized("The passkey response has no credential ID") from exc
+        raw_id = credential.get("id")
+        if not isinstance(raw_id, str):
+            raise Unauthorized("The passkey response has no credential ID")
+        credential_id = raw_id
         record = await self.get(credential_id)
         if record is None or record.rp_id != self.rp_id:
             raise Unauthorized("Unknown passkey", hint="Register this passkey on this hub first.")
@@ -316,6 +370,7 @@ class Passkeys:
             )
         except InvalidAuthenticationResponse as exc:
             raise Unauthorized(f"Passkey sign-in refused: {exc}") from exc
+        await self._require_signer(record.user)
         updated = record.model_copy(
             update={
                 "sign_count": verified.new_sign_count,
