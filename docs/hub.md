@@ -64,11 +64,13 @@ docker compose up -d udl`).
 
 The compose file uses `${UDL_IMAGE:-ghcr.io/yelrom0/udl:latest}`. To pin an exact commit, set
 `UDL_IMAGE=ghcr.io/yelrom0/udl:<full commit SHA>` in the environment or an operator override
-file. Every published commit gets its full SHA tag (and a version tag gets its version tag);
-those tags never change. `latest` is moved only when the published commit is `main`'s newest at
-push time: an older commit, or a version tag for one, gets its full SHA (and version) without
-moving `latest`. A commit already in the registry is not built or pushed again; if it is `main`'s
-newest and `latest` points elsewhere, `latest` is moved to it.
+file. Every published commit gets its full SHA tag; a version tag also gets its version tag
+(even when the commit was already published), and those tags never change. Only a run on `main`
+moves `latest`, and only when the commit is `main`'s newest at push time: a tag run, an older
+commit, or a version tag for one gets its full SHA (and version) without moving `latest`. A
+commit already in the registry is not built or pushed again; if it is `main`'s newest and
+`latest` points elsewhere, `latest` is moved to it. A version tag that already points to a
+different digest fails the run.
 
 One publishing run at a time per branch or tag, and a running publish is never cancelled. GitHub
 keeps only the newest waiting run, so when several merges happen quickly a middle merge may get

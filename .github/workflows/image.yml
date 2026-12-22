@@ -2,13 +2,12 @@ name: Image
 
 # Builds and checks the image on pull requests that touch it or its inputs (never pushing), and
 # publishes it to GHCR after every merge into main, on version tags, or by hand on main. A run
-# publishes the full commit SHA (and the version, on a tag); `latest` is only moved when the
-# published commit is main's newest at push time. A commit already in the registry is not built
-# or pushed again. One run at a time per branch or tag; a running publish is never cancelled, so
-# GitHub keeps only the newest waiting run and a middle merge of several quick merges may get no
-# image of its own (start one by hand on main, or pin a newer commit). All publishing runs share
-# one concurrency group, so a tag run and a main run cannot overlap and move latest backwards.
-# Only the publishing job has packages: write.
+# publishes the full commit SHA (and the version, on a tag); only a run on main moves `latest`,
+# and only when the commit is main's newest at push time. A commit already in the registry is
+# not built or pushed again (a version tag is still made from it). One run at a time per branch
+# or tag; a running publish is never cancelled, so a middle merge of several quick merges may
+# get no image of its own (start one by hand on main, or pin a newer commit). Only the
+# publishing job has packages: write.
 on:
   pull_request:
     paths:
@@ -34,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: image-${{ github.event.pull_request.number || 'publish' }}
+  group: image-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

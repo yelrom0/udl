@@ -119,16 +119,18 @@ def test_only_the_publishing_job_may_write_packages_and_a_pull_request_never_pub
 
 def test_a_publishing_run_is_never_cancelled() -> None:
     workflow = _workflow()
-    assert "github.event.pull_request.number" in workflow.concurrency.group
+    assert (
+        workflow.concurrency.group == "image-${{ github.event.pull_request.number || github.ref }}"
+    )
     assert workflow.concurrency.cancel_in_progress == "${{ github.event_name == 'pull_request' }}"
 
 
-def test_all_publishing_runs_share_one_concurrency_group() -> None:
+def test_publishing_runs_use_their_ref_as_the_concurrency_group() -> None:
     workflow = _workflow()
-    # (A tag run and a main run must not overlap, or the tag's older commit could move latest
-    # back after the main run moved it forward.)
+    # (One group per branch or tag, so a waiting tag run is not replaced by a merge; only a
+    # run on main moves latest, so no two runs can move it at once.)
     assert (
-        workflow.concurrency.group == "image-${{ github.event.pull_request.number || 'publish' }}"
+        workflow.concurrency.group == "image-${{ github.event.pull_request.number || github.ref }}"
     )
 
 
@@ -165,7 +167,8 @@ with open(os.environ["FAKE_DOCKER_STATE"]) as handle:
 
 if args[:3] == ["buildx", "imagetools", "inspect"]:
     if state.get("error"):
-        print("ERROR: denied", file=sys.stderr)
+        message = state["error"]
+        print(message if isinstance(message, str) else "ERROR: denied", file=sys.stderr)
         sys.exit(1)
     ref = args[-1]
     published = state.get("published", {})
@@ -348,7 +351,7 @@ def test_a_version_tag_adds_its_name(git_repo: tuple[Path, str], tmp_path: Path)
 
     done = _run(tmp_path, repo, {"published": {}}, "push", ref=tag_ref, ref_name="v1.2.3")
     assert done.returncode == 0, done.stderr
-    assert _pushed(tmp_path) == [f"{IMAGE}:{commit}", f"{IMAGE}:v1.2.3", f"{IMAGE}:latest"]
+    assert _pushed(tmp_path) == [f"{IMAGE}:{commit}", f"{IMAGE}:v1.2.3"]
 
 
 def test_a_commit_already_published_is_not_pushed_again_and_moves_latest(
@@ -438,3 +441,129 @@ def test_a_registry_error_fails_the_run(git_repo: tuple[Path, str], tmp_path: Pa
     assert done.returncode != 0
     assert "registry error" in done.stderr
     assert _pushed(tmp_path) == []
+
+
+def test_a_registry_error_mentioning_not_found_is_not_a_missing_image(
+    git_repo: tuple[Path, str], tmp_path: Path
+) -> None:
+    repo, _ = git_repo
+
+    done = _run(tmp_path, repo, {"error": "ERROR: network not found"}, "push")
+
+    assert done.returncode != 0
+    assert "registry error" in done.stderr
+    assert _pushed(tmp_path) == []
+
+
+def test_a_version_tag_on_a_published_commit_gets_its_name(
+    git_repo: tuple[Path, str], tmp_path: Path
+) -> None:
+    repo, commit = git_repo
+    state = {"published": {f"{IMAGE}:{commit}": "sha256:one"}}
+    output = tmp_path / "github-output"
+    tag_ref = "refs/tags/v1.2.3"
+
+    done = _run(
+        tmp_path,
+        repo,
+        state,
+        "prepare",
+        ref=tag_ref,
+        ref_name="v1.2.3",
+        output=output,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert output.read_text().strip() == "exists=true"
+    assert _pushed(tmp_path) == []
+    assert _created(tmp_path) == [
+        [
+            "buildx",
+            "imagetools",
+            "create",
+            "--tag",
+            f"{IMAGE}:v1.2.3",
+            f"{IMAGE}:{commit}",
+        ]
+    ]
+
+
+def test_a_version_tag_already_pointing_at_the_same_digest_is_fine(
+    git_repo: tuple[Path, str], tmp_path: Path
+) -> None:
+    repo, commit = git_repo
+    state = {
+        "published": {
+            f"{IMAGE}:{commit}": "sha256:one",
+            f"{IMAGE}:v1.2.3": "sha256:one",
+        }
+    }
+    output = tmp_path / "github-output"
+    tag_ref = "refs/tags/v1.2.3"
+
+    done = _run(
+        tmp_path,
+        repo,
+        state,
+        "prepare",
+        ref=tag_ref,
+        ref_name="v1.2.3",
+        output=output,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert output.read_text().strip() == "exists=true"
+    assert _pushed(tmp_path) == []
+    assert _created(tmp_path) == []
+
+
+def test_a_version_tag_pointing_at_another_digest_fails_the_run(
+    git_repo: tuple[Path, str], tmp_path: Path
+) -> None:
+    repo, commit = git_repo
+    state = {
+        "published": {
+            f"{IMAGE}:{commit}": "sha256:one",
+            f"{IMAGE}:v1.2.3": "sha256:two",
+        }
+    }
+    output = tmp_path / "github-output"
+    tag_ref = "refs/tags/v1.2.3"
+
+    done = _run(
+        tmp_path,
+        repo,
+        state,
+        "prepare",
+        ref=tag_ref,
+        ref_name="v1.2.3",
+        output=output,
+    )
+
+    assert done.returncode != 0
+    assert "different digest" in done.stderr
+    assert _pushed(tmp_path) == []
+    assert _created(tmp_path) == []
+
+
+def test_a_rerun_after_a_partial_tag_push_makes_the_version_name(
+    git_repo: tuple[Path, str], tmp_path: Path
+) -> None:
+    repo, commit = git_repo
+    state = {"published": {f"{IMAGE}:{commit}": "sha256:one"}}
+    tag_ref = "refs/tags/v1.2.3"
+
+    done = _run(tmp_path, repo, state, "push", ref=tag_ref, ref_name="v1.2.3")
+
+    assert done.returncode == 0, done.stderr
+    assert _pushed(tmp_path) == []
+    assert _created(tmp_path) == [
+        [
+            "buildx",
+            "imagetools",
+            "create",
+            "--tag",
+            f"{IMAGE}:v1.2.3",
+            f"{IMAGE}:{commit}",
+        ]
+    ]
