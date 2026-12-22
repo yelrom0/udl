@@ -41,7 +41,7 @@ from udl.plugins.ai.models import AIModelList
 from udl.plugins.ai.openai import OpenAIProvider
 from udl.plugins.ai.process import reset_default_pool
 from udl.plugins.downloaders.base import CancelToken
-from udl.plugins.registry import ACTIONS, AI, PluginRegistry
+from udl.plugins.registry import ACTIONS, AI, APPS, PluginRegistry
 
 LOCAL_OPERATIONS = {
     "download",
@@ -167,6 +167,16 @@ async def test_a_hubs_own_service_refuses_local_operations(tmp_path: Path) -> No
     async with harness.service() as service:
         with pytest.raises(NotAllowed, match="hub's machine"):
             await service.call("list_hosts", {})
+
+
+async def test_orch_chat_start_refuses_in_a_file_only_workspace(tmp_path: Path) -> None:
+    from udl.plugins.apps.orch.plugin import Orch
+
+    harness = LocalHarness(tmp_path, "a", hub=hub_settings(tmp_path, {"a": False}))
+    harness.registry.register(APPS, Orch)
+    async with harness.service() as service:
+        with pytest.raises(NotAllowed, match="hub's machine"):
+            await service.call("orch_chat_start", {"runner": "claude-code"})
 
 
 async def test_hosts_shell_refuses_in_a_file_only_workspace(tmp_path: Path) -> None:
