@@ -189,6 +189,16 @@ def udl(
         ),
     ] = 0,
     quiet: Annotated[bool, typer.Option("-q", "--quiet", help="Log errors only.")] = False,
+    workspace: Annotated[
+        str | None,
+        typer.Option(
+            "--workspace",
+            "-W",
+            envvar="UDL_WORKSPACE",
+            help="On a hub: the workspace to act on (by default $UDL_WORKSPACE, else default).",
+            metavar="NAME",
+        ),
+    ] = None,
     version: Annotated[
         bool,
         typer.Option("--version", callback=_show_version, is_eager=True, help="Show the version."),
@@ -205,7 +215,12 @@ def udl(
     except ConfigError as e:
         fail(e, EXIT_USAGE)
     make_service = ctx.obj if ctx.obj is not None else UDLService  # (tests pass their own)
-    ctx.obj = Runtime(settings=settings, make_service=make_service, verbosity=verbosity)
+    ctx.obj = Runtime(
+        settings=settings,
+        make_service=make_service,
+        verbosity=verbosity,
+        workspace=workspace,
+    )
 
 
 app.command("get")(downloads.get)

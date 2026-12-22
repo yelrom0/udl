@@ -23,6 +23,8 @@ from pydantic import (
     model_validator,
 )
 
+from udl.errors import DoesNotExist
+
 if TYPE_CHECKING:
     from udl.config import DBConnectionConfig
 
@@ -51,6 +53,14 @@ def _default_workspace_db() -> str:
     from udl.config import data_dir
 
     return f"sqlite:///{data_dir() / 'workspaces' / '{workspace}.db'}"
+
+
+def not_a_hub(name: str) -> DoesNotExist:
+    """The error for asking a standalone udl for a workspace other than `default`."""
+    return DoesNotExist(
+        f"This udl isn't a hub, so it has no workspace called {name!r}",
+        hint="A standalone udl has only the default workspace.",
+    )
 
 
 def schema_name(workspace: str) -> str:

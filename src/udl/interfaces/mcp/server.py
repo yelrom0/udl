@@ -43,7 +43,13 @@ from starlette.requests import Request
 
 # Local Imports
 from udl.core.models import DownloadRequest, JobEvent
-from udl.core.operations import Caller, Operation, OperationRegistry, current_caller
+from udl.core.operations import (
+    Caller,
+    Operation,
+    OperationRegistry,
+    current_caller,
+    current_workspace,
+)
 from udl.core.service import UDLService
 from udl.db.models import JsonObject
 from udl.errors import UDLError
@@ -93,9 +99,34 @@ open; `get_account` then shows the account connected.
 # The tools' own defaults, where an agent should not get the operation's.
 _DEFAULTS: Final[dict[str, dict[str, object]]] = {"download": {"timeout": DEFAULT_WAIT}}
 
+type ServiceProvider = Callable[[], UDLService | Awaitable[UDLService]]
+"""What gives the tool its service: a started service, or an awaitable of one (on a hub)."""
+
+
+async def _resolved(service: ServiceProvider) -> UDLService:
+    found = service()
+    if isinstance(found, UDLService):
+        return found
+    return await found
+
+
+def _request_workspace(ctx: Context) -> str | None:
+    """The workspace this MCP message asks for, from its own request's path: `/w/<name>/mcp`
+    names one, `/mcp` is the default workspace, and a transport with no request leaves whatever
+    the caller of the server set."""
+    try:
+        request = ctx.request_context.request
+    except ValueError:
+        return None
+    if not isinstance(request, Request):
+        return None
+    from udl.interfaces.security import workspace_in_path
+
+    return workspace_in_path(request.url.path)
+
 
 def create_server(
-    service: Callable[[], UDLService], operations: OperationRegistry | None = None
+    service: ServiceProvider, operations: OperationRegistry | None = None
 ) -> MCPServer:
     """The MCP server, whose tools are `operations` (by default, udl's own) and run on
     `service()` (a started service)."""
@@ -208,22 +239,27 @@ def _tool[Q: BaseModel](
     op: Operation,
     request: type[Q],
     run: Callable[[UDLService, Q, Context], Awaitable[BaseModel]],
-    service: Callable[[], UDLService],
+    service: ServiceProvider,
 ) -> Callable[..., Awaitable[BaseModel | str]]:
     """The tool function for `op`: its parameters are the request's fields (described), so they
     are the tool's arguments, and it returns the response."""
 
     async def tool(ctx: Context, **arguments: Any) -> BaseModel | str:
         called = current_caller.set(Caller.MCP)
+        workspace = _request_workspace(ctx)
+        chosen = current_workspace.set(workspace) if workspace is not None else None
         try:
-            await _as_caller(ctx, service())
-            answer = await run(service(), request.model_validate(arguments), ctx)
+            found = await _resolved(service)
+            await _as_caller(ctx, found)
+            answer = await run(found, request.model_validate(arguments), ctx)
             return _as_prompt_answer(op, answer)
         except UDLError as e:
             raise ToolError(_described(e)) from e
         except ValidationError as e:  # (what the request's own checks refuse)
             raise ToolError(f"invalid arguments: {_problems(e)}") from e
         finally:
+            if chosen is not None:
+                current_workspace.reset(chosen)
             current_caller.reset(called)
 
     defaults = _DEFAULTS.get(op.name, {})
