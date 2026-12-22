@@ -53,5 +53,5 @@ def init(
         )
         return found, names
 
-    found, names = run(ctx, work)
+    found, names = run(ctx, work, node=True)
     typer.echo(config_lines(runtime.settings.hub, names, local=found.name))
