@@ -281,6 +281,7 @@ class UDLService:
         progress_interval: float = 0.25,
         person: Person | None = None,
         workspace: str | None = None,
+        workspace_lock: bool = True,
     ) -> None:
         self.settings = settings
         self.workspace = workspace
@@ -355,7 +356,7 @@ class UDLService:
         )
         if lock is not None:
             self._lock = lock
-        elif workspace is not None:
+        elif workspace is not None and workspace_lock:
             self._lock = InstanceLock(data_dir() / "workspaces" / f"{workspace}.lock")
         else:
             self._lock = InstanceLock(data_dir() / "udl.lock")

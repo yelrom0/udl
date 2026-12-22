@@ -56,7 +56,7 @@ WORKSPACE_TIMEOUT: Final = timedelta(seconds=15)
 STOP_GRACE: Final = timedelta(seconds=5)
 """How long a stopping supervisor waits for a reconcile pass before cancelling it."""
 
-_PASSWORD_IN_URL: Final = re.compile(r"(://[^:/@\s]+:)([^\s/]+)(@[^@\s/]+)")
+_PASSWORD_IN_URL: Final = re.compile(r"(://[^:/@\s]*:)([^\s]+)(@[^@\s/]+)")
 """The password part of a URL in an error message (through the last @ before the host)."""
 
 
@@ -82,7 +82,6 @@ class _CleanTraceback(logging.Filter):
         return True
 
 
-log = logging.getLogger(__name__)
 log.addFilter(_CleanTraceback())
 
 
@@ -207,7 +206,8 @@ class WorkspaceServices:
                 registry=self.registry,
                 clock=self.clock,
                 secrets=self._secrets,
-                workspace=None if workspace.node_db else workspace.name,
+                workspace=workspace.name,
+                workspace_lock=not workspace.node_db,
             )
         else:
             service = self._make_service(config)
@@ -270,8 +270,11 @@ class WorkspaceServices:
     async def hub_error(self) -> str | None:
         """What is wrong with the hub's own database, if anything (no passwords)."""
         try:
-            await self._connect()
-            await self._hub.list_records(Workspace, RecordQuery(limit=1))
+            async with asyncio.timeout(_seconds(self.workspace_timeout)):
+                await self._connect()
+                await self._hub.list_records(Workspace, RecordQuery(limit=1))
+        except TimeoutError:
+            return f"timed out after {_seconds(self.workspace_timeout):g}s"
         except Exception as e:  # noqa: BLE001 - a status command must still answer
             return _without_passwords(str(e))
         return None
@@ -280,11 +283,18 @@ class WorkspaceServices:
         """Each workspace's runtime, separately (read from each workspace's database, side by
         side and with the same limit for each)."""
         try:
-            await self._connect()
-            workspaces = sorted(
-                await self._hub.list_records(Workspace, RecordQuery()),
-                key=lambda workspace: workspace.name,
+            async with asyncio.timeout(_seconds(self.workspace_timeout)):
+                await self._connect()
+                workspaces = sorted(
+                    await self._hub.list_records(Workspace, RecordQuery()),
+                    key=lambda workspace: workspace.name,
+                )
+        except TimeoutError:
+            log.warning(
+                "Could not read the hub's workspaces: timed out after %gs",
+                _seconds(self.workspace_timeout),
             )
+            return []
         except Exception as e:  # noqa: BLE001 - the hub's own failure is reported separately
             log.warning("Could not read the hub's workspaces: %s", _without_passwords(str(e)))
             return []
@@ -507,14 +517,7 @@ class WorkspaceRuntimes:
         if isinstance(error, UDLError):
             log.error("Workspace %r failed: %s: %s", name, type(error).__name__, said)
         else:
-            cleaned = error
-            if said != str(error):
-                try:
-                    cleaned = type(error)(said)
-                except Exception:  # noqa: BLE001 - an exception type needing other arguments
-                    cleaned = RuntimeError(said)
-                cleaned.__traceback__ = error.__traceback__
-            log.error("Workspace %r failed: %s", name, said, exc_info=cleaned)
+            log.error("Workspace %r failed: %s", name, said, exc_info=error)
 
     def _recovered(self, name: str) -> None:
         if name in self._failing:
@@ -681,5 +684,4 @@ class WorkspaceRuntimes:
             self._tasks.pop(name, None)
 
     async def _stop_all(self) -> None:
-        for name in list(self._tasks):
-            await self._try_stop(name)
+        await asyncio.gather(*(self._try_stop(name) for name in list(self._tasks)))
