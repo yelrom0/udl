@@ -391,3 +391,81 @@ async def test_config_lines_local_table_keeps_the_node_onepassword_for_node_db(
     finally:
         await services.close_all()
         await services.hub.close()
+
+
+async def test_namespaced_store_does_not_resolve_through_the_wrapped_store() -> None:
+    secrets_settings = SecretsSettings(
+        store="memory",
+        onepassword=OnePasswordSettings(enabled=True, vaults=["Vault A"]),
+    )
+    base = MemorySecretStore(secrets_settings)
+    resolving = ResolvingStore(base, [FakeOp(secrets_settings)], clock=FakeClock())
+    store = NamespacedStore(resolving, "a")
+
+    value = SecretStr("op://Vault A/item/field")
+    assert (await store.resolved(value)).get_secret_value() == value.get_secret_value()
+
+
+def test_workspace_services_refuses_a_resolving_store(tmp_path: Path) -> None:
+    secrets_settings = SecretsSettings(
+        store="memory",
+        onepassword=OnePasswordSettings(enabled=True, vaults=["Vault A"]),
+    )
+    base = MemorySecretStore(secrets_settings)
+    resolving = ResolvingStore(base, [FakeOp(secrets_settings)], clock=FakeClock())
+    with pytest.raises(ConfigError):
+        WorkspaceServices(
+            settings_for(tmp_path, hub_settings(tmp_path)),
+            with_sqlite(registry()),
+            secrets=resolving,
+        )
+
+
+async def test_a_workspace_onepassword_vaults_can_be_explicitly_disabled(tmp_path: Path) -> None:
+    clock = FakeClock()
+    base, _ = memory()
+    found = with_resolver(registry())
+    services = WorkspaceServices(
+        settings_for(
+            tmp_path,
+            hub_settings(
+                tmp_path,
+                {"a": {"onepassword": {"vaults": ["Vault A"], "enabled": False}}},
+            ),
+        ),
+        found,
+        clock=clock,
+        secrets=base,
+    )
+    await services.hub.connect()
+    await services.hub.upsert_record(Workspace(name="a"))
+    try:
+        a = await services.get("a")
+        assert a.settings.secrets.onepassword.enabled is False
+        assert a.settings.secrets.onepassword.vaults == ["Vault A"]
+        assert not isinstance(a.secrets, ResolvingStore)
+        value = SecretStr("op://Vault A/item/field")
+        await a.secrets.set(SecretRef("token"), value)
+        kept = await a.secrets.get(SecretRef("token"))
+        assert kept is not None
+        assert kept.get_secret_value() == value.get_secret_value()
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+def test_lazy_store_opens_only_when_used_and_reports_the_real_name() -> None:
+    from udl.hub.services import _LazyStore
+
+    base, config = memory()
+    opened: list[bool] = []
+
+    def factory() -> MemorySecretStore:
+        opened.append(True)
+        return base
+
+    store = _LazyStore(factory, config)
+    assert "__getattr__" not in _LazyStore.__dict__
+    assert opened == []
+    assert store.name == base.name
+    assert opened == [True]

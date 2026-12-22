@@ -169,7 +169,8 @@ from udl.plugins.settings import FileOnly  # noqa: E402
 class WorkspaceOnePasswordSettings(OnePasswordSettings):
     """A workspace's `[hub.workspaces.<name>.onepassword]` table: which vaults its 1Password
     resolver may read (file-only: the hub's admin decides), and the rest of the resolver's
-    settings."""
+    settings. Listing `vaults` turns the resolver on for the workspace unless `enabled = false`
+    says otherwise."""
 
     vaults: Annotated[list[str], FileOnly()] = Field(default_factory=list[str])
 
