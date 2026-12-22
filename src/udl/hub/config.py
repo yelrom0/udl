@@ -63,6 +63,10 @@ def not_a_hub(name: str) -> DoesNotExist:
     )
 
 
+def _default_auth_settings() -> AuthSettings:
+    return AuthSettings()
+
+
 def schema_name(workspace: str) -> str:
     """A workspace's name as a PostgreSQL schema name: `-` becomes `_`. A workspace's name has
     no `_` of its own, so two names never meet."""
@@ -145,6 +149,9 @@ class HubSettings(BaseModel):
     workspaces: dict[str, WorkspaceSettings] = Field(default_factory=dict)
     """Each workspace's own settings, by name."""
 
+    auth: AuthSettings = Field(default_factory=_default_auth_settings)
+    """Failed sign-in lockout settings."""
+
     @model_validator(mode="after")
     def _check(self) -> Self:
         from udl.config import DBSettings
@@ -162,7 +169,7 @@ class HubSettings(BaseModel):
 
 # (Imported here, after HubSettings is defined: udl.config imports HubSettings at the bottom of
 # its module, so either module may be imported first.)
-from udl.config import DBConnectionConfig, DBSettings, OnePasswordSettings, Settings  # noqa: E402
+from udl.config import AuthSettings, DBConnectionConfig, DBSettings, OnePasswordSettings, Settings  # noqa: E402
 from udl.plugins.settings import FileOnly  # noqa: E402
 
 
@@ -184,6 +191,7 @@ WorkspaceSettings.model_rebuild(
 )
 HubSettings.model_rebuild(
     _types_namespace={
+        "AuthSettings": AuthSettings,
         "DBConnectionConfig": DBConnectionConfig,
         "DBSettings": DBSettings,
         "FileOnly": FileOnly,
