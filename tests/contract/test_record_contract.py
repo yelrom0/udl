@@ -177,6 +177,29 @@ async def test_swapping_a_record_checks_the_old_value(db: DatabasePlugin) -> Non
     )
 
 
+async def test_swapping_a_record_uses_only_the_id_and_timestamps(db: DatabasePlugin) -> None:
+    [original] = await stored(db, note(count=1, created_at=T0, updated_at=T0))
+    old = original.model_copy(update={"count": 99})
+    newer = original.model_copy(update={"count": 2, "updated_at": T0 + MINUTE})
+
+    assert await db.swap_record(old, newer) is True
+    assert await db.get_record(Note, original.id) == newer.model_copy(update={"created_at": T0})
+
+
+async def test_swapping_a_record_refuses_a_different_id_or_earlier_time(
+    db: DatabasePlugin,
+) -> None:
+    [original] = await stored(db, note(created_at=T0, updated_at=T0))
+    other = original.model_copy(update={"id": uuid4(), "updated_at": T0 + MINUTE})
+    with pytest.raises(ValueError, match="same id"):
+        await db.swap_record(original, other)
+
+    for when in (T0, T0 - MINUTE):
+        earlier = original.model_copy(update={"updated_at": when})
+        with pytest.raises(ValueError, match="later"):
+            await db.swap_record(original, earlier)
+
+
 async def test_a_record_is_swapped_by_one_of_many_at_once(
     db: DatabasePlugin, other: DatabasePlugin
 ) -> None:

@@ -28,6 +28,13 @@ from udl.people.records import PasswordCredential, TotpCredential
 from udl.plugins.secrets.base import SecretRef
 
 
+@pytest.fixture
+async def db(tmp_path: Path) -> AsyncIterator[DBManager]:
+    found = databases(make_settings(tmp_path), registry(), clock=FakeClock())
+    async with found:
+        yield found
+
+
 def test_a_password_credential_keeps_only_a_hash() -> None:
     credential = PasswordCredential.example()
 
@@ -79,13 +86,6 @@ def test_a_confirmed_totp_code_cannot_be_replayed_and_the_next_step_works() -> N
     next_used = check_totp(used, secret, totp(secret, at=later), at=later)
     assert next_used is not None
     assert next_used.last_step == step_at(later)
-
-
-@pytest.fixture
-async def db(tmp_path: Path) -> AsyncIterator[DBManager]:
-    found = databases(make_settings(tmp_path), registry(), clock=FakeClock())
-    async with found:
-        yield found
 
 
 def test_a_totp_credential_stores_the_ten_recovery_code_hashes() -> None:

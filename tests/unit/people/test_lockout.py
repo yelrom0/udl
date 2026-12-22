@@ -97,6 +97,18 @@ def test_a_successful_sign_in_clears_only_the_users_failures() -> None:
     assert not lockout.is_locked("alice", "203.0.113.2")
 
 
+async def test_a_successful_sign_in_does_not_clear_an_active_lock() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+    for index in range(10):
+        lockout.fail("alice", f"203.0.113.{index}")
+    assert lockout.is_locked("alice", "198.51.100.1")
+
+    lockout.succeeded("alice", "203.0.113.1")
+
+    assert lockout.is_locked("alice", "198.51.100.1")
+
+
 def test_an_unknown_name_is_counted_for_the_address_only() -> None:
     clock = FakeClock()
     lockout = Lockout(HubSettings().auth, clock)
