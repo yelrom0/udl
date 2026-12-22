@@ -20,6 +20,7 @@ from pathlib import Path
 # Package Imports
 import httpx
 import pytest
+from fastapi import FastAPI
 from pydantic import SecretStr
 
 # Local Imports
@@ -27,7 +28,7 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
 from support.webauthn import SoftAuthenticator
-from udl.auth.passwords import hash_password
+from udl.auth.passwords import hash_password, verify_password
 from udl.auth.recovery import hash_recovery_code
 from udl.auth.totp import totp
 from udl.config import APISettings, WebSettings
@@ -117,7 +118,7 @@ async def hub_client(
     *,
     max_failures: int = 10,
     admin: bool = True,
-) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, object]]:
+) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, FastAPI]]:
     clock = FakeClock()
     harness = Harness(
         tmp_path,
@@ -195,15 +196,12 @@ async def test_unknown_wrong_password_wrong_code_and_wrong_recovery_answer_alike
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[str] = []
-    from udl.interfaces.web import people as people_routes
-
-    original = people_routes.verify_password
 
     def counting(password: str, hashed: str):
         calls.append(hashed)
-        return original(password, hashed)
+        return verify_password(password, hashed)
 
-    monkeypatch.setattr(people_routes, "verify_password", counting)
+    monkeypatch.setattr("udl.interfaces.web.people.verify_password", counting)
     async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
         await clock.advance(timedelta(seconds=30))
         answers = [
@@ -480,6 +478,48 @@ async def test_a_changed_password_and_removed_second_factor_end_other_sessions(
     assert third_after.status_code == 401
     assert first_still.status_code == 200
     assert no_totp.status_code == 200, no_totp.text
+
+
+async def test_a_second_factor_can_be_set_up_confirmed_and_replaced(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        without_code = await client.post("/auth/account/totp/setup", headers=headers)
+        assert without_code.status_code == 401
+        await clock.advance(timedelta(seconds=30))
+        setup = await client.post(
+            "/auth/account/totp/setup",
+            json={"code": totp(SECRET, at=clock.now())},
+            headers=headers,
+        )
+        assert setup.status_code == 200, setup.text
+        new_secret = setup.json()["secret"]
+        assert len(setup.json()["recovery_codes"]) == 10
+        await clock.advance(timedelta(seconds=30))
+        wrong = await client.post(
+            "/auth/account/totp/confirm",
+            json={"code": "000000"},
+            headers=headers,
+        )
+        assert wrong.status_code == 401
+        await clock.advance(timedelta(seconds=30))
+        confirmed = await client.post(
+            "/auth/account/totp/confirm",
+            json={"code": totp(new_secret, at=clock.now())},
+            headers=headers,
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json() == {"confirmed": True}
+        await clock.advance(timedelta(seconds=30))
+        old = await client.post(
+            "/auth/sign-in",
+            json={"user": "alice", "password": PASSWORD, "code": totp(SECRET, at=clock.now())},
+        )
+        fresh = await sign_in(client, clock, secret=new_secret)
+
+    assert old.status_code == 401
+    assert fresh.status_code == 200, fresh.text
 
 
 async def test_sessions_can_be_listed_signed_out_others_and_revoked(tmp_path: Path) -> None:

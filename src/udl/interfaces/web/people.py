@@ -33,7 +33,14 @@ from udl.config import Settings
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
-from udl.errors import DoesNotExist, NotAllowed, RateLimited, SecretStoreError, Unauthorized
+from udl.errors import (
+    ConfigError,
+    DoesNotExist,
+    NotAllowed,
+    RateLimited,
+    SecretStoreError,
+    Unauthorized,
+)
 from udl.hub.records import WorkspaceName
 from udl.interfaces.web.sessions import (
     authenticate,
@@ -347,25 +354,31 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             )
         return secret, codes
 
-    async def check_totp_or_recovery(
+    async def check_totp(
         credential: TotpCredential, code: str, *, at: datetime | None = None
     ) -> bool:
         if not code.strip():
             return False
         try:
             stored = await app.state.service.secrets.get(credential.secret)
-        except SecretStoreError:
-            stored = None
-        if stored is not None:
-            updated = await consume_totp(
-                hub,
-                credential,
-                stored.get_secret_value(),
-                code,
-                at=at if at is not None else clock.now(),
-            )
-            if updated is not None:
-                return True
+        except SecretStoreError, ConfigError:
+            return False
+        if stored is None:
+            return False
+        updated = await consume_totp(
+            hub,
+            credential,
+            stored.get_secret_value(),
+            code,
+            at=at if at is not None else clock.now(),
+        )
+        return updated is not None
+
+    async def check_totp_or_recovery(
+        credential: TotpCredential, code: str, *, at: datetime | None = None
+    ) -> bool:
+        if await check_totp(credential, code, at=at):
+            return True
         return await consume_recovery_code(hub, credential, code) is not None
 
     async def sign_in(request: Request) -> Response:
@@ -578,7 +591,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         credential = await totp_credential(user)
         if credential is None:
             raise DoesNotExist("No second factor is set up")
-        if not await check_totp_or_recovery(credential, body.code):
+        if not await check_totp(credential, body.code):
             raise Unauthorized(
                 "That second-factor code is not valid",
                 hint="Check the code and your device's clock, then try again.",
