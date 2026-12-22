@@ -78,6 +78,22 @@ def test_order_never_matters(base: list[Statement], permission: str, resource: s
     assert forward == backward
 
 
+@given(
+    permission,
+    resource,
+    st.sampled_from(PERMISSIONS),
+)
+def test_a_deny_never_matches_less_than_the_allow_with_the_same_patterns(
+    permission: str, resource: str, pattern: str
+) -> None:
+    allow = Statement(effect="allow", permissions=(pattern,), resources=(resource,))
+    deny = Statement(effect="deny", permissions=(pattern,), resources=(resource,))
+    if evaluate([allow], permission, resource).allowed:
+        decision = evaluate([deny], permission, resource)
+        assert decision.by is not None
+        assert decision.by.effect == "deny"
+
+
 @given(statements, permission, resource)
 def test_by_really_is_a_statement_that_matches(
     base: list[Statement], permission: str, resource: str
@@ -128,6 +144,27 @@ def test_a_wildcard_area_glob_matches_area_permissions_only() -> None:
         "hub.admin",
     ):
         assert not evaluate([allow], named, "hub").allowed, named
+
+
+def test_a_deny_with_a_wildcard_area_glob_reaches_named_permissions_too() -> None:
+    allow = Statement(effect="allow", permissions=("*",), resources=("workspace",))
+    deny = Statement(effect="deny", permissions=("*.read",), resources=("workspace",))
+
+    for named in ("audit.read", "analytics.read", "sessions.read"):
+        decision = evaluate([allow, deny], named, "workspace")
+        assert not decision.allowed, named
+        assert decision.by == deny, named
+
+
+def test_admin_with_a_deny_of_all_reads_may_read_no_transcript() -> None:
+    from udl.people.permissions import BUILT_IN_ROLES
+
+    deny = Statement(effect="deny", permissions=("*.read",), resources=("workspace",))
+    admin = [*BUILT_IN_ROLES["admin"], deny]
+
+    assert not evaluate(admin, "sessions.read", "workspace").allowed
+    assert not evaluate(admin, "audit.read", "workspace").allowed
+    assert not evaluate(admin, "orch.read", "workspace").allowed
 
 
 def test_a_named_prefix_glob_matches_that_named_area() -> None:

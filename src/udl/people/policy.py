@@ -55,15 +55,18 @@ def _first_part_is_glob(pattern: str) -> bool:
     return any(character in pattern.split(".", 1)[0] for character in "*?[")
 
 
-def _matches_permission(pattern: str, permission: str) -> bool:
+def _matches_permission(pattern: str, permission: str, effect: Effect) -> bool:
     """Whether `pattern` matches the whole permission name `permission`.
 
     A wildcard over the area part (`*.read`, `*.write`, `*.admin`) matches the operation areas'
     permissions only, never a named permission. A glob with an explicit named prefix
-    (`decide.*`) matches that named area; the full `*` matches everything.
+    (`decide.*`) matches that named area; the full `*` matches everything. A deny matches every
+    name its pattern fits, named permissions included: a deny must match widely.
     """
     if not fnmatchcase(permission, pattern):
         return False
+    if effect == "deny":
+        return True
     return not (
         pattern != EVERY
         and _first_part_is_glob(pattern)
@@ -92,7 +95,8 @@ def _matches(statement: Statement, permission: str, resource: str) -> bool:
     if permission.startswith("hub.") and resource != "hub":
         return False
     return any(
-        _matches_permission(pattern, permission) for pattern in statement.permissions
+        _matches_permission(pattern, permission, statement.effect)
+        for pattern in statement.permissions
     ) and any(_matches_resource(pattern, resource) for pattern in statement.resources)
 
 
