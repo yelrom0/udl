@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DatabasesRouteImport } from './routes/databases'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as PairRouteImport } from './routes/pair'
 import { Route as PluginsRouteImport } from './routes/plugins'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as AccountsIndexRouteImport } from './routes/accounts/index'
@@ -40,6 +41,11 @@ const DatabasesRoute = DatabasesRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PairRoute = PairRouteImport.update({
+  id: '/pair',
+  path: '/pair',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PluginsRoute = PluginsRouteImport.update({
@@ -117,6 +123,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/databases': typeof DatabasesRoute
   '/login': typeof LoginRoute
+  '/pair': typeof PairRoute
   '/plugins': typeof PluginsRoute
   '/settings': typeof SettingsRoute
   '/accounts/': typeof AccountsIndexRoute
@@ -136,6 +143,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/databases': typeof DatabasesRoute
   '/login': typeof LoginRoute
+  '/pair': typeof PairRoute
   '/plugins': typeof PluginsRoute
   '/settings': typeof SettingsRoute
   '/accounts': typeof AccountsIndexRoute
@@ -156,6 +164,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/databases': typeof DatabasesRoute
   '/login': typeof LoginRoute
+  '/pair': typeof PairRoute
   '/plugins': typeof PluginsRoute
   '/settings': typeof SettingsRoute
   '/accounts/': typeof AccountsIndexRoute
@@ -177,6 +186,7 @@ export interface FileRouteTypes {
     | '/'
     | '/databases'
     | '/login'
+    | '/pair'
     | '/plugins'
     | '/settings'
     | '/accounts/'
@@ -196,6 +206,7 @@ export interface FileRouteTypes {
     | '/'
     | '/databases'
     | '/login'
+    | '/pair'
     | '/plugins'
     | '/settings'
     | '/accounts'
@@ -215,6 +226,7 @@ export interface FileRouteTypes {
     | '/'
     | '/databases'
     | '/login'
+    | '/pair'
     | '/plugins'
     | '/settings'
     | '/accounts/'
@@ -235,6 +247,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DatabasesRoute: typeof DatabasesRoute
   LoginRoute: typeof LoginRoute
+  PairRoute: typeof PairRoute
   PluginsRoute: typeof PluginsRoute
   SettingsRoute: typeof SettingsRoute
   AccountsIndexRoute: typeof AccountsIndexRoute
@@ -272,6 +285,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pair': {
+      id: '/pair'
+      path: '/pair'
+      fullPath: '/pair'
+      preLoaderRoute: typeof PairRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/plugins': {
@@ -379,6 +399,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DatabasesRoute: DatabasesRoute,
   LoginRoute: LoginRoute,
+  PairRoute: PairRoute,
   PluginsRoute: PluginsRoute,
   SettingsRoute: SettingsRoute,
   AccountsIndexRoute: AccountsIndexRoute,

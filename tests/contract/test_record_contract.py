@@ -146,6 +146,32 @@ async def test_records_of_each_kind_are_kept_apart(db: DatabasePlugin) -> None:
     assert await db.get_record(Tally, kept.id) is None
 
 
+async def test_updating_a_stored_record_writes_it_only_when_it_is_still_there(
+    db: DatabasePlugin,
+) -> None:
+    [original] = await stored(db, note(count=1, created_at=T0, updated_at=T0))
+    later = T0 + timedelta(days=1)
+    changed = original.model_copy(update={"count": 2, "updated_at": later})
+
+    assert await db.update_record(changed) is True
+    assert await db.get_record(Note, original.id) == changed
+
+    await db.delete_record(Note, original.id)
+    assert await db.update_record(changed.model_copy(update={"count": 3})) is False
+    assert await db.get_record(Note, original.id) is None
+    assert await db.list_records(Note, RecordQuery()) == []
+
+
+async def test_updating_a_record_to_another_s_unique_key_is_refused(db: DatabasePlugin) -> None:
+    first, second = await stored(db, note("inbox", "a"), note("inbox", "b"))
+
+    with pytest.raises(DuplicateKey):
+        await db.update_record(second.model_copy(update={"slug": "a"}))
+
+    assert await db.get_record(Note, second.id) == second
+    assert await db.get_record(Note, first.id) == first
+
+
 async def test_deleting_a_record(db: DatabasePlugin) -> None:
     gone, kept = await stored(db, note(), note())
 

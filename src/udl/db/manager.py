@@ -378,6 +378,15 @@ class DBManager:
         stamped = record.model_copy(update={"created_at": now, "updated_at": now})
         return await self._record_write(type(record), lambda db: db.upsert_record(stamped))
 
+    async def update_record(self, record: Record) -> bool:
+        """Replace a record only when it is still stored, stamped with the clock's time in
+        updated_at (its created_at is the caller's, as it was read). Returns whether it was.
+        This is for runtime-scoped records (a session's): on a replicated kind, a secondary
+        that is missing the record is left without it (unlike upsert_record)."""
+        now = self._clock.now()
+        stamped = record.model_copy(update={"updated_at": now})
+        return await self._record_write(type(record), lambda db: db.update_record(stamped))
+
     async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
         """Store records as one write — all of them, or none — stamped with the clock's time (a
         stored one keeps its created_at). Every record in a batch is of one scope, so the batch

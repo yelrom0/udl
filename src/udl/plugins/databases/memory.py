@@ -174,6 +174,14 @@ class MemoryDatabase(DatabasePlugin):
         records[record.id] = _copy(kind, record)
         return _copy(kind, record)
 
+    async def update_record(self, record: Record) -> bool:
+        records = self._of(type(record))
+        if record.id not in records:
+            return False
+        _check_unique(record, records.values())
+        records[record.id] = _copy(type(record), record)
+        return True
+
     async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
         # (Every record is checked against what is stored and against the ones before it in the
         # batch first: nothing is written until the whole batch would be.)
