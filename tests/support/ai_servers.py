@@ -368,21 +368,26 @@ class FakeOpenRouter(FakeOpenAI):
     """Each model's context length."""
     tool_models: tuple[str, ...] = ("fake-1",)
     """The models that take tools (the others do not say so in `supported_parameters`)."""
-    label: str = "sk-or-v1-xxx…yyy"
+    label: JsonValue = "sk-or-v1-xxx…yyy"
     """The key's label, as OpenRouter sends it: a masked preview of the key itself, not a name
     (27.15)."""
-    used: str | None = "1.25"
+    used: JsonValue = "1.25"
     """How much of the key's limit is used, in USD (None: it does not say)."""
-    limit: str | None = "10"
+    limit: JsonValue = "10"
     """The key's limit, in USD (None: no limit)."""
-    limit_remaining: str | None = None
+    limit_remaining: JsonValue = None
     """What is left of the limit now, in USD, when the key resets (None: it does not say)."""
     cost: str = "0.00042"
     """What a chat costs, as OpenRouter says."""
-    used_daily: str | None = None
+    used_daily: JsonValue = None
     """What the key has spent today, in USD (None: it does not say)."""
-    free_model_daily: int | None = None
-    """How many free-model requests the account has sent today (None: it does not say)."""
+    is_free_tier: JsonValue = None
+    """Whether the account is on the free tier (None: it is when the key has no limit)."""
+    free_model_daily: JsonValue = field(
+        default_factory=lambda: {"used": 217, "limit": 1000, "remaining": 783}
+    )
+    """What `GET /key` says of the account's free-model requests today: an object as OpenRouter
+    answers it, or any other shape a test gives (a plain number, an unexpected one)."""
 
     def http(self) -> HttpClientFactory:
         """udl's client factory, reaching this fake in-process (and nothing else)."""
@@ -446,7 +451,9 @@ class FakeOpenRouter(FakeOpenAI):
                 "usage": self.used,
                 "limit": self.limit,
                 "limit_remaining": self.limit_remaining,
-                "is_free_tier": self.limit is None,
+                "is_free_tier": (self.limit is None)
+                if self.is_free_tier is None
+                else self.is_free_tier,
                 "usage_daily": self.used_daily,
                 "free_model_daily_requests": self.free_model_daily,
             }

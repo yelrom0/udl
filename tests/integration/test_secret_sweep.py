@@ -31,12 +31,15 @@ from pydantic import SecretStr
 # Local Imports
 from support.clock import FakeClock
 from support.engine import registry, settings
+from support.integrations import FakeTokens, fake_integration
 from support.runners import FakeRunner, FakeRunnerOptions, Sessions, Turn
 from udl.config import APISettings
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import RECORD_KINDS, RecordQuery
+from udl.errors import SecretStoreError, UDLError
 from udl.hosts.shell import HostShell, LocalShell, ResourceLimits
+from udl.integrations.models import ConnectAccountRequest
 from udl.plugins.apps.base import AppContext, AppEvents, AppRecords
 from udl.plugins.apps.orch.chat import ChatInfo, chat_secret_ref
 from udl.plugins.apps.orch.dispatcher import Dispatcher, first_prompt
@@ -56,7 +59,7 @@ from udl.plugins.apps.orch.records import (
 )
 from udl.plugins.apps.orch.settings import OrchSettings
 from udl.plugins.apps.orch.tokens import issue_token
-from udl.plugins.registry import APPS, RUNNERS, SECRET_RESOLVERS, PluginRegistry
+from udl.plugins.registry import APPS, INTEGRATIONS, RUNNERS, SECRET_RESOLVERS, PluginRegistry
 from udl.plugins.runners.base import AgentEvent, SessionRef, TextDelta
 from udl.plugins.secrets.base import SecretRef, SecretStore
 from udl.plugins.secrets.resolvers import ResolverHealth, SecretResolver
@@ -65,7 +68,7 @@ from udl.process import CancelToken, ProcessResult
 AGENT = "deepseek-b"
 """The agent that runs a turn."""
 
-VALUES: dict[str, str] = {"op": "op-value-4c1b"}
+VALUES: dict[str, str] = {"op": "op-value-4c1b", "account": "ghp-account-token-7e2d"}
 """The values the test sets and sweeps for (distinct, so a hit names the secret that
 leaked); the agent's and chat's tokens are merged in at the check, not kept here."""
 
@@ -76,9 +79,13 @@ class _OpResolver(SecretResolver):
     scheme = "op"
 
     def allows(self, reference: str) -> bool:
-        return reference.startswith("op/")
+        return reference.startswith("vault/")
 
     async def resolve(self, reference: str) -> SecretStr:
+        if reference == "vault/account":
+            return SecretStr(VALUES["account"])
+        if reference == "vault/down":
+            raise SecretStoreError("op could not read 'vault/down': the vault is locked")
         return SecretStr(VALUES["op"])
 
     async def check(self) -> ResolverHealth:
@@ -125,6 +132,7 @@ def sweep_registry() -> PluginRegistry:
     plugins.register(RUNNERS, SweepRunner)
     plugins.register(APPS, Orch)
     plugins.register(SECRET_RESOLVERS, _OpResolver)
+    plugins.register(INTEGRATIONS, fake_integration("acct"))
     return plugins
 
 
@@ -151,6 +159,7 @@ async def test_every_secret_is_in_no_record_event_transcript_log_or_argv(
         registry=sweep_registry(),
     ) as service:
         SECRETS.append(service.secrets)
+        await service.secrets.set(SecretRef.of("op", "vault", "item"), SecretStr("op://vault/item"))
         real_run = LocalShell.run
 
         async def recording_run(
@@ -241,6 +250,36 @@ async def test_every_secret_is_in_no_record_event_transcript_log_or_argv(
             {"chat": str(started.id), "text": "hello", "wait": True},
         )
 
+        # (An account connected with a token given as an op:// reference: identified with the
+        # secret, its credentials read, and a resolver failure caught as an error.)
+        await service.connect_account(
+            ConnectAccountRequest.model_validate(
+                {
+                    "integration": "acct",
+                    "name": "bot",
+                    "tokens": {"api_key": "op://vault/account"},
+                }
+            )
+        )
+        account = await service.accounts.get("acct:bot")
+        assert await (await service.accounts.handle(account)).credentials() == FakeTokens(
+            api_key=SecretStr(VALUES["account"])
+        )
+        errors: list[str] = []
+        try:
+            await service.connect_account(
+                ConnectAccountRequest.model_validate(
+                    {
+                        "integration": "acct",
+                        "name": "other",
+                        "tokens": {"api_key": "op://vault/down"},
+                    }
+                )
+            )
+        except UDLError as error:
+            errors.append(f"{error.message} {error.hint or ''}")
+        assert errors
+
         # (The work happened: a turn ran, a session event is stored, and the host ran something.)
         assert STORE.turns >= 2
         assert await SessionRecords(records).sessions(AGENT)
@@ -250,6 +289,7 @@ async def test_every_secret_is_in_no_record_event_transcript_log_or_argv(
         said += await _transcripts(records, service.db)
         said += caplog.text
         said += "\n".join(argv for one in ARGV for argv in one)
+        said += "\n".join(errors)
         for name, value in {**VALUES, "agent": AGENT_TOKEN[0], "chat": chat_token}.items():
             assert value not in said, f"{name}'s value is in what a session left behind"
 
