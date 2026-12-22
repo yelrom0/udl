@@ -328,3 +328,71 @@ def test_every_command_shown_is_one_udl_has() -> None:
                     f"{where}:{line}: `udl {' '.join(tokens)}` is not a command udl has"
                 )
     assert not problems, "\n".join(problems)
+
+
+# ---------------------------------------------------------------------------------------------
+# Installing from a checkout uses the locked versions
+# ---------------------------------------------------------------------------------------------
+
+INSTALL: Final = "uv tool install --editable"
+CONSTRAINTS: Final = "constraints.txt"
+EXPORT: Final = f"--locked --all-extras --no-dev --no-hashes --no-emit-project -o {CONSTRAINTS}"
+INLINE_CODE: Final = re.compile(r"`([^`]+)`", re.S)
+
+
+def _snippets(page: Path) -> list[str]:
+    """The page's code blocks and inline code, joined at backslash continuations."""
+    text = page.read_text(encoding="utf-8")
+    found = [body for _, body in _blocks(page)]
+    found.extend(match.group(1) for match in INLINE_CODE.finditer(BLOCK.sub("", text)))
+    return [snippet.replace("\\\n", " ") for snippet in found]
+
+
+def _install_commands(page: Path) -> list[str]:
+    """Every command with `uv tool install --editable` on a page (one per line or inline code)."""
+    return [
+        " ".join(line.split())
+        for snippet in _snippets(page)
+        for line in snippet.splitlines()
+        if INSTALL in line
+    ]
+
+
+def _export_commands(page: Path) -> list[str]:
+    """Every `uv export` command on a page, including the first half of an `&&` line."""
+    return [
+        " ".join(part.split())
+        for snippet in _snippets(page)
+        for line in snippet.splitlines()
+        for part in line.split("&&")
+        if part.strip().startswith("uv export")
+    ]
+
+
+def test_every_editable_install_uses_the_lock_constraints() -> None:
+    commands = [
+        (page.relative_to(ROOT), command) for page in PAGES for command in _install_commands(page)
+    ]
+
+    assert len(commands) >= 3
+    missing = [
+        f"{where}: `{command}`"
+        for where, command in commands
+        if not command.startswith(f"uv export {EXPORT} && ")
+        or not re.search(rf"--constraints\s+{re.escape(CONSTRAINTS)}(?:\s|$)", command)
+    ]
+    assert not missing, "\n".join(missing)
+
+    exports = [
+        (page.relative_to(ROOT), command) for page in PAGES for command in _export_commands(page)
+    ]
+    assert exports
+    wrong = [
+        f"{where}: `{command}`" for where, command in exports if command != f"uv export {EXPORT}"
+    ]
+    assert not wrong, "\n".join(wrong)
+
+
+def test_the_install_constraints_file_is_gitignored() -> None:
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert f"/{CONSTRAINTS}" in ignored
