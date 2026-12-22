@@ -12,6 +12,7 @@ closed-by-default rule for a plain person's session.
 import asyncio
 import hashlib
 import re
+import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -1064,3 +1065,112 @@ async def test_a_standalone_node_has_no_people_routes(tmp_path: Path) -> None:
             "/auth/sign-in", json={"user": "alice", "password": "x", "code": "000000"}
         )
     assert answer.status_code == 404
+
+
+async def test_change_password_uses_the_sign_in_lockout(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        for _ in range(2):
+            failed = await client.post(
+                "/auth/account/password",
+                json={"current_password": "wrong", "new_password": "a brand new password"},
+                headers=headers,
+            )
+            assert failed.status_code == 401
+        locked = await client.post(
+            "/auth/account/password",
+            json={"current_password": PASSWORD, "new_password": "a brand new password"},
+            headers=headers,
+        )
+    assert locked.status_code == 429
+
+
+async def test_totp_setup_uses_the_sign_in_lockout(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        for _ in range(2):
+            failed = await client.post(
+                "/auth/account/totp/setup", json={"code": "000000"}, headers=headers
+            )
+            assert failed.status_code == 401
+        locked = await client.post(
+            "/auth/account/totp/setup", json={"code": "000000"}, headers=headers
+        )
+    assert locked.status_code == 429
+
+
+async def test_totp_confirm_uses_the_sign_in_lockout(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        await clock.advance(timedelta(seconds=30))
+        setup = await client.post(
+            "/auth/account/totp/setup",
+            json={"code": totp(SECRET, at=clock.now())},
+            headers=headers,
+        )
+        assert setup.status_code == 200, setup.text
+        for _ in range(2):
+            failed = await client.post(
+                "/auth/account/totp/confirm", json={"code": "000000"}, headers=headers
+            )
+            assert failed.status_code == 401
+        locked = await client.post(
+            "/auth/account/totp/confirm", json={"code": "000000"}, headers=headers
+        )
+    assert locked.status_code == 429
+
+
+async def test_argon2_checking_does_not_block_another_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+    original = verify_password
+
+    def blocking(password: str, hashed: str):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+            if active >= 4:
+                entered.set()
+        try:
+            release.wait(timeout=3)
+            return original(password, hashed)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr("udl.interfaces.web.people.verify_password", blocking)
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        await clock.advance(timedelta(seconds=30))
+        tasks = [
+            asyncio.create_task(
+                client.post(
+                    "/auth/sign-in",
+                    json={"user": "alice", "password": "wrong", "code": "000000"},
+                )
+            )
+            for _ in range(5)
+        ]
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        health = await asyncio.wait_for(client.get("/healthz"), timeout=1.0)
+        assert health.status_code == 200
+        release.set()
+        answers = await asyncio.gather(*tasks)
+
+    assert max_active <= 4
+    assert [answer.status_code for answer in answers] == [401] * 5

@@ -10,6 +10,7 @@ a signed-in person who is not a hub admin may reach only these (closed by defaul
 """
 
 # System Imports
+import asyncio
 import contextlib
 import hashlib
 import secrets
@@ -250,6 +251,25 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
     password_invites: dict[UUID, _PasswordInvitePending] = {}
     passkey_invites: dict[UUID, _PasskeyInvitePending] = {}
     totp_replacements: dict[UUID, _TotpReplacement] = {}
+    argon2_slots = asyncio.Semaphore(4)
+
+    async def hash_password_off_loop(password: str) -> str:
+        async with argon2_slots:
+            return await asyncio.to_thread(hash_password, password)
+
+    async def verify_password_off_loop(password: str, hashed: str):
+        async with argon2_slots:
+            return await asyncio.to_thread(verify_password, password, hashed)
+
+    def client_of(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def require_not_locked(user_key: str, client: str) -> None:
+        if lockout.is_locked(user_key, client):
+            raise RateLimited(
+                "Too many sign-in attempts: try again later",
+                hint="Wait for the lock to end before trying again.",
+            )
 
     def person_sessions() -> PersonSessions:
         store: PersonSessions | None = getattr(app.state, "person_sessions", None)
@@ -448,7 +468,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             )
         credential = await password_credential(user) if user is not None else None
         stored_hash = credential.hash if credential is not None else _DUMMY_HASH
-        checked = verify_password(body.password, stored_hash)
+        checked = await verify_password_off_loop(body.password, stored_hash)
         if (
             user is None
             or user.status is not UserStatus.ACTIVE
@@ -555,7 +575,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         password = PasswordCredential(
             user=candidate.handle,
             user_id=candidate.id,
-            hash=hash_password(body.password),
+            hash=await hash_password_off_loop(body.password),
         )
         totp = TotpCredential(
             user=candidate.handle,
@@ -698,18 +718,22 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             body = PasswordChangeBody.model_validate_json(await request.body())
         except ValueError:
             return _bad_body('A password change is {"current_password", "new_password"}')
+        client = client_of(request)
+        require_not_locked(user.handle, client)
         credential = await password_credential(user)
         if credential is None:
             raise DoesNotExist(
                 "This account has no password",
                 hint="Sign in with your passkey, or ask a hub admin to reset it.",
             )
-        if not verify_password(body.current_password, credential.hash).matches:
+        checked = await verify_password_off_loop(body.current_password, credential.hash)
+        if not checked.matches:
+            lockout.fail(user.handle, client, known=True)
             raise Unauthorized(
                 "The current password is wrong",
                 hint="Enter your current password to change it.",
             )
-        new_hash = hash_password(body.new_password)
+        new_hash = await hash_password_off_loop(body.new_password)
         updated = credential.model_copy(update={"hash": new_hash})
         if not await hub.swap_record(credential, updated):
             current = await password_credential(user)
@@ -724,6 +748,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                     "The password was changed by another request",
                     hint="Try changing it again.",
                 )
+        lockout.succeeded(user.handle, client)
         ended = await person_sessions().sign_out_others(user.id, keep=session.id)
         return answer(request, {"changed": True, "ended_sessions": ended})
 
@@ -734,14 +759,18 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             body = TotpSetupBody.model_validate_json(raw) if raw.strip() else TotpSetupBody()
         except ValueError:
             return _bad_body('A second-factor setup is {"code"} or {}')
+        client = client_of(request)
+        require_not_locked(user.handle, client)
         await prune_totp_replacements()
         existing = await totp_credential(user)
         if existing is not None and existing.confirmed:
             if body.code is None or not await check_totp_or_recovery(existing, body.code):
+                lockout.fail(user.handle, client, known=True)
                 raise Unauthorized(
                     "A current second-factor code is needed to replace it",
                     hint="Enter the code from your authenticator app.",
                 )
+            lockout.succeeded(user.handle, client)
             secret, ref = await new_totp_secret(user.id)
             codes = generate_recovery_codes()
             previous = totp_replacements.pop(user.id, None)
@@ -774,6 +803,8 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             body = CodeBody.model_validate_json(await request.body())
         except ValueError:
             return _bad_body('A second-factor confirmation is {"code"}')
+        client = client_of(request)
+        require_not_locked(user.handle, client)
         await prune_totp_replacements()
         credential = await totp_credential(user)
         if credential is None:
@@ -790,6 +821,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 else None
             )
             if step is None:
+                lockout.fail(user.handle, client, known=True)
                 raise Unauthorized(
                     "That second-factor code is not valid",
                     hint="Check the code and your device's clock, then try again.",
@@ -822,13 +854,16 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                         hint="Try replacing it again.",
                     )
             del totp_replacements[user.id]
+            lockout.succeeded(user.handle, client)
             await delete_secret(old_ref)
             return answer(request, {"confirmed": True})
         if not await check_totp(credential, body.code):
+            lockout.fail(user.handle, client, known=True)
             raise Unauthorized(
                 "That second-factor code is not valid",
                 hint="Check the code and your device's clock, then try again.",
             )
+        lockout.succeeded(user.handle, client)
         updated = await totp_credential(user)
         return answer(request, {"confirmed": bool(updated and updated.confirmed)})
 
