@@ -161,6 +161,7 @@ def test_a_workspace_is_a_hub_record_with_sensible_defaults() -> None:
     assert workspace.status is WorkspaceStatus.ACTIVE
     assert workspace.title == ""
     assert workspace.db is None
+    assert workspace.node_db is False
     assert workspace.created_by is None
     assert Workspace.unique == (("name",),)
 
@@ -176,6 +177,21 @@ def test_a_workspace_can_name_its_own_database_connections() -> None:
             db=[
                 DBConnectionConfig(name="x", plugin="sqlite", url="sqlite:///x.db", primary=True),
                 DBConnectionConfig(name="y", plugin="sqlite", url="sqlite:///y.db", primary=True),
+            ],
+        )
+
+
+def test_a_workspace_db_refuses_a_url_with_a_password() -> None:
+    with pytest.raises(ValueError, match="password"):
+        Workspace(
+            name="a",
+            db=[
+                DBConnectionConfig(
+                    name="ws",
+                    plugin="postgres",
+                    url="postgresql://udl:secret@db/udl",
+                    primary=True,
+                )
             ],
         )
 
@@ -231,6 +247,44 @@ async def test_a_workspace_with_its_own_connections_uses_them(
     finally:
         await services.close_all()
         await services.hub.close()
+
+
+async def test_a_node_db_workspace_uses_the_nodes_current_connections_each_start(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    first = settings_for(tmp_path, hub_settings(tmp_path))
+    services = WorkspaceServices(first, found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a", node_db=True))
+    try:
+        service = await services.get("a")
+        assert service.settings.db.connections == first.db.connections
+    finally:
+        await services.close_all()
+        await services.hub.close()
+    changed = first.model_copy(
+        update={
+            "db": first.db.model_copy(
+                update={
+                    "connections": [
+                        DBConnectionConfig(
+                            name="local",
+                            plugin="sqlite",
+                            url=f"sqlite:///{tmp_path / 'new.db'}",
+                            primary=True,
+                        )
+                    ]
+                }
+            )
+        }
+    )
+    again = WorkspaceServices(changed, found, clock=clock)
+    try:
+        service = await again.get("a")
+        assert service.settings.db.connections == changed.db.connections
+    finally:
+        await again.close_all()
+        await again.hub.close()
 
 
 async def test_an_unknown_workspace_is_does_not_exist(tmp_path: Path, clock: FakeClock) -> None:

@@ -14,6 +14,8 @@ from typing import Annotated, Self
 
 # Package Imports
 from pydantic import StringConstraints, model_validator
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 # Local Imports
 from udl.config import DBConnectionConfig
@@ -47,6 +49,9 @@ class Workspace(Record):
     title: str = ""
     status: WorkspaceStatus = WorkspaceStatus.ACTIVE
     db: list[DBConnectionConfig] | None = None
+    node_db: bool = False
+    """Whether this workspace uses the node's own [db] connections, read from the config at each
+    start, in place of a copy."""
     created_by: str | None = None
 
     @model_validator(mode="after")
@@ -55,6 +60,16 @@ class Workspace(Record):
             from udl.config import DBSettings
 
             DBSettings(connections=self.db)  # (the [db] rules: names, one primary...)
+            for connection in self.db:
+                try:
+                    url = make_url(connection.url)
+                except ArgumentError:
+                    continue
+                if url.password is not None:
+                    raise ValueError(
+                        "A workspace's db cannot hold a URL with a password; use node_db = "
+                        "true to use the node's own [db] connections instead"
+                    )
         return self
 
     @classmethod
