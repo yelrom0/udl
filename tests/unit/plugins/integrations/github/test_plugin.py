@@ -67,16 +67,16 @@ def options(**given: object) -> GitHubOptions:
 
 
 def handle(
-    found: GitHubOptions | None = None, *, token: str = TOKEN, refused: bool = False
+    found: GitHubOptions | None = None, *, token: str | None = TOKEN, refused: bool = False
 ) -> StubHandle[GitHubOptions]:
-    """An account of the fake, connected with `token`."""
+    """An account of the fake, connected with `token` (None: with none)."""
     account = Account(
         integration="github",
         name="work",
         method=ConnectMethod.TOKENS,
         status=AccountStatus.CONNECTED,
     )
-    credentials = GitHubToken(token=SecretStr(token))
+    credentials = None if token is None else GitHubToken(token=SecretStr(token))
     return StubHandle(account, found or options(), credentials, refused=refused)
 
 
@@ -631,6 +631,19 @@ async def test_the_watcher_goes_on_from_where_it_was(
 
     assert [emitted.event_type for emitted in again.emitted] == ["github.pr.opened"]
     assert again.emitted[0].data["number"] == 9
+
+
+async def test_a_github_account_without_a_token_says_how_to_connect_it_again(
+    github: GitHubIntegration,
+) -> None:
+    sink = RecordingSink(GitHubIntegration)
+    state = MemoryState(GitHubIntegration.state_model)
+
+    with pytest.raises(ReauthRequired) as raised:
+        async with asyncio.timeout(1):
+            await github.watch(handle(token=None), sink, state)
+
+    assert raised.value.hint == ("Connect it again: `udl accounts add github <name> --reconnect`.")
 
 
 async def test_the_watcher_stops_when_the_credentials_are_refused(
