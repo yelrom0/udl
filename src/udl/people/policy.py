@@ -1,0 +1,97 @@
+"""
+-----------
+- policy.py -
+-----------
+
+The permission policy engine (32.7-engine): statements, evaluation and the resources they are
+about. Pure code: no I/O, no service, no database.
+"""
+
+# System Imports
+from collections.abc import Sequence
+from fnmatch import fnmatchcase
+from typing import Final, Literal
+
+# Package Imports
+from pydantic import BaseModel, ConfigDict
+
+Effect = Literal["allow", "deny"]
+WORKSPACE: Final = "workspace"
+"""The workspace itself, and the resource for operations that touch no single project."""
+EVERY: Final = "*"
+"""The wildcard permission or resource."""
+
+
+class Statement(BaseModel):
+    """One permission statement: an allow or a deny of permissions on resources."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    effect: Effect
+    """Whether it allows or denies."""
+    permissions: tuple[str, ...]
+    """Permission names or globs (e.g. ``*.read``)."""
+    resources: tuple[str, ...] = (EVERY,)
+    """Resource names or globs (default: every resource)."""
+
+
+class Decision(BaseModel):
+    """What `evaluate` decided, and the statement that decided it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    allowed: bool
+    """Whether the permission is allowed."""
+    by: Statement | None = None
+    """The statement that decided it (a deny, an allow, or None when nothing matched)."""
+
+
+def _matches_permission(pattern: str, permission: str) -> bool:
+    """Whether `pattern` matches the whole permission name `permission`."""
+    return fnmatchcase(permission, pattern)
+
+
+def _matches_resource(pattern: str, resource: str) -> bool:
+    """Whether a statement on `pattern` covers `resource`.
+
+    A statement on `workspace` or `*` covers every project; one on a project covers only that
+    project. A name with glob characters in it is matched literally as the asked resource.
+    """
+    if pattern == EVERY:
+        return True
+    if resource == WORKSPACE:
+        return fnmatchcase(WORKSPACE, pattern)
+    if resource.startswith("project:"):
+        return pattern == WORKSPACE or fnmatchcase(resource, pattern)
+    return fnmatchcase(resource, pattern)
+
+
+def _matches(statement: Statement, permission: str, resource: str) -> bool:
+    """Whether `statement` speaks about this permission and resource."""
+    # `hub.admin` is never a workspace role's permission: a workspace statement cannot grant it.
+    if permission == "hub.admin" and resource != "hub":
+        return False
+    return any(
+        _matches_permission(pattern, permission) for pattern in statement.permissions
+    ) and any(_matches_resource(pattern, resource) for pattern in statement.resources)
+
+
+def _statement_key(statement: Statement) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    """A deterministic key for choosing `by`, independent of statement order."""
+    return (statement.effect, statement.permissions, statement.resources)
+
+
+def evaluate(statements: Sequence[Statement], permission: str, resource: str) -> Decision:
+    """Evaluate `permission` on `resource` under `statements`.
+
+    Nothing is allowed unless a statement allows it, and a deny always wins. Order never
+    matters: `by` is chosen deterministically among matching statements.
+    """
+    matching = [statement for statement in statements if _matches(statement, permission, resource)]
+    denies = [statement for statement in matching if statement.effect == "deny"]
+    if denies:
+        return Decision(allowed=False, by=min(denies, key=_statement_key))
+    allows = [statement for statement in matching if statement.effect == "allow"]
+    if allows:
+        return Decision(allowed=True, by=min(allows, key=_statement_key))
+    return Decision(allowed=False, by=None)

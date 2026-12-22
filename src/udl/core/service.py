@@ -313,6 +313,9 @@ class UDLService:
         )
         # (Known as soon as the service is made, so the interfaces can offer them before it starts.)
         self.operations = OperationRegistry.discover(registry)
+        from udl.people.permissions import catalogue
+
+        self.permissions = catalogue(self.operations)
         self.event_types = EventTypes.discover(registry)
         self.http: HttpClientFactory = http or api_client
         """What makes the HTTP clients integrations talk to their services with."""

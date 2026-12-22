@@ -627,18 +627,19 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "assign",
                 title="Assign a task",
-                hints=OperationHints(idempotent=True),
+                hints=OperationHints(idempotent=True, permission="decide.assign"),
                 cli=CLISpec(path=(*_QUEUE, "add"), arguments=("key",)),
             ),
             cls.operation(
                 "reorder_queue",
                 title="Reorder a queue",
-                hints=OperationHints(idempotent=True),
+                hints=OperationHints(idempotent=True, permission="decide.assign"),
                 cli=CLISpec(path=(*_QUEUE, "set"), arguments=("agent",)),
             ),
             cls.operation(
                 "unassign",
                 title="Unassign a task",
+                hints=OperationHints(permission="decide.assign"),
                 cli=CLISpec(path=(*_QUEUE, "rm"), arguments=("key",)),
             ),
             cls.operation(
@@ -683,7 +684,11 @@ class Orch(AppPlugin[OrchSettings]):
             ),
             cls.operation("ask", title="Ask a question"),
             cls.operation("block", title="Block a task on a person"),
-            cls.operation("answer", title="Answer a question"),
+            cls.operation(
+                "answer",
+                title="Answer a question",
+                hints=OperationHints(permission="decide.answer"),
+            ),
             cls.operation("reply", title="Reply on a question"),
             cls.operation("escalate", title="Pass a question up"),
             cls.operation("close_question", title="Close a question unanswered"),
@@ -719,14 +724,18 @@ class Orch(AppPlugin[OrchSettings]):
                 # (28.7: not admin, because the project's merger may be a reviewer, and the role
                 # table cannot know which agent that is: the operation itself decides who may
                 # merge — a person, the assignee where `merge = agent`, or the project's merger.)
-                hints=OperationHints(destructive=True, open_world=True),
+                hints=OperationHints(destructive=True, open_world=True, permission="decide.merge"),
             ),
             cls.operation(
                 "promotion",
                 title="What a promotion would carry",
                 hints=OperationHints(read_only=True),
             ),
-            cls.operation("promote", title="Mark a promotion's tasks done"),
+            cls.operation(
+                "promote",
+                title="Mark a promotion's tasks done",
+                hints=OperationHints(permission="decide.done"),
+            ),
             cls.operation(
                 "list_runners",
                 title="List the harnesses",
@@ -904,6 +913,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "move_task",
                 title="Move a task",
+                hints=OperationHints(permission="decide.done"),
                 cli=CLISpec(path=(*_TASKS, "move"), arguments=("key", "to")),
             ),
             cls.operation(
@@ -985,7 +995,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "get_session",
                 title="A session and its transcript",
-                hints=OperationHints(admin=True, read_only=True),
+                hints=OperationHints(admin=True, read_only=True, permission="sessions.read"),
                 cli=CLISpec(path=(*_AGENTS, "session"), arguments=("session",)),
             ),
             cls.operation(

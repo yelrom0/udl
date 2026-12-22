@@ -18,7 +18,7 @@ import pytest
 
 # Local Imports
 from udl.core.models import Deleted as DeletedShape
-from udl.core.operations import OperationHints
+from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
 from udl.plugins.apps.orch.models import (
@@ -57,9 +57,9 @@ def test_orch_offers_the_projects_operations() -> None:
     assert offered["delete_project"].hints == OperationHints(
         destructive=True, idempotent=True, admin=True
     )
-    assert offered["set_repo"].hints == OperationHints(admin=True)
+    assert offered["set_repo"].hints == OperationHints(admin=True, resource=project_resource)
     assert offered["delete_repo"].hints == OperationHints(
-        destructive=True, idempotent=True, admin=True
+        destructive=True, idempotent=True, admin=True, resource=project_resource
     )
     # (Every operation's request and answer are its own models, so the API and MCP have schemas.)
     assert offered["set_project"].request is SetProjectRequest

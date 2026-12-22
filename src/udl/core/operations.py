@@ -39,7 +39,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final, Literal, Self, cast
 
 # Package Imports
-from pydantic import BaseModel, ConfigDict, JsonValue, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaValue
 from pydantic_core import CoreSchema
 
@@ -287,6 +287,13 @@ def resolved_view(op: Operation) -> Literal["list", "detail", "form", "action"]:
     return "form"
 
 
+def project_resource(request: BaseModel) -> str:
+    """What a request with a `project` field touches: `project:<name>` when it names one, else
+    `workspace` (the only one, or none)."""
+    project = getattr(request, "project", None)
+    return f"project:{project}" if isinstance(project, str) and project else "workspace"
+
+
 class OperationHints(BaseModel):
     """What an operation does to the world, for an agent (its MCP tool's annotations) and its
     user to decide when to call it, and for udl to keep it from where it does not belong."""
@@ -309,6 +316,12 @@ class OperationHints(BaseModel):
     mcp: bool = True
     """It is an MCP tool (False: a merge, or a power command, is the person's own: no tool, and
     it refuses an MCP or automation caller itself)."""
+    permission: str | None = None
+    """The permission it needs, when the area's own (`<area>.read`, `.write` or `.admin`) is not
+    the right one (e.g. `sessions.read` for reading a transcript)."""
+    resource: Callable[[BaseModel], str] | None = Field(default=None, exclude=True)
+    """What a request touches, for the permission check: `project:<name>` or `workspace`; None
+    means `workspace`."""
 
 
 @dataclass(frozen=True)
@@ -397,6 +410,8 @@ class Operation:
                 "response, both annotated as Pydantic models"
             )
         given = hints or OperationHints()
+        if given.resource is None and "project" in request.model_fields:
+            given = given.model_copy(update={"resource": project_resource})
         _check_specs(what, request, cli, api)
         _check_ui(what, request, ui, given)
         return cls(
@@ -654,6 +669,9 @@ class OperationRegistry:
                     found.add(op.in_namespace(info.name, kind=info.kind))
                 except PluginError as e:
                     plugins.report(info.kind, info.origin, e)
+        from udl.people.permissions import catalogue
+
+        catalogue(found)  # (a permission that isn't in the catalogue fails at start-up)
         return found
 
     def add(self, op: Operation) -> None:

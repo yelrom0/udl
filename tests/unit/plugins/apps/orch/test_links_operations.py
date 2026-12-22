@@ -18,7 +18,7 @@ import pytest
 
 # Local Imports
 from udl.core.models import Deleted as DeletedShape
-from udl.core.operations import OperationHints
+from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import ConfigError, DoesNotExist
 from udl.plugins.apps.orch.models import (
@@ -38,8 +38,8 @@ def test_orch_offers_the_links_operations() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert [name for name in offered if name in LINK_OPERATIONS] == LINK_OPERATIONS
-    assert offered["add_link"].hints == OperationHints()
-    assert offered["remove_link"].hints == OperationHints()
+    assert offered["add_link"].hints == OperationHints(resource=project_resource)
+    assert offered["remove_link"].hints == OperationHints(resource=project_resource)
     assert offered["find_links"].hints == OperationHints(read_only=True)
     assert offered["add_link"].request is AddLinkRequest
     assert offered["add_link"].response is Link
