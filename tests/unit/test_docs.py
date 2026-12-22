@@ -391,3 +391,8 @@ def test_every_editable_install_uses_the_lock_constraints() -> None:
         f"{where}: `{command}`" for where, command in exports if command != f"uv export {EXPORT}"
     ]
     assert not wrong, "\n".join(wrong)
+
+
+def test_the_install_constraints_file_is_gitignored() -> None:
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert f"/{CONSTRAINTS}" in ignored
