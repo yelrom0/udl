@@ -598,6 +598,36 @@ async def test_forwarded_proto_maps_websocket_schemes(proto: str, expected: str)
     assert seen["scheme"] == expected
 
 
+async def test_forwarded_headers_without_a_client_are_left_alone() -> None:
+    seen: dict[str, Any] = {}
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        seen.update(scope)
+
+    async def receive() -> Message:
+        return {"type": "http.request"}
+
+    async def send(message: Message) -> None:
+        pass
+
+    middleware = ForwardedHeaders(app, trusted_proxies=["127.0.0.1/32"])
+    await middleware(
+        {
+            "type": "http",
+            "scheme": "http",
+            "headers": [
+                (b"x-forwarded-for", b"203.0.113.5"),
+                (b"x-forwarded-proto", b"https"),
+            ],
+        },
+        receive,
+        send,
+    )
+
+    assert seen["scheme"] == "http"
+    assert "client" not in seen
+
+
 def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
