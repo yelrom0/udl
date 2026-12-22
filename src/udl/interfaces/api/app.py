@@ -17,6 +17,7 @@ default), it answers only requests for localhost: a web page that points its own
 """
 
 # System Imports
+import asyncio
 import importlib.metadata
 import ipaddress
 import logging
@@ -30,6 +31,7 @@ from fastapi import FastAPI, Request, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -39,12 +41,14 @@ from udl.automations.runtime import AutomationRuntime
 from udl.config import Settings
 from udl.core.operations import Caller, current_caller, current_workspace
 from udl.core.service import ServiceFactory, UDLService
+from udl.db.manager import DBManager
 from udl.errors import DoesNotExist, ErrorCode, ErrorInfo, NotAllowed, UDLError, Unauthorized
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
 from udl.interfaces.mcp.server import create_server
+from udl.interfaces.proxy import ForwardedHeaders
 from udl.interfaces.security import (
     API_KEY_HEADER,
     WORKSPACE_HEADER,
@@ -90,6 +94,9 @@ _STATUS: Final[dict[ErrorCode, int]] = {
 _LOCAL_HOSTS: Final = frozenset({"localhost"})
 
 MCP_PATH: Final = "/mcp"
+
+READY_TIMEOUT: Final = 2.0
+"""How long /readyz waits for the primary database's health check before answering 503."""
 
 _DESCRIPTION: Final = """\
 udl works out how to download a URL (yt-dlp, gallery-dl, a plain HTTP download, the page's
@@ -140,7 +147,7 @@ async def require_api_key(request: Request, key: Annotated[str | None, Security(
 def accounts_callback_url(settings: Settings) -> str:
     """The URL OAuth authorizations send the browser back to: the public URL when one is
     configured, else this server's local address."""
-    base = settings.web.public_url or f"http://127.0.0.1:{settings.api.port}"
+    base = settings.public_url or f"http://127.0.0.1:{settings.api.port}"
     return f"{base.rstrip('/')}{CALLBACK_PATH}"
 
 
@@ -149,6 +156,8 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     The service is made first: the operations its plugins add are routes too."""
 
     service = make_service(settings)
+    public = settings.public_url
+    public_host = urlsplit(public).hostname if public else None
     callback_url = accounts_callback_url(settings)
     service.accounts.callback_url = callback_url  # (OAuth's answers)
     workspace_services: WorkspaceServices | None = None
@@ -160,7 +169,11 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         return await workspace_services.get(current_workspace.get() or "default")
 
     mcp = create_server(mcp_service, service.operations)
-    mcp.streamable_http_app(streamable_http_path=MCP_PATH, host=settings.api.host)
+    mcp.streamable_http_app(
+        streamable_http_path=MCP_PATH,
+        host=settings.api.host,
+        transport_security=_mcp_transport_security(settings, public_host),
+    )
     mcp_endpoint = StreamableHTTPASGIApp(mcp.session_manager)
     if settings.hub.enabled:
         workspace_services = WorkspaceServices(
@@ -198,6 +211,10 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.state.workspace_services = workspace_services
     app.state.workspace_runtimes = workspace_runtimes
     app.state.sessions = session_store(settings)
+    # (Health checks call these by address, with any Host, and need no key: a status and no
+    # other detail.)
+    app.router.routes.insert(0, Route("/healthz", _health, methods=["GET"]))
+    app.router.routes.insert(0, Route("/readyz", _ready, methods=["GET"]))
     # (The event stream before the generated routes: /events/stream is not /events/{id}.)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)
@@ -231,9 +248,75 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         return JSONResponse(failed.model_dump(mode="json"), 500)
 
     app.add_middleware(CalledThroughTheAPI)
-    if is_local(settings.api.host):
-        app.add_middleware(LocalHostsOnly)
+    app.add_middleware(ForwardedHeaders, trusted_proxies=settings.hub.trusted_proxies)
+    if is_local(settings.api.host) or (settings.hub.enabled and public_host is not None):
+        app.add_middleware(LocalHostsOnly, public_host=public_host)
     return app
+
+
+def _mcp_transport_security(
+    settings: Settings, public_host: str | None
+) -> TransportSecuritySettings | None:
+    """What the MCP server's own Host and Origin check allows: the loopback names and, when
+    set, `public_url`'s host and origin. On a non-loopback bind it applies on a hub only."""
+    if not is_local(settings.api.host) and (not settings.hub.enabled or public_host is None):
+        return None
+    hosts = [
+        "127.0.0.1",
+        "127.0.0.1:*",
+        "localhost",
+        "localhost:*",
+        "[::1]",
+        "[::1]:*",
+    ]
+    origins = [
+        "http://127.0.0.1",
+        "http://127.0.0.1:*",
+        "http://localhost",
+        "http://localhost:*",
+        "http://[::1]",
+        "http://[::1]:*",
+    ]
+    public = settings.public_url
+    if public is not None:
+        parsed = urlsplit(public)
+        netloc = parsed.netloc
+        hosts.append(netloc)
+        if public_host is not None:
+            bracketed = f"[{public_host}]" if ":" in public_host else public_host
+            hosts.extend([public_host, bracketed, f"{bracketed}:*"])
+        origins.append(f"{parsed.scheme}://{netloc}")
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(dict.fromkeys(hosts)),
+        allowed_origins=list(dict.fromkeys(origins)),
+    )
+
+
+async def _health(request: Request) -> JSONResponse:
+    """Liveness: udl is answering; it never touches the database."""
+    return JSONResponse({"status": "ok"})
+
+
+async def _ready(request: Request) -> JSONResponse:
+    """Readiness: the service's primary database, and on a hub the hub's own database, answer
+    their health checks."""
+    service: UDLService = request.app.state.service
+    managers: list[DBManager] = [service.db]
+    workspaces = request.app.state.workspace_services
+    if request.app.state.settings.hub.enabled and workspaces is not None:
+        managers.append(workspaces.hub)
+    healthy = True
+    for manager in managers:
+        try:
+            async with asyncio.timeout(READY_TIMEOUT):
+                healthy = healthy and await manager.database(manager.primary).health()
+        except Exception as error:  # noqa: BLE001 - readiness reports it, never raises
+            log.warning("The primary database failed its readiness check: %s", type(error).__name__)
+            healthy = False
+    if healthy:
+        return JSONResponse({"status": "ok"})
+    return JSONResponse({"status": "unavailable"}, 503)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -336,21 +419,33 @@ class CalledThroughTheAPI:
 
 
 class LocalHostsOnly:
-    """Answers only requests whose Host header is a loopback name or address (421 otherwise)."""
+    """Answers only requests whose Host header is a loopback name or address (or the public
+    URL's host, when one is set), with 421 otherwise; /healthz and /readyz answer any Host."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, public_host: str | None = None) -> None:
         self.app = app
+        self.public_host = public_host.lower() if public_host else None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
+            path = scope.get("path", "")
+            if path in ("/healthz", "/readyz"):
+                await self.app(scope, receive, send)
+                return
             host = Headers(scope=scope).get("host", "")
             name = urlsplit(f"//{host}").hostname or ""
-            if not is_local(name):
+            allowed = is_local(name) or (
+                self.public_host is not None and name.lower() == self.public_host
+            )
+            if not allowed:
+                ours = (
+                    "localhost" if self.public_host is None else f"localhost or {self.public_host}"
+                )
                 refused = ErrorInfo(
                     code=ErrorCode.NOT_ALLOWED,
-                    message=f"This udl answers only requests for localhost, not {host!r}",
-                    hint="To serve other machines, set api.host (or `udl serve --host`) to "
-                    "their network's address, and an api.api_key.",
+                    message=f"This udl answers only requests for {ours}, not {host!r}",
+                    hint="To serve other machines, set [hub] public_url (or [web] public_url) "
+                    "to the address people use, and an api.api_key.",
                 )
                 response = JSONResponse(refused.model_dump(mode="json"), 421)
                 await response(scope, receive, send)
