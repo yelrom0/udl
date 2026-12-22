@@ -6837,6 +6837,34 @@
         "title": "HubSettings",
         "type": "object"
       },
+      "HubStatus": {
+        "additionalProperties": false,
+        "description": "The hub's status: each workspace's runtime and any hub database error.",
+        "properties": {
+          "hub_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is wrong with the hub's own database, when it cannot be read (no passwords).",
+            "title": "Hub Error"
+          },
+          "workspaces": {
+            "description": "Each workspace's runtime, by name.",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceRuntimeStatus"
+            },
+            "title": "Workspaces",
+            "type": "array"
+          }
+        },
+        "title": "HubStatus",
+        "type": "object"
+      },
       "ImportChainsRequest": {
         "additionalProperties": false,
         "description": "Save the tag chains in a chain file.",
@@ -12411,18 +12439,6 @@
             "description": "The udl that holds (or last held) the automations' lease: its host:process:random.",
             "title": "Holder"
           },
-          "hub_error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "What is wrong with the hub's own database, when it cannot be read (no passwords).",
-            "title": "Hub Error"
-          },
           "last_dispatch": {
             "anyOf": [
               {
@@ -12491,14 +12507,6 @@
               "$ref": "#/components/schemas/WatcherStatus"
             },
             "title": "Watchers",
-            "type": "array"
-          },
-          "workspaces": {
-            "description": "Each workspace's runtime on a hub (empty on a standalone udl).",
-            "items": {
-              "$ref": "#/components/schemas/WorkspaceRuntimeStatus"
-            },
-            "title": "Workspaces",
             "type": "array"
           }
         },
@@ -21934,6 +21942,83 @@
         "summary": "Check a host: run `uname -a` there, and look for the tools the runners need (git,",
         "tags": [
           "udl"
+        ]
+      }
+    },
+    "/hub/status": {
+      "get": {
+        "description": "Each workspace's runtime on this hub, and any hub database error.",
+        "operationId": "get_hub_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Show the hub's status",
+        "tags": [
+          "hub"
         ]
       }
     },
@@ -32803,7 +32888,7 @@
     },
     "/status": {
       "get": {
-        "description": "Say which udl runs the automations (running here, elsewhere, stopped: start `udl\nserve`, or disabled) and what waits: queued, running and waiting runs, pending events,\nwhen an event was last dispatched, the next schedules, and how each account's watcher\nis (running, or failing and started again after a while). On a hub, also each\nworkspace's runtime separately.",
+        "description": "Say which udl runs the automations (running here, elsewhere, stopped: start `udl\nserve`, or disabled) and what waits: queued, running and waiting runs, pending events,\nwhen an event was last dispatched, the next schedules, and how each account's watcher\nis (running, or failing and started again after a while).",
         "operationId": "get_status",
         "responses": {
           "200": {

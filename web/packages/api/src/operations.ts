@@ -34,6 +34,7 @@ export const operations = {
 	get_event: { method: "get", path: "/events/{id}" },
 	get_fetch: { method: "get", path: "/fetches/{id}" },
 	get_fetched_page: { method: "get", path: "/fetches/pages/{id}" },
+	get_hub_status: { method: "get", path: "/hub/status" },
 	get_plugin_settings: { method: "get", path: "/plugins/{name}/settings" },
 	get_run: { method: "get", path: "/runs/{id}" },
 	get_schedule: { method: "get", path: "/schedules/{name}" },

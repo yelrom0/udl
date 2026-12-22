@@ -10,7 +10,7 @@ connections, explicit or from the `workspace_db` template) and keeps it; `close(
 under that workspace's own lease while `udl serve` runs on a hub: every active workspace gets a
 runtime (up to `[hub] max_active_runtimes` for workspaces with no subscriptions, schedules or
 apps, which then start only when one appears), and suspending a workspace stops only its
-runtime. `status_report()` (and `workspace_status_report()` for a CLI status) reports each
+runtime. `status_report()` reports each
 workspace's runtime separately, and what is wrong with the hub's own database.
 """
 
@@ -568,18 +568,6 @@ async def _has_work(db: DBManager, settings: Settings, registry: PluginRegistry)
         if any(record.plugin in app_names for record in stored):
             return True
     return False
-
-
-async def workspace_status_report(
-    settings: Settings, registry: PluginRegistry, clock: Clock
-) -> tuple[list[WorkspaceRuntimeStatus], str | None]:
-    """Each workspace's runtime status and the hub's error, for a command outside `udl serve`
-    (e.g. `udl status`), on one connection."""
-    services = WorkspaceServices(settings, registry, clock=clock)
-    try:
-        return await services.status_report()
-    finally:
-        await services.hub.close()
 
 
 class WorkspaceRuntimes:
