@@ -56,7 +56,7 @@ from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
-from udl.interfaces.security import Principal, PrincipalKind, current_principal
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.databases.memory import MemoryDatabase
 from udl.plugins.databases.sqlite import SQLitePlugin

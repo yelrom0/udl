@@ -35,7 +35,7 @@ from udl.core.operations import OperationHints
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, InUse, NotAllowed, PluginFailed
-from udl.interfaces.security import Principal, PrincipalKind, current_principal
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import dispatcher
 from udl.plugins.apps.orch.agents import (

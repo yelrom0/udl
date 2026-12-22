@@ -26,7 +26,7 @@ from support.mcp import client_for
 from support.orch import orch_registry
 from support.tasks import held
 from udl.config import APISettings
-from udl.interfaces.security import Principal, PrincipalKind, current_principal
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.records import Chat

@@ -18,7 +18,7 @@ import pytest
 from udl.core.operations import OperationHints
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
-from udl.interfaces.security import Principal, PrincipalKind, current_principal
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.orch.models import (
     AddNoteRequest,
     FeatureInfo,

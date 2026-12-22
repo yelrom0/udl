@@ -17,16 +17,12 @@ current_caller, and udl.core.service holds an agent to its role's operations.
 import hmac
 import re
 from collections.abc import Mapping
-from contextvars import ContextVar
-from enum import StrEnum
 from typing import Final, Protocol, runtime_checkable
-from uuid import UUID
 
 # Local Imports
-from pydantic import BaseModel, ConfigDict
-
 from udl.config import Settings
 from udl.errors import Unauthorized
+from udl.people.principals import OWNER, Principal
 
 API_KEY_HEADER = "X-API-Key"
 """The header a request sends udl's key in (an agent's token goes in it too, or in a bearer)."""
@@ -78,69 +74,6 @@ AGENT_PREFIX: Final = "udl_agent_"
 
 CHAT_PREFIX: Final = "udl_chat_"
 """What a chat's own token starts with (27.11): it reaches one chat, and nothing else."""
-
-
-class PrincipalKind(StrEnum):
-    """What kind of caller udl is answering."""
-
-    OWNER = "owner"  # (the person: the API key, or a request on localhost with no key set)
-    USER = "user"  # (a person signed in to the hub's web UI with their own account)
-    AGENT = "agent"  # (an agent with its own token)
-    CHAT = "chat"  # (a chat's own token: one chat, and nothing else)
-
-
-class Principal(BaseModel):
-    """Who an operation is being run for: the server's owner, or an agent.
-
-    An owner may call anything; an agent only what its role allows (udl.plugins.apps.orch.tokens
-    has the table), and its name is the agent it is."""
-
-    model_config = ConfigDict(frozen=True)
-
-    kind: PrincipalKind
-    name: str
-    role: str | None = None
-    """The agent's role (implementer, manager or reviewer); an owner has none."""
-    chat: UUID | None = None
-    """The chat a chat's token is for (None for an owner and for an agent)."""
-    user_id: UUID | None = None
-    """The hub user's id for a person signed in to the web UI (None for other kinds)."""
-    hub_admin: bool = False
-    """Whether a signed-in hub user is a hub admin (always False for other kinds)."""
-
-    @property
-    def is_owner(self) -> bool:
-        """Whether this is udl's owner (the person, with the server's API key)."""
-        return self.kind is PrincipalKind.OWNER
-
-    @property
-    def is_user(self) -> bool:
-        """Whether this is a person signed in with their own hub account."""
-        return self.kind is PrincipalKind.USER
-
-    @property
-    def is_hub_admin(self) -> bool:
-        """Whether this is a hub admin (the server's owner or a signed-in admin user)."""
-        return self.kind is PrincipalKind.OWNER or (
-            self.kind is PrincipalKind.USER and self.hub_admin
-        )
-
-    @property
-    def is_agent(self) -> bool:
-        """Whether this is an agent rather than udl's owner."""
-        return self.kind is PrincipalKind.AGENT
-
-    @property
-    def is_chat(self) -> bool:
-        """Whether this is a chat's own token rather than a person or an agent."""
-        return self.kind is PrincipalKind.CHAT
-
-
-OWNER: Final = Principal(kind=PrincipalKind.OWNER, name="owner")
-"""The server's owner: whoever holds its API key, or anyone on localhost when it has none."""
-
-current_principal: ContextVar[Principal | None] = ContextVar("udl_current_principal", default=None)
-"""Who the operation that runs is for: set by each interface; None for udl's own Python."""
 
 
 @runtime_checkable

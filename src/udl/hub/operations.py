@@ -181,7 +181,7 @@ class HubOperations:
     async def _authorize(self, name: str) -> None:
         """Only the hub's owner (its key or its user) runs the hub's operations. An agent's
         token may not, and neither may a chat's."""
-        from udl.interfaces.security import current_principal
+        from udl.people.principals import current_principal
 
         who = current_principal.get()
         if who is None:

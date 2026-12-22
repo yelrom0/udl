@@ -31,7 +31,8 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from udl.clock import Clock, SystemClock
 from udl.db.records import Name
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError
-from udl.interfaces.security import AGENT_PREFIX, Principal, PrincipalKind
+from udl.interfaces.security import AGENT_PREFIX
+from udl.people.principals import Principal, PrincipalKind
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.chat import chat_secret_ref

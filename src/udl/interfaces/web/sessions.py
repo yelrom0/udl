@@ -44,18 +44,10 @@ from udl.config import Settings, normalise_public_url
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed, RateLimited, Unauthorized
-from udl.interfaces.security import (
-    API_KEY_HEADER,
-    OWNER,
-    AgentTokens,
-    Principal,
-    PrincipalKind,
-    current_principal,
-)
-from udl.interfaces.security import (
-    authenticate as authenticate_request,
-)
+from udl.interfaces.security import API_KEY_HEADER, AgentTokens
+from udl.interfaces.security import authenticate as authenticate_request
 from udl.interfaces.web.records import WebPairing, WebSession
+from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import User, UserStatus
 from udl.people.sessions import PERSON_SESSION_IDLE, PersonSessions
 

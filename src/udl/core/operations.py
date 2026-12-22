@@ -455,7 +455,7 @@ def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> Op
 
     @functools.wraps(method)
     async def refuse(service: UDLService, request: BaseModel, **extra: object) -> BaseModel:
-        from udl.interfaces.security import current_principal
+        from udl.people.principals import current_principal
 
         if hints.local:
             service.require_local()

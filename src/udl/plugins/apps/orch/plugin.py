@@ -44,7 +44,7 @@ from udl.errors import (
     UDLError,
 )
 from udl.hosts import LOCAL, Host
-from udl.interfaces import security
+from udl.people import principals
 from udl.plugins.ai.base import AIProviderConnection, ProviderHealth
 from udl.plugins.apps.base import (
     AppContext,
@@ -309,7 +309,7 @@ from udl.plugins.secrets.base import SecretField, SecretStore, load_secrets
 
 if TYPE_CHECKING:
     from udl.core.service import UDLService
-    from udl.interfaces.security import Principal as Caller
+    from udl.people.principals import Principal as Caller
 
 __all__ = ["EventEmission", "Orch", "OrchContext", "Stopping", "Subscription"]
 
@@ -339,7 +339,7 @@ move a task anywhere, so an `open` or `blocked` task would be marked ready with 
 cleared. The table allows `ready` from `in_progress` only.)"""
 
 
-def _by(who: security.Principal | None) -> Principal:
+def _by(who: principals.Principal | None) -> Principal:
     """Who a move or a note is by: the person at the keyboard when no interface set a caller
     (the CLI, a test), the agent when one is calling, and a person for the server's owner.
 
@@ -1976,7 +1976,7 @@ class Orch(AppPlugin[OrchSettings]):
         from udl.core.service import principal  # (the caller's, as each interface set it)
 
         caller = principal()
-        if caller is None or caller.kind is not security.PrincipalKind.AGENT:
+        if caller is None or caller.kind is not principals.PrincipalKind.AGENT:
             return
         agent = await stored.AgentRecords(self.records).agent(caller.name)
         if agent is None or agent.role is not AgentRole.MANAGER or not agent.manages.plan:
@@ -2766,7 +2766,7 @@ class Orch(AppPlugin[OrchSettings]):
                 f"{request.key!r} is not ready: {'; '.join(found.blockers)}",
                 hint="Fix what it says, then ask again.",
             )
-        from udl.interfaces.security import current_principal
+        from udl.people.principals import current_principal
 
         who = current_principal.get()
         merging = await stored.ProjectRecords(self.records).project(project)
@@ -3154,7 +3154,7 @@ class Orch(AppPlugin[OrchSettings]):
         found = await stored.ProjectRecords(self.records).project(project)
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
-        from udl.interfaces.security import current_principal
+        from udl.people.principals import current_principal
 
         who = current_principal.get()
         auto = (
@@ -3252,7 +3252,7 @@ class Orch(AppPlugin[OrchSettings]):
         repo, number = ref
         # (The merge is udl's on the caller's behalf: `github_merge_pull` is not an agent's to
         # call, and who may merge at all is decided by the caller.)
-        from udl.interfaces.security import current_principal
+        from udl.people.principals import current_principal
 
         calling = current_principal.set(None)
         try:
@@ -3522,7 +3522,7 @@ class Orch(AppPlugin[OrchSettings]):
         repo, number = ref
         # (udl reads GitHub on its own behalf: a merger may be a reviewer, which is not given
         # GitHub's operations as tools, 28.7.)
-        from udl.interfaces.security import current_principal
+        from udl.people.principals import current_principal
 
         calling = current_principal.set(None)
         try:

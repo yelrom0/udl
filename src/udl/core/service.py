@@ -201,8 +201,8 @@ from udl.integrations.models import (
     SetAccountRequest,
 )
 from udl.integrations.watchers import WatcherSupervisor
-from udl.interfaces.security import Principal, current_principal
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
+from udl.people.principals import Principal, current_principal
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,

@@ -22,13 +22,8 @@ from udl.config import APISettings, Settings
 from udl.core.operations import Caller, current_caller
 from udl.core.paths import check_output_dir
 from udl.errors import NotAllowed, Unauthorized
-from udl.interfaces.security import (
-    OWNER,
-    Principal,
-    PrincipalKind,
-    api_key_of,
-    authenticate,
-)
+from udl.interfaces.security import api_key_of, authenticate
+from udl.people.principals import OWNER, Principal, PrincipalKind
 
 
 def roots(*paths: Path) -> Settings:

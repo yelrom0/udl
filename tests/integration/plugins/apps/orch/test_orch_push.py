@@ -28,7 +28,7 @@ from udl.core.service import UDLService
 from udl.errors import NotAllowed
 from udl.hosts import Host
 from udl.hosts.shell import inherited
-from udl.interfaces.security import Principal, PrincipalKind, current_principal
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppPlugin, AppRecords, AppSettings
 from udl.plugins.apps.orch.models import IN_PROGRESS, OwnerKind, PushResult
 from udl.plugins.apps.orch.models import Principal as Who

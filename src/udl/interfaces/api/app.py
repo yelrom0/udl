@@ -55,14 +55,10 @@ from udl.interfaces.security import (
     API_KEY_HEADER,
     WORKSPACE_HEADER,
     AgentTokens,
-    Principal,
     api_key_of,
-    current_principal,
     workspace_in_path,
 )
-from udl.interfaces.security import (
-    authenticate as authenticate_request,
-)
+from udl.interfaces.security import authenticate as authenticate_request
 from udl.interfaces.web.app import add_web_routes
 from udl.interfaces.web.passkeys import add_passkey_routes
 from udl.interfaces.web.people import add_people_routes
@@ -73,6 +69,7 @@ from udl.interfaces.web.sessions import (
     set_person_session_cookie,
     set_session_cookie,
 )
+from udl.people.principals import Principal, current_principal
 from udl.people.sessions import PersonSessions
 
 log = logging.getLogger(__name__)

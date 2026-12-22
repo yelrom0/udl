@@ -232,7 +232,8 @@ async def _as_caller(ctx: Context, service: UDLService) -> None:
         return
     if not isinstance(request, Request):
         return
-    from udl.interfaces.security import api_key_of, authenticate, current_principal
+    from udl.interfaces.security import api_key_of, authenticate
+    from udl.people.principals import current_principal
     from udl.plugins.apps.orch.tokens import tokens_for
 
     principal = await authenticate(

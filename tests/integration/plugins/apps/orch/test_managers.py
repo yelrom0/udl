@@ -29,8 +29,8 @@ from udl.config import APISettings
 from udl.core.operations import Operation, OperationHints
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
-from udl.interfaces.security import Principal as Caller
-from udl.interfaces.security import PrincipalKind, current_principal
+from udl.people.principals import Principal as Caller
+from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.base import AppPlugin, AppRecords, AppSettings
 from udl.plugins.apps.orch import transitions
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers
