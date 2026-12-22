@@ -803,7 +803,7 @@ async def test_an_unexpected_error_hides_a_password_in_its_cause(
 
     async def bad_close(name: str) -> None:
         try:
-            raise RuntimeError("inner postgresql://udl:secret@db/udl")
+            raise RuntimeError("inner postgresql://udl:s3cr3t-pw@db/udl")
         except RuntimeError as e:
             raise ValueError("outer failure") from e
 
@@ -813,7 +813,7 @@ async def test_an_unexpected_error_hides_a_password_in_its_cause(
         with caplog.at_level(logging.ERROR):
             await runtimes.reconcile()
         assert "postgresql://udl:***@db/udl" in caplog.text
-        assert "secret" not in caplog.text
+        assert "s3cr3t-pw" not in caplog.text
     finally:
         await services.close_all()
         await services.hub.close()
