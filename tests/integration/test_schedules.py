@@ -28,9 +28,9 @@ from support.interfaces import Harness
 from udl.automations.models import SetActionRequest, SetScheduleRequest
 from udl.automations.runtime import AutomationRuntime
 from udl.automations.schedules import Schedule
-from udl.db.records import RecordQuery
 from udl.config import AutomationsSettings, DBConnectionConfig
 from udl.core.service import UDLService
+from udl.db.records import RecordQuery
 from udl.plugins.actions.script import ScriptAction
 from udl.plugins.registry import ACTIONS
 
@@ -152,9 +152,10 @@ async def until_recorded(service: UDLService, clock: FakeClock, out: Path, count
     while runs_recorded(out) < count:
         if time.monotonic() >= deadline:
             schedules = await service.db.list_records(Schedule, RecordQuery())
+            waiting = service.scheduler.waiting.is_set()
+            planned = [(one.name, one.next_run_at, one.last_run_at) for one in schedules]
             raise AssertionError(
-                f"the script never ran: now={clock.now()} waiting={service.scheduler.waiting.is_set()}"
-                f" schedules={[(one.name, one.next_run_at, one.last_run_at) for one in schedules]}"
+                f"the script never ran: now={clock.now()} waiting={waiting} schedules={planned}"
             )
         await clock.advance(timedelta(0))
         await service.runner.idle()
