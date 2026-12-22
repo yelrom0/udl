@@ -11,7 +11,7 @@ filename templates, options and headers reaching gallery-dl, its log and running
 import asyncio
 import importlib
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 # Package Imports
@@ -23,7 +23,13 @@ from support.fixture_site import FixtureSite, Page
 from support.gallerydl_extractors import udltest_options
 from udl.errors import AuthRequired, Cancelled, ErrorCode, ExtractionFailed
 from udl.plugins.downloaders.base import CancelToken, DownloadContext, ProbeContext
-from udl.plugins.downloaders.gallerydl import GalleryDlDownloader, GalleryDlMode, GalleryDlOptions
+from udl.plugins.downloaders.gallerydl import (
+    GalleryDlDownloader,
+    GalleryDlMode,
+    GalleryDlOptions,
+    NewFiles,
+)
+from udl.process import ProcessResult
 
 
 @pytest.fixture(params=list(GalleryDlMode))
@@ -181,6 +187,52 @@ async def test_gallery_dl_logs_into_udls_log_only(
     names = {record.name for record in caplog.records if record.levelno >= logging.INFO}
     assert "udl.plugins.downloaders.gallerydl" in names
     assert not {"download", "downloader.http", "directlink"} & names
+
+
+def test_the_size_ignores_a_file_gone_before_it_is_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = tmp_path / "kept.mp4"
+    gone = tmp_path / "gone.mp4.part"
+    written = NewFiles(tmp_path)
+    kept.write_bytes(b"12345")
+    monkeypatch.setattr(written, "_files", lambda: [kept, gone])
+
+    assert written.size() == 5
+
+
+async def test_a_tick_that_meets_a_file_gone_before_its_size_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sample = tmp_path / "sample.mp4"
+    gone = tmp_path / "sample.mp4.part"
+    calls = 0
+
+    def files(_self: NewFiles) -> list[Path]:
+        nonlocal calls
+        calls += 1
+        return [] if calls == 1 else [sample, gone]
+
+    async def fake_run_process(
+        args: Sequence[str],
+        *,
+        cancel: CancelToken,
+        on_tick: Callable[[], None] | None = None,
+    ) -> ProcessResult:
+        sample.write_bytes(b"sample")
+        assert on_tick is not None
+        on_tick()
+        return ProcessResult(returncode=0, stdout=f"{sample}\n", stderr="")
+
+    monkeypatch.setattr(NewFiles, "_files", files)
+    monkeypatch.setattr("udl.plugins.downloaders.gallerydl.run_process", fake_run_process)
+    ctx = DownloadContext(url="https://example.com/x", output_dir=tmp_path)
+
+    result = await GalleryDlDownloader(GalleryDlOptions(mode=GalleryDlMode.SUBPROCESS)).download(
+        ctx
+    )
+
+    assert result.files == [sample]
 
 
 async def test_jobs_at_the_same_time_all_succeed(

@@ -354,7 +354,7 @@ async def _cli_head(ctx: ProbeContext, url: str, options: GalleryDlOptions) -> i
     return _size_if_reachable(response.status_code, url, response.headers)
 
 
-class _NewFiles:
+class NewFiles:
     """The size of what a download has written so far: the files in its output dir that were
     not there before it started."""
 
@@ -366,7 +366,15 @@ class _NewFiles:
         return [path for path in self.folder.rglob("*") if path.is_file()]
 
     def size(self) -> int:
-        return sum(path.stat().st_size for path in self._files() if path not in self.before)
+        total = 0
+        for path in self._files():
+            if path in self.before:
+                continue
+            try:
+                total += path.stat().st_size
+            except FileNotFoundError:
+                continue
+        return total
 
 
 # ---------------------------------------------------------------------------------------------
@@ -458,7 +466,7 @@ class GalleryDlDownloader(Downloader[GalleryDlOptions]):
         raise ExtractionFailed(f"gallery-dl found nothing at {ctx.url}", tool=TOOL)
 
     async def _download_cli(self, ctx: DownloadContext) -> DownloadResult:
-        written = await asyncio.to_thread(_NewFiles, ctx.output_dir)
+        written = await asyncio.to_thread(NewFiles, ctx.output_dir)
 
         def tick() -> None:
             ctx.progress(DownloadProgress(downloaded_bytes=written.size()))
