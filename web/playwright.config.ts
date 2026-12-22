@@ -50,6 +50,7 @@ export default defineConfig({
 	use: {
 		baseURL: url,
 		browserName: "chromium",
+		trace: "retain-on-failure",
 	},
 	projects: [
 		// (One sign-in for the run, in a browser of its own: `auth.setup.ts`.)
