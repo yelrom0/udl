@@ -93,6 +93,7 @@ _UDL_KINDS: Final = (
     "udl.fetch.models",
     "udl.hosts.shell",
     "udl.hub.records",
+    "udl.people.records",
     "udl.plugins.ai.base",
 )
 
