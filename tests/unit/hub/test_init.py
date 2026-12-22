@@ -581,6 +581,30 @@ def test_cli_init_opens_the_hub_database_once(
     assert len(calls) == 1
 
 
+def test_cli_init_works_when_the_config_already_enables_the_hub(tmp_path: Path) -> None:
+    harness = Harness(tmp_path, hub=hub_settings(tmp_path))
+    harness.registry.register(DATABASES, SQLitePlugin)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[hub]\n"
+        "enabled = true\n"
+        "db = [\n"
+        f'  {{ name = "hub", plugin = "sqlite", url = "sqlite:///{tmp_path / "hub.db"}", '
+        "primary = true },\n"
+        "]\n"
+        f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"\n'
+    )
+
+    first = CLI(harness)("--config", config, "hub", "init")
+    second = CLI(harness)("--config", config, "hub", "init")
+
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+    assert "hub" in first.output
+    assert "default" in first.output
+    assert first.output == second.output
+
+
 def test_cli_serve_reports_a_missing_hub_database_as_a_usage_error(tmp_path: Path) -> None:
     config = tmp_path / "config.toml"
     config.write_text(

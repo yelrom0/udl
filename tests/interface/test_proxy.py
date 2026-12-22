@@ -39,6 +39,8 @@ from udl.config import APISettings, Settings, normalise_public_url
 from udl.errors import ConfigError, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.init import init_hub
+from udl.hub.manager import hub_manager
+from udl.hub.records import Workspace
 from udl.interfaces.api import app as app_module
 from udl.interfaces.api import serve
 from udl.interfaces.api.app import create_app
@@ -75,7 +77,29 @@ def hub(*, public_url: str | None = None, trusted: list[str] | None = None) -> H
 async def client_for(
     settings: Settings, *, tmp_path: Path, peer: str = "127.0.0.1", whoami: bool = False
 ) -> AsyncGenerator[httpx.AsyncClient]:
-    harness = Harness(tmp_path, api=settings.api, hub=settings.hub, web=settings.web)
+    hub_settings = settings.hub
+    if hub_settings.enabled and any(
+        connection.url == "memory://" for connection in hub_settings.db
+    ):
+        data = hub_settings.model_dump()
+        data["db"] = [
+            {
+                "name": "hub",
+                "plugin": "sqlite",
+                "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                "primary": True,
+            }
+        ]
+        data["workspace_db"] = f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}"
+        hub_settings = HubSettings.model_validate(data)
+        plugins = registry()
+        plugins.register(DATABASES, SQLitePlugin)
+        await init_hub(Settings(hub=hub_settings), plugins)
+        async with hub_manager(hub_settings, plugins) as hub:
+            await hub.upsert_record(Workspace(name="a"))
+        settings = settings.model_copy(update={"hub": hub_settings})
+    harness = Harness(tmp_path, api=settings.api, hub=hub_settings, web=settings.web)
+    harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)
     if whoami:
 
@@ -324,6 +348,26 @@ async def test_mcp_answers_the_public_host_and_origin_but_refuses_a_foreign_orig
     assert no_origin.status_code == 200, no_origin.text
     assert public_origin.status_code == 200, public_origin.text
     assert foreign.status_code == 403
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/w/a/mcp"])
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Host": "hub.example.com"}, 200),
+        ({"Host": "hub.example.com", "Origin": "https://hub.example.com"}, 200),
+        ({"Host": "hub.example.com", "Origin": "https://evil.example"}, 403),
+        ({"Host": "evil.example", "Origin": "https://hub.example.com"}, 421),
+    ],
+)
+async def test_both_mcp_paths_answer_the_public_host_and_origin_only(
+    tmp_path: Path, path: str, headers: dict[str, str], expected: int
+) -> None:
+    settings = Settings(hub=hub(public_url="https://hub.example.com"))
+    async with client_for(settings, tmp_path=tmp_path, peer="127.0.0.1") as client:
+        answer = await client.post(path, json=INITIALIZE, headers={**MCP_HEADERS, **headers})
+
+    assert answer.status_code == expected, answer.text
 
 
 @pytest.mark.parametrize("entry", ["0.0.0.0/0", "::/0"])

@@ -23,10 +23,11 @@ from rich.markup import escape
 
 # Local Imports
 from udl.config import Settings
-from udl.core.operations import Caller, current_caller, operations
+from udl.core.operations import Caller, current_caller, current_workspace, operations
 from udl.core.service import ServiceFactory, UDLService
 from udl.core.urls import URL
 from udl.errors import ConfigError, UDLError
+from udl.hub.config import not_a_hub
 
 EXIT_FAILED = 1
 EXIT_USAGE = 2
@@ -42,6 +43,7 @@ class Runtime:
     settings: Settings
     make_service: ServiceFactory
     verbosity: int  # -q: -1, -v: 1, -vv: 2...
+    workspace: str | None = None  # --workspace / $UDL_WORKSPACE (on a hub; default: default)
 
     @classmethod
     def of(cls, ctx: typer.Context) -> Self:
@@ -141,18 +143,53 @@ def run[T](
     work: Callable[[UDLService], Awaitable[T]],
     *,
     settings: Settings | None = None,
+    node: bool = False,
 ) -> T:
     """Run `work` on a service (with `settings`, else udl's), started and closed around it.
+
+    On a hub, the service is the workspace's (`--workspace`/`$UDL_WORKSPACE`, else `default`),
+    unless `node` asks for the hub's own service (as `udl hub init` does).
 
     Ctrl-C closes the service, which cancels (and saves) the downloads it runs, and exits with
     130. A UDLError is shown and exits with 1, or 2 when it is the config's fault.
     """
     runtime = Runtime.of(ctx)
+    chosen = settings or runtime.settings
 
     async def main() -> T:
         current_caller.set(Caller.CLI)  # (for this run's context only)
-        async with runtime.make_service(settings or runtime.settings) as service:
-            return await work(service)
+        if not chosen.hub.enabled and runtime.workspace not in (None, "default"):
+            error = not_a_hub(runtime.workspace)
+            raise ConfigError(
+                error.message,
+                hint="A standalone udl has only the default workspace; leave --workspace out.",
+            )
+        workspace = "default" if node else (runtime.workspace or "default")
+        if chosen.hub.enabled and not node:
+            from udl.hub.services import WorkspaceServices
+
+            called = current_workspace.set(workspace)
+            try:
+                # (Never started: only its registry and clock are borrowed for the hub's
+                # workspace services.)
+                node_service = runtime.make_service(chosen)
+                services = WorkspaceServices(
+                    chosen,
+                    registry=node_service.registry,
+                    clock=node_service.clock,
+                    make_service=runtime.make_service,
+                )
+                async with services:
+                    service = await services.get(workspace)
+                    return await work(service)
+            finally:
+                current_workspace.reset(called)
+        called = current_workspace.set(workspace)
+        try:
+            async with runtime.make_service(chosen) as service:
+                return await work(service)
+        finally:
+            current_workspace.reset(called)
 
     return run_async(main())
 

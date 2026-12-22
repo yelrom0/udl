@@ -38,6 +38,14 @@ def serve(
     from udl.interfaces.api.serve import serve as serve_api
 
     runtime = Runtime.of(ctx)
+    if runtime.workspace not in (None, "default"):
+        fail(
+            ConfigError(
+                f"udl serve serves every workspace, so it cannot serve only {runtime.workspace!r}",
+                hint="Leave --workspace out: udl serve serves every workspace of the hub.",
+            ),
+            EXIT_USAGE,
+        )
     chosen = {"host": host, "port": port}
     api = runtime.settings.api.model_copy(
         update={name: value for name, value in chosen.items() if value is not None}
