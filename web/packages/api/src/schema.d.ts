@@ -6997,6 +6997,13 @@ export interface components {
              * @description The URL template of each workspace's database, with `{workspace}` in it.
              */
             workspace_db?: string;
+            /**
+             * Workspaces
+             * @description Each workspace's own settings, by name.
+             */
+            workspaces?: {
+                [key: string]: components["schemas"]["WorkspaceSettings"];
+            };
         };
         /**
          * ImportChainsRequest
@@ -12585,6 +12592,25 @@ export interface components {
             ui_plugin_dirs?: components["schemas"]["ExpandedPath"][];
         };
         /**
+         * WorkspaceOnePasswordSettings
+         * @description A workspace's `[hub.workspaces.<name>.onepassword]` table: which vaults its 1Password
+         *     resolver may read (file-only: the hub's admin decides), and the rest of the resolver's
+         *     settings.
+         */
+        WorkspaceOnePasswordSettings: {
+            /** @default PT5M */
+            cache_ttl: components["schemas"]["Duration-Output"];
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /** @default PT20S */
+            timeout: components["schemas"]["Duration-Output"];
+            /** Vaults */
+            vaults?: string[];
+        };
+        /**
          * WorkspaceRuntimeStatus
          * @description One workspace's runtime on a hub: its own automations lease and state.
          */
@@ -12618,6 +12644,14 @@ export interface components {
             name: string;
             /** @description The workspace's own status (active, suspended or deleting). */
             status: components["schemas"]["WorkspaceStatus"];
+        };
+        /**
+         * WorkspaceSettings
+         * @description A workspace's own settings: `[hub.workspaces.<name>]`.
+         */
+        WorkspaceSettings: {
+            /** @description The workspace's 1Password resolver: its own vault allow-list and service account token. */
+            onepassword?: components["schemas"]["WorkspaceOnePasswordSettings"];
         };
         /**
          * WorkspaceStatus
