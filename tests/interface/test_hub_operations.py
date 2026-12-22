@@ -406,3 +406,125 @@ async def test_the_api_exports_and_imports_a_workspace(hub: Hub, tmp_path: Path)
         )
         assert imported.status_code == 201, imported.text
         assert imported.json()["title"] == "Acme"
+
+
+async def test_delete_refuses_storage_shared_with_the_node_or_another_workspace(
+    tmp_path: Path,
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        node_connection = hub.settings.db.connections[0]
+        await services.hub.upsert_record(Workspace(name="node-user", db=[node_connection]))
+        other_url = f"sqlite:///{tmp_path / 'shared.db'}"
+        await services.hub.upsert_record(
+            Workspace(
+                name="owner",
+                db=[
+                    DBConnectionConfig(
+                        name="shared", plugin="sqlite", url=other_url, primary=True
+                    )
+                ],
+            )
+        )
+        await services.hub.upsert_record(
+            Workspace(
+                name="other-user",
+                db=[
+                    DBConnectionConfig(
+                        name="shared", plugin="sqlite", url=other_url, primary=True
+                    )
+                ],
+            )
+        )
+        for name in ("node-user", "owner", "other-user"):
+            with pytest.raises(NotAllowed):
+                await ops.delete_workspace(DeleteWorkspaceRequest(name=name, confirm=name))
+
+
+def test_storage_identity_normalizes_hosts_ports_and_schemas() -> None:
+    from udl.hub.operations import _storage_conflicts, _storage_key
+
+    local = _storage_key("postgresql://u@localhost/udl")
+    loopback = _storage_key("postgresql://u@127.0.0.1:5432/udl")
+    ipv6 = _storage_key("postgresql://u@[::1]:5432/udl")
+    assert local == loopback == ipv6
+
+    schema_a = _storage_key("postgresql://u@localhost/udl?udl_schema=a")
+    schema_b = _storage_key("postgresql://u@localhost/udl?udl_schema=b")
+    assert _storage_conflicts(local, schema_a)
+    assert _storage_conflicts(local, schema_b)
+    assert _storage_conflicts(schema_a, local)
+    assert _storage_conflicts(schema_a, schema_a)
+    assert not _storage_conflicts(schema_a, schema_b)
+
+    assert _storage_key("mongodb://u@localhost/udl") == _storage_key(
+        "mongodb://u@127.0.0.1:27017/udl"
+    )
+
+
+async def test_delete_refuses_when_the_workspace_database_holds_workspace_records(
+    tmp_path: Path,
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        path = tmp_path / "workspaces" / "a.db"
+        plugin = SQLitePlugin(
+            DBConnectionConfig(name="workspace", plugin="sqlite", url=f"sqlite:///{path}")
+        )
+        await plugin.connect()
+        try:
+            await plugin.upsert_record(Workspace(name="leak"))
+        finally:
+            await plugin.close()
+        with pytest.raises(NotAllowed):
+            await ops.delete_workspace(DeleteWorkspaceRequest(name="a", confirm="a"))
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "a"}, limit=1)
+        )
+        assert found and found[0].status is WorkspaceStatus.ACTIVE
+
+
+async def test_delete_leaves_the_workspace_deleting_when_the_storage_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+
+        async def refuse(self: SQLitePlugin) -> None:
+            raise NotAllowed(
+                "The database refused to drop its storage",
+                hint="Remove its data by hand.",
+            )
+
+        monkeypatch.setattr(SQLitePlugin, "drop_storage", refuse)
+        with pytest.raises(NotAllowed) as caught:
+            await ops.delete_workspace(DeleteWorkspaceRequest(name="a", confirm="a"))
+        assert "password" not in str(caught.value).lower()
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "a"}, limit=1)
+        )
+        assert found and found[0].status is WorkspaceStatus.DELETING
+
+
+async def test_export_refuses_an_existing_file_and_leaves_the_workspace_untouched(
+    hub: Hub, tmp_path: Path
+) -> None:
+    from udl.errors import AlreadyExists
+
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        file = tmp_path / "export.db"
+        file.write_bytes(b"already here")
+        with pytest.raises(AlreadyExists):
+            await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        assert file.read_bytes() == b"already here"
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "a"}, limit=1)
+        )
+        assert found and found[0].status is WorkspaceStatus.ACTIVE

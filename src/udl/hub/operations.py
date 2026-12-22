@@ -34,11 +34,9 @@ from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
     ConfigError,
-    DatabaseError,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
-    UDLError,
 )
 from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
@@ -263,9 +261,15 @@ class HubOperations:
             )
         if await self._shares_the_hubs_database(workspace):
             raise NotAllowed(
-                f"The workspace {workspace.name!r} uses the hub's own database and cannot be "
-                "deleted",
+                f"The workspace {workspace.name!r} uses storage that another workspace or the "
+                "node itself uses and cannot be deleted",
                 hint="Remove it from [hub.workspaces] in the config instead.",
+            )
+        if await self._holds_workspace_records(workspace):
+            raise NotAllowed(
+                f"The workspace {workspace.name!r}'s database holds hub workspace records and "
+                "cannot be deleted",
+                hint="Remove those records by hand before deleting the workspace.",
             )
         # (Mark it first: every udl sees it is deleting and refuses to start it.)
         await self.hub.upsert_record(
@@ -374,13 +378,43 @@ class HubOperations:
         return await self._workspace(request.name)
 
     async def _shares_the_hubs_database(self, workspace: Workspace) -> bool:
-        try:
-            ours = {_storage_key(c.url) for c in self.services.hub.connections}
-        except DatabaseError:
-            return False
+        """Whether `workspace`'s storage is also the hub's, the node's, or another
+        workspace's: deleting it would destroy their data."""
+        others: list[DBConnectionConfig] = [
+            *self.settings.hub.db,
+            *self.settings.db.connections,
+        ]
+        for other in await self.hub.list_records(Workspace, RecordQuery()):
+            if other.name == workspace.name:
+                continue
+            others.extend(connections_for(self.settings, other))
+        other_keys = [_storage_key(connection.url) for connection in others]
+        return any(
+            _storage_conflicts(_storage_key(connection.url), other_key)
+            for connection in connections_for(self.settings, workspace)
+            for other_key in other_keys
+        )
+
+    async def _holds_workspace_records(self, workspace: Workspace) -> bool:
+        """Whether one of `workspace`'s databases already holds hub-level Workspace records
+        (a database reused from elsewhere); deleting it would destroy the hub's records."""
         for connection in connections_for(self.settings, workspace):
-            if _storage_key(connection.url) in ours:
-                return True
+            if connection.plugin == "sqlite":
+                try:
+                    database = make_url(connection.url).database
+                except ArgumentError, ValueError:
+                    continue
+                if database in (None, "", ":memory:"):
+                    continue
+                if not expand_path(Path(database)).exists():
+                    continue
+            plugin = _plugin(self.services, connection)
+            try:
+                await plugin.connect()
+                if await plugin.list_records(Workspace, RecordQuery(limit=1)):
+                    return True
+            finally:
+                await plugin.close()
         return False
 
     async def _drop_secrets(self, name: str) -> None:
@@ -388,30 +422,14 @@ class HubOperations:
         await self.services.delete_workspace_secrets(name)
 
     async def _drop_databases(self, workspace: Workspace) -> None:
-        """Drop the workspace's databases when their plugin can (SQLite files, PostgreSQL
-        schemas/databases, MongoDB databases). A database that cannot be dropped is left as it
-        is and a warning names it."""
+        """Drop what udl owns in the workspace's databases (SQLite files, PostgreSQL schemas'
+        udl tables and the empty schema, MongoDB's udl collections). A refusal leaves the
+        workspace marked deleting for a later attempt."""
         for connection in connections_for(self.settings, workspace):
-            try:
-                plugin = _plugin(self.services, connection)
-            except ConfigError as error:
-                log.warning(
-                    "Cannot drop %r's database %r: %s",
-                    workspace.name,
-                    connection.name,
-                    error.message,
-                )
-                continue
+            plugin = _plugin(self.services, connection)
             try:
                 await plugin.connect()
                 await plugin.drop_storage()
-            except UDLError as error:
-                log.warning(
-                    "Could not drop %r's database %r: %s",
-                    workspace.name,
-                    connection.name,
-                    error.message,
-                )
             finally:
                 await plugin.close()
 
@@ -450,13 +468,21 @@ def _read_manifest(file: Path) -> WorkspaceExportManifest | None:
         return None
 
 
+_DEFAULT_PORTS = {"postgres": 5432, "mongodb": 27017}
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
 def _storage_key(url: str) -> tuple[Any, ...]:
-    """What identifies the storage a URL names, for refusing to delete the hub's own database."""
+    """What identifies the storage a URL names, for refusing to delete shared storage."""
     try:
         parsed = make_url(url)
-    except ArgumentError:
-        return ("url", url)
+    except ArgumentError, ValueError:
+        return ("url", url, None, None, None)
     backend = parsed.get_backend_name()
+    if backend in ("postgresql", "postgres"):
+        backend = "postgres"
+    elif backend == "mongodb+srv":
+        backend = "mongodb"
     database = parsed.database
     if backend == "sqlite":
         if database in (None, "", ":memory:"):
@@ -465,11 +491,31 @@ def _storage_key(url: str) -> tuple[Any, ...]:
             database = str(expand_path(Path(database)).resolve())
     elif backend == "mongodb":
         database = database or "udl"
-    schema = parsed.query.get("udl_schema") if backend in ("postgresql", "postgres") else None
-    if isinstance(schema, tuple):
-        schema = schema[0] if schema else None
-    host = parsed.host.lower() if isinstance(parsed.host, str) else parsed.host
-    return (backend, host, parsed.port, database, schema)
+    schema = None
+    if backend == "postgres":
+        schema = parsed.query.get("udl_schema")
+        if isinstance(schema, tuple):
+            schema = schema[0] if schema else None
+    host = parsed.host.lower() if isinstance(parsed.host, str) else None
+    if host in _LOCAL_HOSTS:
+        host = "localhost"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = _DEFAULT_PORTS.get(backend)
+    return (backend, host, port, database, schema)
+
+
+def _storage_conflicts(first: tuple[Any, ...], second: tuple[Any, ...]) -> bool:
+    """Whether two storage keys name the same storage. A PostgreSQL database named without a
+    schema conflicts with every schema in it; two different schemas of one database do not."""
+    if first[:4] != second[:4]:
+        return False
+    if first[0] == "postgres":
+        return first[4] is None or second[4] is None or first[4] == second[4]
+    return True
 
 
 async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Counts:
