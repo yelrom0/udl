@@ -8,11 +8,13 @@ PostgreSQL, through psycopg (udl's `postgres` extra): a database several machine
 
 # System Imports
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import ClassVar
 
 # Package Imports
 from sqlalchemy import Connection, event, func, select
+from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.pool import ConnectionPoolEntry
 
 # Local Imports
 from udl.config import DBConnectionConfig
@@ -30,11 +32,11 @@ _BACKENDS = ("postgresql", "postgres")
 _SCHEMA_LOCK = 0x75_64_6C_2E_73_63_68
 
 
-def _search_path_listener(schema: str) -> Callable[[Any, Any], None]:
+def _search_path_listener(schema: str) -> Callable[[DBAPIConnection, ConnectionPoolEntry], None]:
     """A connection event listener that sets `search_path` to `schema` on every connection."""
     from psycopg import sql
 
-    def set_search_path(dbapi_connection: Any, _: Any) -> None:
+    def set_search_path(dbapi_connection: DBAPIConnection, _: ConnectionPoolEntry) -> None:
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
