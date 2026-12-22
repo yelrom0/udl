@@ -231,11 +231,10 @@ export async function signInPerson(user: string, password: string, code: string)
 
 export async function passkeySignInOptions(user: string): Promise<unknown> {
 	const body = user === "" ? {} : { user };
-	const answer = object(
+	return object(
 		await request("/auth/passkeys/sign-in/options", { method: "POST", body }),
 		"options",
 	);
-	return answer.options;
 }
 
 export async function passkeySignInVerify(credential: unknown): Promise<void> {
@@ -391,11 +390,10 @@ export async function getAccount(): Promise<Account> {
 }
 
 export async function registerPasskeyOptions(user: string): Promise<unknown> {
-	const body = object(
+	return object(
 		await request("/auth/passkeys/register/options", { method: "POST", body: { user } }),
 		"passkey options",
 	);
-	return body.options;
 }
 
 export async function verifyPasskeyRegistration(

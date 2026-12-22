@@ -1,10 +1,18 @@
+import { useState } from "react";
+
 export function RecoveryCodes({ codes, onDone }: { codes: readonly string[]; onDone: () => void }) {
 	const text = codes.join("\n");
+	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 
 	const copy = () => {
-		if (typeof navigator !== "undefined" && navigator.clipboard) {
-			void navigator.clipboard.writeText(text);
+		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+			setCopyState("failed");
+			return;
 		}
+		void navigator.clipboard
+			.writeText(text)
+			.then(() => setCopyState("copied"))
+			.catch(() => setCopyState("failed"));
 	};
 
 	const download = () => {
@@ -35,9 +43,14 @@ export function RecoveryCodes({ codes, onDone }: { codes: readonly string[]; onD
 						</li>
 					))}
 				</ul>
+				{copyState === "failed" ? (
+					<p role="alert" className="text-sm text-error">
+						Could not copy. Select the codes and copy them by hand.
+					</p>
+				) : null}
 				<div className="card-actions flex-wrap justify-end">
 					<button type="button" className="btn btn-outline btn-sm" onClick={copy}>
-						Copy
+						{copyState === "copied" ? "Copied" : "Copy"}
 					</button>
 					<button type="button" className="btn btn-outline btn-sm" onClick={download}>
 						Download

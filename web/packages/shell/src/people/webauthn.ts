@@ -31,9 +31,8 @@ function errorName(error: unknown): string {
 }
 
 function credentialJson(credential: Credential): unknown {
-	const candidate = credential as unknown as { toJSON?: () => unknown };
-	if (typeof candidate.toJSON === "function") {
-		return candidate.toJSON();
+	if (credential instanceof PublicKeyCredential) {
+		return credential.toJSON();
 	}
 	return credential;
 }
@@ -67,6 +66,11 @@ export async function createPasskey(options: unknown): Promise<PasskeyResult> {
 		}
 		if (name === "NotSupportedError") {
 			return { kind: "unsupported" };
+		}
+		if (name === "InvalidStateError") {
+			throw new Error(
+				"This device already has a passkey here. Use it to sign in, or remove it first.",
+			);
 		}
 		throw error;
 	}

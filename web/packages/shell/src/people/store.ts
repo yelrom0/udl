@@ -32,7 +32,6 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 		try {
 			const answer = await fetch("/auth/methods", { credentials: "same-origin" });
 			if (!answer.ok) {
-				set({ available: false });
 				return false;
 			}
 			const body: unknown = await answer.json();
@@ -40,13 +39,11 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 				typeof body === "object" &&
 				body !== null &&
 				"people" in body &&
-				typeof (body as { people?: unknown }).people === "boolean"
-					? (body as { people: boolean }).people
-					: false;
+				typeof body.people === "boolean" &&
+				body.people;
 			set({ available: people });
 			return people;
 		} catch {
-			set({ available: false });
 			return false;
 		}
 	},

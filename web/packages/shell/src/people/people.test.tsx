@@ -102,12 +102,17 @@ function account(overrides: Partial<Account> = {}): Account {
 const originalCredentials = navigator.credentials;
 
 function fakePasskeys() {
-	const create = vi.fn(async () => ({ toJSON: () => ({ id: "cred-1", type: "public-key" }) }));
-	const get = vi.fn(async () => ({ toJSON: () => ({ id: "cred-1", type: "public-key" }) }));
-	vi.stubGlobal("PublicKeyCredential", {
-		parseCreationOptionsFromJSON: (options: unknown) => options,
-		parseRequestOptionsFromJSON: (options: unknown) => options,
-	});
+	class FakePublicKeyCredential {
+		static parseCreationOptionsFromJSON = (options: unknown) => options;
+		static parseRequestOptionsFromJSON = (options: unknown) => options;
+
+		toJSON() {
+			return { id: "cred-1", type: "public-key" };
+		}
+	}
+	const create = vi.fn(async () => new FakePublicKeyCredential());
+	const get = vi.fn(async () => new FakePublicKeyCredential());
+	vi.stubGlobal("PublicKeyCredential", FakePublicKeyCredential);
 	Object.defineProperty(navigator, "credentials", {
 		value: { create, get },
 		configurable: true,
@@ -191,6 +196,19 @@ describe("the people store", () => {
 		await usePeople.getState().loadMethods();
 		expect(calls).toHaveLength(1);
 	});
+
+	it("does not remember a failed methods request, so the next look asks again", async () => {
+		let count = 0;
+		const calls = serve(() => {
+			count += 1;
+			return count === 1 ? answer(503, { message: "down" }) : answer(200, { people: true });
+		});
+		expect(await usePeople.getState().loadMethods()).toBe(false);
+		expect(usePeople.getState().available).toBeNull();
+		expect(await usePeople.getState().loadMethods()).toBe(true);
+		expect(usePeople.getState().available).toBe(true);
+		expect(calls).toHaveLength(2);
+	});
 });
 
 describe("signing in to a hub", () => {
@@ -206,7 +224,7 @@ describe("signing in to a hub", () => {
 		});
 		draw("/ui/login");
 
-		expect(await screen.findByLabelText("Handle")).toBeTruthy();
+		expect(await screen.findByLabelText("Handle or email")).toBeTruthy();
 		expect(screen.getByLabelText("Password")).toBeTruthy();
 		expect(screen.getByLabelText("Code or recovery code")).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Use a passkey" })).toBeTruthy();
@@ -217,7 +235,7 @@ describe("signing in to a hub", () => {
 		expect(screen.getByText("udl web open")).toBeTruthy();
 		expect(screen.getByLabelText("API key")).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Back to signing in" }));
-		expect(screen.getByLabelText("Handle")).toBeTruthy();
+		expect(screen.getByLabelText("Handle or email")).toBeTruthy();
 	});
 
 	it("signs a person in with password and code, landing on their account", async () => {
@@ -238,7 +256,9 @@ describe("signing in to a hub", () => {
 		});
 		draw("/ui/login");
 
-		fireEvent.change(await screen.findByLabelText("Handle"), { target: { value: "alice" } });
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: " alice " },
+		});
 		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
 		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
 			target: { value: "123456" },
@@ -269,7 +289,9 @@ describe("signing in to a hub", () => {
 			return answer(401, { message: "no" });
 		});
 		draw("/ui/login");
-		fireEvent.change(await screen.findByLabelText("Handle"), { target: { value: "alice" } });
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
 		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "wrong" } });
 		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
 			target: { value: "000000" },
@@ -290,7 +312,7 @@ describe("signing in to a hub", () => {
 				return answer(200, { people: true });
 			}
 			if (call.path === "/auth/passkeys/sign-in/options") {
-				return answer(200, { options: { challenge: "x" } });
+				return answer(200, { challenge: "x" });
 			}
 			if (call.path === "/auth/passkeys/sign-in/verify") {
 				return answer(200, { user: "alice" });
@@ -304,7 +326,9 @@ describe("signing in to a hub", () => {
 			return answer(200, EMPTY);
 		});
 		draw("/ui/login");
-		fireEvent.change(await screen.findByLabelText("Handle"), { target: { value: "alice" } });
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
 		fireEvent.click(screen.getByRole("button", { name: "Use a passkey" }));
 
 		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();
@@ -330,7 +354,7 @@ describe("signing in to a hub", () => {
 				return answer(200, { people: true });
 			}
 			if (call.path === "/auth/passkeys/sign-in/options") {
-				return answer(200, { options: { challenge: "x" } });
+				return answer(200, { challenge: "x" });
 			}
 			if (call.path === "/sites") {
 				return answer(401, { message: "Sign in required" });
@@ -338,7 +362,9 @@ describe("signing in to a hub", () => {
 			return answer(401, { message: "no" });
 		});
 		draw("/ui/login");
-		fireEvent.change(await screen.findByLabelText("Handle"), { target: { value: "alice" } });
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
 		fireEvent.click(screen.getByRole("button", { name: "Use a passkey" }));
 
 		expect(await screen.findByRole("alert")).toHaveProperty(
@@ -359,7 +385,9 @@ describe("signing in to a hub", () => {
 			return answer(401, { message: "no" });
 		});
 		draw("/ui/login");
-		fireEvent.change(await screen.findByLabelText("Handle"), { target: { value: "alice" } });
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
 		fireEvent.click(screen.getByRole("button", { name: "Use a passkey" }));
 
 		expect(await screen.findByRole("alert")).toHaveProperty(
@@ -466,6 +494,7 @@ describe("accepting an invitation", () => {
 
 		expect(await screen.findByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
 		expect(screen.getByRole("img", { name: "QR code for bob's authenticator app" })).toBeTruthy();
+		expect((screen.getByLabelText("Handle") as HTMLInputElement).value).toBe("bob");
 		expect(screen.queryByText("AAAAA-BBBBB")).toBeNull();
 		expect(totpAddress("bob", "JBSWY3DPEHPK3PXP")).toBe(
 			"otpauth://totp/udl:bob?secret=JBSWY3DPEHPK3PXP&issuer=udl",
@@ -506,12 +535,135 @@ describe("accepting an invitation", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 		expect(writeText).toHaveBeenCalledWith("AAAAA-BBBBB\nCCCCC-DDDDD");
+		expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Download" }));
 		expect(createObjectURL).toHaveBeenCalled();
 		expect(revokeObjectURL).toHaveBeenCalledWith("blob:recovery");
 
 		fireEvent.click(screen.getByRole("button", { name: "I've saved my recovery codes" }));
 		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();
+	});
+
+	it("keeps the secret and password and lets the handle change when it is taken", async () => {
+		window.history.replaceState({}, "", "/ui/invite#good-token");
+		let attempts = 0;
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/invite/lookup") {
+				return answer(200, invite);
+			}
+			if (call.path === "/auth/invite/password/options") {
+				return answer(200, { secret: "JBSWY3DPEHPK3PXP", expires_at: "2026-01-01T00:15:00Z" });
+			}
+			if (call.path === "/auth/invite/accept") {
+				attempts += 1;
+				if (attempts === 1) {
+					return answer(409, {
+						detail: "That handle is already taken",
+						hint: "Choose another handle.",
+					});
+				}
+				return answer(200, {
+					user: "bobby",
+					workspace: "acme",
+					role: "member",
+					recovery_codes: ["AAAAA-BBBBB"],
+				});
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ user: { ...account().user, handle: "bobby" } }));
+			}
+			if (call.path === "/sites") {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/invite");
+
+		expect(await screen.findByText("Join acme")).toBeTruthy();
+		fireEvent.change(screen.getByLabelText("Handle"), { target: { value: "bob" } });
+		fireEvent.click(screen.getByRole("button", { name: "Use a password and authenticator app" }));
+		await screen.findByText("JBSWY3DPEHPK3PXP");
+		fireEvent.change(screen.getByLabelText("Password"), {
+			target: { value: "correct horse battery" },
+		});
+		fireEvent.change(screen.getByLabelText("Code from your authenticator app"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"That handle is already taken (Choose another handle.)",
+		);
+		expect(screen.getByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
+		expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe(
+			"correct horse battery",
+		);
+		fireEvent.change(screen.getByLabelText("Handle"), { target: { value: "bobby" } });
+		expect(screen.getByRole("img", { name: "QR code for bobby's authenticator app" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+		expect(await screen.findByRole("heading", { name: "You're in" })).toBeTruthy();
+		const accepts = calls.filter((call) => call.path === "/auth/invite/accept");
+		expect(accepts).toHaveLength(2);
+		expect(accepts[1]?.body).toEqual({
+			token: "good-token",
+			handle: "bobby",
+			display_name: "bobby",
+			password: "correct horse battery",
+			code: "123456",
+		});
+	});
+
+	it("says when recovery codes could not be copied", async () => {
+		window.history.replaceState({}, "", "/ui/invite#good-token");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/invite/lookup") {
+				return answer(200, invite);
+			}
+			if (call.path === "/auth/invite/password/options") {
+				return answer(200, { secret: "JBSWY3DPEHPK3PXP", expires_at: "2026-01-01T00:15:00Z" });
+			}
+			if (call.path === "/auth/invite/accept") {
+				return answer(200, {
+					user: "bob",
+					workspace: "acme",
+					role: "member",
+					recovery_codes: ["AAAAA-BBBBB"],
+				});
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+		draw("/ui/invite");
+
+		expect(await screen.findByText("Join acme")).toBeTruthy();
+		fireEvent.change(screen.getByLabelText("Handle"), { target: { value: "bob" } });
+		fireEvent.click(screen.getByRole("button", { name: "Use a password and authenticator app" }));
+		await screen.findByText("JBSWY3DPEHPK3PXP");
+		fireEvent.change(screen.getByLabelText("Password"), {
+			target: { value: "correct horse battery" },
+		});
+		fireEvent.change(screen.getByLabelText("Code from your authenticator app"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+		await screen.findByRole("heading", { name: "You're in" });
+		fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("Could not copy"),
+		);
 	});
 
 	it("starts over when the password step's secret expires", async () => {
@@ -788,6 +940,9 @@ describe("the account page", () => {
 		const remove = await screen.findByRole("button", { name: "Remove passkey" });
 		expect((remove as HTMLButtonElement).disabled).toBe(true);
 		expect(screen.getByText(/only way in/)).toBeTruthy();
+		expect(screen.getByText(/Add another passkey first/)).toBeTruthy();
+		expect(screen.queryByText(/Add a password/)).toBeNull();
+		expect(screen.queryByText("Second factor")).toBeNull();
 		expect(calls.some((call) => call.method === "DELETE")).toBe(false);
 	});
 
@@ -837,7 +992,7 @@ describe("the account page", () => {
 				return answer(200, account());
 			}
 			if (call.path === "/auth/passkeys/register/options") {
-				return answer(200, { options: { challenge: "x" } });
+				return answer(200, { challenge: "x" });
 			}
 			if (call.path === "/auth/passkeys/register/verify") {
 				return answer(200, {});
@@ -1175,8 +1330,8 @@ describe("the account page", () => {
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
 		expect(await screen.findByText("No workspaces yet.")).toBeTruthy();
-		expect(screen.getByText("No recovery codes left.")).toBeTruthy();
-		expect(screen.getByText("No authenticator app is set up.")).toBeTruthy();
+		expect(screen.queryByText("Second factor")).toBeNull();
+		expect(screen.queryByText("No authenticator app is set up.")).toBeNull();
 		expect(screen.getByText(/This account has no password/)).toBeTruthy();
 		expect(screen.getByText("Unknown device")).toBeTruthy();
 		expect(screen.getByText(/No workspaces · ends/)).toBeTruthy();
@@ -1204,6 +1359,20 @@ describe("the account page", () => {
 		noPasskeys();
 		fireEvent.click(screen.getByRole("button", { name: "Add a passkey" }));
 		expect(await screen.findByText("This browser can't use passkeys.")).toBeTruthy();
+
+		fakePasskeys();
+		Object.defineProperty(navigator, "credentials", {
+			value: {
+				create: vi.fn(async () => {
+					throw new DOMException("already registered", "InvalidStateError");
+				}),
+				get: vi.fn(),
+			},
+			configurable: true,
+		});
+		fireEvent.change(screen.getByLabelText("Passkey name"), { target: { value: "New" } });
+		fireEvent.click(screen.getByRole("button", { name: "Add a passkey" }));
+		expect(await screen.findByText(/already has a passkey/)).toBeTruthy();
 
 		// (A passkey that exists may be removed only after asking; saying no sends nothing.)
 		expect(calls.some((call) => call.method === "DELETE")).toBe(false);
@@ -1268,29 +1437,79 @@ describe("the account page", () => {
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
 		await screen.findByText("Alice");
+		expect(screen.getByText(/Empty: 90 days; at most a year/)).toBeTruthy();
+		expect(screen.getByRole("radio", { name: "All my workspaces" })).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Make token" }));
 		expect(await screen.findByText("Enter a name for the token.")).toBeTruthy();
 
 		fireEvent.change(screen.getByLabelText("Token name"), { target: { value: "New" } });
-		fireEvent.click(screen.getByRole("checkbox", { name: "read" }));
+		fireEvent.click(screen.getByRole("radio", { name: "Read and write" }));
+		fireEvent.click(screen.getByRole("radio", { name: "Only these" }));
 		fireEvent.click(screen.getByRole("button", { name: "Make token" }));
-		expect(await screen.findByText("Choose at least one permission for the token.")).toBeTruthy();
+		expect(await screen.findByText("Choose at least one workspace for the token.")).toBeTruthy();
+		expect(calls.some((call) => call.path === "/auth/account/tokens")).toBe(false);
 
-		fireEvent.click(screen.getByRole("checkbox", { name: "read" }));
 		fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-05-01" } });
 		fireEvent.click(screen.getByRole("checkbox", { name: "default" }));
 		fireEvent.click(screen.getByRole("button", { name: "Make token" }));
 		expect(await screen.findByText("udl_pat_secretvalue")).toBeTruthy();
 		expect(calls.find((call) => call.path === "/auth/account/tokens")?.body).toEqual({
 			name: "New",
-			scopes: ["read"],
+			scopes: ["read", "write"],
 			workspaces: ["default"],
 			expires_at: new Date("2026-05-01T23:59:59").toISOString(),
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Copy token" }));
 		expect(writeText).toHaveBeenCalledWith("udl_pat_secretvalue");
+		expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
 		expect(screen.queryByText("udl_pat_secretvalue")).toBeNull();
+	});
+
+	it("makes a token for all workspaces with everything, and says when it could not be copied", async () => {
+		Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/tokens") {
+				return answer(200, {
+					token: "udl_pat_secretvalue",
+					access_token: {
+						id: "t1",
+						name: "Wide",
+						prefix: "p",
+						scopes: ["read", "write", "admin"],
+						workspaces: null,
+						created_at: "2026-01-01T00:00:00Z",
+						expires_at: "2026-04-01T00:00:00Z",
+						last_used_at: null,
+					},
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		await screen.findByText("Alice");
+		fireEvent.change(screen.getByLabelText("Token name"), { target: { value: "Wide" } });
+		fireEvent.click(screen.getByRole("radio", { name: "Everything (admin included)" }));
+		fireEvent.click(screen.getByRole("button", { name: "Make token" }));
+		expect(await screen.findByText("udl_pat_secretvalue")).toBeTruthy();
+		expect(calls.find((call) => call.path === "/auth/account/tokens")?.body).toEqual({
+			name: "Wide",
+			scopes: ["read", "write", "admin"],
+			workspaces: null,
+			expires_at: null,
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Copy token" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("Could not copy"),
+		);
 	});
 
 	it("signs the browser out when the account says the session is gone", async () => {
@@ -1309,7 +1528,7 @@ describe("the account page", () => {
 		session.setState({ state: "signed-in" });
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		expect(await screen.findByLabelText("Handle")).toBeTruthy();
+		expect(await screen.findByLabelText("Handle or email")).toBeTruthy();
 		expect(usePeople.getState().viewer).toBe("unknown");
 	});
 });

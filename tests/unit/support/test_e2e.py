@@ -112,6 +112,18 @@ def test_the_config_is_what_the_server_reads(tmp_path: Path) -> None:
     assert (E2E_UI_PLUGINS / "boom" / "manifest.json").is_file()
 
 
+def test_a_hub_config_enables_the_hub_and_its_database(tmp_path: Path) -> None:
+    text = write_config(tmp_path, port=9123, hub=True).read_text()
+
+    assert "[hub]\nenabled = true" in text
+    assert 'public_url = "http://localhost:9123"' in text
+    assert (
+        f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"' in text
+    )
+    assert "[[hub.db]]" in text
+    assert f'url = "sqlite:///{tmp_path / "hub.db"}"' in text
+
+
 def test_the_example_and_the_template_are_served_when_they_are_built(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -371,6 +383,36 @@ def test_a_control_with_no_udl_refuses_a_restart() -> None:
         refuses(port, "/restart", {}, 400)
 
     assert control.restart is None
+
+
+def test_the_hub_control_makes_an_invitation_through_the_records(tmp_path: Path) -> None:
+    control = Control(tmp_path)
+    control.hub_root = tmp_path
+
+    with serving(control) as port:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/invite",
+            data=json.dumps({"email": "bob@example.com"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=10) as answer:  # noqa: S310
+            made = json.loads(answer.read())
+
+    assert made["email"] == "bob@example.com"
+    assert made["workspace"] == "default"
+    assert made["role"] == "member"
+    assert len(made["token"]) >= 20
+    assert (tmp_path / "hub.db").is_file()
+
+
+def test_a_control_with_no_hub_refuses_an_invitation() -> None:
+    control = Control()
+
+    with serving(control) as port:
+        refuses(port, "/invite", {"email": "bob@example.com"}, 400)
+
+    assert control.hub_root is None
 
 
 def test_the_control_api_says_no_to_what_it_does_not_take() -> None:

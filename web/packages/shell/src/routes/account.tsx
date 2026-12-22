@@ -193,12 +193,14 @@ function AccountPage() {
 				onProblem={setProblem}
 				onNotice={setNotice}
 			/>
-			<SecondFactorSection
-				account={account}
-				reload={reload}
-				onProblem={setProblem}
-				onNotice={setNotice}
-			/>
+			{account.has_password ? (
+				<SecondFactorSection
+					account={account}
+					reload={reload}
+					onProblem={setProblem}
+					onNotice={setNotice}
+				/>
+			) : null}
 			<SessionsSection
 				account={account}
 				reload={reload}
@@ -319,7 +321,7 @@ function PasskeysSection({
 			)}
 			{onlyWayIn ? (
 				<p className="text-xs opacity-70">
-					This is your only way in, so it can't be removed. Add a password or another passkey first.
+					This is your only way in, so it can't be removed. Add another passkey first.
 				</p>
 			) : null}
 			<div className="flex flex-col gap-2 sm:flex-row sm:items-end">
@@ -700,7 +702,14 @@ function SessionsSection({
 	);
 }
 
-const SCOPES = ["read", "write", "admin"] as const;
+const SCOPE_CHOICES = [
+	{ value: "read", label: "Read", scopes: ["read"] },
+	{ value: "write", label: "Read and write", scopes: ["read", "write"] },
+	{ value: "admin", label: "Everything (admin included)", scopes: ["read", "write", "admin"] },
+] as const;
+
+type ScopeChoice = (typeof SCOPE_CHOICES)[number]["value"];
+type WorkspaceChoice = "all" | "some";
 
 function TokensSection({
 	account,
@@ -714,14 +723,30 @@ function TokensSection({
 	onNotice: (text: string | null) => void;
 }) {
 	const [name, setName] = useState("");
-	const [scopes, setScopes] = useState<string[]>(["read"]);
+	const [scopeChoice, setScopeChoice] = useState<ScopeChoice>("read");
+	const [workspaceChoice, setWorkspaceChoice] = useState<WorkspaceChoice>("all");
 	const [workspaces, setWorkspaces] = useState<string[]>([]);
 	const [expires, setExpires] = useState("");
 	const [issued, setIssued] = useState<string | null>(null);
+	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 	const [busy, setBusy] = useState<string | null>(null);
 
 	const toggle = (list: string[], value: string): string[] =>
 		list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+
+	const copyIssued = () => {
+		if (issued === null) {
+			return;
+		}
+		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+			setCopyState("failed");
+			return;
+		}
+		void navigator.clipboard
+			.writeText(issued)
+			.then(() => setCopyState("copied"))
+			.catch(() => setCopyState("failed"));
+	};
 
 	const make = () => {
 		const given = name.trim();
@@ -729,10 +754,11 @@ function TokensSection({
 			onProblem("Enter a name for the token.");
 			return;
 		}
-		if (scopes.length === 0) {
-			onProblem("Choose at least one permission for the token.");
+		if (workspaceChoice === "some" && workspaces.length === 0) {
+			onProblem("Choose at least one workspace for the token.");
 			return;
 		}
+		const scopes = SCOPE_CHOICES.find((choice) => choice.value === scopeChoice)?.scopes ?? ["read"];
 		let expiresAt: string | null = null;
 		if (expires !== "") {
 			const date = new Date(`${expires}T23:59:59`);
@@ -747,12 +773,13 @@ function TokensSection({
 		onNotice(null);
 		void createToken({
 			name: given,
-			scopes,
-			workspaces: workspaces.length === 0 ? null : workspaces,
+			scopes: [...scopes],
+			workspaces: workspaceChoice === "all" ? null : workspaces,
 			expires_at: expiresAt,
 		})
 			.then(async (answer) => {
 				setIssued(answer.token);
+				setCopyState("idle");
 				setName("");
 				setExpires("");
 				await reload();
@@ -793,21 +820,18 @@ function TokensSection({
 						{issued}
 					</code>
 					<div className="flex flex-wrap gap-2">
-						<button
-							type="button"
-							className="btn btn-sm"
-							onClick={() => {
-								if (typeof navigator !== "undefined" && navigator.clipboard) {
-									void navigator.clipboard.writeText(issued);
-								}
-							}}
-						>
-							Copy token
+						<button type="button" className="btn btn-sm" onClick={copyIssued}>
+							{copyState === "copied" ? "Copied" : "Copy token"}
 						</button>
 						<button type="button" className="btn btn-sm btn-ghost" onClick={() => setIssued(null)}>
 							Dismiss
 						</button>
 					</div>
+					{copyState === "failed" ? (
+						<p role="alert" className="text-sm text-error">
+							Could not copy. Select the token and copy it by hand.
+						</p>
+					) : null}
 				</div>
 			)}
 			{account.tokens.length === 0 ? (
@@ -869,41 +893,66 @@ function TokensSection({
 				<fieldset>
 					<legend className="label">Permissions</legend>
 					<div className="flex flex-wrap gap-4">
-						{SCOPES.map((scope) => (
-							<label key={scope} className="flex items-center gap-2 text-sm">
+						{SCOPE_CHOICES.map((choice) => (
+							<label key={choice.value} className="flex items-center gap-2 text-sm">
 								<input
-									type="checkbox"
-									className="checkbox checkbox-sm"
-									checked={scopes.includes(scope)}
-									onChange={() => setScopes((current) => toggle(current, scope))}
+									type="radio"
+									name="account-token-scope"
+									className="radio radio-sm"
+									checked={scopeChoice === choice.value}
+									onChange={() => setScopeChoice(choice.value)}
 								/>
-								{scope}
+								{choice.label}
 							</label>
 						))}
 					</div>
 				</fieldset>
 				<fieldset>
 					<legend className="label">Workspaces</legend>
-					{account.memberships.length === 0 ? (
-						<p className="text-xs opacity-70">No workspaces; the token reaches none.</p>
-					) : (
-						<div className="flex flex-wrap gap-4">
-							{account.memberships.map((membership) => (
-								<label key={membership.workspace} className="flex items-center gap-2 text-sm">
-									<input
-										type="checkbox"
-										className="checkbox checkbox-sm"
-										checked={workspaces.includes(membership.workspace)}
-										onChange={() =>
-											setWorkspaces((current) => toggle(current, membership.workspace))
-										}
-									/>
-									{membership.workspace}
-								</label>
-							))}
-						</div>
-					)}
-					<p className="mt-1 text-xs opacity-60">Leave all unchecked for every workspace.</p>
+					<div className="flex flex-wrap gap-4">
+						<label className="flex items-center gap-2 text-sm">
+							<input
+								type="radio"
+								name="account-token-workspaces"
+								className="radio radio-sm"
+								checked={workspaceChoice === "all"}
+								onChange={() => setWorkspaceChoice("all")}
+							/>
+							All my workspaces
+						</label>
+						<label className="flex items-center gap-2 text-sm">
+							<input
+								type="radio"
+								name="account-token-workspaces"
+								className="radio radio-sm"
+								checked={workspaceChoice === "some"}
+								disabled={account.memberships.length === 0}
+								onChange={() => setWorkspaceChoice("some")}
+							/>
+							Only these
+						</label>
+					</div>
+					{workspaceChoice === "some" ? (
+						account.memberships.length === 0 ? (
+							<p className="mt-1 text-xs opacity-70">No workspaces; the token reaches none.</p>
+						) : (
+							<div className="mt-2 flex flex-wrap gap-4">
+								{account.memberships.map((membership) => (
+									<label key={membership.workspace} className="flex items-center gap-2 text-sm">
+										<input
+											type="checkbox"
+											className="checkbox checkbox-sm"
+											checked={workspaces.includes(membership.workspace)}
+											onChange={() =>
+												setWorkspaces((current) => toggle(current, membership.workspace))
+											}
+										/>
+										{membership.workspace}
+									</label>
+								))}
+							</div>
+						)
+					) : null}
 				</fieldset>
 				<div>
 					<label className="label" htmlFor="account-token-expires">
@@ -916,6 +965,7 @@ function TokensSection({
 						value={expires}
 						onChange={(event) => setExpires(event.target.value)}
 					/>
+					<p className="mt-1 text-xs opacity-60">Empty: 90 days; at most a year.</p>
 				</div>
 				<button type="submit" className="btn btn-primary" disabled={busy !== null}>
 					Make token

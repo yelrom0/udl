@@ -29,6 +29,11 @@ export const Route = createFileRoute("/invite")({
 
 type Stage = "loading" | "choose" | "password" | "recovery" | "error";
 
+// (The layout swaps when the session becomes signed in, which remounts this page after the
+// address bar has been cleaned: the token is kept here, in memory only, until the page leaves.)
+let heldToken: string | null = null;
+let heldAccepted = false;
+
 function InvitePage() {
 	const navigate = useNavigate();
 	const [stage, setStage] = useState<Stage>("loading");
@@ -50,24 +55,39 @@ function InvitePage() {
 		}
 		started.current = true;
 		const given = window.location.hash.replace(/^#/, "");
+		if (given !== "") {
+			heldToken = given;
+			heldAccepted = false;
+		}
+		const token = given !== "" ? given : heldToken;
 		// (The token is taken out of the address bar at once: no reload, history or copy leaks it.)
 		window.history.replaceState(null, "", window.location.pathname + window.location.search);
-		if (given === "") {
+		if (token !== null && token !== "" && heldAccepted) {
+			// (The page was remounted as the session became signed in: the invitation is used.)
+			void navigate({ to: "/account" }).then(() => {
+				heldToken = null;
+				heldAccepted = false;
+			});
+			return;
+		}
+		if (token === null || token === "") {
 			setProblem("This invitation link has no token.");
 			setStage("error");
 			return;
 		}
-		setToken(given);
-		void lookupInvite(given)
+		setToken(token);
+		void lookupInvite(token)
 			.then((found) => {
 				setInvite(found);
 				setStage("choose");
 			})
 			.catch((error: unknown) => {
+				heldToken = null;
+				heldAccepted = false;
 				setProblem(said(error));
 				setStage("error");
 			});
-	}, []);
+	}, [navigate]);
 
 	const beginPassword = () => {
 		if (token === null) {
@@ -90,6 +110,10 @@ function InvitePage() {
 
 	const acceptPassword = () => {
 		if (token === null) {
+			return;
+		}
+		if (handle.trim() === "") {
+			setProblem("Enter a handle first.");
 			return;
 		}
 		setBusy(true);
@@ -145,9 +169,13 @@ function InvitePage() {
 				return;
 			}
 			await finishPasskeyInvite(token, result.credential, "Passkey");
+			heldAccepted = true;
 			usePeople.getState().setPerson(false);
 			session.setState({ state: "signed-in" });
-			void navigate({ to: "/account" });
+			void navigate({ to: "/account" }).then(() => {
+				heldToken = null;
+				heldAccepted = false;
+			});
 		})()
 			.catch((error: unknown) => setProblem(said(error)))
 			.finally(() => setBusy(false));
@@ -181,9 +209,13 @@ function InvitePage() {
 				<RecoveryCodes
 					codes={codes}
 					onDone={() => {
+						heldAccepted = true;
 						usePeople.getState().setPerson(false);
 						session.setState({ state: "signed-in" });
-						void navigate({ to: "/account" });
+						void navigate({ to: "/account" }).then(() => {
+							heldToken = null;
+							heldAccepted = false;
+						});
 					}}
 				/>
 			</div>
@@ -259,6 +291,18 @@ function InvitePage() {
 					</div>
 				) : (
 					<div className="mt-4 space-y-4">
+						<div>
+							<label className="label" htmlFor="invite-handle">
+								Handle
+							</label>
+							<input
+								id="invite-handle"
+								className="input w-full"
+								autoComplete="username"
+								value={handle}
+								onChange={(event) => setHandle(event.target.value)}
+							/>
+						</div>
 						{secret === null ? null : (
 							<div className="space-y-2">
 								<p className="text-sm">

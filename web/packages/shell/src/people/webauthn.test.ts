@@ -44,11 +44,16 @@ describe("passkey support", () => {
 });
 
 describe("creating a passkey", () => {
-	function statics(parse: () => never): void {
-		vi.stubGlobal("PublicKeyCredential", {
-			parseCreationOptionsFromJSON: parse,
-			parseRequestOptionsFromJSON: parse,
-		});
+	function statics(parse: (value: unknown) => unknown = (value) => value): void {
+		class FakePublicKeyCredential {
+			static parseCreationOptionsFromJSON = parse;
+			static parseRequestOptionsFromJSON = parse;
+
+			toJSON() {
+				return { id: "fake", type: "public-key" };
+			}
+		}
+		vi.stubGlobal("PublicKeyCredential", FakePublicKeyCredential);
 	}
 
 	it("rejects options the browser could not read", async () => {
@@ -61,10 +66,7 @@ describe("creating a passkey", () => {
 	});
 
 	it("treats a null credential or a cancelled prompt as cancelled", async () => {
-		vi.stubGlobal("PublicKeyCredential", {
-			parseCreationOptionsFromJSON: (value: unknown) => value,
-			parseRequestOptionsFromJSON: (value: unknown) => value,
-		});
+		statics();
 		stubCredentials({ create: vi.fn(async () => null), get: vi.fn(async () => null) });
 		expect(await createPasskey({})).toEqual({ kind: "cancelled" });
 		expect(await getPasskey({})).toEqual({ kind: "cancelled" });
@@ -86,11 +88,17 @@ describe("creating a passkey", () => {
 		expect(await getPasskey({})).toEqual({ kind: "unsupported" });
 	});
 
-	it("throws other failures as they are, whatever their shape", async () => {
-		vi.stubGlobal("PublicKeyCredential", {
-			parseCreationOptionsFromJSON: (value: unknown) => value,
-			parseRequestOptionsFromJSON: (value: unknown) => value,
+	it("says this device already has a passkey when creation says InvalidStateError", async () => {
+		statics();
+		const fail = vi.fn(async () => {
+			throw Object.assign(new Error("already"), { name: "InvalidStateError" });
 		});
+		stubCredentials({ create: fail, get: vi.fn() });
+		await expect(createPasskey({})).rejects.toThrow("already has a passkey");
+	});
+
+	it("throws other failures as they are, whatever their shape", async () => {
+		statics();
 		for (const thrown of [new Error("odd"), "a string", { name: 42 }, null]) {
 			const fail = vi.fn(async () => {
 				throw thrown;
@@ -101,17 +109,23 @@ describe("creating a passkey", () => {
 		}
 	});
 
-	it("returns a credential's JSON when it has toJSON, and the credential otherwise", async () => {
-		vi.stubGlobal("PublicKeyCredential", {
-			parseCreationOptionsFromJSON: (value: unknown) => value,
-			parseRequestOptionsFromJSON: (value: unknown) => value,
-		});
+	it("returns a credential's JSON when it is a public-key credential, and the credential otherwise", async () => {
+		statics();
 		const plain = { id: "plain" };
 		stubCredentials({ create: vi.fn(async () => plain), get: vi.fn(async () => plain) });
 		expect(await createPasskey({})).toEqual({ kind: "ok", credential: plain });
 		expect(await getPasskey({})).toEqual({ kind: "ok", credential: plain });
 
-		const withJson = { toJSON: () => ({ id: "json" }) };
+		class WithJson {
+			static parseCreationOptionsFromJSON = (value: unknown) => value;
+			static parseRequestOptionsFromJSON = (value: unknown) => value;
+
+			toJSON() {
+				return { id: "json" };
+			}
+		}
+		vi.stubGlobal("PublicKeyCredential", WithJson);
+		const withJson = new WithJson();
 		stubCredentials({ create: vi.fn(async () => withJson), get: vi.fn(async () => withJson) });
 		expect(await createPasskey({})).toEqual({ kind: "ok", credential: { id: "json" } });
 		expect(await getPasskey({})).toEqual({ kind: "ok", credential: { id: "json" } });

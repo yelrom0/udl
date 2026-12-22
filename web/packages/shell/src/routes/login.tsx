@@ -132,7 +132,7 @@ function HubLogin() {
 	const signInWithPassword = () => {
 		setBusy(true);
 		setRefused(null);
-		void signInPerson(handle, password, code)
+		void signInPerson(handle.trim(), password, code)
 			.then(async () => {
 				usePeople.getState().resetViewer();
 				session.setState({ state: "signed-in" });
@@ -211,7 +211,7 @@ function HubLogin() {
 				>
 					<div>
 						<label className="label" htmlFor="sign-in-handle">
-							Handle
+							Handle or email
 						</label>
 						<input
 							id="sign-in-handle"
@@ -254,7 +254,7 @@ function HubLogin() {
 					<button
 						type="submit"
 						className="btn btn-primary w-full"
-						disabled={busy || handle === "" || password === "" || code === ""}
+						disabled={busy || handle.trim() === "" || password === "" || code === ""}
 					>
 						Sign in
 					</button>
