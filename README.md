@@ -104,9 +104,15 @@ udl needs Python 3.14 and [uv](https://docs.astral.sh/uv/). Install it as a tool
 extras you want:
 
 ```sh
-uv tool install --editable '.[browser]'    # from a checkout of this repository
+uv tool install --editable '.[browser]' --constraints <(uv export --locked --all-extras --no-dev --no-hashes --no-emit-project)
 uv run playwright install chromium         # (in the checkout) Chromium, for the browser downloader
 ```
+
+`uv tool install` doesn't read `uv.lock`, so `--constraints` installs the versions udl is tested
+with (`--all-extras` is right whichever extras you install, since constraints only limit
+versions). `<( … )` needs bash or zsh; in another shell, write the constraints to a file with
+`uv export --locked --all-extras --no-dev --no-hashes --no-emit-project -o constraints.txt`,
+then pass `--constraints constraints.txt`. After `uv.lock` changes, run it again.
 
 | Extra | Adds |
 |---|---|
@@ -115,9 +121,9 @@ uv run playwright install chromium         # (in the checkout) Chromium, for the
 | `mongodb` | the `mongodb` database plugin (pymongo) |
 
 Combine extras as `'.[browser,postgres]'`. After you change udl's dependencies or entry points,
-reinstall with `uv tool install --editable '.[browser]' --reinstall`. `udl plugins list` shows
-which plugins can run and what is missing for the rest. The http downloader can also use `curl`
-or `wget` when they are installed.
+reinstall with `uv tool install --editable '.[browser]' --constraints <(uv export --locked --all-extras --no-dev --no-hashes --no-emit-project) --reinstall`.
+`udl plugins list` shows which plugins can run and what is missing for the rest. The http
+downloader can also use `curl` or `wget` when they are installed.
 
 ## Downloading
 

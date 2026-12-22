@@ -328,3 +328,63 @@ def test_every_command_shown_is_one_udl_has() -> None:
                     f"{where}:{line}: `udl {' '.join(tokens)}` is not a command udl has"
                 )
     assert not problems, "\n".join(problems)
+
+
+# ---------------------------------------------------------------------------------------------
+# Installing from a checkout uses the locked versions
+# ---------------------------------------------------------------------------------------------
+
+INSTALL: Final = "uv tool install --editable"
+
+
+def _install_commands(page: Path) -> list[str]:
+    """Every `uv tool install --editable` command on a page: in a code block (joining a
+    backslash continuation), in inline code (joining a wrapped line), or in a sentence."""
+    text = page.read_text(encoding="utf-8")
+    commands: list[str] = []
+    for found in re.finditer(re.escape(INSTALL), text):
+        start = found.start()
+        before = text[:start]
+        if before.count("```") % 2 == 1:
+            line_start = before.rfind("\n") + 1
+            line_end = text.find("\n", start)
+            if line_end == -1:
+                line_end = len(text)
+            command = text[line_start:line_end]
+            at = line_end
+            while command.rstrip().endswith("\\"):
+                next_start = at + 1
+                next_end = text.find("\n", next_start)
+                if next_end == -1:
+                    next_end = len(text)
+                command = command.rstrip()[:-1] + " " + text[next_start:next_end].strip()
+                at = next_end
+            commands.append(" ".join(command.split()))
+            continue
+        tick_before = before.rfind("`")
+        tick_after = text.find("`", start)
+        if (
+            tick_before != -1
+            and tick_after != -1
+            and text[tick_before + 1 : tick_after].strip().startswith(INSTALL)
+        ):
+            commands.append(" ".join(text[tick_before + 1 : tick_after].split()))
+            continue
+        line_start = before.rfind("\n") + 1
+        line_end = text.find("\n", start)
+        if line_end == -1:
+            line_end = len(text)
+        commands.append(" ".join(text[line_start:line_end].split()))
+    return commands
+
+
+def test_every_editable_install_uses_the_lock_constraints() -> None:
+    commands = [
+        (page.relative_to(ROOT), command) for page in PAGES for command in _install_commands(page)
+    ]
+
+    assert len(commands) >= 3
+    missing = [
+        f"{where}: `{command}`" for where, command in commands if "--constraints" not in command
+    ]
+    assert not missing, "\n".join(missing)
