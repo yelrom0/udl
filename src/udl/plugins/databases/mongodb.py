@@ -242,13 +242,21 @@ class MongoDBPlugin(DatabasePlugin):
             await client.close()
 
     async def drop_storage(self) -> None:
-        """Drop the database this connection names."""
+        """Drop udl's own collections in the database, leaving the database and any other
+        application's collections alone."""
         if self._client is None:
             return
-        database = self._client.get_default_database(_DEFAULT_DATABASE).name
+        names = [
+            "sites",
+            "strategies",
+            "downloads",
+            "schema_version",
+            *(_collection(kind) for kind in record_kinds()),
+        ]
         try:
             with self._errors():
-                await self._client.drop_database(database)
+                for name in names:
+                    await self._database[name].drop()
         finally:
             await self.close()
 

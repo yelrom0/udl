@@ -219,3 +219,16 @@ async def test_a_standalone_server_says_it_has_no_transactions(
     else:  # (This machine's server is a replica set: the other branch is the one to read.)
         assert plugin.transactions is True
         assert warnings == []
+
+
+async def test_drop_storage_drops_only_udl_s_collections(mongodb_url: str) -> None:
+    with raw(mongodb_url) as client:
+        client.get_default_database()["other_app"].insert_one({"kept": True})
+    async with MongoDBPlugin(connection(mongodb_url)) as db:
+        await db.upsert_site(Site(key="example.com"))
+        await db.drop_storage()
+    with raw(mongodb_url) as client:
+        names = set(client.get_default_database().list_collection_names())
+    assert "other_app" in names
+    assert "sites" not in names
+    assert "schema_version" not in names
