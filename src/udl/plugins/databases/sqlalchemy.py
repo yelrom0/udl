@@ -22,6 +22,7 @@ change to the tables needs a migration appended to SQLAlchemyDatabase.migrations
 """
 
 # System Imports
+import asyncio
 import enum
 import logging
 import re
@@ -33,6 +34,7 @@ from typing import Any, ClassVar
 from uuid import UUID, uuid4
 
 # Package Imports
+import aiosqlite
 import sqlalchemy as sa
 from pydantic import AwareDatetime, TypeAdapter
 from sqlalchemy import (
@@ -303,6 +305,7 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 f"The database connection {connection.name!r} has an invalid URL: {e}"
             ) from e
         self._engine: AsyncEngine | None = None
+        self._aiosqlite_connections: list[aiosqlite.Connection] = []
         self._record_tables: set[str] = set()  # the kinds whose tables are known to be made
 
     @property
@@ -310,9 +313,35 @@ class SQLAlchemyDatabase(DatabasePlugin):
         """The schema version this code creates and uses."""
         return 1 + len(self.migrations)
 
+    def _sqlite_connect_args(self) -> dict[str, object]:
+        """Make SQLAlchemy's aiosqlite connections through a creator that keeps their worker
+        threads from outliving a failed or cancelled connect."""
+        if self.url.get_backend_name() != "sqlite":
+            return {}
+
+        create: Callable[..., aiosqlite.Connection] = aiosqlite.connect
+
+        async def connect(database: str | Path, **kwargs: object) -> aiosqlite.Connection:
+            connection = create(database, **kwargs)
+            try:
+                await connection
+            except BaseException:
+                await self._join_aiosqlite(connection)
+                raise
+            self._aiosqlite_connections.append(connection)
+            return connection
+
+        return {"async_creator_fn": connect}
+
+    async def _join_aiosqlite(self, connection: aiosqlite.Connection) -> None:
+        await asyncio.to_thread(
+            connection._thread.join,  # pyright: ignore[reportPrivateUsage] - (no public wait)
+            5,
+        )
+
     def _create_engine(self) -> AsyncEngine:
         """Subclasses can tune the engine (pooling, dialect options) here."""
-        return create_async_engine(self.url)
+        return create_async_engine(self.url, connect_args=self._sqlite_connect_args())
 
     @property
     def engine(self) -> AsyncEngine:
@@ -323,12 +352,21 @@ class SQLAlchemyDatabase(DatabasePlugin):
     async def connect(self) -> None:
         if self._engine is None:
             self._engine = self._create_engine()
-        await self.migrate()
+        try:
+            await self.migrate()
+        except BaseException:
+            await self.close()
+            raise
 
     async def close(self) -> None:
-        if self._engine is not None:
-            await self._engine.dispose()
-            self._engine = None
+        try:
+            if self._engine is not None:
+                await self._engine.dispose()
+                self._engine = None
+        finally:
+            connections, self._aiosqlite_connections = self._aiosqlite_connections, []
+            for connection in connections:
+                await self._join_aiosqlite(connection)
 
     async def migrate(self) -> None:
         try:

@@ -26,6 +26,7 @@ import pytest
 # Local Imports
 from support.clock import FakeClock
 from support.engine import registry, settings
+from support.threads import aiosqlite_workers
 from udl.automations.events import EventRecord
 from udl.automations.models import SetActionRequest, SetScheduleRequest, StatusRequest
 from udl.automations.runtime import (
@@ -750,6 +751,38 @@ async def test_get_status_reports_a_hub_database_that_fails(
     assert status.hub_error is not None
     assert "password" not in status.hub_error.lower()
     assert status.automations is AutomationState.STOPPED
+
+
+async def test_status_report_with_a_broken_hub_database_leaves_no_aiosqlite_worker(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    broken = tmp_path / "not-a-file"
+    broken.mkdir()
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "sqlite",
+                    "url": f"sqlite:///{broken}",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    before = aiosqlite_workers()
+    try:
+        statuses, error = await services.status_report()
+        assert statuses == []
+        assert error is not None
+        assert aiosqlite_workers() == before
+    finally:
+        await services.close_all()
+        await services.hub.close()
 
 
 @pytest.mark.parametrize(

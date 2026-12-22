@@ -59,12 +59,15 @@ class SQLitePlugin(SQLAlchemyDatabase):
         )
 
     def _create_engine(self) -> AsyncEngine:
+        connect_args = self._sqlite_connect_args()
         if self._file is None:
-            engine = create_async_engine(self.url)
+            engine = create_async_engine(self.url, connect_args=connect_args)
         else:
             # One connection, shared in turn: SQLite allows one writer at a time, and concurrent
             # transactions on separate connections can fail with "database is locked".
-            engine = create_async_engine(self.url, pool_size=1, max_overflow=0)
+            engine = create_async_engine(
+                self.url, pool_size=1, max_overflow=0, connect_args=connect_args
+            )
         # The sqlite3 module only begins a transaction before INSERT/UPDATE/DELETE, so schema
         # changes would be committed as they run. Let SQLAlchemy begin every transaction instead,
         # so a migration that fails leaves nothing behind. (The recipe from SQLAlchemy's docs:
