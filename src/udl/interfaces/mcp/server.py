@@ -53,6 +53,7 @@ from udl.core.operations import (
 from udl.core.service import UDLService
 from udl.db.models import JsonObject
 from udl.errors import UDLError
+from udl.hub.operations import HubOperations
 from udl.plugins.apps.orch.chat import PermissionAnswer
 
 DEFAULT_WAIT: Final = 120.0
@@ -128,10 +129,13 @@ def _request_workspace(ctx: Context) -> str | None:
 def create_server(
     service: ServiceProvider,
     operations: OperationRegistry | None = None,
-    hub_operations: Callable[[], Any | None] | None = None,
+    hub_operations: Callable[[], HubOperations | None] | None = None,
+    *,
+    auth_service: ServiceProvider | None = None,
 ) -> MCPServer:
     """The MCP server, whose tools are `operations` (by default, udl's own) and the hub's
-    workspace operations, and run on `service()` (a started service)."""
+    workspace operations, and run on `service()` (a started service). `auth_service` is the
+    hub's own service for hub tools (so they never open a workspace's service)."""
     from udl.hub.operations import hub_operations as hub_operation_table
 
     server = MCPServer(
@@ -148,7 +152,14 @@ def create_server(
         if op.name == "download" and op.namespace is None:
             tool = _tool(op, DownloadRequest, _download, service)
         elif op in hub:
-            tool = _tool(op, op.request, functools.partial(_call_hub, op, hub_operations), service)
+            tool = _tool(
+                op,
+                op.request,
+                functools.partial(_call_hub, op, hub_operations),
+                service,
+                workspace_service=False,
+                auth_service=auth_service,
+            )
         else:
             tool = _tool(op, op.request, functools.partial(_call, op), service)
         # (The SDK publishes a response's *validation* schema, which leaves computed fields out —
@@ -248,6 +259,9 @@ def _tool[Q: BaseModel](
     request: type[Q],
     run: Callable[[UDLService, Q, Context], Awaitable[BaseModel]],
     service: ServiceProvider,
+    *,
+    workspace_service: bool = True,
+    auth_service: ServiceProvider | None = None,
 ) -> Callable[..., Awaitable[BaseModel | str]]:
     """The tool function for `op`: its parameters are the request's fields (described), so they
     are the tool's arguments, and it returns the response."""
@@ -257,7 +271,7 @@ def _tool[Q: BaseModel](
         workspace = _request_workspace(ctx)
         chosen = current_workspace.set(workspace) if workspace is not None else None
         try:
-            found = await _resolved(service)
+            found = await _resolved(service if workspace_service else (auth_service or service))
             await _as_caller(ctx, found)
             answer = await run(found, request.model_validate(arguments), ctx)
             return _as_prompt_answer(op, answer)
@@ -341,7 +355,7 @@ async def _call(op: Operation, service: UDLService, request: BaseModel, ctx: Con
 
 async def _call_hub(
     op: Operation,
-    provider: Callable[[], Any | None] | None,
+    provider: Callable[[], HubOperations | None] | None,
     service: UDLService,
     request: BaseModel,
     ctx: Context,

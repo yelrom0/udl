@@ -24,6 +24,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from types import TracebackType
 from typing import Final, Self
+from uuid import UUID
 
 # Package Imports
 from pydantic import SecretStr
@@ -169,6 +170,9 @@ class WorkspaceServices:
             hub if hub is not None else hub_manager(settings.hub, registry, clock=self.clock)
         )
         self._services: dict[str, UDLService] = {}
+        self._workspace_ids: dict[str, UUID] = {}
+        """The Workspace record id each cached service was built for (a delete and create of
+        the same name by another process makes a cached service stale)."""
         self._locks: dict[str, asyncio.Lock] = {}
         self._connected = False
 
@@ -233,7 +237,11 @@ class WorkspaceServices:
                 )
             cached = self._services.get(name)
             if cached is not None:
-                return cached
+                if self._workspace_ids.get(name) == workspace.id:
+                    return cached
+                self._services.pop(name, None)
+                self._workspace_ids.pop(name, None)
+                await cached.close()
             service = self._build(workspace)
             try:
                 await service.start()
@@ -242,6 +250,7 @@ class WorkspaceServices:
                     await service.close()
                 raise
             self._services[name] = service
+            self._workspace_ids[name] = workspace.id
             return service
 
     def _workspace_config(self, workspace: Workspace) -> Settings:
@@ -388,6 +397,7 @@ class WorkspaceServices:
         """Close one workspace's service (if it is open) and forget it."""
         async with self._lock_for(name):
             service = self._services.pop(name, None)
+            self._workspace_ids.pop(name, None)
             self._forget_workspace_authorizations(name)
             if service is not None:
                 await service.close()
@@ -397,6 +407,7 @@ class WorkspaceServices:
         for name in sorted(set(self._services) | set(self._locks)):
             async with self._lock_for(name):
                 service = self._services.pop(name, None)
+                self._workspace_ids.pop(name, None)
                 self._forget_workspace_authorizations(name)
                 if service is None:
                     continue

@@ -9,6 +9,7 @@ and import, through the hub-level registry and its interfaces.
 
 # System Imports
 import json
+import stat
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -27,8 +28,9 @@ from support.engine import registry, settings
 from udl.config import APISettings, AutomationsSettings, DBConnectionConfig, Settings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
+from udl.db.models import Site
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
-from udl.errors import ConfigError, DatabaseError, DoesNotExist, NotAllowed
+from udl.errors import AlreadyExists, ConfigError, DatabaseError, DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.operations import (
     DeleteWorkspaceRequest,
@@ -36,9 +38,11 @@ from udl.hub.operations import (
     HubOperations,
     ImportWorkspaceRequest,
     ListWorkspacesRequest,
+    WorkspaceRequest,
+    hub_operations,
 )
 from udl.hub.records import Workspace, WorkspaceStatus
-from udl.hub.services import WorkspaceServices
+from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
 from udl.interfaces.security import Principal, PrincipalKind, current_principal
@@ -422,9 +426,7 @@ async def test_delete_refuses_storage_shared_with_the_node_or_another_workspace(
             Workspace(
                 name="owner",
                 db=[
-                    DBConnectionConfig(
-                        name="shared", plugin="sqlite", url=other_url, primary=True
-                    )
+                    DBConnectionConfig(name="shared", plugin="sqlite", url=other_url, primary=True)
                 ],
             )
         )
@@ -432,9 +434,7 @@ async def test_delete_refuses_storage_shared_with_the_node_or_another_workspace(
             Workspace(
                 name="other-user",
                 db=[
-                    DBConnectionConfig(
-                        name="shared", plugin="sqlite", url=other_url, primary=True
-                    )
+                    DBConnectionConfig(name="shared", plugin="sqlite", url=other_url, primary=True)
                 ],
             )
         )
@@ -444,7 +444,7 @@ async def test_delete_refuses_storage_shared_with_the_node_or_another_workspace(
 
 
 def test_storage_identity_normalizes_hosts_ports_and_schemas() -> None:
-    from udl.hub.operations import _storage_conflicts, _storage_key
+    from udl.hub.operations import _storage_conflicts, _storage_key  # pyright: ignore[reportPrivateUsage]
 
     local = _storage_key("postgresql://u@localhost/udl")
     loopback = _storage_key("postgresql://u@127.0.0.1:5432/udl")
@@ -485,7 +485,8 @@ async def test_delete_refuses_when_the_workspace_database_holds_workspace_record
         found = await services.hub.list_records(
             Workspace, RecordQuery(where={"name": "a"}, limit=1)
         )
-        assert found and found[0].status is WorkspaceStatus.ACTIVE
+        assert found
+        assert found[0].status is WorkspaceStatus.ACTIVE
 
 
 async def test_delete_leaves_the_workspace_deleting_when_the_storage_refuses(
@@ -509,7 +510,8 @@ async def test_delete_leaves_the_workspace_deleting_when_the_storage_refuses(
         found = await services.hub.list_records(
             Workspace, RecordQuery(where={"name": "a"}, limit=1)
         )
-        assert found and found[0].status is WorkspaceStatus.DELETING
+        assert found
+        assert found[0].status is WorkspaceStatus.DELETING
 
 
 async def test_export_refuses_an_existing_file_and_leaves_the_workspace_untouched(
@@ -527,4 +529,247 @@ async def test_export_refuses_an_existing_file_and_leaves_the_workspace_untouche
         found = await services.hub.list_records(
             Workspace, RecordQuery(where={"name": "a"}, limit=1)
         )
-        assert found and found[0].status is WorkspaceStatus.ACTIVE
+        assert found
+        assert found[0].status is WorkspaceStatus.ACTIVE
+
+
+async def test_import_refuses_storage_shared_with_the_hub_or_another_workspace(
+    hub: Hub, tmp_path: Path
+) -> None:
+    file = tmp_path / "export.db"
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+    shared = f"sqlite:///{tmp_path / 'hub.db'}?v={{workspace}}"
+    hub.settings = hub.settings.model_copy(
+        update={"hub": hub.settings.hub.model_copy(update={"workspace_db": shared})}
+    )
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        with pytest.raises(NotAllowed):
+            await ops.import_workspace(ImportWorkspaceRequest(file=file, name="shared"))
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "shared"}, limit=1)
+        )
+        assert not found
+
+
+async def test_import_refuses_storage_that_already_holds_data(hub: Hub, tmp_path: Path) -> None:
+    file = tmp_path / "export.db"
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+    target = tmp_path / "workspaces" / "taken.db"
+    plugin = SQLitePlugin(
+        DBConnectionConfig(name="workspace", plugin="sqlite", url=f"sqlite:///{target}")
+    )
+    async with plugin:
+        await plugin.upsert_site(Site(key="kept.example"))
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        with pytest.raises(NotAllowed):
+            await ops.import_workspace(ImportWorkspaceRequest(file=file, name="taken"))
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "taken"}, limit=1)
+        )
+        assert not found
+    async with plugin:
+        assert await plugin.get_site("kept.example") is not None
+
+
+def test_export_workspace_is_not_read_only_or_idempotent() -> None:
+    hints = hub_operations()["export_workspace"].hints
+    assert hints.admin is True
+    assert hints.read_only is False
+    assert hints.idempotent is False
+
+
+async def test_export_writes_0600_files_refuses_an_existing_manifest_and_expands_home(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        exported = await ops.export_workspace(
+            ExportWorkspaceRequest(name="a", file=Path("~/export.db"))
+        )
+        assert exported.file == tmp_path / "export.db"
+        manifest = exported.file.with_name(exported.file.name + ".manifest.json")
+        assert stat.S_IMODE(exported.file.stat().st_mode) == 0o600
+        assert manifest.is_file()
+        assert stat.S_IMODE(manifest.stat().st_mode) == 0o600
+        imported = await ops.import_workspace(
+            ImportWorkspaceRequest(file=Path("~/export.db"), name="copy")
+        )
+        assert imported.name == "copy"
+        other = tmp_path / "other.db"
+        other_manifest = other.with_name(other.name + ".manifest.json")
+        other_manifest.write_text("{}")
+        with pytest.raises(AlreadyExists):
+            await ops.export_workspace(ExportWorkspaceRequest(name="a", file=other))
+        assert not other.exists()
+
+
+async def _mcp_session(client: httpx.AsyncClient) -> dict[str, str]:
+    started = await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+    assert started.status_code == 200, started.text
+    session = {"mcp-session-id": started.headers.get("mcp-session-id", "")}
+    await client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        headers={**MCP_HEADERS, **session},
+    )
+    return session
+
+
+async def _mcp_call(
+    client: httpx.AsyncClient, session: dict[str, str], name: str, arguments: dict[str, Any]
+) -> Any:
+    answer = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        },
+        headers={**MCP_HEADERS, **session},
+    )
+    assert answer.status_code == 200, answer.text
+    if "text/event-stream" in answer.headers.get("content-type", ""):
+        data = [line for line in answer.text.splitlines() if line.startswith("data:")]
+        return json.loads(data[-1].removeprefix("data:").strip())
+    return answer.json()
+
+
+async def test_mcp_hub_tools_need_no_default_workspace_and_never_open_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    opened: list[str] = []
+
+    async def fail_get(self: WorkspaceServices, name: str) -> UDLService:
+        opened.append(name)
+        raise AssertionError(f"a hub tool opened workspace {name!r}")
+
+    monkeypatch.setattr(WorkspaceServices, "get", fail_get)
+    async with hub.client() as client:
+        session = await _mcp_session(client)
+        created = await _mcp_call(
+            client, session, "create_workspace", {"name": "acme", "title": "Acme"}
+        )
+        assert "result" in created, created
+        assert not created["result"].get("isError"), created
+    assert opened == []
+
+
+async def test_mcp_resumes_a_suspended_default_workspace(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await hub.services() as services:
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "default"}, limit=1)
+        )
+        assert found
+        await services.hub.upsert_record(
+            found[0].model_copy(update={"status": WorkspaceStatus.SUSPENDED})
+        )
+    opened: list[str] = []
+
+    async def fail_get(self: WorkspaceServices, name: str) -> UDLService:
+        opened.append(name)
+        raise AssertionError(f"a hub tool opened workspace {name!r}")
+
+    monkeypatch.setattr(WorkspaceServices, "get", fail_get)
+    async with hub.client() as client:
+        session = await _mcp_session(client)
+        resumed = await _mcp_call(client, session, "resume_workspace", {"name": "default"})
+        assert "result" in resumed, resumed
+        assert not resumed["result"].get("isError"), resumed
+    assert opened == []
+
+
+async def test_suspend_marks_the_workspace_before_stopping_its_runtime(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await hub.services() as services:
+        runtimes = WorkspaceRuntimes(services)
+        ops = HubOperations(services, runtimes)
+        seen: list[WorkspaceStatus] = []
+
+        async def stop(name: str) -> None:
+            found = await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": name}, limit=1)
+            )
+            assert found
+            seen.append(found[0].status)
+
+        monkeypatch.setattr(runtimes, "stop", stop)
+        suspended = await ops.suspend_workspace(WorkspaceRequest(name="a"))
+        assert suspended.status is WorkspaceStatus.SUSPENDED
+        assert seen == [WorkspaceStatus.SUSPENDED]
+
+
+async def test_a_cached_service_is_replaced_when_a_workspace_is_recreated(
+    hub: Hub, tmp_path: Path
+) -> None:
+    async with await hub.services() as services:
+        old = await services.get("a")
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "a"}, limit=1)
+        )
+        assert found
+        await services.hub.delete_record(Workspace, found[0].id)
+        new_url = f"sqlite:///{tmp_path / 'workspaces' / 'new-a.db'}"
+        await services.hub.upsert_record(
+            Workspace(
+                name="a",
+                db=[
+                    DBConnectionConfig(name="workspace", plugin="sqlite", url=new_url, primary=True)
+                ],
+            )
+        )
+        new = await services.get("a")
+        assert new is not old
+        assert new.settings.db.connections[0].url == new_url
+
+
+async def test_import_opens_a_copy_of_the_export_file(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "export.db"
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        before = file.read_bytes()
+        seen: list[str] = []
+        original = SQLitePlugin.connect
+
+        async def connect(self: SQLitePlugin) -> None:
+            if self.connection.name == "import" and self.url.database is not None:
+                seen.append(str(self.url.database))
+            await original(self)
+
+        monkeypatch.setattr(SQLitePlugin, "connect", connect)
+        await ops.import_workspace(ImportWorkspaceRequest(file=file, name="copy"))
+        assert seen
+        assert seen[0] != str(file)
+        assert file.read_bytes() == before
+
+
+def test_read_manifest_does_not_hide_unexpected_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.hub.operations import _read_manifest  # pyright: ignore[reportPrivateUsage]
+
+    file = tmp_path / "export.db"
+    file.write_bytes(b"")
+    sidecar = tmp_path / "export.db.manifest.json"
+    sidecar.write_text("{}")
+
+    def explode(self: Path, *args: object, **kwargs: object) -> str:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(Path, "read_text", explode)
+    with pytest.raises(RuntimeError):
+        _read_manifest(file)

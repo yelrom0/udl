@@ -180,6 +180,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         mcp_service,
         service.operations,
         hub_operations_for if settings.hub.enabled else None,
+        auth_service=lambda: service,
     )
     # (Called for its side effect: it creates mcp.session_manager, which the ASGI app below
     # serves with the transport-security settings for host.)

@@ -9,13 +9,13 @@ import. They run on the hub's own service (`run_hub`), not a workspace's.
 
 # System Imports
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 # Package Imports
 import typer
 
 # Local Imports
-from udl.hub.operations import hub_operations
+from udl.hub.operations import HubOperations, hub_operations
 from udl.interfaces.cli import render
 from udl.interfaces.cli.common import JsonOption, mark, run_hub, show
 
@@ -27,15 +27,11 @@ app = typer.Typer(
 )
 
 
-def _call(ctx: typer.Context, name: str, fields: dict[str, Any], as_json: bool) -> None:
-    def work(ops: Any) -> Any:
-        async def run() -> Any:
-            request = hub_operations()[name].request.model_validate(fields)
-            response = await ops.call(name, request)
-            show(response, as_json, render.model)
-            return response
-
-        return run()
+def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: bool) -> None:
+    async def work(ops: HubOperations) -> None:
+        request = hub_operations()[name].request.model_validate(fields)
+        response = await ops.call(name, request)
+        show(response, as_json, render.model)
 
     run_hub(ctx, work)
 
