@@ -301,6 +301,16 @@ class APISettings(_Frozen):
     allowed_output_roots: list[ExpandedPath] = Field(default_factory=lambda: [downloads_dir()])
 
 
+class AuthSettings(_Frozen):
+    """The [hub.auth] table: failed sign-in lockout (32.2)."""
+
+    max_failures: PositiveInt = 10
+    """How many failures within `lockout` lock an account or client address."""
+
+    lockout: Duration = timedelta(minutes=15)
+    """How long failures are counted over, and how long a lock lasts."""
+
+
 class AutomationsSettings(_Frozen):
     """The [automations] table: the runtime that runs subscriptions' actions (in `udl serve`)."""
 
@@ -346,7 +356,8 @@ class WebSettings(_Frozen):
     """The [web] table: the web UI, which `udl serve` serves at /ui."""
 
     enabled: bool = True
-    session_hours: PositiveInt = 12
+    session_hours: PositiveInt = 720
+    pairing_minutes: PositiveInt = 5
     # Folders of UI plugins (each a folder with a manifest.json).
     ui_plugin_dirs: list[ExpandedPath] = Field(
         default_factory=lambda: [config_dir() / "ui-plugins"]

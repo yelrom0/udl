@@ -879,6 +879,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show the hub's status
+         * @description Each workspace's runtime on this hub, and any hub database error.
+         */
+        get: operations["get_hub_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/workspaces": {
         parameters: {
             query?: never;
@@ -3263,8 +3283,7 @@ export interface paths {
          * @description Say which udl runs the automations (running here, elsewhere, stopped: start `udl
          *     serve`, or disabled) and what waits: queued, running and waiting runs, pending events,
          *     when an event was last dispatched, the next schedules, and how each account's watcher
-         *     is (running, or failing and started again after a while). On a hub, also each
-         *     workspace's runtime separately.
+         *     is (running, or failing and started again after a while).
          */
         get: operations["get_status"];
         put?: never;
@@ -3350,6 +3369,69 @@ export interface paths {
          * @description Delete a subscription (its actions, events and runs are kept).
          */
         delete: operations["delete_subscription"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/web/browsers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the browsers paired with this udl: each one's label, when it was last seen and
+         * @description List the browsers paired with this udl: each one's label, when it was last seen and
+         *     when its session expires (never its token or hash).
+         */
+        get: operations["list_browsers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/web/browsers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * End a browser's session at once: it must pair again to use the web UI.
+         * @description End a browser's session at once: it must pair again to use the web UI.
+         */
+        delete: operations["forget_browser"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/web/pairing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make a one-time code that pairs a new browser with this udl, and give its link (or
+         * @description Make a one-time code that pairs a new browser with this udl, and give its link (or
+         *     links). The code is in the link's fragment, never sent in a request or a log. Without an
+         *     api.api_key the server is open: the link is the plain web UI URL.
+         */
+        post: operations["pair_browser"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4439,6 +4521,19 @@ export interface components {
         };
         AttrName: string;
         /**
+         * AuthSettings
+         * @description The [hub.auth] table: failed sign-in lockout (32.2).
+         */
+        AuthSettings: {
+            /** @default 15m */
+            lockout: components["schemas"]["Duration-Output"];
+            /**
+             * Max Failures
+             * @default 10
+             */
+            max_failures: number;
+        };
+        /**
          * AutomationState
          * @description Who runs the automations.
          * @enum {string}
@@ -4503,6 +4598,40 @@ export interface components {
              * @description The task that cannot go on.
              */
             task: string;
+        };
+        /** BrowserInfo */
+        BrowserInfo: {
+            /**
+             * Expires At
+             * Format: date-time
+             * @description When its session expires (unless a use slides it).
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The session's id (for `forget_browser`).
+             */
+            id: string;
+            /**
+             * Label
+             * @description The browser and system, from its User-Agent.
+             */
+            label: string;
+            /**
+             * Last Seen At
+             * Format: date-time
+             * @description When it was last used.
+             */
+            last_seen_at: string;
+        };
+        /** BrowserList */
+        BrowserList: {
+            /**
+             * Browsers
+             * @description The paired browsers, newest first.
+             */
+            browsers: components["schemas"]["BrowserInfo"][];
         };
         /**
          * BrowserSettings
@@ -7137,6 +7266,8 @@ export interface components {
          * @description The [hub] table: whether this node is a hub, its own database, and workspace URLs.
          */
         HubSettings: {
+            /** @description Failed sign-in lockout settings. */
+            auth?: components["schemas"]["AuthSettings"];
             /**
              * Db
              * @description The hub's own database connections, shaped like [db.connections].
@@ -7178,6 +7309,22 @@ export interface components {
             workspaces?: {
                 [key: string]: components["schemas"]["WorkspaceSettings"];
             };
+        };
+        /**
+         * HubStatus
+         * @description The hub's status: each workspace's runtime and any hub database error.
+         */
+        HubStatus: {
+            /**
+             * Hub Error
+             * @description What is wrong with the hub's own database, when it cannot be read (no passwords).
+             */
+            hub_error?: string | null;
+            /**
+             * Workspaces
+             * @description Each workspace's runtime, by name.
+             */
+            workspaces?: components["schemas"]["WorkspaceRuntimeStatus"][];
         };
         /**
          * ImportChainsRequest
@@ -8400,6 +8547,19 @@ export interface components {
          * @enum {string}
          */
         PageFormat: "markdown" | "text" | "html" | "raw";
+        /** PairBrowserInfo */
+        PairBrowserInfo: {
+            /**
+             * Expires At
+             * @description When the code expires, or None when the server has no API key and is open.
+             */
+            expires_at?: string | null;
+            /**
+             * Links
+             * @description The pairing link or links (the code is in the fragment, never sent to a server).
+             */
+            links: string[];
+        };
         /**
          * PauseAgentRequest
          * @description Pausing an agent: nothing is dispatched to it until it is resumed.
@@ -10338,11 +10498,6 @@ export interface components {
              */
             holder?: string | null;
             /**
-             * Hub Error
-             * @description What is wrong with the hub's own database, when it cannot be read (no passwords).
-             */
-            hub_error?: string | null;
-            /**
              * Last Dispatch
              * @description When an event was last dispatched.
              */
@@ -10386,11 +10541,6 @@ export interface components {
              * @description How each account's watcher is (stopped, all, while nothing runs the automations).
              */
             watchers?: components["schemas"]["WatcherStatus"][];
-            /**
-             * Workspaces
-             * @description Each workspace's runtime on a hub (empty on a standalone udl).
-             */
-            workspaces?: components["schemas"]["WorkspaceRuntimeStatus"][];
         };
         /**
          * Said
@@ -12782,11 +12932,16 @@ export interface components {
              * @default true
              */
             enabled: boolean;
+            /**
+             * Pairing Minutes
+             * @default 5
+             */
+            pairing_minutes: number;
             /** Public Url */
             public_url?: string | null;
             /**
              * Session Hours
-             * @default 12
+             * @default 720
              */
             session_hours: number;
             /** Ui Plugin Dirs */
@@ -16252,6 +16407,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    get_hub_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HubStatus"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
                 };
             };
             /** @description Service Unavailable */
@@ -25189,6 +25409,213 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_browsers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    forget_browser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The browser session to end. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Deleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    pair_browser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairBrowserInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
                 };
             };
             /** @description Service Unavailable */

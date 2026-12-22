@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 # Local Imports
-from udl.core.operations import OperationHints
+from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
 from udl.plugins.apps.base import AppRecords
@@ -42,9 +42,13 @@ def test_orch_offers_the_features_operations() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert [name for name in offered if name in FEATURE_OPERATIONS] == FEATURE_OPERATIONS
-    assert offered["list_features"].hints == OperationHints(read_only=True)
-    assert offered["get_feature"].hints == OperationHints(read_only=True)
-    assert offered["set_feature"].hints == OperationHints(idempotent=True)
+    assert offered["list_features"].hints == OperationHints(
+        read_only=True, resource=project_resource
+    )
+    assert offered["get_feature"].hints == OperationHints(read_only=True, resource=project_resource)
+    assert offered["set_feature"].hints == OperationHints(
+        idempotent=True, resource=project_resource
+    )
     assert offered["list_features"].request is ListFeaturesRequest
     assert offered["list_features"].response is Features
     assert offered["get_feature"].request is GetFeatureRequest

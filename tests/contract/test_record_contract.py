@@ -20,7 +20,15 @@ import pytest
 from support.records import Detail, HubNote, Note, NoteStatus, Tally
 from udl.db.records import Lease, Record, RecordQuery, record_kinds
 from udl.errors import DuplicateKey
-from udl.people.records import Invite, Membership, Role, User
+from udl.people.records import (
+    AccessToken,
+    Invite,
+    Membership,
+    PasswordCredential,
+    Role,
+    TotpCredential,
+    User,
+)
 from udl.plugins.databases.base import DatabasePlugin
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
@@ -138,6 +146,32 @@ async def test_records_of_each_kind_are_kept_apart(db: DatabasePlugin) -> None:
     assert await db.get_record(Tally, kept.id) is None
 
 
+async def test_updating_a_stored_record_writes_it_only_when_it_is_still_there(
+    db: DatabasePlugin,
+) -> None:
+    [original] = await stored(db, note(count=1, created_at=T0, updated_at=T0))
+    later = T0 + timedelta(days=1)
+    changed = original.model_copy(update={"count": 2, "updated_at": later})
+
+    assert await db.update_record(changed) is True
+    assert await db.get_record(Note, original.id) == changed
+
+    await db.delete_record(Note, original.id)
+    assert await db.update_record(changed.model_copy(update={"count": 3})) is False
+    assert await db.get_record(Note, original.id) is None
+    assert await db.list_records(Note, RecordQuery()) == []
+
+
+async def test_updating_a_record_to_another_s_unique_key_is_refused(db: DatabasePlugin) -> None:
+    first, second = await stored(db, note("inbox", "a"), note("inbox", "b"))
+
+    with pytest.raises(DuplicateKey):
+        await db.update_record(second.model_copy(update={"slug": "a"}))
+
+    assert await db.get_record(Note, second.id) == second
+    assert await db.get_record(Note, first.id) == first
+
+
 async def test_deleting_a_record(db: DatabasePlugin) -> None:
     gone, kept = await stored(db, note(), note())
 
@@ -146,6 +180,73 @@ async def test_deleting_a_record(db: DatabasePlugin) -> None:
 
     assert await db.get_record(Note, gone.id) is None
     assert await db.list_records(Note, RecordQuery()) == [kept]
+
+
+async def test_swapping_a_record_checks_the_old_value(db: DatabasePlugin) -> None:
+    [original] = await stored(db, note(count=1, created_at=T0, updated_at=T0))
+    newer = original.model_copy(
+        update={"count": 2, "created_at": T0 + MINUTE, "updated_at": T0 + MINUTE}
+    )
+
+    assert await db.swap_record(original, newer) is True
+    found = await db.get_record(Note, original.id)
+    assert found == newer.model_copy(update={"created_at": T0})
+
+    stale = original.model_copy(update={"count": 3, "updated_at": T0 + 2 * MINUTE})
+    assert await db.swap_record(original, stale) is False
+    assert await db.get_record(Note, original.id) == found
+
+    missing = note(created_at=T0, updated_at=T0)
+    assert (
+        await db.swap_record(missing, missing.model_copy(update={"updated_at": T0 + MINUTE}))
+        is False
+    )
+
+
+async def test_swapping_a_record_uses_only_the_id_and_timestamps(db: DatabasePlugin) -> None:
+    [original] = await stored(db, note(count=1, created_at=T0, updated_at=T0))
+    old = original.model_copy(update={"count": 99})
+    newer = original.model_copy(update={"count": 2, "updated_at": T0 + MINUTE})
+
+    assert await db.swap_record(old, newer) is True
+    assert await db.get_record(Note, original.id) == newer.model_copy(update={"created_at": T0})
+
+
+async def test_swapping_a_record_refuses_a_different_id_or_earlier_time(
+    db: DatabasePlugin,
+) -> None:
+    [original] = await stored(db, note(created_at=T0, updated_at=T0))
+    other = original.model_copy(update={"id": uuid4(), "updated_at": T0 + MINUTE})
+    with pytest.raises(ValueError, match="same id"):
+        await db.swap_record(original, other)
+
+    for when in (T0, T0 - MINUTE):
+        earlier = original.model_copy(update={"updated_at": when})
+        with pytest.raises(ValueError, match="later"):
+            await db.swap_record(original, earlier)
+
+
+async def test_a_record_is_swapped_by_one_of_many_at_once(
+    db: DatabasePlugin, other: DatabasePlugin
+) -> None:
+    [original] = await stored(db, note(count=0, created_at=T0, updated_at=T0))
+
+    results = await asyncio.gather(
+        *(
+            (db if index % 2 else other).swap_record(
+                original,
+                original.model_copy(
+                    update={"count": index + 1, "updated_at": T0 + timedelta(seconds=index + 1)}
+                ),
+            )
+            for index in range(10)
+        )
+    )
+
+    assert sum(results) == 1
+    found = await db.get_record(Note, original.id)
+    assert found is not None
+    assert found.count in range(1, 11)
 
 
 async def test_changing_a_record_does_not_change_the_stored_one(db: DatabasePlugin) -> None:
@@ -466,7 +567,7 @@ async def test_hub_records_are_stored_in_batches_and_pruned(db: DatabasePlugin) 
 
 
 async def test_people_records_round_trip_their_examples(db: DatabasePlugin) -> None:
-    for kind in (User, Membership, Invite):
+    for kind in (User, Membership, Invite, AccessToken, PasswordCredential, TotpCredential):
         example = kind.example()
         assert await db.upsert_record(example) == example
         assert await db.get_record(kind, example.id) == example
@@ -496,3 +597,10 @@ async def test_an_invite_s_token_hash_is_unique(db: DatabasePlugin) -> None:
 
     with pytest.raises(DuplicateKey):
         await db.upsert_record(Invite.example())
+
+
+async def test_an_access_token_s_hash_is_unique(db: DatabasePlugin) -> None:
+    await db.upsert_record(AccessToken.example())
+
+    with pytest.raises(DuplicateKey):
+        await db.upsert_record(AccessToken.example())

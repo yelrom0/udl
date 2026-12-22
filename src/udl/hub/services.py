@@ -10,7 +10,7 @@ connections, explicit or from the `workspace_db` template) and keeps it; `close(
 under that workspace's own lease while `udl serve` runs on a hub: every active workspace gets a
 runtime (up to `[hub] max_active_runtimes` for workspaces with no subscriptions, schedules or
 apps, which then start only when one appears), and suspending a workspace stops only its
-runtime. `status_report()` (and `workspace_status_report()` for a CLI status) reports each
+runtime. `status_report()` reports each
 workspace's runtime separately, and what is wrong with the hub's own database.
 """
 
@@ -22,6 +22,7 @@ import re
 import traceback
 from collections.abc import AsyncGenerator, Callable
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import TracebackType
 from typing import Final, Self
 from uuid import UUID
@@ -46,7 +47,7 @@ from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
 from udl.errors import ConfigError, DoesNotExist, NotAllowed, UDLError
 from udl.hub.manager import connections_for, hub_manager, workspace_manager
-from udl.hub.records import Workspace, WorkspaceStatus
+from udl.hub.records import WORKSPACE_NAME_PATTERN, Workspace, WorkspaceStatus
 from udl.hub.secrets import NamespacedStore
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.secrets.base import SecretRef, SecretStore, open_secret_store
@@ -75,6 +76,12 @@ def without_passwords(text: str) -> str:
 def _seconds(timeout: timedelta | float) -> float:
     """`timeout` as seconds (a timedelta or a number, for tests)."""
     return timeout.total_seconds() if isinstance(timeout, timedelta) else float(timeout)
+
+
+def workspace_profile_dir(profile_dir: Path, workspace: str) -> Path:
+    """The browser profile folder of one workspace: its own folder under the node's workspaces
+    folder, beside the node's profile folder (so two workspaces never share cookies)."""
+    return profile_dir.parent / "workspaces" / workspace / profile_dir.name
 
 
 class _CleanTraceback(logging.Filter):
@@ -214,6 +221,8 @@ class WorkspaceServices:
         return sorted(found, key=lambda workspace: workspace.name)
 
     async def _workspace(self, name: str) -> Workspace:
+        if re.fullmatch(WORKSPACE_NAME_PATTERN, name) is None:
+            raise DoesNotExist(f"No workspace called {name!r}")
         found = await self._hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
         if not found:
             raise DoesNotExist(f"No workspace called {name!r}")
@@ -284,6 +293,14 @@ class WorkspaceServices:
         updates["hub"] = self.settings.hub.model_copy(
             update={"workspaces": {workspace.name: own} if own is not None else {}}
         )
+        if not workspace.node_db:
+            updates["browser"] = self.settings.browser.model_copy(
+                update={
+                    "profile_dir": workspace_profile_dir(
+                        self.settings.browser.profile_dir, workspace.name
+                    )
+                }
+            )
         return self.settings.model_copy(update=updates)
 
     def _base_store(self) -> SecretStore:
@@ -551,18 +568,6 @@ async def _has_work(db: DBManager, settings: Settings, registry: PluginRegistry)
         if any(record.plugin in app_names for record in stored):
             return True
     return False
-
-
-async def workspace_status_report(
-    settings: Settings, registry: PluginRegistry, clock: Clock
-) -> tuple[list[WorkspaceRuntimeStatus], str | None]:
-    """Each workspace's runtime status and the hub's error, for a command outside `udl serve`
-    (e.g. `udl status`), on one connection."""
-    services = WorkspaceServices(settings, registry, clock=clock)
-    try:
-        return await services.status_report()
-    finally:
-        await services.hub.close()
 
 
 class WorkspaceRuntimes:

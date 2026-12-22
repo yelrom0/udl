@@ -104,9 +104,16 @@ udl needs Python 3.14 and [uv](https://docs.astral.sh/uv/). Install it as a tool
 extras you want:
 
 ```sh
-uv tool install --editable '.[browser]'    # from a checkout of this repository
+# from a checkout of this repository
+uv export --locked --all-extras --no-dev --no-hashes --no-emit-project -o constraints.txt && uv tool install --editable '.[browser]' --constraints constraints.txt
 uv run playwright install chromium         # (in the checkout) Chromium, for the browser downloader
 ```
+
+`uv tool install` doesn't read `uv.lock`, so `--constraints constraints.txt` installs the
+versions udl is tested with (`--all-extras` is right whichever extras you install, since
+constraints only limit versions). The export runs first, so a failed export stops the install;
+`constraints.txt` is a temporary file you can delete afterwards. After `uv.lock` changes, run it
+again.
 
 | Extra | Adds |
 |---|---|
@@ -115,9 +122,14 @@ uv run playwright install chromium         # (in the checkout) Chromium, for the
 | `mongodb` | the `mongodb` database plugin (pymongo) |
 
 Combine extras as `'.[browser,postgres]'`. After you change udl's dependencies or entry points,
-reinstall with `uv tool install --editable '.[browser]' --reinstall`. `udl plugins list` shows
-which plugins can run and what is missing for the rest. The http downloader can also use `curl`
-or `wget` when they are installed.
+run `uv lock` first, then reinstall with the same two commands and `--reinstall`:
+
+```sh
+uv export --locked --all-extras --no-dev --no-hashes --no-emit-project -o constraints.txt && uv tool install --editable '.[browser]' --constraints constraints.txt --reinstall
+```
+
+`udl plugins list` shows which plugins can run and what is missing for the rest. The http
+downloader can also use `curl` or `wget` when they are installed.
 
 ## Downloading
 
@@ -545,6 +557,19 @@ database, an app, a runner, or a UI plugin.
 udl serve                       # http://127.0.0.1:8765, docs at /docs
 udl serve --host 0.0.0.0 --port 8765
 ```
+
+To keep `udl serve` running in the background as a systemd user service:
+
+```sh
+udl service install            # write ~/.config/systemd/user/udl.service and reload systemd
+udl service install --now      # also enable and start it now
+loginctl enable-linger $USER   # keep it running while you are logged out
+udl service uninstall          # disable and remove the unit
+```
+
+`udl service install --config FILE` records `UDL_CONFIG` in the unit. udl refuses to overwrite
+a unit it did not write (including an existing `udl-serve.service`); service management on macOS
+comes later.
 
 Behind a reverse proxy (Caddy, Pangolin, Cloudflare Tunnel, a Kubernetes ingress), see
 **[docs/proxy.md](docs/proxy.md)** for `public_url`, `trusted_proxies` and `/healthz`/`/readyz`.

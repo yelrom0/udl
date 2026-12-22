@@ -57,8 +57,14 @@ udl finds plugins in two places:
   example-video = "udl_example.downloader:ExampleVideoDownloader"
   ```
 
-  Install the package into udl's environment: `uv tool install --editable '.[browser]' --with
-  ../udl-example` from udl's checkout.
+  Install the package into udl's environment from udl's checkout:
+
+  ```sh
+  uv export --locked --all-extras --no-dev --no-hashes --no-emit-project -o constraints.txt && uv tool install --editable '.[browser]' --constraints constraints.txt --with ../udl-example
+  ```
+
+  The constraints are the versions udl is tested with; see
+  [the README](../README.md#install).
 
 - **Local plugin files**: every `*.py` file in the plugin dirs (`plugin_dirs`, by default
   `~/.config/udl/plugins`). There is nothing to package or install. udl registers each class in

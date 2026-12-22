@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { API_KEY, SIGNED_OUT } from "./helpers";
 
 // The card's own check: `/ui/` loads in both themes, from the build `make web` makes (which
 // `make e2e` runs first). The browser is signed in by `auth.setup.ts`.
@@ -44,4 +45,41 @@ test("the server answers the API", async ({ page }) => {
 	const answer = await page.request.get("/docs");
 
 	expect(answer.ok()).toBe(true);
+});
+
+// 29.17: a browser is paired once by a one-time link, and stays paired across a restart.
+test.describe("a browser pairs itself", () => {
+	test.use({ storageState: SIGNED_OUT });
+
+	test("pairs by a link, lands on the dashboard, and is still paired after a restart", async ({
+		page,
+		request,
+	}) => {
+		const answer = await request.post("/web/pairing", {
+			headers: { "X-API-Key": API_KEY },
+			data: {},
+		});
+		expect(answer.status()).toBe(200);
+		const { links } = (await answer.json()) as { links: string[] };
+		const [link] = links;
+		expect(link).toBeTruthy();
+		if (link === undefined) {
+			return;
+		}
+
+		await page.goto(link);
+		await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+		expect(page.url()).not.toContain("#");
+
+		const controls = process.env.UDL_E2E_CONTROLS;
+		expect(controls).toBeTruthy();
+		const restarted = await fetch(`http://127.0.0.1:${controls}/restart`, { method: "POST" });
+		expect(restarted.status).toBe(204);
+		await expect
+			.poll(async () => (await page.request.get("/docs")).ok(), { timeout: 120_000 })
+			.toBe(true);
+
+		await page.reload();
+		await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+	});
 });

@@ -364,6 +364,7 @@ def test_the_new_tables_have_defaults(isolated_user_dirs: Path) -> None:
     assert (settings.ai.detect_ollama, settings.ai.allowed_commands) == (True, [])
     assert settings.orch.allowed_commands == []
     assert settings.web.public_url is None
+    assert settings.web.pairing_minutes == 5
 
     config = isolated_user_dirs / ".config" / "udl"
     assert settings.automations.scripts_dir == config / "scripts"
@@ -434,6 +435,7 @@ def test_the_timezone_is_one_the_system_knows() -> None:
     [
         ("[automations]\nmax_event_depth = 0\n", "automations.max_event_depth"),
         ("[web]\nsession_hours = 0\n", "web.session_hours"),
+        ("[web]\npairing_minutes = 0\n", "web.pairing_minutes"),
         ("[automations]\nnope = 1\n", "automations.nope"),
         ("[integrations]\ngmail = 1\n", "integrations.gmail"),
     ],

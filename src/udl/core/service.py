@@ -88,6 +88,8 @@ from udl.config import DBConnectionConfig, Settings, data_dir
 from udl.core.executor import CookieSource, Executor, JobSpec, RetryPolicy, site_cookies
 from udl.core.jobs import InstanceLock, JobManager, recover_interrupted
 from udl.core.models import (
+    BrowserInfo,
+    BrowserList,
     ChainFile,
     ChainReport,
     ChainSuggestions,
@@ -99,14 +101,18 @@ from udl.core.models import (
     DownloadBatch,
     DownloadList,
     DownloadRequest,
+    ForgetBrowserRequest,
     GetConfigRequest,
     ImportChainsRequest,
     ImportedChains,
     JobEvent,
     JobInfo,
     JobRequest,
+    ListBrowsersRequest,
     ListDatabasesRequest,
     ListPluginsRequest,
+    PairBrowserInfo,
+    PairBrowserRequest,
     PluginList,
     PluginSettingsInfo,
     PluginSettingsRequest,
@@ -196,6 +202,7 @@ from udl.integrations.models import (
 )
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.security import Principal, current_principal
+from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -240,7 +247,6 @@ from udl.plugins.sites.base import SitePlugin
 
 if TYPE_CHECKING:
     from udl.fetch.window import Person
-    from udl.hub.services import WorkspaceRuntimes
     from udl.plugins.ai.base import AnAI, ProviderOptions
 
 log = logging.getLogger(__name__)
@@ -287,8 +293,6 @@ class UDLService:
         self.settings = settings
         self.workspace = workspace
         """The workspace this service belongs to on a hub, or None on a standalone udl."""
-        self.workspace_runtimes: WorkspaceRuntimes | None = None
-        """The hub's workspace runtime supervisor, when this service is a hub's (`udl serve`)."""
         self.clock: Clock = clock or SystemClock()
         if registry is None:
             registry = PluginRegistry.discover(settings.plugin_dirs)
@@ -298,6 +302,8 @@ class UDLService:
             if databases is not None
             else DBManager(settings.db, registry, clock=self.clock)
         )
+        self.sessions = SessionStore(settings, self.db, clock=self.clock)
+        """The web UI's sessions and pairing codes (kept in the database)."""
         self.toolbox = Toolbox(settings, registry)
         if site_plugins is None:
             site_plugins = load_site_plugins(registry)
@@ -313,6 +319,7 @@ class UDLService:
         )
         # (Known as soon as the service is made, so the interfaces can offer them before it starts.)
         self.operations = OperationRegistry.discover(registry)
+        self.permissions = self.operations.permissions
         self.event_types = EventTypes.discover(registry)
         self.http: HttpClientFactory = http or api_client
         """What makes the HTTP clients integrations talk to their services with."""
@@ -1436,20 +1443,8 @@ class UDLService:
         """Say which udl runs the automations (running here, elsewhere, stopped: start `udl
         serve`, or disabled) and what waits: queued, running and waiting runs, pending events,
         when an event was last dispatched, the next schedules, and how each account's watcher
-        is (running, or failing and started again after a while). On a hub, also each
-        workspace's runtime separately."""
-        status = await self.automations.status(request)
-        if self.workspace is None and self.settings.hub.enabled:
-            if self.workspace_runtimes is not None:
-                workspaces, hub_error = await self.workspace_runtimes.status_report()
-            else:
-                from udl.hub.services import workspace_status_report
-
-                workspaces, hub_error = await workspace_status_report(
-                    self.settings, self.registry, self.clock
-                )
-            status = status.model_copy(update={"workspaces": workspaces, "hub_error": hub_error})
-        return status
+        is (running, or failing and started again after a while)."""
+        return await self.automations.status(request)
 
     # -- schedules -----------------------------------------------------------------------------
 
@@ -1957,6 +1952,68 @@ class UDLService:
         """Delete a site's cookies (its subdomains' too) from udl's browser profile, signing
         udl out of it, and forget the User-Agent imported with them."""
         return Deleted(deleted=await self.fetches.cookies.delete_cookies(request.site))
+
+    @operation(
+        "pair_browser",
+        title="Pair a browser",
+        hints=OperationHints(
+            admin=True, mcp=False, permission="hub.admin", resource=lambda _: "hub"
+        ),
+        api=APISpec(method="POST", path="/web/pairing"),
+    )
+    async def pair_browser(self, request: PairBrowserRequest) -> PairBrowserInfo:
+        """Make a one-time code that pairs a new browser with this udl, and give its link (or
+        links). The code is in the link's fragment, never sent in a request or a log. Without an
+        api.api_key the server is open: the link is the plain web UI URL."""
+        if self.settings.api.api_key is None:
+            return PairBrowserInfo(links=web_links(self.settings), expires_at=None)
+        code, expires = await self.sessions.new_pairing()
+        return PairBrowserInfo(links=pairing_links(self.settings, code), expires_at=expires)
+
+    @operation(
+        "list_browsers",
+        title="List paired browsers",
+        hints=OperationHints(
+            read_only=True,
+            admin=True,
+            mcp=False,
+            permission="hub.admin",
+            resource=lambda _: "hub",
+        ),
+        api=APISpec(method="GET", path="/web/browsers"),
+    )
+    async def list_browsers(self, request: ListBrowsersRequest) -> BrowserList:
+        """List the browsers paired with this udl: each one's label, when it was last seen and
+        when its session expires (never its token or hash)."""
+        found = await self.sessions.browsers()
+        return BrowserList(
+            browsers=[
+                BrowserInfo(
+                    id=one.id,
+                    label=one.label,
+                    last_seen_at=one.last_seen_at,
+                    expires_at=one.expires_at,
+                )
+                for one in found
+            ]
+        )
+
+    @operation(
+        "forget_browser",
+        title="Forget a paired browser",
+        hints=OperationHints(
+            destructive=True,
+            idempotent=True,
+            admin=True,
+            mcp=False,
+            permission="hub.admin",
+            resource=lambda _: "hub",
+        ),
+        api=APISpec(method="DELETE", path="/web/browsers/{id}"),
+    )
+    async def forget_browser(self, request: ForgetBrowserRequest) -> Deleted:
+        """End a browser's session at once: it must pair again to use the web UI."""
+        return Deleted(deleted=await self.sessions.forget(request.id))
 
     @operation("get_config", title="Show the settings", hints=OperationHints(read_only=True))
     async def get_config(self, request: GetConfigRequest) -> ConfigInfo:

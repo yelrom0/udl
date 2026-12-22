@@ -100,9 +100,13 @@ export function OperationCard({
 	readonly api: UdlApi;
 	readonly registry?: Registry;
 }) {
+	// (A list runs as it opens: its fields are disabled from the first frame, not enabled
+	// until the effect that starts the run has drawn — a field typed into in that frame loses
+	// what was typed when the run disables it.)
+	const isList = operation.ui.view === "list";
 	const [values, setValues] = useState<JsonObject>({});
 	const [answer, setAnswer] = useState<Answer | null>(null);
-	const [busy, setBusy] = useState(false);
+	const [busy, setBusy] = useState(isList);
 	const live = useRef(true);
 	const sequence = useRef(0);
 
@@ -143,7 +147,6 @@ export function OperationCard({
 	// again. A ref, so a field's value changing does not run it a second time.)
 	const latest = useRef(run);
 	latest.current = run;
-	const isList = operation.ui.view === "list";
 	useEffect(() => {
 		if (isList) {
 			void latest.current();

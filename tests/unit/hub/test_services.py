@@ -28,7 +28,7 @@ from support.clock import FakeClock
 from support.engine import registry, settings
 from support.threads import aiosqlite_workers
 from udl.automations.events import EventRecord
-from udl.automations.models import SetActionRequest, SetScheduleRequest, StatusRequest
+from udl.automations.models import SetActionRequest, SetScheduleRequest
 from udl.automations.runtime import (
     AutomationState,
     RuntimeStatus,
@@ -42,14 +42,11 @@ from udl.core.service import UDLService
 from udl.db.models import DownloadRecord, JobStatus
 from udl.db.records import Lease, Record, RecordQuery
 from udl.errors import DatabaseError, DoesNotExist, ErrorCode, NotAllowed
-from udl.hub.config import HubSettings, workspace_url
+from udl.hub.config import HubSettings, WorkspaceSettings, workspace_url
 from udl.hub.manager import workspace_manager
+from udl.hub.operations import HubOperations, HubStatusRequest
 from udl.hub.records import Workspace, WorkspaceStatus
-from udl.hub.services import (
-    WorkspaceRuntimes,
-    WorkspaceServices,
-    workspace_status_report,
-)
+from udl.hub.services import WorkspaceRuntimes, WorkspaceServices, workspace_profile_dir
 from udl.plugins.actions.base import ActionPlugin
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import ACTIONS, DATABASES, PluginRegistry
@@ -724,7 +721,7 @@ async def test_statuses_time_out_a_hanging_workspace_and_report_the_others(
         await services.hub.close()
 
 
-async def test_get_status_reports_a_hub_database_that_fails(
+async def test_get_hub_status_reports_a_hub_database_that_fails(
     tmp_path: Path, clock: FakeClock
 ) -> None:
     found = plugins()
@@ -744,13 +741,42 @@ async def test_get_status_reports_a_hub_database_that_fails(
             "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
         }
     )
-    service = UDLService(settings_for(tmp_path, hub), registry=found, clock=clock)
-    async with service:
-        status = await service.get_status(StatusRequest())
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    try:
+        status = await HubOperations(services).get_hub_status(HubStatusRequest())
+    finally:
+        await services.close_all()
+        await services.hub.close()
 
     assert status.hub_error is not None
     assert "password" not in status.hub_error.lower()
-    assert status.automations is AutomationState.STOPPED
+    assert status.workspaces == []
+
+
+async def test_get_hub_status_reuses_its_workspace_services(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a"))
+    made = 0
+    real_init = WorkspaceServices.__init__
+
+    def counting_init(self: WorkspaceServices, *args: Any, **kwargs: Any) -> None:
+        nonlocal made
+        made += 1
+        real_init(self, *args, **kwargs)
+
+    try:
+        monkeypatch.setattr(WorkspaceServices, "__init__", counting_init)
+        status = await HubOperations(services).get_hub_status(HubStatusRequest())
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+    assert made == 0
+    assert [one.name for one in status.workspaces] == ["a"]
 
 
 async def test_status_report_with_a_broken_hub_database_leaves_no_aiosqlite_worker(
@@ -1225,9 +1251,14 @@ async def test_the_status_reports_each_workspace_runtime_separately(
             assert statuses[0].holder != statuses[1].holder
             assert all(isinstance(status, WorkspaceRuntimeStatus) for status in statuses)
 
-            standalone, standalone_error = await workspace_status_report(
-                services.settings, services.registry, clock
+            standalone_services = WorkspaceServices(
+                services.settings, services.registry, clock=clock
             )
+            try:
+                standalone, standalone_error = await standalone_services.status_report()
+            finally:
+                await standalone_services.close_all()
+                await standalone_services.hub.close()
             assert standalone_error is None
             assert [status.name for status in standalone] == ["a", "b"]
             assert all(status.automations is AutomationState.ELSEWHERE for status in standalone)
@@ -1235,6 +1266,47 @@ async def test_the_status_reports_each_workspace_runtime_separately(
             a_status = await runtime_status(await services.get("a"))
             assert a_status.automations is AutomationState.RUNNING
             assert isinstance(a_status, RuntimeStatus)
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_each_workspace_gets_its_own_browser_profile(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path).model_copy(
+        update={
+            "workspaces": {
+                "a": WorkspaceSettings(local=True),
+                "b": WorkspaceSettings(local=True),
+            }
+        }
+    )
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
+    try:
+        a = await services.get("a")
+        b = await services.get("b")
+        node_profile = services.settings.browser.profile_dir
+        assert a.settings.browser.profile_dir == workspace_profile_dir(node_profile, "a")
+        assert b.settings.browser.profile_dir == workspace_profile_dir(node_profile, "b")
+        assert a.settings.browser.profile_dir != b.settings.browser.profile_dir
+        assert node_profile not in (a.settings.browser.profile_dir, b.settings.browser.profile_dir)
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_a_node_db_workspace_keeps_the_nodes_browser_profile(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    services = WorkspaceServices(settings_for(tmp_path, hub_settings(tmp_path)), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="default", node_db=True))
+    try:
+        default = await services.get("default")
+        assert default.settings.browser.profile_dir == services.settings.browser.profile_dir
     finally:
         await services.close_all()
         await services.hub.close()

@@ -149,12 +149,25 @@ class DatabasePlugin(ABC):
         unique keys (none of them None)."""
 
     @abstractmethod
+    async def update_record(self, record: Record) -> bool:
+        """Replace a stored record with this one, only if it is still stored (matched by id),
+        in one statement. Returns whether it was stored. Raises DuplicateKey when another record
+        of its kind has the same values in one of its kind's unique keys (none of them None)."""
+
+    @abstractmethod
     async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
         """Store records, matched by id, as one write: all of them, or none.
 
         What a queue needs (27.3a): its positions are written together, and half of one is a
         queue with two tasks in one place. Returns the stored records, in the order given. A
         database that cannot make a batch atomic says so with `transactions`."""
+
+    @abstractmethod
+    async def swap_record[R: Record](self, old: R, new: R) -> bool:
+        """Replace `old` with `new` only when the stored record still has `old`'s id,
+        created_at and updated_at, as one write. Returns whether it did. `new` must have the same
+        id and a later `updated_at` than `old`, so two writers that read the same record cannot
+        both replace it."""
 
     @property
     def transactions(self) -> bool:
