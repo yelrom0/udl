@@ -22,9 +22,6 @@ dependencies = [
     "keyring>=25.7.0",
     "markdownify>=1.2.3",
     "mcp>=2.3.0",
-    # Direct because FastAPI uses it; 1.45.1 is in the lock, and 1.46.0 works with the fastapi
-    # bound above.
-    "opentelemetry-api>=1.45.1",
     "platformdirs>=4.12.4",
     "pydantic-settings>=2.15.0",
     "pyyaml>=6.0.3",

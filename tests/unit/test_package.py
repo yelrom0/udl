@@ -49,20 +49,17 @@ def _locked_version(name: str) -> Version:
     return Version(found[0])
 
 
-def test_dependency_bounds_refuse_the_fastapi_opentelemetry_break() -> None:
+def test_fastapi_floor_refuses_the_opentelemetry_break() -> None:
     dependencies = _dependencies()
 
-    assert "opentelemetry-api" in dependencies
     assert "fastapi" in dependencies
-    opentelemetry = dependencies["opentelemetry-api"].specifier
+    assert "opentelemetry-api" not in dependencies
     fastapi = dependencies["fastapi"].specifier
 
-    # The locked versions are inside both ranges.
-    assert opentelemetry.contains(_locked_version("opentelemetry-api"))
+    # The locked version is inside the range.
     assert fastapi.contains(_locked_version("fastapi"))
 
     # FastAPI 0.165.2 is the first release that works with opentelemetry-api 1.46.0; earlier
     # versions call get_logger positionally and fail on every request.
     assert fastapi.contains(Version("0.165.2"))
     assert not fastapi.contains(Version("0.165.1"))
-    assert opentelemetry.contains(Version("1.46.0"))
