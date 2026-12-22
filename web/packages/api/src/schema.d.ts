@@ -4439,6 +4439,19 @@ export interface components {
         };
         AttrName: string;
         /**
+         * AuthSettings
+         * @description The [hub.auth] table: failed sign-in lockout (32.2).
+         */
+        AuthSettings: {
+            /** @default 15m */
+            lockout: components["schemas"]["Duration-Output"];
+            /**
+             * Max Failures
+             * @default 10
+             */
+            max_failures: number;
+        };
+        /**
          * AutomationState
          * @description Who runs the automations.
          * @enum {string}
@@ -7137,6 +7150,8 @@ export interface components {
          * @description The [hub] table: whether this node is a hub, its own database, and workspace URLs.
          */
         HubSettings: {
+            /** @description Failed sign-in lockout settings. */
+            auth?: components["schemas"]["AuthSettings"];
             /**
              * Db
              * @description The hub's own database connections, shaped like [db.connections].
