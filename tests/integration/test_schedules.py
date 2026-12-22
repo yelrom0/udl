@@ -23,10 +23,11 @@ import pytest
 
 # Local Imports
 from support.clock import FakeClock
+from support.databases import PLUGINS, connection_for
 from support.interfaces import Harness
 from udl.automations.models import SetActionRequest, SetScheduleRequest
 from udl.automations.runtime import AutomationRuntime
-from udl.config import AutomationsSettings
+from udl.config import AutomationsSettings, DBConnectionConfig
 from udl.core.service import UDLService
 from udl.plugins.actions.script import ScriptAction
 from udl.plugins.registry import ACTIONS
@@ -38,7 +39,8 @@ DAY = timedelta(days=1)
 
 @pytest.fixture
 def clock() -> FakeClock:
-    return FakeClock(MONDAY)
+    # (A minute past the hour, so the runtime's own hourly loops do not sleep near 08:00.)
+    return FakeClock(MONDAY + timedelta(minutes=1))
 
 
 @pytest.fixture
@@ -49,8 +51,14 @@ def out(tmp_path: Path) -> Path:
     return found
 
 
+@pytest.fixture(params=["memory", "postgres"])
+def database(request: pytest.FixtureRequest) -> DBConnectionConfig:
+    """A fresh database of each plugin schedules run on."""
+    return connection_for(request, request.param)
+
+
 @pytest.fixture
-def harness(tmp_path: Path, clock: FakeClock) -> Harness:
+def harness(tmp_path: Path, clock: FakeClock, database: DBConnectionConfig) -> Harness:
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     record = scripts / "record.sh"
@@ -62,6 +70,8 @@ def harness(tmp_path: Path, clock: FakeClock) -> Harness:
     found = Harness(
         tmp_path,
         clock=clock,
+        databases=[PLUGINS[database.plugin]],
+        connections=[database],
         # (Long intervals, so the fake days pass quickly: what is published here wakes the
         # dispatcher anyway.)
         automations=AutomationsSettings(
@@ -78,7 +88,7 @@ def harness(tmp_path: Path, clock: FakeClock) -> Harness:
 @pytest.fixture
 async def service(harness: Harness, out: Path) -> AsyncIterator[UDLService]:
     async with harness.service() as found:
-        found.scheduler.recheck = HOUR  # (nothing else saves schedules here)
+        found.scheduler.recheck = DAY  # (long enough that it sleeps until the next due time)
         await found.set_action(
             SetActionRequest(
                 name="record",
@@ -148,9 +158,10 @@ async def test_a_cron_job_runs_its_script_each_weekday_at_eight(
     )
 
     async with AutomationRuntime(service, holder="here:1:a"):
-        await clock.advance(timedelta(0))
         for day in range(3):
-            await clock.advance(MONDAY + day * DAY + timedelta(hours=1, minutes=1) - clock.now())
+            due = MONDAY + day * DAY + HOUR
+            await clock.asleep(when=due, within=timedelta(seconds=10))
+            await clock.advance(due + timedelta(seconds=10) - clock.now())
             await until_recorded(service, clock, out, day + 1)
 
     assert [data["scheduled_for"] for data in recorded(out)] == [
@@ -175,13 +186,15 @@ async def test_a_runtime_stopped_over_a_due_time_follows_the_misfire_policy(
         )
 
     async with AutomationRuntime(service, holder="here:1:a"):
+        await clock.asleep(when=MONDAY + HOUR, within=timedelta(seconds=10))
         await clock.advance(timedelta(minutes=30))
     await clock.advance(HOUR)  # (08:30: udl was stopped at 08:00)
     async with AutomationRuntime(service, holder="here:1:b"):
-        await clock.advance(timedelta(0))
         await until_recorded(service, clock, out, 1)
 
-        await clock.advance(MONDAY + DAY + timedelta(hours=1, minutes=1) - clock.now())
+        due = MONDAY + DAY + HOUR
+        await clock.asleep(when=due, within=timedelta(minutes=2))
+        await clock.advance(due + timedelta(minutes=1) - clock.now())
         await until_recorded(service, clock, out, 3)
 
     assert [(data["schedule"], data["scheduled_for"], data["late"]) for data in recorded(out)] == [
