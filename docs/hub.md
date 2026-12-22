@@ -12,19 +12,22 @@ From a checkout of udl:
 cd deploy
 cp config.example.toml config.toml
 cp env.example env
-chmod 600 env
+cp postgres.env.example postgres.env
+chmod 600 env postgres.env
 ```
 
 Edit `config.toml` to set `[hub] public_url` to the URL people and devices use (for example
 `https://hub.example.com`; the default is `http://localhost:8765`). It holds nothing secret.
 Make it readable by uid `10001` (the image's user), for example `chmod 644 config.toml`.
 
-Fill in both values in `env`, for example with `openssl rand -hex 32` (a `$` in an env file is
-read by Compose as a variable, so use plain hexadecimal values):
+Fill in the values, for example with `openssl rand -hex 32` (a `$` in an env file is read by
+Compose as a variable, so use plain hexadecimal values):
 
-- `UDL_API__API_KEY`: a long random string, sent in the `X-API-Key` header and used to sign in
-  to the web UI;
-- `PGPASSWORD`: the PostgreSQL user's password. It is not in `config.toml` or the database URLs.
+- `UDL_API__API_KEY` in `env`: a long random string, sent in the `X-API-Key` header and used to
+  sign in to the web UI. Only the udl service reads this file;
+- `PGPASSWORD` in `postgres.env`: the PostgreSQL user's password. It is not in `config.toml` or
+  the database URLs. Both services read it: udl connects with it, and PostgreSQL's entrypoint
+  uses it as the database user's password before unsetting it.
 
 Then create the hub database and the default workspace, and start the containers:
 
@@ -43,15 +46,17 @@ front to serve other machines.
 The default workspace has `local = false`: a hub's workspaces run nothing on the hub's machine.
 Set the same for every workspace you add.
 
-The config and env files can be kept elsewhere with `UDL_CONFIG` and `UDL_ENV_FILE`, for
-example `UDL_CONFIG=/etc/udl/config.toml UDL_ENV_FILE=/etc/udl/env docker compose ...`.
+The config and env files can be kept elsewhere with `UDL_CONFIG`, `UDL_ENV_FILE` and
+`UDL_POSTGRES_ENV_FILE`, for example
+`UDL_CONFIG=/etc/udl/config.toml UDL_ENV_FILE=/etc/udl/env UDL_POSTGRES_ENV_FILE=/etc/udl/postgres.env docker compose ...`.
 
 ## The image
 
 The compose file uses `${UDL_IMAGE:-ghcr.io/yelrom0/udl:latest}`. To pin an exact commit, set
 `UDL_IMAGE=ghcr.io/yelrom0/udl:<full commit SHA>` in the environment or an operator override
 file. Version tags are also published as `ghcr.io/yelrom0/udl:<version>`, and `latest` is
-published with each version tag and manual main build.
+published only when the published commit is `main`'s newest commit: an older commit, or a
+version tag for one, gets its full SHA (and version) without moving `latest`.
 
 The image has no browser: the fetcher says plainly if asked to read a page in the browser (it
 needs Playwright, udl's browser extra, which is not in the image).

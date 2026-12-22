@@ -87,8 +87,9 @@ PY
 
 cp deploy/compose.yaml "$TMP/compose.yaml"
 cp deploy/config.example.toml "$TMP/config.toml"
-printf 'UDL_API__API_KEY=%s\nPGPASSWORD=%s\n' "$API_KEY" "$PG_PASSWORD" >"$TMP/env"
-chmod 600 "$TMP/env"
+printf 'UDL_API__API_KEY=%s\n' "$API_KEY" >"$TMP/env"
+printf 'PGPASSWORD=%s\n' "$PG_PASSWORD" >"$TMP/postgres.env"
+chmod 600 "$TMP/env" "$TMP/postgres.env"
 
 export UDL_IMAGE="$IMAGE"
 export UDL_PORT="$PORT"
@@ -98,14 +99,26 @@ DEFAULT_CONFIG=$(env -u UDL_PORT -u UDL_IMAGE docker compose -f "$TMP/compose.ya
 grep -q 'host_ip: 127.0.0.1' <<<"$DEFAULT_CONFIG" || fail "default port is not loopback-only"
 grep -q 'published: "8765"' <<<"$DEFAULT_CONFIG" || fail "default port is not 8765"
 
-# The config and env files can be kept elsewhere with UDL_CONFIG and UDL_ENV_FILE.
-OVERRIDE_CONFIG=$(env -u UDL_PORT -u UDL_IMAGE UDL_CONFIG="$TMP/config.toml" UDL_ENV_FILE="$TMP/env" \
+# The config and env files can be kept elsewhere with UDL_CONFIG, UDL_ENV_FILE and
+# UDL_POSTGRES_ENV_FILE.
+OVERRIDE_CONFIG=$(env -u UDL_PORT -u UDL_IMAGE -u UDL_ENV_FILE -u UDL_POSTGRES_ENV_FILE \
+	UDL_CONFIG="$TMP/config.toml" UDL_ENV_FILE="$TMP/env" UDL_POSTGRES_ENV_FILE="$TMP/postgres.env" \
 	docker compose -f "$ROOT/deploy/compose.yaml" config)
 grep -q "$TMP/config.toml" <<<"$OVERRIDE_CONFIG" || fail "UDL_CONFIG did not move the config mount"
 grep -Fq "$API_KEY" <<<"$OVERRIDE_CONFIG" || fail "UDL_ENV_FILE did not move the env file"
+grep -Fq "$PG_PASSWORD" <<<"$OVERRIDE_CONFIG" || fail "UDL_POSTGRES_ENV_FILE did not move the postgres env file"
 
-if grep -Eq '^(UDL_API__API_KEY|PGPASSWORD)=.+' deploy/env.example; then
+if grep -Eq '^UDL_API__API_KEY=.+' deploy/env.example; then
 	fail "deploy/env.example holds a value"
+fi
+if grep -Eq '^PGPASSWORD=.+' deploy/postgres.env.example; then
+	fail "deploy/postgres.env.example holds a value"
+fi
+if grep -q '^PGPASSWORD=' deploy/env.example; then
+	fail "deploy/env.example names PGPASSWORD"
+fi
+if grep -q '^UDL_API__API_KEY=' deploy/postgres.env.example; then
+	fail "deploy/postgres.env.example names UDL_API__API_KEY"
 fi
 
 # A created container (never started yet): restore a file into /data/udl before first start.
@@ -117,6 +130,10 @@ tar --owner=10001 --group=10001 --mode=600 -cf - -C "$TMP" probe.txt |
 
 # PostgreSQL starts alone, and its own socket needs no password inside its container.
 compose up -d postgres
+pg_config_env=$(docker inspect --format '{{json .Config.Env}}' "$(compose ps -q postgres)")
+if grep -Fq "$API_KEY" <<<"$pg_config_env" || grep -q 'UDL_API__API_KEY' <<<"$pg_config_env"; then
+	fail "postgres's container config has udl's API key in its environment"
+fi
 for _ in $(seq 1 60); do
 	status=$(docker inspect --format '{{.State.Health.Status}}' "$(compose ps -q postgres)" 2>/dev/null || true)
 	[ "$status" = "healthy" ] && break
@@ -128,6 +145,10 @@ done
 }
 one=$(compose exec -T postgres env -u PGPASSWORD psql -U udl -d udl -Atc 'select 1' | tr -d '\r')
 [ "$one" = "1" ] || fail "postgres socket query answered '$one'"
+pg_exec_env=$(compose exec -T postgres sh -c 'tr "\0" "\n" < /proc/self/environ')
+if grep -Fq "$API_KEY" <<<"$pg_exec_env" || grep -q '^UDL_API__API_KEY=' <<<"$pg_exec_env"; then
+	fail "a docker compose exec postgres process has udl's API key in its environment"
+fi
 pg_env=$(compose exec -T --user postgres postgres sh -c 'tr "\0" "\n" < /proc/1/environ')
 if grep -q '^UDL_API__API_KEY=' <<<"$pg_env" || grep -q '^PGPASSWORD=' <<<"$pg_env"; then
 	fail "postgres's process has udl's API key or password in its environment"
@@ -181,6 +202,23 @@ fi
 fetch_out=$(compose exec -T udl sh -c 'sed "s/local = false/local = true/" /data/udl/config.toml > /tmp/check.toml && udl --config /tmp/check.toml fetch --via browser --timeout 5 http://127.0.0.1:8765/readyz' 2>&1 || true)
 grep -q 'Reading pages' <<<"$fetch_out" && grep -q 'Playwright' <<<"$fetch_out" ||
 	fail "the fetcher did not say plainly that a browser needs Playwright: $fetch_out"
+
+# udl doctor (35.3): finishes without a traceback, prints neither secret, and says plainly
+# that there is no browser. It may exit non-zero for a missing optional tool.
+if compose exec -T udl udl doctor --help 2>&1 | grep -q 'Usage: udl doctor'; then
+	doctor_out=$(compose exec -T udl udl doctor 2>&1) || doctor_code=$?
+	doctor_code=${doctor_code:-0}
+	if grep -q 'Traceback' <<<"$doctor_out"; then
+		fail "udl doctor ended with a traceback: $doctor_out"
+	fi
+	if grep -Fq "$API_KEY" <<<"$doctor_out" || grep -Fq "$PG_PASSWORD" <<<"$doctor_out"; then
+		fail "udl doctor printed a secret"
+	fi
+	grep -qi 'no browser' <<<"$doctor_out" ||
+		fail "udl doctor did not say plainly that there is no browser: $doctor_out"
+	[ "$doctor_code" = "0" ] || [ "$doctor_code" = "1" ] ||
+		fail "udl doctor exited $doctor_code: $doctor_out"
+fi
 
 # Only 127.0.0.1:<port> is published, and postgres publishes nothing.
 bindings=$(docker inspect --format '{{range $p, $conf := .NetworkSettings.Ports}}{{range $conf}}{{.HostIp}} {{.HostPort}}{{"\n"}}{{end}}{{end}}' "$(compose ps -q udl)" | sed '/^$/d')

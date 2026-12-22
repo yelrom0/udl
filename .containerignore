@@ -26,5 +26,7 @@ web/playwright-report
 web/test-results
 web/playwright
 .env
+env
+postgres.env
 secrets.json
 config.toml

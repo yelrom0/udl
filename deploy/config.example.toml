@@ -1,5 +1,6 @@
-# Copy to config.toml. Nothing here is secret: the API key and PostgreSQL password come from
-# env (see env.example). The config is mounted read-only at /data/udl/config.toml.
+# Copy to config.toml. Nothing here is secret: the API key comes from env (see env.example)
+# and the PostgreSQL password from postgres.env (see postgres.env.example). The config is
+# mounted read-only at /data/udl/config.toml.
 
 [api]
 port = 8765

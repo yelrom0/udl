@@ -2,7 +2,8 @@ name: Image
 
 # Builds and checks the image on pull requests that touch it or its inputs (never pushing), and
 # publishes it to GHCR on version tags or by hand on main, tagged with the full commit SHA (and
-# the version, on a tag). Only the publishing job has packages: write.
+# the version, on a tag). `latest` is only added when the published commit is main's newest.
+# Only the publishing job has packages: write.
 on:
   pull_request:
     paths:
@@ -66,9 +67,13 @@ jobs:
         run: |
           set -euo pipefail
           commit=$(git rev-parse HEAD)
-          names=("$IMAGE:$commit" "$IMAGE:latest")
+          names=("$IMAGE:$commit")
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             names+=("$IMAGE:${GITHUB_REF_NAME}")
+          fi
+          main=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          if [[ -n "$main" && "$commit" == "$main" ]]; then
+            names+=("$IMAGE:latest")
           fi
           args=()
           for name in "${names[@]}"; do
@@ -90,9 +95,13 @@ jobs:
         run: |
           set -euo pipefail
           commit=$(git rev-parse HEAD)
-          names=("$IMAGE:$commit" "$IMAGE:latest")
+          names=("$IMAGE:$commit")
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             names+=("$IMAGE:${GITHUB_REF_NAME}")
+          fi
+          main=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          if [[ -n "$main" && "$commit" == "$main" ]]; then
+            names+=("$IMAGE:latest")
           fi
           for name in "${names[@]}"; do
             docker push "$name"
