@@ -101,6 +101,18 @@ def no_display() -> str | None:
     return "there is no display ($DISPLAY or $WAYLAND_DISPLAY) for a window"
 
 
+class _SharedLane:
+    """One browser lane per profile folder, shared by every LazyBrowser that opens it."""
+
+    def __init__(self, lane: BrowserLane) -> None:
+        self.lane = lane
+        self.users = 0
+        self.closing = False
+
+
+_SHARED_LANES: dict[Path, _SharedLane] = {}
+
+
 class LazyBrowser:
     """udl's browser for the fetcher (udl.fetch.browser's BrowserLane, as udl.fetch.ladder's
     Tabs), and its profile's cookies (as udl.fetch.cookies' Profile), made when first wanted."""
@@ -117,6 +129,8 @@ class LazyBrowser:
         self.clock = clock
         self._guard = guard or (lambda: None)
         self._lane: BrowserLane | None = None
+        self._lane_key: Path | None = None
+        self._holds_lane = False
         self._profile: ProfileCookies | None = None
         self._closing = False
         """Whether the browser is closed for good (udl is stopping): `lane()` opens nothing
@@ -130,12 +144,20 @@ class LazyBrowser:
             raise ToolUnavailable("The browser lane is closed", tool="browser")
         if self._lane is not None:
             return self._lane
-        browser = _browser_module()
-        lane: BrowserLane = browser.BrowserLane(
-            self.profile_dir, settings=self.settings, clock=self.clock
-        )
-        self._lane = lane
-        return lane
+        key = self.profile_dir.resolve()
+        shared = _SHARED_LANES.get(key)
+        if shared is None:
+            browser = _browser_module()
+            lane: BrowserLane = browser.BrowserLane(
+                self.profile_dir, settings=self.settings, clock=self.clock
+            )
+            shared = _SharedLane(lane)
+            _SHARED_LANES[key] = shared
+        shared.users += 1
+        self._lane_key = key
+        self._holds_lane = True
+        self._lane = shared.lane
+        return shared.lane
 
     def context(self) -> BrowserContext | None:
         """The context of the browser that has the profile open (the fetcher's, or the
@@ -183,8 +205,20 @@ class LazyBrowser:
     async def close(self, *, closing: bool = False) -> None:
         if closing:
             self._closing = True
-        if self._lane is not None:
-            await self._lane.close(closing=closing)
+        if not self._holds_lane or self._lane_key is None:
+            return
+        key = self._lane_key
+        self._holds_lane = False
+        self._lane = None
+        self._lane_key = None
+        shared = _SHARED_LANES.get(key)
+        if shared is None:
+            return
+        shared.users -= 1
+        shared.closing = shared.closing or closing
+        if shared.users <= 0:
+            _SHARED_LANES.pop(key, None)
+            await shared.lane.close(closing=shared.closing)
 
 
 class LazyAsker:
