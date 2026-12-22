@@ -75,6 +75,16 @@ def workspace_url(template: str, workspace: str) -> str:
     return f"{rendered}?{'&'.join(pairs)}"
 
 
+class WorkspaceSettings(BaseModel):
+    """A workspace's own settings: `[hub.workspaces.<name>]`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+    local: Annotated[bool, FileOnly()] = False
+    """Whether operations that run on this machine are allowed in the workspace (the config file
+    only sets it)."""
+
+
 class HubSettings(BaseModel):
     """The [hub] table: whether this node is a hub, its own database, and workspace URLs."""
 
@@ -117,6 +127,9 @@ class HubSettings(BaseModel):
     """How many workspaces' runtimes `udl serve` runs at once. Past it, a workspace with no
     subscriptions, schedules or apps has its runtime started only when one appears."""
 
+    workspaces: dict[str, WorkspaceSettings] = Field(default_factory=dict)
+    """Each workspace's own settings, by name."""
+
     @model_validator(mode="after")
     def _check(self) -> Self:
         from udl.config import DBSettings
@@ -137,11 +150,13 @@ class HubSettings(BaseModel):
 from udl.config import DBConnectionConfig, DBSettings, Settings  # noqa: E402
 from udl.plugins.settings import FileOnly  # noqa: E402
 
+WorkspaceSettings.model_rebuild(_types_namespace={"FileOnly": FileOnly})
 HubSettings.model_rebuild(
     _types_namespace={
         "DBConnectionConfig": DBConnectionConfig,
         "DBSettings": DBSettings,
         "FileOnly": FileOnly,
+        "WorkspaceSettings": WorkspaceSettings,
     }
 )
 Settings.model_rebuild(_types_namespace={"HubSettings": HubSettings})

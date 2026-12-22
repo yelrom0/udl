@@ -351,11 +351,13 @@ class Automations:
 
     async def run_action(self, request: RunActionRequest) -> RunActionResult:
         action = await self._action(request.name)
+        plugin = self._plugin(action.plugin)
+        if plugin.local:
+            self.service.require_local()
         event = await self._event(request.event) if request.event is not None else None
         if not request.dry_run:
             run = await self.service.runner.run_now(action, event)
             return RunActionResult(run=RunDetail.of(run), options=None)
-        plugin = self._plugin(action.plugin)
         context = template_context(
             event.event() if event is not None else None,
             run={"id": None, "action": action.name, "subscription": None, "attempt": 1},
