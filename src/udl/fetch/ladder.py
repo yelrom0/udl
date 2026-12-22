@@ -68,7 +68,7 @@ from udl.fetch.content import (
     is_javascript_shell,
     media_type,
 )
-from udl.http import USER_AGENT
+from udl.http import USER_AGENT, SafeHTTPTransport
 from udl.plugins.downloaders.base import CancelToken, Cookie, cancellable
 from udl.plugins.downloaders.errors import http_status_error, httpx_error
 
@@ -363,6 +363,7 @@ class HttpStatic:
                     cookies=jar,  # (shared: what the site sets is kept in it)
                     follow_redirects=True,
                     timeout=self._settings.timeout.total_seconds(),
+                    transport=SafeHTTPTransport(),
                 ) as client,
                 client.stream("GET", url) as response,
             ):

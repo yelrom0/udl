@@ -12,13 +12,16 @@ test gives clients of its fake servers).
 """
 
 # System Imports
+import asyncio
+import contextlib
 import http.cookiejar
 import importlib.metadata
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Final, Protocol
 
 # Package Imports
+import httpcore
 import httpx
 
 # Local Imports
@@ -38,6 +41,69 @@ def with_user_agent(headers: Mapping[str, str], user_agent: str) -> dict[str, st
     if any(name.lower() == "user-agent" for name in headers):
         return dict(headers)
     return {"User-Agent": user_agent, **headers}
+
+
+class _Settling(httpcore.AsyncNetworkBackend):
+    """httpcore's network backend (anyio's), with each TCP connect in a task of its own: a request
+    cancelled as it connects waits for the connect to finish and closes the stream it opened.
+    anyio's happy-eyeballs connect opens the socket in a child task and returns it to the awaiting
+    task; cancelled at that moment, the awaiting task loses the stream and the socket stays open
+    until garbage collection (the `::1` socket leak in 12.6's CI)."""
+
+    def __init__(self, inner: httpcore.AsyncNetworkBackend) -> None:
+        self._inner = inner
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,  # noqa: ASYNC109 - (httpcore's backend interface)
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        task = asyncio.create_task(
+            self._inner.connect_tcp(
+                host,
+                port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
+            )
+        )
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(task)
+            if not task.cancelled() and task.exception() is None:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(task.result().aclose())
+            raise
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,  # noqa: ASYNC109 - (httpcore's backend interface)
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        return await self._inner.connect_unix_socket(
+            path, timeout=timeout, socket_options=socket_options
+        )
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+class SafeHTTPTransport(httpx.AsyncHTTPTransport):
+    """httpx's async transport, whose connects settle and close what they opened when a request
+    is cancelled as the connection is made (see _Settling)."""
+
+    def __init__(self, *, retries: int = 0) -> None:
+        super().__init__(retries=retries)
+        self._pool._network_backend = _Settling(  # pyright: ignore[reportPrivateUsage] - (httpx has no public way to give its pool a backend)
+            self._pool._network_backend  # pyright: ignore[reportPrivateUsage]
+        )
 
 
 @asynccontextmanager
@@ -63,7 +129,7 @@ async def http_client(
             cookies=jar,
             follow_redirects=True,
             timeout=seconds,
-            transport=httpx.AsyncHTTPTransport(retries=retries),
+            transport=SafeHTTPTransport(retries=retries),
         ) as client:
             yield client
     except httpx.HTTPError as e:

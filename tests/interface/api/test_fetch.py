@@ -17,14 +17,10 @@ import httpx
 import pytest
 
 # Local Imports
-from support import trace_sockets as _trace
 from support.antibot import SESSION, AntiBotSite
 from support.browser import needs_chromium
 from support.interfaces import Harness
 from udl.config import APISettings, FetchSettings
-
-trace_sockets = _trace.trace_sockets
-"""The module's autouse fixture (imported, so pytest applies it here)."""
 
 
 @pytest.fixture
