@@ -13,7 +13,7 @@ from typing import Annotated
 import typer
 
 # Local Imports
-from udl.interfaces.cli.common import Runtime, run, run_async
+from udl.interfaces.cli.common import Runtime, run
 
 
 def serve(
@@ -37,11 +37,6 @@ def serve(
     from udl.interfaces.api.serve import serve as serve_api
 
     runtime = Runtime.of(ctx)
-    if runtime.settings.hub.enabled:
-        from udl.hub.init import require_hub_ready
-
-        service = runtime.make_service(runtime.settings)
-        run_async(require_hub_ready(runtime.settings, service.registry, service.clock))
     chosen = {"host": host, "port": port}
     api = runtime.settings.api.model_copy(
         update={name: value for name, value in chosen.items() if value is not None}

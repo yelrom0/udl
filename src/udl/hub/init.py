@@ -68,6 +68,10 @@ def config_lines(
     for name in names:
         lines.append("")
         lines.append(f"[hub.workspaces.{name}]")
+        lines.append(
+            "# local = true lets this workspace run programs on the hub's machine; a hub "
+            "other people use should have false."
+        )
         allowed = hub.workspaces[name].local if name in hub.workspaces else name == local
         lines.append(f"local = {'true' if allowed else 'false'}")
     return "\n".join(lines)
