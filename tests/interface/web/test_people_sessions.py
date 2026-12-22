@@ -33,7 +33,7 @@ from udl.auth.recovery import hash_recovery_code
 from udl.auth.totp import totp
 from udl.config import APISettings, WebSettings
 from udl.db.manager import DBManager
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
@@ -136,6 +136,7 @@ async def hub_client(
         hub = app.state.workspace_services.hub
         await hub.upsert_record(Workspace(name="default"))
         await add_user(hub, harness, hub_admin=admin)
+        await hub.upsert_record(Membership(user="alice", workspace="default", role=Role.OWNER))
         yield client, hub, harness, clock, app
 
 
@@ -432,9 +433,7 @@ async def test_passkey_invitation_acceptance_and_sign_in(tmp_path: Path) -> None
     assert sites.status_code == 403
 
 
-async def test_a_changed_password_and_removed_second_factor_end_other_sessions(
-    tmp_path: Path,
-) -> None:
+async def test_a_changed_password_ends_other_sessions(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
         first = await sign_in(client, clock)
         second = await sign_in(client, clock)
@@ -459,25 +458,136 @@ async def test_a_changed_password_and_removed_second_factor_end_other_sessions(
             password="a brand new password",  # noqa: S106
         )
         assert third.status_code == 200, third.text
-        third_cookie = session_cookie(third)
+
+    assert third.status_code == 200
+
+
+async def test_removing_the_second_factor_route_is_gone(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
         removed = await client.request(
             "DELETE",
             "/auth/account/totp",
-            json={"password": "a brand new password"},
-            headers=write_headers(first_cookie),
-        )
-        assert removed.status_code == 200, removed.text
-        assert removed.json()["ended_sessions"] == 1
-        third_after = await client.get("/auth/account", headers=write_headers(third_cookie))
-        first_still = await client.get("/auth/account", headers=write_headers(first_cookie))
-        no_totp = await client.post(
-            "/auth/sign-in",
-            json={"user": "alice", "password": "a brand new password"},
+            json={"password": PASSWORD},
+            headers=write_headers(cookie),
         )
 
-    assert third_after.status_code == 401
-    assert first_still.status_code == 200
-    assert no_totp.status_code == 200, no_totp.text
+    assert removed.status_code in (404, 405)
+
+
+async def test_password_and_totp_credentials_are_unique_by_user_id(tmp_path: Path) -> None:
+    assert PasswordCredential.unique == (("user_id",),)
+    assert TotpCredential.unique == (("user_id",),)
+
+
+async def test_a_passkey_only_person_is_told_the_account_has_no_password(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path, admin=False) as (client, hub, _harness, _clock, _app):
+        bob = await hub.upsert_record(
+            User(handle="bob", display_name="Bob", status=UserStatus.ACTIVE, hub_admin=False)
+        )
+        options = await client.post(
+            "/auth/passkeys/register/options", json={"user": "bob"}, headers=HEADERS
+        )
+        assert options.status_code == 200, options.text
+        verified = await client.post(
+            "/auth/passkeys/register/verify",
+            json={"user": "bob", "credential": auth.register(options.json()), "name": "Laptop"},
+            headers=HEADERS,
+        )
+        assert verified.status_code == 200, verified.text
+        sign_in_options = await client.post("/auth/passkeys/sign-in/options", json={"user": "bob"})
+        signed = await client.post(
+            "/auth/passkeys/sign-in/verify",
+            json={"credential": auth.authenticate(sign_in_options.json())},
+        )
+        assert signed.status_code == 200, signed.text
+        cookie = session_cookie(signed)
+        changed = await client.post(
+            "/auth/account/password",
+            json={"current_password": PASSWORD, "new_password": "a new password"},
+            headers=write_headers(cookie),
+        )
+    assert bob.handle == "bob"
+    assert changed.status_code == 404, changed.text
+    assert "no password" in changed.text.lower()
+
+
+async def test_changing_password_retries_once_when_the_swap_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        original = hub.swap_record
+        calls = 0
+
+        async def losing_once[R: Record](old: R, new: R) -> bool:
+            nonlocal calls
+            if isinstance(old, PasswordCredential):
+                calls += 1
+                if calls == 1:
+                    return False
+            return await original(old, new)
+
+        monkeypatch.setattr(hub, "swap_record", losing_once)
+        changed = await client.post(
+            "/auth/account/password",
+            json={"current_password": PASSWORD, "new_password": "a brand new password"},
+            headers=write_headers(cookie),
+        )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["changed"] is True
+    assert calls == 2
+
+
+async def test_changing_password_fails_when_both_swaps_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        original = hub.swap_record
+        calls = 0
+
+        async def always_lose[R: Record](old: R, new: R) -> bool:
+            nonlocal calls
+            if isinstance(old, PasswordCredential):
+                calls += 1
+                return False
+            return await original(old, new)
+
+        monkeypatch.setattr(hub, "swap_record", always_lose)
+        changed = await client.post(
+            "/auth/account/password",
+            json={"current_password": PASSWORD, "new_password": "a brand new password"},
+            headers=write_headers(cookie),
+        )
+    assert changed.status_code == 403, changed.text
+    assert calls == 2
+
+
+async def test_create_token_refuses_a_workspace_the_person_is_not_a_member_of(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        refused = await client.post(
+            "/auth/account/tokens",
+            json={"name": "laptop", "scopes": ["read"], "workspaces": ["other"]},
+            headers=write_headers(cookie),
+        )
+        allowed = await client.post(
+            "/auth/account/tokens",
+            json={"name": "laptop", "scopes": ["read"], "workspaces": ["default"]},
+            headers=write_headers(cookie),
+        )
+    assert refused.status_code == 403, refused.text
+    assert allowed.status_code == 201, allowed.text
 
 
 async def test_a_second_factor_can_be_set_up_confirmed_and_replaced(tmp_path: Path) -> None:
@@ -695,18 +805,9 @@ async def test_a_signed_in_person_may_register_passkeys_only_for_themselves(
     tmp_path: Path,
 ) -> None:
     auth = authenticator()
-    async with hub_client(tmp_path, admin=False) as (client, hub, _harness, clock, _app):
-        bob = await hub.upsert_record(
-            User(handle="bob", display_name="Bob", status=UserStatus.ACTIVE, hub_admin=False)
-        )
-        await hub.upsert_record(
-            PasswordCredential(user="bob", user_id=bob.id, hash=hash_password("bobs password"))
-        )
-        await clock.advance(timedelta(seconds=30))
-        answer = await client.post(
-            "/auth/sign-in",
-            json={"user": "bob", "password": "bobs password"},
-        )
+    async with hub_client(tmp_path, admin=False) as (client, hub, harness, clock, _app):
+        await add_user(hub, harness, handle="bob", hub_admin=False)
+        answer = await sign_in(client, clock, user="bob")
         assert answer.status_code == 200, answer.text
         cookie = session_cookie(answer)
         other = await client.post(

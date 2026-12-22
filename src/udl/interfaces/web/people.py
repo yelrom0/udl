@@ -10,7 +10,6 @@ a signed-in person who is not a hub admin may reach only these (closed by defaul
 """
 
 # System Imports
-import contextlib
 import hashlib
 from datetime import datetime
 from typing import Final
@@ -418,7 +417,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 credential.model_copy(update={"hash": checked.rehashed}),
             )
         totp = await totp_credential(user)
-        if totp is not None and not await check_totp_or_recovery(totp, body.code or ""):
+        if totp is None or not await check_totp_or_recovery(totp, body.code or ""):
             lockout.fail(lockout_key, client, known=True)
             raise Unauthorized(BAD_SIGN_IN, hint=BAD_SIGN_IN_HINT)
         lockout.succeeded(lockout_key, client)
@@ -547,18 +546,31 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         except ValueError:
             return _bad_body('A password change is {"current_password", "new_password"}')
         credential = await password_credential(user)
-        if (
-            credential is None
-            or not verify_password(body.current_password, credential.hash).matches
-        ):
+        if credential is None:
+            raise DoesNotExist(
+                "This account has no password",
+                hint="Sign in with your passkey, or ask a hub admin to reset it.",
+            )
+        if not verify_password(body.current_password, credential.hash).matches:
             raise Unauthorized(
                 "The current password is wrong",
                 hint="Enter your current password to change it.",
             )
-        await hub.swap_record(
-            credential,
-            credential.model_copy(update={"hash": hash_password(body.new_password)}),
-        )
+        new_hash = hash_password(body.new_password)
+        updated = credential.model_copy(update={"hash": new_hash})
+        if not await hub.swap_record(credential, updated):
+            current = await password_credential(user)
+            if current is None:
+                raise DoesNotExist(
+                    "This account has no password",
+                    hint="Sign in with your passkey, or ask a hub admin to reset it.",
+                )
+            updated = current.model_copy(update={"hash": new_hash})
+            if not await hub.swap_record(current, updated):
+                raise NotAllowed(
+                    "The password was changed by another request",
+                    hint="Try changing it again.",
+                )
         ended = await person_sessions().sign_out_others(user.id, keep=session.id)
         return answer(request, {"changed": True, "ended_sessions": ended})
 
@@ -599,24 +611,6 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         updated = await totp_credential(user)
         return answer(request, {"confirmed": bool(updated and updated.confirmed)})
 
-    async def totp_remove(request: Request) -> Response:
-        user, session = await current_person(request)
-        try:
-            body = PasswordBody.model_validate_json(await request.body())
-        except ValueError:
-            return _bad_body('Removing a second factor is {"password"}')
-        credential = await password_credential(user)
-        if credential is None or not verify_password(body.password, credential.hash).matches:
-            raise Unauthorized("That password is not right", hint="Confirm with your password.")
-        existing = await totp_credential(user)
-        if existing is None:
-            return answer(request, {"removed": False, "ended_sessions": 0})
-        await hub.delete_record(TotpCredential, existing.id)
-        with contextlib.suppress(SecretStoreError):
-            await app.state.service.secrets.delete(existing.secret)
-        ended = await person_sessions().sign_out_others(user.id, keep=session.id)
-        return answer(request, {"removed": True, "ended_sessions": ended})
-
     async def list_sessions(request: Request) -> Response:
         user, session = await current_person(request)
         sessions = await person_sessions().for_user(user.id)
@@ -650,6 +644,16 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             body = TokenCreateBody.model_validate_json(await request.body())
         except ValueError:
             return _bad_body('A personal token is {"name", "scopes", "workspaces", "expires_at"}')
+        if body.workspaces is not None:
+            memberships = await hub.list_records(
+                Membership, RecordQuery(where={"user": user.handle})
+            )
+            member_of = {membership.workspace for membership in memberships}
+            if any(workspace not in member_of for workspace in body.workspaces):
+                raise NotAllowed(
+                    "You are not a member of that workspace",
+                    hint="Ask a hub admin to add you to the workspace first.",
+                )
         issued = await AccessTokens(hub, clock=clock).issue(
             user.handle,
             body.name,
@@ -698,7 +702,6 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         Route("/auth/account/password", change_password, methods=["POST"]),
         Route("/auth/account/totp/setup", totp_setup, methods=["POST"]),
         Route("/auth/account/totp/confirm", totp_confirm, methods=["POST"]),
-        Route("/auth/account/totp", totp_remove, methods=["DELETE"]),
         Route("/auth/account/sessions", list_sessions, methods=["GET"]),
         Route("/auth/account/sessions/sign-out-others", sign_out_others, methods=["POST"]),
         Route("/auth/account/sessions/{session_id}", revoke_session, methods=["DELETE"]),

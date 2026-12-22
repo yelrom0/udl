@@ -275,7 +275,7 @@ class PasswordCredential(Record):
 
     kind = "password_credential"
     indexed = ("user", "user_id")
-    unique = (("user", "user_id"),)
+    unique = (("user_id",),)
     scope = RecordScope.HUB
 
     user: UserHandle
@@ -334,7 +334,7 @@ class TotpCredential(Record):
 
     kind = "totp_credential"
     indexed = ("user", "user_id", "confirmed")
-    unique = (("user", "user_id"),)
+    unique = (("user_id",),)
     scope = RecordScope.HUB
 
     user: UserHandle
