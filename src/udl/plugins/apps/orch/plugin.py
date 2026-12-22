@@ -644,7 +644,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "push",
                 title="Push a task's work",
-                hints=OperationHints(open_world=True),
+                hints=OperationHints(open_world=True, local=True),
             ),
             cls.operation(
                 "pr_status",
@@ -730,14 +730,14 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_runners",
                 title="List the harnesses",
-                hints=OperationHints(read_only=True, open_world=True),
+                hints=OperationHints(read_only=True, open_world=True, local=True),
                 cli=CLISpec(path=_RUNNERS, options={"host": "--host"}),
                 ui=UISpec(group="Machines", order=0),
             ),
             cls.operation(
                 "runner_install",
                 title="Install or update a harness",
-                hints=OperationHints(admin=True, open_world=True),
+                hints=OperationHints(admin=True, open_world=True, local=True),
                 cli=CLISpec(
                     path=(*_RUNNERS, "install"),
                     arguments=("host", "runner"),
@@ -748,14 +748,14 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "runner_setup",
                 title="Set a harness up",
-                hints=OperationHints(admin=True, idempotent=True),
+                hints=OperationHints(admin=True, idempotent=True, local=True),
                 cli=CLISpec(path=(*_RUNNERS, "setup"), arguments=("host", "runner")),
                 ui=UISpec(group="Machines", order=2),
             ),
             cls.operation(
                 "runner_login",
                 title="Sign a harness in",
-                hints=OperationHints(admin=True, open_world=True, mcp=False),
+                hints=OperationHints(admin=True, open_world=True, mcp=False, local=True),
                 cli=CLISpec(
                     path=(*_RUNNERS, "login"),
                     arguments=("host", "runner"),
@@ -766,28 +766,28 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "runner_login_reply",
                 title="Answer a sign-in",
-                hints=OperationHints(admin=True, open_world=True, mcp=False),
+                hints=OperationHints(admin=True, open_world=True, mcp=False, local=True),
                 cli=CLISpec(path=(*_RUNNERS, "login-reply"), arguments=("id", "text")),
                 ui=UISpec(group="Machines", order=4),
             ),
             cls.operation(
                 "runner_login_status",
                 title="Check a sign-in",
-                hints=OperationHints(admin=True, open_world=True, mcp=False),
+                hints=OperationHints(admin=True, open_world=True, mcp=False, local=True),
                 cli=CLISpec(path=(*_RUNNERS, "login-status"), arguments=("id",)),
                 ui=UISpec(group="Machines", order=5),
             ),
             cls.operation(
                 "runner_logout",
                 title="Sign a harness out",
-                hints=OperationHints(admin=True, destructive=True),
+                hints=OperationHints(admin=True, destructive=True, local=True),
                 cli=CLISpec(path=(*_RUNNERS, "logout"), arguments=("host", "runner", "confirm")),
                 ui=UISpec(group="Machines", order=6),
             ),
             cls.operation(
                 "host_health",
                 title="How the hosts are",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, local=True),
                 cli=CLISpec(path=(*_HOSTS, "health"), options={"host": "--host"}),
             ),
             cls.operation(
@@ -935,7 +935,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "import_plan",
                 title="Read plan files into udl",
-                hints=OperationHints(admin=True, idempotent=True),
+                hints=OperationHints(admin=True, idempotent=True, local=True),
                 cli=CLISpec(path=("orch", "import"), arguments=("files",)),
                 ui=UISpec(group="Import", order=0),
             ),
@@ -1004,7 +1004,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "chat_start",
                 title="Start a chat with your own harness",
-                hints=OperationHints(open_world=True),
+                hints=OperationHints(open_world=True, local=True),
                 cli=CLISpec(
                     path=(*_CHATS, "start"),
                     options={
@@ -1019,7 +1019,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "chat_send",
                 title="Say something to a chat",
-                hints=OperationHints(open_world=True),
+                hints=OperationHints(open_world=True, local=True),
                 cli=CLISpec(path=(*_CHATS, "send"), arguments=("chat", "text")),
             ),
             cls.operation(
@@ -1056,7 +1056,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "chat_permission",
                 title="Answer what a chat's harness asked",
-                hints=OperationHints(),
+                hints=OperationHints(local=True),
                 cli=CLISpec(path=(*_CHATS, "allow"), arguments=("chat", "request")),
             ),
         ]
@@ -1337,14 +1337,12 @@ class Orch(AppPlugin[OrchSettings]):
             return None
         try:
             provider = service.registry.get(AI, connection.plugin)
-            made = provider(
-                await load_secrets(
-                    provider.options_model.model_validate(connection.options),
-                    service.secrets,
-                ),
-                http=service.http,
-                clock=self.clock,
+            options = await load_secrets(
+                provider.options_model.model_validate(connection.options),
+                service.secrets,
             )
+            service.require_local_for(options)
+            made = provider(options, http=service.http, clock=self.clock)
             return await made.health(), connection.name
         except (UDLError, PluginError, ValidationError, SecretStoreError) as error:
             log.warning("orch could not read the provider %s: %s", connection.plugin, error)

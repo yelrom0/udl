@@ -521,6 +521,13 @@ class FetchQueue:
                 task.uncancel()
             ended = ItemStatus.INTERRUPTED if self._closing else ItemStatus.CANCELLED
             await self._end(running, item_id, ended)
+        except UDLError as e:
+            await self._update(
+                running,
+                running.items[item_id],
+                status=ItemStatus.FAILED,
+                error=e.to_info(),
+            )
         except Exception as e:  # (a bug: the URL fails, never the queue)
             log.exception("The fetch of %s failed unexpectedly", running.items[item_id].url)
             error = DownloadError(f"{type(e).__name__}: {e}").to_info()

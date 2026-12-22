@@ -6676,6 +6676,14 @@
             "description": "The URL template of each workspace's database, with `{workspace}` in it.",
             "title": "Workspace Db",
             "type": "string"
+          },
+          "workspaces": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WorkspaceSettings"
+            },
+            "description": "Each workspace's own settings, by name.",
+            "title": "Workspaces",
+            "type": "object"
           }
         },
         "title": "HubSettings",
@@ -12198,6 +12206,18 @@
             "description": "The udl that holds (or last held) the automations' lease: its host:process:random.",
             "title": "Holder"
           },
+          "hub_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is wrong with the hub's own database, when it cannot be read (no passwords).",
+            "title": "Hub Error"
+          },
           "last_dispatch": {
             "anyOf": [
               {
@@ -16812,6 +16832,21 @@
           "automations"
         ],
         "title": "WorkspaceRuntimeStatus",
+        "type": "object"
+      },
+      "WorkspaceSettings": {
+        "additionalProperties": false,
+        "description": "A workspace's own settings: `[hub.workspaces.<name>]`.",
+        "properties": {
+          "local": {
+            "default": false,
+            "description": "Whether operations that run on this machine are allowed in the workspace (the config file\nonly sets it).",
+            "fileOnly": true,
+            "title": "Local",
+            "type": "boolean"
+          }
+        },
+        "title": "WorkspaceSettings",
         "type": "object"
       },
       "WorkspaceStatus": {

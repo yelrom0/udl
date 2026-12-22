@@ -36,6 +36,7 @@ from udl.interfaces.cli.commands import (
     downloads,
     fetch,
     hosts,
+    hub,
     probe,
     secrets,
     servers,
@@ -231,6 +232,7 @@ app.add_typer(chains.app, name="chain")
 app.add_typer(system.db, name="db")
 app.add_typer(system.plugins, name="plugins")
 app.add_typer(system.config, name="config")
+app.add_typer(hub.app, name="hub")
 app.command("serve")(servers.serve)
 app.command("mcp")(servers.mcp)
 app.add_typer(browser.app, name="browser")

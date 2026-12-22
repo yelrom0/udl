@@ -32,7 +32,7 @@ stopped blocking is noticed). A rung the caller names is where it starts, whatev
 # System Imports
 import http.cookiejar
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -68,7 +68,7 @@ from udl.fetch.content import (
     is_javascript_shell,
     media_type,
 )
-from udl.http import USER_AGENT
+from udl.http import USER_AGENT, settled
 from udl.plugins.downloaders.base import CancelToken, Cookie, cancellable
 from udl.plugins.downloaders.errors import http_status_error, httpx_error
 
@@ -357,15 +357,15 @@ class HttpStatic:
     ) -> Snapshot:
         limit = self._settings.max_page
         try:
-            async with (
+            client = settled(
                 httpx.AsyncClient(
                     headers=dict(headers),
                     cookies=jar,  # (shared: what the site sets is kept in it)
                     follow_redirects=True,
                     timeout=self._settings.timeout.total_seconds(),
-                ) as client,
-                client.stream("GET", url) as response,
-            ):
+                )
+            )
+            async with client, client.stream("GET", url) as response:
                 body = bytearray()
                 truncated = False
                 async for chunk in response.aiter_bytes():
@@ -442,6 +442,7 @@ class Fetcher:
         tabs: Tabs,
         sites: FetchSites,
         clock: Clock,
+        guard: Callable[[], None] | None = None,
     ) -> None:
         self.settings = settings
         self.static = static
@@ -449,6 +450,7 @@ class Fetcher:
         self.tabs = tabs
         self.sites = sites
         self.clock = clock
+        self.guard = guard or (lambda: None)
 
     async def settle(self) -> None:
         """Write what plain requests were given back to udl's browser profile (a batch
@@ -464,6 +466,7 @@ class Fetcher:
 
     async def fetch(self, url: URL, options: FetchOptions, *, cancel: CancelToken) -> FetchOutcome:
         """Read `url`'s page, climbing the ladder as far as it has to. Raises Cancelled."""
+        self.guard()
         known = await self.sites.get(url.site_key)
         start, relearning = self._start(known, options.via)
         attempts: list[FetchAttempt] = []
