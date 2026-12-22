@@ -14,7 +14,7 @@ import asyncio
 import contextlib
 import hashlib
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID, uuid4
@@ -91,9 +91,9 @@ class _PasswordInvitePending:
     """An invitation acceptance waiting for the first TOTP code."""
 
     user_id: UUID
-    secret: str
+    secret: str = field(repr=False)
     ref: SecretRef
-    recovery_codes: list[str]
+    recovery_codes: list[str] = field(repr=False)
     recovery_hashes: list[str]
     expires_at: datetime
 
@@ -350,9 +350,13 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         with contextlib.suppress(SecretStoreError, ConfigError):
             await app.state.service.secrets.delete(ref)
 
-    async def new_totp_secret(user_id: UUID) -> tuple[str, SecretRef]:
+    def make_totp_secret(user_id: UUID) -> tuple[str, SecretRef]:
         secret = generate_secret()
         ref = SecretRef.of("hub", "auth", str(user_id), "totp", secrets.token_hex(8))
+        return secret, ref
+
+    async def new_totp_secret(user_id: UUID) -> tuple[str, SecretRef]:
+        secret, ref = make_totp_secret(user_id)
         await app.state.service.secrets.set(ref, SecretStr(secret))
         return secret, ref
 
@@ -521,11 +525,9 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             return _bad_body('A password invitation start is {"token"}')
         invite = await live_invite(body.token)
         prune_password_invites()
-        previous = password_invites.pop(invite.id, None)
-        if previous is not None:
-            await delete_secret(previous.ref)
+        password_invites.pop(invite.id, None)
         user_id = uuid4()
-        secret, ref = await new_totp_secret(user_id)
+        secret, ref = make_totp_secret(user_id)
         codes = generate_recovery_codes()
         expires_at = clock.now() + INVITE_PENDING_LIFETIME
         password_invites[invite.id] = _PasswordInvitePending(
@@ -585,7 +587,12 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             last_step=step,
             recovery_hashes=pending.recovery_hashes,
         )
-        user = await create_invited_account(invite, candidate, [password, totp])
+        await app.state.service.secrets.set(pending.ref, SecretStr(pending.secret))
+        try:
+            user = await create_invited_account(invite, candidate, [password, totp])
+        except Exception:
+            await delete_secret(pending.ref)
+            raise
         password_invites.pop(invite.id, None)
         token = await person_sessions().sign_in(
             user,
@@ -764,6 +771,11 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             return _bad_body('A second-factor setup is {"code"} or {}')
         client = client_of(request)
         require_not_locked(user.handle, client)
+        if await password_credential(user) is None:
+            raise DoesNotExist(
+                "This account has no password",
+                hint="Add a password before setting up a second factor.",
+            )
         await prune_totp_replacements()
         existing = await totp_credential(user)
         if existing is not None and existing.confirmed:

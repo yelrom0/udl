@@ -535,9 +535,18 @@ async def test_a_passkey_only_person_is_told_the_account_has_no_password(
             json={"current_password": PASSWORD, "new_password": "a new password"},
             headers=write_headers(cookie),
         )
+        totp_setup = await client.post(
+            "/auth/account/totp/setup", json={}, headers=write_headers(cookie)
+        )
+        totp_records = await hub.list_records(
+            TotpCredential, RecordQuery(where={"user_id": bob.id})
+        )
     assert bob.handle == "bob"
     assert changed.status_code == 404, changed.text
     assert "no password" in changed.text.lower()
+    assert totp_setup.status_code == 404, totp_setup.text
+    assert "no password" in totp_setup.text.lower()
+    assert totp_records == []
 
 
 async def test_changing_password_retries_once_when_the_swap_lost(
@@ -943,6 +952,66 @@ async def test_a_cancelled_passkey_prompt_leaves_the_invitation_unused(tmp_path:
         users = await hub.list_records(User, RecordQuery(where={"handle": "dana"}))
         assert len(users) == 1
         assert users[0].email == "dana@example.com"
+
+
+async def test_password_invitation_options_store_no_secret_and_accept_stores_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        token = "secret-timing-token"  # noqa: S105
+        invite = await hub.upsert_record(
+            Invite(
+                workspace="default",
+                role=Role.MEMBER,
+                email="frank@example.com",
+                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                created_by="alice",
+            )
+        )
+        before = set(await harness.secrets.list())
+        options = await client.post("/auth/invite/password/options", json={"token": token})
+        assert options.status_code == 200, options.text
+        secret = options.json()["secret"]
+        assert set(await harness.secrets.list()) == before
+
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
+        original_upsert = hub.upsert_record
+
+        async def failing_membership(record: Record) -> Record:
+            if isinstance(record, Membership):
+                raise RuntimeError("disk full")
+            return await original_upsert(record)
+
+        monkeypatch.setattr(hub, "upsert_record", failing_membership)
+        with pytest.raises(RuntimeError, match="disk full"):
+            await client.post(
+                "/auth/invite/accept",
+                json={
+                    "token": token,
+                    "handle": "frank",
+                    "password": "franks password",
+                    "code": code,
+                },
+            )
+        assert set(await harness.secrets.list()) == before
+        assert await hub.list_records(User, RecordQuery(where={"handle": "frank"})) == []
+        unchanged = await hub.get_record(Invite, invite.id)
+        assert unchanged is not None
+        assert unchanged.used_by is None
+
+        monkeypatch.setattr(hub, "upsert_record", original_upsert)
+        accepted = await client.post(
+            "/auth/invite/accept",
+            json={
+                "token": token,
+                "handle": "frank",
+                "password": "franks password",
+                "code": code,
+            },
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert len(set(await harness.secrets.list()) - before) == 1
 
 
 async def test_an_expired_password_setup_creates_nothing(tmp_path: Path) -> None:
