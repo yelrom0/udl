@@ -180,7 +180,7 @@ class WorkspaceServices:
             service = self._build(workspace)
             try:
                 await service.start()
-            except Exception:
+            except BaseException:
                 with contextlib.suppress(Exception):
                     await service.close()
                 raise
