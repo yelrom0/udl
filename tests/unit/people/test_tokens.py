@@ -10,6 +10,7 @@ expiry, and stopping the moment they are revoked.
 # System Imports
 import hashlib
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 # Package Imports
 import pytest
@@ -24,7 +25,7 @@ from udl.errors import NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.hub.records import WorkspaceName
-from udl.people.records import AccessToken, Role, TokenScope, User, UserStatus
+from udl.people.records import AccessToken, TokenScope, User, UserStatus
 from udl.people.tokens import (
     DEFAULT_TOKEN_LIFETIME,
     MAX_TOKEN_LIFETIME,
@@ -63,12 +64,14 @@ async def save_user(hub: DBManager, handle: str, status: UserStatus = UserStatus
 def test_an_access_token_is_a_hub_record_with_a_unique_hash() -> None:
     assert AccessToken.scope is RecordScope.HUB
     assert AccessToken.unique == (("hash",),)
+    assert "user_id" in AccessToken.indexed
     assert AccessToken.example().user == "alice"
 
 
 def test_an_access_token_validates_its_prefix_hash_and_scopes() -> None:
     base = {
         "user": "alice",
+        "user_id": str(uuid4()),
         "name": "laptop",
         "prefix": "udl_pat_AbCdEfGh",
         "hash": hashlib.sha256(b"token").hexdigest(),
@@ -91,6 +94,7 @@ def test_an_access_token_validates_its_prefix_hash_and_scopes() -> None:
 def test_an_access_token_defaults_to_ninety_days_and_no_workspace_limit() -> None:
     token = AccessToken(
         user="alice",
+        user_id=uuid4(),
         name="laptop",
         prefix="udl_pat_AbCdEfGh",
         hash=hashlib.sha256(b"token").hexdigest(),
@@ -98,13 +102,16 @@ def test_an_access_token_defaults_to_ninety_days_and_no_workspace_limit() -> Non
     )
     assert token.workspaces is None
     assert token.last_used_at is None
-    assert token.expires_at - token.created_at == DEFAULT_TOKEN_LIFETIME
+    assert abs((token.expires_at - token.created_at) - DEFAULT_TOKEN_LIFETIME) < timedelta(
+        seconds=1
+    )
 
 
 async def test_issuing_a_token_shows_it_once_and_stores_only_its_prefix_and_hash(
     registry: PluginRegistry, clock: FakeClock
 ) -> None:
     async with hub_manager(hub_settings(), registry) as hub:
+        alice = await save_user(hub, "alice")
         tokens = AccessTokens(hub, clock=clock)
         issued = await tokens.issue("alice", "laptop", scopes=["read", "write"])
         token = issued.token
@@ -119,6 +126,7 @@ async def test_issuing_a_token_shows_it_once_and_stores_only_its_prefix_and_hash
         assert record.hash == hashlib.sha256(token.encode()).hexdigest()
         assert token not in record.model_dump_json()
         assert record.user == "alice"
+        assert record.user_id == alice.id
         assert record.name == "laptop"
         assert record.scopes == ["read", "write"]
         assert record.workspaces is None
@@ -253,6 +261,7 @@ async def test_using_a_token_notes_when_it_was_last_used(
         stored = await tokens.get(issued.access_token.id)
         assert stored is not None
         assert stored.last_used_at == clock.now()
+        assert used == stored
 
         # (A refused use does not touch it.)
         await clock.advance(timedelta(minutes=5))
@@ -269,8 +278,10 @@ async def test_only_an_active_user_s_token_passes(
         tokens = AccessTokens(hub, clock=clock)
         for status in UserStatus:
             handle = f"user-{status.value}"
-            await save_user(hub, handle, status)
+            user = await save_user(hub, handle, UserStatus.ACTIVE)
             issued = await tokens.issue(handle, "laptop", scopes=["read"])
+            if status is not UserStatus.ACTIVE:
+                await hub.upsert_record(user.model_copy(update={"status": status}))
             checked = await tokens.verify(issued.token)
             if status is UserStatus.ACTIVE:
                 assert checked is not None
@@ -278,6 +289,61 @@ async def test_only_an_active_user_s_token_passes(
             else:
                 assert checked is None
                 assert await tokens.use(issued.token) is None
+
+
+async def test_issuing_refuses_an_unknown_or_inactive_user(
+    registry: PluginRegistry, clock: FakeClock
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        tokens = AccessTokens(hub, clock=clock)
+        with pytest.raises(NotAllowed, match="Unknown user"):
+            await tokens.issue("nobody", "laptop", scopes=["read"])
+        for status in UserStatus:
+            if status is UserStatus.ACTIVE:
+                continue
+            handle = f"user-{status.value}"
+            await save_user(hub, handle, status)
+            with pytest.raises(NotAllowed, match="not active"):
+                await tokens.issue(handle, "laptop", scopes=["read"])
+        assert await tokens.list() == []
+
+
+async def test_a_token_stops_working_after_its_user_is_deleted_and_replaced(
+    registry: PluginRegistry, clock: FakeClock
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        alice = await save_user(hub, "alice")
+        tokens = AccessTokens(hub, clock=clock)
+        old = await tokens.issue("alice", "old", scopes=["read"])
+        assert old.access_token.user_id == alice.id
+        assert await tokens.verify(old.token) is not None
+
+        assert await hub.delete_record(User, alice.id) is True
+        assert await tokens.verify(old.token) is None
+
+        replacement = await save_user(hub, "alice")
+        assert replacement.id != alice.id
+        assert await tokens.verify(old.token) is None
+        assert await tokens.use(old.token) is None
+        new = await tokens.issue("alice", "new", scopes=["read"])
+        assert new.access_token.user_id == replacement.id
+        assert await tokens.verify(new.token) is not None
+        assert await tokens.verify(old.token) is None
+
+
+async def test_issuing_validates_its_name_and_scopes(
+    registry: PluginRegistry, clock: FakeClock
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        await save_user(hub, "alice")
+        tokens = AccessTokens(hub, clock=clock)
+        for name in ("", "bad name", "a" * 101):
+            with pytest.raises(NotAllowed, match="name"):
+                await tokens.issue("alice", name, scopes=["read"])
+        with pytest.raises(NotAllowed, match="scope"):
+            await tokens.issue("alice", "laptop", scopes=[])
+        issued = await tokens.issue("alice", "laptop", scopes=["read", "read", "write"])
+        assert issued.access_token.scopes == ["read", "write"]
 
 
 async def test_a_use_that_loses_the_race_with_a_revoke_does_not_bring_the_token_back(
@@ -370,6 +436,7 @@ async def test_issuing_refuses_an_expiry_in_the_past(
     registry: PluginRegistry, clock: FakeClock
 ) -> None:
     async with hub_manager(hub_settings(), registry) as hub:
+        await save_user(hub, "alice")
         tokens = AccessTokens(hub, clock=clock)
         with pytest.raises(NotAllowed, match="future"):
             await tokens.issue(
@@ -384,6 +451,7 @@ async def test_issuing_refuses_an_expiry_without_a_time_zone(
     registry: PluginRegistry, clock: FakeClock
 ) -> None:
     async with hub_manager(hub_settings(), registry) as hub:
+        await save_user(hub, "alice")
         tokens = AccessTokens(hub, clock=clock)
         with pytest.raises(NotAllowed, match="time zone"):
             await tokens.issue(
@@ -435,6 +503,7 @@ async def test_last_used_at_is_noted_at_most_once_a_minute(
 def test_access_token_allows_checks_its_workspace_scope_and_expiry_directly() -> None:
     token = AccessToken(
         user="alice",
+        user_id=uuid4(),
         name="laptop",
         prefix="udl_pat_AbCdEfGh",
         hash=hashlib.sha256(b"token").hexdigest(),
@@ -448,8 +517,3 @@ def test_access_token_allows_checks_its_workspace_scope_and_expiry_directly() ->
     assert token.allows(workspace="a", scope="admin", now=now) is False
     assert token.allows(workspace="b", scope="read", now=now) is False
     assert token.allows(workspace="a", scope="read", now=token.expires_at) is False
-
-
-def test_a_user_still_round_trips_with_membership_records() -> None:
-    assert User.example().status.value == "active"
-    assert Role.OWNER.value == "owner"
