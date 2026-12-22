@@ -57,6 +57,7 @@ test.describe("a browser pairs itself", () => {
 	}) => {
 		const answer = await request.post("/web/pairing", {
 			headers: { "X-API-Key": API_KEY },
+			data: {},
 		});
 		expect(answer.status()).toBe(200);
 		const { links } = (await answer.json()) as { links: string[] };
