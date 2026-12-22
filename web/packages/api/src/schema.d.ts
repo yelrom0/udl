@@ -6993,6 +6993,12 @@ export interface components {
              */
             public_url?: string | null;
             /**
+             * Trusted Proxies
+             * @description The CIDRs of the reverse proxies whose X-Forwarded-For and X-Forwarded-Proto are
+             *     believed. Empty trusts nobody, loopback included.
+             */
+            trusted_proxies?: string[];
+            /**
              * Workspace Db
              * @description The URL template of each workspace's database, with `{workspace}` in it.
              */

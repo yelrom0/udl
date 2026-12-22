@@ -226,11 +226,13 @@ def test_config_lines_round_trip_through_tomllib_and_hub_settings(tmp_path: Path
             ],
             "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
             "public_url": "https://hub.example.com/",
+            "trusted_proxies": ["10.0.0.0/8", "127.0.0.1/32"],
             "max_active_runtimes": 7,
             "workspaces": {"default": {"local": True}, "acme": {}},
         }
     )
 
+    assert hub.model_fields_set == set(HubSettings.model_fields)
     parsed = tomllib.loads(config_lines(hub))
     again = HubSettings.model_validate(parsed["hub"])
 
