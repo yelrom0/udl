@@ -17,6 +17,7 @@ default), it answers only requests for localhost: a web page that points its own
 """
 
 # System Imports
+import asyncio
 import importlib.metadata
 import ipaddress
 import logging
@@ -29,6 +30,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -38,7 +40,9 @@ from udl.automations.runtime import AutomationRuntime
 from udl.config import Settings
 from udl.core.operations import Caller, current_caller
 from udl.core.service import ServiceFactory, UDLService
-from udl.errors import ErrorCode, ErrorInfo, NotAllowed, UDLError, Unauthorized
+from udl.db.manager import DBManager
+from udl.errors import ErrorCode, ErrorInfo, NotAllowed, PluginError, UDLError, Unauthorized
+from udl.hub.manager import hub_manager
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
@@ -87,6 +91,9 @@ _LOCAL_HOSTS: Final = frozenset({"localhost"})
 
 MCP_PATH: Final = "/mcp"
 
+READY_TIMEOUT: Final = 2.0
+"""How long /readyz waits for the primary database's health check before answering 503."""
+
 _DESCRIPTION: Final = """\
 udl works out how to download a URL (yt-dlp, gallery-dl, a plain HTTP download, the page's
 HTML, or a browser) and remembers what worked for the site.
@@ -121,19 +128,37 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     The service is made first: the operations its plugins add are routes too."""
 
     service = make_service(settings)
-    base = settings.public_url or f"http://127.0.0.1:{settings.api.port}"
+    public = settings.public_url
+    public_host = urlsplit(public).hostname if public else None
+    base = public or f"http://127.0.0.1:{settings.api.port}"
     service.accounts.callback_url = f"{base.rstrip('/')}{CALLBACK_PATH}"  # (OAuth's answers)
     mcp = create_server(lambda: service, service.operations)
-    mcp_app = mcp.streamable_http_app(streamable_http_path=MCP_PATH, host=settings.api.host)
+    mcp_app = mcp.streamable_http_app(
+        streamable_http_path=MCP_PATH,
+        host=settings.api.host,
+        transport_security=_mcp_transport_security(settings, public_host),
+    )
+    hub_db: DBManager | None = None
+    if settings.hub.enabled:
+        try:
+            hub_db = hub_manager(settings.hub, service.registry, clock=service.clock)
+        except PluginError:
+            hub_db = None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         async with service, mcp.session_manager.run():
-            if not settings.automations.enabled:
-                yield
-                return
-            async with AutomationRuntime(service):  # (unless [automations] enabled = false)
-                yield
+            if hub_db is not None:
+                await hub_db.connect()
+            try:
+                if not settings.automations.enabled:
+                    yield
+                    return
+                async with AutomationRuntime(service):  # (unless [automations] enabled = false)
+                    yield
+            finally:
+                if hub_db is not None:
+                    await hub_db.close()
 
     app = FastAPI(
         title="udl",
@@ -144,11 +169,12 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     )
     app.state.settings = settings
     app.state.service = service
+    app.state.hub_db = hub_db
     app.state.sessions = session_store(settings)
     # (Health checks call these by address, with any Host, and need no key: a status and no
     # other detail.)
-    for health_path in ("/healthz", "/readyz"):
-        app.router.routes.insert(0, Route(health_path, _health, methods=["GET"]))
+    app.router.routes.insert(0, Route("/healthz", _health, methods=["GET"]))
+    app.router.routes.insert(0, Route("/readyz", _ready, methods=["GET"]))
     # (The event stream before the generated routes: /events/stream is not /events/{id}.)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)
@@ -179,16 +205,75 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
 
     app.add_middleware(CalledThroughTheAPI)
     app.add_middleware(ForwardedHeaders, trusted_proxies=settings.hub.trusted_proxies)
-    public = settings.public_url
-    public_host = urlsplit(public).hostname if public else None
     if public_host is not None or is_local(settings.api.host):
         app.add_middleware(LocalHostsOnly, public_host=public_host)
     return app
 
 
+def _mcp_transport_security(
+    settings: Settings, public_host: str | None
+) -> TransportSecuritySettings | None:
+    """What the MCP server's own Host and Origin check allows: the loopback names and, when
+    set, `public_url`'s host and origin, on any bind address."""
+    if public_host is None and not is_local(settings.api.host):
+        return None
+    hosts = [
+        "127.0.0.1",
+        "127.0.0.1:*",
+        "localhost",
+        "localhost:*",
+        "[::1]",
+        "[::1]:*",
+    ]
+    origins = [
+        "http://127.0.0.1",
+        "http://127.0.0.1:*",
+        "http://localhost",
+        "http://localhost:*",
+        "http://[::1]",
+        "http://[::1]:*",
+    ]
+    public = settings.public_url
+    if public is not None:
+        parsed = urlsplit(public)
+        netloc = parsed.netloc
+        hosts.extend([netloc, f"{netloc}:*"] if parsed.port is None else [netloc])
+        if public_host is not None:
+            bracketed = f"[{public_host}]" if ":" in public_host else public_host
+            hosts.extend([public_host, bracketed, f"{bracketed}:*"])
+        origins.append(f"{parsed.scheme}://{netloc}")
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(dict.fromkeys(hosts)),
+        allowed_origins=list(dict.fromkeys(origins)),
+    )
+
+
 async def _health(request: Request) -> JSONResponse:
-    """A health check's answer: its status and no other detail."""
+    """Liveness: udl is answering; it never touches the database."""
     return JSONResponse({"status": "ok"})
+
+
+async def _ready(request: Request) -> JSONResponse:
+    """Readiness: the primary database (on a hub, the hub's own) answers its health check."""
+    service: UDLService = request.app.state.service
+    workspace_services = getattr(request.app.state, "workspace_services", None)
+    if workspace_services is not None:
+        manager: DBManager | None = workspace_services.hub
+    elif request.app.state.settings.hub.enabled and request.app.state.hub_db is not None:
+        manager = request.app.state.hub_db
+    else:
+        manager = service.db
+    healthy = False
+    if manager is not None:
+        try:
+            async with asyncio.timeout(READY_TIMEOUT):
+                healthy = await manager.database(manager.primary).health()
+        except Exception as error:  # noqa: BLE001 - readiness reports it, never raises
+            log.warning("The primary database failed its readiness check: %s", type(error).__name__)
+    if healthy:
+        return JSONResponse({"status": "ok"})
+    return JSONResponse({"status": "unavailable"}, 503)
 
 
 # ---------------------------------------------------------------------------------------------

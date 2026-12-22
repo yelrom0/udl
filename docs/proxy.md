@@ -30,8 +30,11 @@ api_key = "a long random secret"
 - `udl serve` refuses to start when `public_url`'s host is not loopback and `api.api_key` is
   unset. On a hub, every request without a key is the owner; behind a proxy, anyone who finds
   the public URL would otherwise be the owner.
-- `/healthz` and `/readyz` answer any Host, without a key, with `{"status": "ok"}` and no other
-  detail. Use them for the proxy's or Kubernetes' health checks.
+- `/healthz` answers any Host, without a key, with `{"status": "ok"}` and never touches the
+  database. `/readyz` does the same after checking the primary database's health (on a hub, the
+  hub's own database); if that check fails, raises, or takes over 2 s, it answers 503 with
+  `{"status": "unavailable"}` and no other detail. Use them for the proxy's or Kubernetes'
+  health checks.
 
 ## Caddy
 
@@ -49,14 +52,32 @@ Caddy sets `X-Forwarded-For` and `X-Forwarded-Proto` itself; do not pass a clien
 
 ## Pangolin (Traefik in front, Newt tunnel to udl)
 
-Pangolin runs Traefik at the edge and a Newt tunnel client next to udl. Newt connects out to
-Pangolin and forwards to udl on loopback, so on the udl side the peer is Newt's loopback
-address (`127.0.0.1` or `::1`): add it to `trusted_proxies`.
+Pangolin runs Traefik at the edge. How udl sees Newt depends on where Newt runs:
 
-In Pangolin, point the resource's target at `http://127.0.0.1:8765` and enable the proxy's
-forwarded headers. Set `[hub] public_url` to the Pangolin resource URL
-(`https://udl.example.com`). Traefik adds `X-Forwarded-For` and `X-Forwarded-Proto`; udl
-ignores them unless Newt's peer address is in `trusted_proxies`.
+**Newt in a container (the usual set-up).** Newt connects out to Pangolin and forwards to udl
+over a shared Docker network. udl sees Newt's address on that network (for example
+`172.18.0.2`), not loopback. Run udl in its own container bound to `0.0.0.0`, put both on the
+same Docker network, and set `[hub] trusted_proxies` to that network's subnet (for example
+`172.18.0.0/16`; use your network's actual range). In Pangolin, point the resource's target at
+udl's name on the shared network, for example `http://udl:8765` — `http://127.0.0.1:8765`
+inside Newt's container would be Newt itself. Set `[hub] public_url` to the Pangolin resource
+URL (`https://udl.example.com`), and set `api.api_key`. Traefik adds `X-Forwarded-For` and
+`X-Forwarded-Proto`; udl believes them because Newt's peer address is in `trusted_proxies`.
+
+```toml
+[hub]
+public_url = "https://udl.example.com"
+trusted_proxies = ["172.18.0.0/16"]
+
+[api]
+host = "0.0.0.0"
+port = 8765
+api_key = "a long random secret"
+```
+
+**Newt on the same machine, no container.** Newt forwards to udl on loopback, so udl sees
+Newt's loopback address (`127.0.0.1` or `::1`): add `127.0.0.1/32` or `::1/128` to
+`trusted_proxies`. In Pangolin, point the resource's target at `http://127.0.0.1:8765`.
 
 ## Cloudflare Tunnel
 
@@ -118,6 +139,7 @@ Set `trusted_proxies` to the ingress controller's address or pod CIDR (for examp
 curl -H 'Host: 192.0.2.10' http://127.0.0.1:8765/healthz
 ```
 
-The body is always `{"status": "ok"}`. A request to any other path with a Host that is neither
-loopback nor `public_url`'s host is refused with `421`, even from a trusted proxy, and
-`X-Forwarded-Host` cannot change that.
+`/healthz` always answers `{"status": "ok"}`. `/readyz` answers `{"status": "ok"}` when the
+primary database is healthy and `{"status": "unavailable"}` (503) when it is not. A request to
+any other path with a Host that is neither loopback nor `public_url`'s host is refused with
+`421`, even from a trusted proxy, and `X-Forwarded-Host` cannot change that.

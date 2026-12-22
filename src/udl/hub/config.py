@@ -92,9 +92,14 @@ class HubSettings(BaseModel):
     def _check_trusted_proxies(cls, values: list[str]) -> list[str]:
         for value in values:
             try:
-                ipaddress.ip_network(value, strict=False)
+                network = ipaddress.ip_network(value, strict=False)
             except ValueError as error:
                 raise ValueError(f"trusted_proxies entry {value!r} is not a CIDR") from error
+            if network.prefixlen == 0:
+                raise ValueError(
+                    f"trusted_proxies entry {value!r} trusts every address; name the proxy's "
+                    "network instead"
+                )
         return values
 
     workspace_db: str = Field(default_factory=_default_workspace_db)

@@ -32,7 +32,8 @@ def parse_networks(entries: Sequence[str]) -> tuple[Network, ...]:
 
 
 def is_trusted(address: Address, networks: Sequence[Network]) -> bool:
-    """Whether `address` is one of the trusted proxies."""
+    """Whether `address` is one of the trusted proxies (an IPv4-mapped IPv6 address as IPv4)."""
+    address = _unmapped(address)
     return any(address.version == network.version and address in network for network in networks)
 
 
@@ -43,18 +44,29 @@ def _parse_address(text: str) -> Address | None:
         return None
 
 
+def _unmapped(address: Address) -> Address:
+    """`address`, or its IPv4 form when it is an IPv4-mapped IPv6 address (`::ffff:...`)."""
+    if isinstance(address, ipaddress.IPv6Address):
+        mapped = address.ipv4_mapped
+        if mapped is not None:
+            return mapped
+    return address
+
+
 def client_from_forwarded(peer: str, forwarded: str, networks: Sequence[Network]) -> str:
     """The client's address from an X-Forwarded-For value sent by the trusted proxy `peer`.
 
     Walk the entries from the right, skipping trusted proxies. The first untrusted address is
     the client; entries to its left are never believed. A malformed entry ends the walk at the
     last good address (the peer itself when the first entry is malformed)."""
-    last_good = peer
+    parsed_peer = _parse_address(peer)
+    last_good = str(_unmapped(parsed_peer)) if parsed_peer is not None else peer
     for raw in reversed(forwarded.split(",")):
         entry = raw.strip()
         address = _parse_address(entry)
         if address is None:
             break
+        address = _unmapped(address)
         last_good = str(address)
         if not is_trusted(address, networks):
             return str(address)
