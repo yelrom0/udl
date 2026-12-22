@@ -267,7 +267,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.router.routes.insert(0, Route(CALLBACK_PATH, accounts.callback, methods=["GET"]))
     if settings.hub.enabled:
         add_passkey_routes(app, settings)  # (passkey registration and sign-in on a hub)
-        add_people_routes(app, settings)  # (people sign-in, invitations and account)
+    add_people_routes(app, settings)  # (people sign-in, invitations and account; /auth/methods)
     if settings.web.enabled:
         add_web_routes(app, settings)  # (the web UI at /ui, which needs no API key)
         add_session_routes(app, settings)  # (signing in, which cannot need the key)

@@ -317,6 +317,23 @@ async def test_invitation_lookup_and_password_acceptance(tmp_path: Path) -> None
         assert lookup.json()["email"] == "bob@example.com"
         assert "token" not in lookup.text
 
+        options = await client.post("/auth/invite/password/options", json={"token": token})
+        assert options.status_code == 200, options.text
+        secret = options.json()["secret"]
+        assert len(secret) >= 16
+        await clock.advance(timedelta(seconds=30))
+        wrong = await client.post(
+            "/auth/invite/accept",
+            json={
+                "token": token,
+                "handle": "bob",
+                "display_name": "Bob",
+                "password": "bobs password",
+                "code": "000000",
+            },
+        )
+        assert wrong.status_code == 401
+        assert await hub.list_records(User, RecordQuery(where={"handle": "bob"})) == []
         accepted = await client.post(
             "/auth/invite/accept",
             json={
@@ -324,12 +341,14 @@ async def test_invitation_lookup_and_password_acceptance(tmp_path: Path) -> None
                 "handle": "bob",
                 "display_name": "Bob",
                 "password": "bobs password",
+                "code": totp(secret, at=clock.now()),
             },
         )
         assert accepted.status_code == 200, accepted.text
         body = accepted.json()
         assert body["user"] == "bob"
         assert len(body["recovery_codes"]) == 10
+        client.cookies.set(SESSION_COOKIE, session_cookie(accepted))
         bob = (await hub.list_records(User, RecordQuery(where={"handle": "bob"})))[0]
         membership = await hub.list_records(
             Membership, RecordQuery(where={"user": "bob", "workspace": "default"})
@@ -347,21 +366,10 @@ async def test_invitation_lookup_and_password_acceptance(tmp_path: Path) -> None
                 "token": token,
                 "handle": "carol",
                 "password": "carols password",
+                "code": "000000",
             },
         )
         assert again.status_code == 404
-        # (The password path signs in with the new password and TOTP secret.)
-        await clock.advance(timedelta(seconds=30))
-        answer = await client.post(
-            "/auth/sign-in",
-            json={
-                "user": "bob",
-                "password": "bobs password",
-                "code": totp(body["totp_secret"], at=clock.now()),
-            },
-        )
-        assert answer.status_code == 200, answer.text
-        client.cookies.set(SESSION_COOKIE, session_cookie(answer))
         account = await client.get("/auth/account")
         sites = await client.get("/sites")
 
@@ -370,7 +378,7 @@ async def test_invitation_lookup_and_password_acceptance(tmp_path: Path) -> None
 
 
 async def test_two_invitation_accepts_at_once_make_one_user(tmp_path: Path) -> None:
-    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
         token = "concurrent-token"  # noqa: S105
         await hub.upsert_record(
             Invite(
@@ -381,14 +389,29 @@ async def test_two_invitation_accepts_at_once_make_one_user(tmp_path: Path) -> N
                 created_by="alice",
             )
         )
+        options = await client.post("/auth/invite/password/options", json={"token": token})
+        assert options.status_code == 200, options.text
+        secret = options.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
         first, second = await asyncio.gather(
             client.post(
                 "/auth/invite/accept",
-                json={"token": token, "handle": "one", "password": "one password"},
+                json={
+                    "token": token,
+                    "handle": "one",
+                    "password": "one password",
+                    "code": code,
+                },
             ),
             client.post(
                 "/auth/invite/accept",
-                json={"token": token, "handle": "two", "password": "two password"},
+                json={
+                    "token": token,
+                    "handle": "two",
+                    "password": "two password",
+                    "code": code,
+                },
             ),
         )
         users = await hub.list_records(User, RecordQuery(where={"email": "race@example.com"}))
@@ -420,7 +443,7 @@ async def test_passkey_invitation_acceptance_and_sign_in(tmp_path: Path) -> None
         credential = auth.register(body["options"])
         verified = await client.post(
             "/auth/invite/passkey/verify",
-            json={"user": body["user"], "credential": credential, "name": "Laptop"},
+            json={"token": token, "credential": credential, "name": "Laptop"},
         )
         assert verified.status_code == 200, verified.text
         client.cookies.set(SESSION_COOKIE, session_cookie(verified))
@@ -851,6 +874,7 @@ async def test_a_plain_person_reaches_only_the_people_routes(tmp_path: Path) -> 
             "/session",
             "/auth/sign-in",
             "/auth/invite",
+            "/auth/methods",
             "/auth/passkeys/sign-in",
             "/ui/",
             "/ui/assets/",
@@ -882,6 +906,146 @@ async def test_a_plain_person_reaches_only_the_people_routes(tmp_path: Path) -> 
             checked += 1
 
     assert checked > 10
+
+
+async def test_a_cancelled_passkey_prompt_leaves_the_invitation_unused(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        token = "cancelled-passkey-token"  # noqa: S105
+        invite = await hub.upsert_record(
+            Invite(
+                workspace="default",
+                role=Role.MEMBER,
+                email="dana@example.com",
+                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                created_by="alice",
+            )
+        )
+        first = await client.post(
+            "/auth/invite/passkey/options", json={"token": token, "handle": "dana"}
+        )
+        assert first.status_code == 200, first.text
+        assert await hub.list_records(User, RecordQuery(where={"handle": "dana"})) == []
+        unchanged = await hub.get_record(Invite, invite.id)
+        assert unchanged is not None
+        assert unchanged.used_by is None
+
+        second = await client.post(
+            "/auth/invite/passkey/options", json={"token": token, "handle": "dana"}
+        )
+        credential = auth.register(second.json()["options"])
+        verified = await client.post(
+            "/auth/invite/passkey/verify",
+            json={"token": token, "credential": credential, "name": "Laptop"},
+        )
+        assert verified.status_code == 200, verified.text
+        users = await hub.list_records(User, RecordQuery(where={"handle": "dana"}))
+        assert len(users) == 1
+        assert users[0].email == "dana@example.com"
+
+
+async def test_an_expired_password_setup_creates_nothing(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        token = "expired-password-token"  # noqa: S105
+        invite = await hub.upsert_record(
+            Invite(
+                workspace="default",
+                role=Role.MEMBER,
+                email="erin@example.com",
+                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                created_by="alice",
+            )
+        )
+        options = await client.post("/auth/invite/password/options", json={"token": token})
+        secret = options.json()["secret"]
+        await clock.advance(timedelta(minutes=16))
+        accepted = await client.post(
+            "/auth/invite/accept",
+            json={
+                "token": token,
+                "handle": "erin",
+                "password": "erins password",
+                "code": totp(secret, at=clock.now()),
+            },
+        )
+        assert accepted.status_code == 404
+        assert await hub.list_records(User, RecordQuery(where={"handle": "erin"})) == []
+        unchanged = await hub.get_record(Invite, invite.id)
+        assert unchanged is not None
+        assert unchanged.used_by is None
+
+
+async def test_a_pending_second_factor_leaves_the_old_one_working_until_confirmed(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        await clock.advance(timedelta(seconds=30))
+        setup = await client.post(
+            "/auth/account/totp/setup",
+            json={"code": totp(SECRET, at=clock.now())},
+            headers=headers,
+        )
+        assert setup.status_code == 200, setup.text
+        new_secret = setup.json()["secret"]
+        alice = (await hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+        before = await hub.list_records(TotpCredential, RecordQuery(where={"user_id": alice.id}))
+        assert len(before) == 1
+        assert before[0].secret == TOTP_REF
+        assert await harness.secrets.get(TOTP_REF) is not None
+
+        old_still = await sign_in(client, clock)
+        assert old_still.status_code == 200, old_still.text
+        await clock.advance(timedelta(seconds=30))
+        confirmed = await client.post(
+            "/auth/account/totp/confirm",
+            json={"code": totp(new_secret, at=clock.now())},
+            headers=headers,
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        old_after = await sign_in(client, clock)
+        fresh = await sign_in(client, clock, secret=new_secret)
+        stored = await harness.secrets.get(TOTP_REF)
+        after = await hub.list_records(TotpCredential, RecordQuery(where={"user_id": alice.id}))
+
+    assert old_after.status_code == 401
+    assert fresh.status_code == 200, fresh.text
+    assert stored is None
+    assert after[0].secret != before[0].secret
+    assert str(alice.id) in str(after[0].secret)
+
+
+async def test_auth_methods_says_people_only_on_a_hub(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, _clock, _app):
+        hub_answer = await client.get("/auth/methods")
+    harness = Harness(
+        tmp_path / "standalone",
+        api=APISettings(api_key=SecretStr(KEY)),
+        web=WebSettings(enabled=True),
+    )
+    app = create_app(harness.settings, make_service=harness.service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
+    ):
+        standalone = await client.get("/auth/methods")
+    assert hub_answer.status_code == 200
+    assert hub_answer.json() == {"people": True}
+    assert standalone.status_code == 200
+    assert standalone.json() == {"people": False}
+
+
+async def test_account_says_whether_there_is_a_password_and_codes_left(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        account = await client.get("/auth/account", headers=write_headers(cookie))
+    assert account.status_code == 200, account.text
+    assert account.json()["has_password"] is True
+    assert account.json()["recovery_codes_left"] == 1
 
 
 async def test_a_standalone_node_has_no_people_routes(tmp_path: Path) -> None:

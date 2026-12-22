@@ -10,10 +10,13 @@ a signed-in person who is not a hub admin may reach only these (closed by defaul
 """
 
 # System Imports
+import contextlib
 import hashlib
-from datetime import datetime
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Final
-from uuid import UUID
+from uuid import UUID, uuid4
 
 # Package Imports
 from fastapi import FastAPI
@@ -26,12 +29,12 @@ from starlette.routing import Route
 from udl.auth.passkeys import Passkeys
 from udl.auth.passwords import hash_password, verify_password
 from udl.auth.recovery import generate_recovery_codes, hash_recovery_code
-from udl.auth.totp import generate_secret
+from udl.auth.totp import generate_secret, verify_totp
 from udl.clock import Clock
 from udl.config import Settings
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import (
     ConfigError,
     DoesNotExist,
@@ -60,7 +63,6 @@ from udl.people.records import (
     TokenScope,
     TotpCredential,
     User,
-    UserHandle,
     UserStatus,
 )
 from udl.people.sessions import PersonSessions
@@ -75,6 +77,43 @@ BAD_SIGN_IN: Final = "That handle or email, password, or second-factor code is n
 BAD_SIGN_IN_HINT: Final = "Check your details, or use a recovery code if you lost your device."
 BAD_INVITE: Final = "This invitation is not valid or has expired"
 BAD_INVITE_HINT: Final = "Ask a hub admin for a new invitation."
+
+INVITE_PENDING_LIFETIME: Final = timedelta(minutes=15)
+"""How long a pending invitation acceptance (password setup or passkey prompt) lasts."""
+
+TOTP_REPLACEMENT_LIFETIME: Final = timedelta(minutes=15)
+"""How long a pending replacement second factor lasts before it is discarded."""
+
+
+@dataclass
+class _PasswordInvitePending:
+    """An invitation acceptance waiting for the first TOTP code."""
+
+    user_id: UUID
+    secret: str
+    ref: SecretRef
+    recovery_codes: list[str]
+    recovery_hashes: list[str]
+    expires_at: datetime
+
+
+@dataclass
+class _PasskeyInvitePending:
+    """An invitation acceptance waiting for the passkey prompt to finish."""
+
+    user_id: UUID
+    handle: str
+    display_name: str
+    expires_at: datetime
+
+
+@dataclass
+class _TotpReplacement:
+    """A new second factor waiting for its first good code; the old one keeps working."""
+
+    ref: SecretRef
+    recovery_hashes: list[str]
+    expires_at: datetime
 
 
 class SignInBody(BaseModel):
@@ -97,6 +136,7 @@ class InvitePasswordBody(InviteTokenBody):
     handle: str = Field(min_length=1, max_length=64)
     display_name: str = Field(default="", max_length=100)
     password: str = Field(min_length=8, max_length=1024)
+    code: str = Field(min_length=1, max_length=64)
 
 
 class InvitePasskeyOptionsBody(InviteTokenBody):
@@ -106,12 +146,11 @@ class InvitePasskeyOptionsBody(InviteTokenBody):
     display_name: str = Field(default="", max_length=100)
 
 
-class InvitePasskeyVerifyBody(BaseModel):
+class InvitePasskeyVerifyBody(InviteTokenBody):
     """Finishing a passkey acceptance of an invitation."""
 
-    user: UserHandle
     credential: JsonObject
-    name: str = Field(default="Passkey", max_length=80)
+    name: str = Field(default="Passkey", min_length=1, max_length=100)
 
 
 class PasswordChangeBody(BaseModel):
@@ -195,7 +234,12 @@ def _token_json(record: AccessToken) -> JsonObject:
 
 
 def add_people_routes(app: FastAPI, settings: Settings) -> None:
-    """Add the hub's people sign-in and account routes to `app`."""
+    """Add the people sign-in and account routes to `app` (and `/auth/methods` everywhere)."""
+
+    async def auth_methods(_request: Request) -> Response:
+        return JSONResponse({"people": app.state.workspace_services is not None}, headers=_NO_STORE)
+
+    app.router.routes.insert(0, Route("/auth/methods", auth_methods, methods=["GET"]))
     services = app.state.workspace_services
     if services is None:
         return
@@ -203,6 +247,9 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
     clock: Clock = app.state.service.clock
     lockout = Lockout(settings.hub.auth, clock)
     app.state.lockout = lockout
+    password_invites: dict[UUID, _PasswordInvitePending] = {}
+    passkey_invites: dict[UUID, _PasskeyInvitePending] = {}
+    totp_replacements: dict[UUID, _TotpReplacement] = {}
 
     def person_sessions() -> PersonSessions:
         store: PersonSessions | None = getattr(app.state, "person_sessions", None)
@@ -279,16 +326,38 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             raise DoesNotExist(BAD_INVITE, hint=BAD_INVITE_HINT)
         return invite
 
-    async def claim_invite(invite: Invite, handle: str, display_name: str) -> User:
-        candidate = User(
-            handle=handle,
-            display_name=display_name,
-            email=invite.email,
-            status=UserStatus.ACTIVE,
-            default_workspace=invite.workspace,
-        )
+    async def delete_secret(ref: SecretRef) -> None:
+        with contextlib.suppress(SecretStoreError, ConfigError):
+            await app.state.service.secrets.delete(ref)
+
+    async def new_totp_secret(user_id: UUID) -> tuple[str, SecretRef]:
+        secret = generate_secret()
+        ref = SecretRef.of("hub", "auth", str(user_id), "totp", secrets.token_hex(8))
+        await app.state.service.secrets.set(ref, SecretStr(secret))
+        return secret, ref
+
+    def prune_password_invites() -> None:
+        now = clock.now()
+        for invite_id, pending in list(password_invites.items()):
+            if pending.expires_at <= now:
+                del password_invites[invite_id]
+
+    def prune_passkey_invites() -> None:
+        now = clock.now()
+        for invite_id, pending in list(passkey_invites.items()):
+            if pending.expires_at <= now:
+                del passkey_invites[invite_id]
+
+    async def prune_totp_replacements() -> None:
+        now = clock.now()
+        for user_id, pending in list(totp_replacements.items()):
+            if pending.expires_at <= now:
+                del totp_replacements[user_id]
+                await delete_secret(pending.ref)
+
+    async def check_invite_available(invite: Invite, handle: str) -> None:
         existing_handle = await hub.list_records(
-            User, RecordQuery(where={"handle": candidate.handle}, limit=1)
+            User, RecordQuery(where={"handle": handle}, limit=1)
         )
         if existing_handle:
             raise NotAllowed("That handle is already taken", hint="Choose another handle.")
@@ -300,58 +369,35 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 "An account with that email already exists",
                 hint="Ask a hub admin to add you to the workspace instead.",
             )
-        claimed = invite.model_copy(update={"used_by": candidate.handle})
+
+    async def create_invited_account(invite: Invite, user: User, extras: list[Record]) -> User:
+        """Claim `invite` and create the user, membership and `extras` together, undoing all
+        of it when one write fails."""
+        await check_invite_available(invite, user.handle)
+        claimed = invite.model_copy(update={"used_by": user.handle})
         if not await hub.swap_record(invite, claimed):
             raise NotAllowed("This invitation has already been used", hint=BAD_INVITE_HINT)
-        created_user: User | None = None
-        created_membership: Membership | None = None
+        created: list[Record] = []
         try:
-            created_user = await hub.upsert_record(candidate)
-            created_membership = await hub.upsert_record(
-                Membership(
-                    user=candidate.handle,
-                    workspace=invite.workspace,
-                    role=invite.role,
+            created_user = await hub.upsert_record(user)
+            created.append(created_user)
+            created.append(
+                await hub.upsert_record(
+                    Membership(user=user.handle, workspace=invite.workspace, role=invite.role)
                 )
             )
+            for extra in extras:
+                created.append(await hub.upsert_record(extra))
         except Exception:
-            if created_membership is not None:
-                await hub.delete_record(Membership, created_membership.id)
-            if created_user is not None:
-                await hub.delete_record(User, created_user.id)
-            await hub.swap_record(claimed, invite)
+            for record in reversed(created):
+                with contextlib.suppress(Exception):
+                    await hub.delete_record(type(record), record.id)
+            current = await hub.get_record(Invite, invite.id)
+            if current is not None and current.used_by == user.handle:
+                with contextlib.suppress(Exception):
+                    await hub.swap_record(current, invite)
             raise
         return created_user
-
-    async def setup_totp(user: User) -> tuple[str, list[str]]:
-        secret = generate_secret()
-        ref = SecretRef.of("hub", "auth", user.handle, "totp")
-        await app.state.service.secrets.set(ref, SecretStr(secret))
-        codes = generate_recovery_codes()
-        existing = await totp_credential(user)
-        hashes = [hash_recovery_code(code) for code in codes]
-        if existing is None:
-            await hub.upsert_record(
-                TotpCredential(
-                    user=user.handle,
-                    user_id=user.id,
-                    secret=ref,
-                    confirmed=False,
-                    recovery_hashes=hashes,
-                )
-            )
-        else:
-            await hub.upsert_record(
-                existing.model_copy(
-                    update={
-                        "secret": ref,
-                        "confirmed": False,
-                        "last_step": None,
-                        "recovery_hashes": hashes,
-                    }
-                )
-            )
-        return secret, codes
 
     async def check_totp(
         credential: TotpCredential, code: str, *, at: datetime | None = None
@@ -447,31 +493,96 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             headers=_NO_STORE,
         )
 
+    async def invite_password_options(request: Request) -> Response:
+        check_write_origin(settings, request.method, request.headers)
+        try:
+            body = InviteTokenBody.model_validate_json(await request.body())
+        except ValueError:
+            return _bad_body('A password invitation start is {"token"}')
+        invite = await live_invite(body.token)
+        prune_password_invites()
+        previous = password_invites.pop(invite.id, None)
+        if previous is not None:
+            await delete_secret(previous.ref)
+        user_id = uuid4()
+        secret, ref = await new_totp_secret(user_id)
+        codes = generate_recovery_codes()
+        expires_at = clock.now() + INVITE_PENDING_LIFETIME
+        password_invites[invite.id] = _PasswordInvitePending(
+            user_id=user_id,
+            secret=secret,
+            ref=ref,
+            recovery_codes=codes,
+            recovery_hashes=[hash_recovery_code(code) for code in codes],
+            expires_at=expires_at,
+        )
+        return JSONResponse(
+            {"secret": secret, "expires_at": expires_at.isoformat()}, headers=_NO_STORE
+        )
+
     async def invite_accept_password(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
         try:
             body = InvitePasswordBody.model_validate_json(await request.body())
         except ValueError:
-            return _bad_body('An invitation acceptance is {"token", "handle", "password"}')
+            return _bad_body('An invitation acceptance is {"token", "handle", "password", "code"}')
         invite = await live_invite(body.token)
-        try:
-            user = await claim_invite(invite, body.handle, body.display_name)
-        except ValueError as error:
-            return _bad_body(str(error))
-        await hub.upsert_record(
-            PasswordCredential(user=user.handle, user_id=user.id, hash=hash_password(body.password))
+        prune_password_invites()
+        pending = password_invites.get(invite.id)
+        if pending is None:
+            raise DoesNotExist(
+                "This invitation's password setup has expired",
+                hint="Start again from the invitation.",
+            )
+        candidate = User(
+            id=pending.user_id,
+            handle=body.handle,
+            display_name=body.display_name,
+            email=invite.email,
+            status=UserStatus.ACTIVE,
+            default_workspace=invite.workspace,
         )
-        secret, codes = await setup_totp(user)
-        return JSONResponse(
+        try:
+            await check_invite_available(invite, candidate.handle)
+        except NotAllowed as error:
+            raise error
+        step = verify_totp(pending.secret, body.code, at=clock.now())
+        if step is None:
+            raise Unauthorized(
+                "That second-factor code is not valid",
+                hint="Check the code and your device's clock, then try again.",
+            )
+        password = PasswordCredential(
+            user=candidate.handle,
+            user_id=candidate.id,
+            hash=hash_password(body.password),
+        )
+        totp = TotpCredential(
+            user=candidate.handle,
+            user_id=candidate.id,
+            secret=pending.ref,
+            confirmed=True,
+            last_step=step,
+            recovery_hashes=pending.recovery_hashes,
+        )
+        user = await create_invited_account(invite, candidate, [password, totp])
+        password_invites.pop(invite.id, None)
+        token = await person_sessions().sign_in(
+            user,
+            ip=request.client.host if request.client else "unknown",
+            user_agent=browser_label(request.headers.get("user-agent")),
+        )
+        response = JSONResponse(
             {
                 "user": user.handle,
                 "workspace": invite.workspace,
                 "role": str(invite.role),
-                "totp_secret": secret,
-                "recovery_codes": codes,
+                "recovery_codes": pending.recovery_codes,
             },
             headers=_NO_STORE,
         )
+        set_person_session_cookie(response, token, settings)
+        return response
 
     async def invite_passkey_options(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
@@ -481,23 +592,62 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             return _bad_body('Passkey invitation options are {"token", "handle"}')
         invite = await live_invite(body.token)
         try:
-            user = await claim_invite(invite, body.handle, body.display_name)
+            candidate = User(
+                handle=body.handle,
+                display_name=body.display_name,
+                email=invite.email,
+            )
+            await check_invite_available(invite, candidate.handle)
         except ValueError as error:
             return _bad_body(str(error))
-        options = await passkeys().registration_options(user.handle)
-        return JSONResponse({"user": user.handle, "options": options}, headers=_NO_STORE)
+        prune_passkey_invites()
+        user_id = uuid4()
+        options = await passkeys().invitation_registration_options(
+            str(invite.id), user_id, body.handle, body.display_name
+        )
+        passkey_invites[invite.id] = _PasskeyInvitePending(
+            user_id=user_id,
+            handle=body.handle,
+            display_name=body.display_name,
+            expires_at=clock.now() + INVITE_PENDING_LIFETIME,
+        )
+        return JSONResponse({"user": body.handle, "options": options}, headers=_NO_STORE)
 
     async def invite_passkey_verify(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
         try:
             body = InvitePasskeyVerifyBody.model_validate_json(await request.body())
         except ValueError:
-            return _bad_body('A passkey invitation finish is {"user", "credential", "name"}')
-        await passkeys().verify_registration(body.user, body.credential, name=body.name)
-        found = await hub.list_records(User, RecordQuery(where={"handle": body.user}, limit=1))
-        if not found or found[0].status is not UserStatus.ACTIVE:
-            raise NotAllowed("Only an active user can sign in with a passkey")
-        user = found[0]
+            return _bad_body('A passkey invitation finish is {"token", "credential", "name"}')
+        invite = await live_invite(body.token)
+        prune_passkey_invites()
+        pending = passkey_invites.get(invite.id)
+        if pending is None:
+            raise DoesNotExist(
+                "This invitation's passkey setup has expired",
+                hint="Start again from the invitation.",
+            )
+        candidate = User(
+            id=pending.user_id,
+            handle=pending.handle,
+            display_name=pending.display_name,
+            email=invite.email,
+            status=UserStatus.ACTIVE,
+            default_workspace=invite.workspace,
+        )
+        try:
+            await check_invite_available(invite, candidate.handle)
+            passkey = await passkeys().verify_invitation_registration(
+                str(invite.id),
+                pending.user_id,
+                pending.handle,
+                body.credential,
+                name=body.name,
+            )
+        except ValueError as error:
+            return _bad_body(str(error))
+        user = await create_invited_account(invite, candidate, [passkey])
+        passkey_invites.pop(invite.id, None)
         token = await person_sessions().sign_in(
             user,
             ip=request.client.host if request.client else "unknown",
@@ -514,6 +664,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         user, session = await current_person(request)
         memberships = await hub.list_records(Membership, RecordQuery(where={"user": user.handle}))
         credentials = await passkeys().for_user(user.handle, user_id=user.id)
+        password = await password_credential(user)
         totp = await totp_credential(user)
         sessions = await person_sessions().for_user(user.id)
         tokens = await user_tokens(user)
@@ -530,6 +681,8 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 },
                 "memberships": [item.model_dump(mode="json") for item in memberships],
                 "passkeys": [_passkey_json(item) for item in credentials],
+                "has_password": password is not None,
+                "recovery_codes_left": len(totp.recovery_hashes) if totp is not None else 0,
                 "totp": {
                     "configured": totp is not None,
                     "confirmed": bool(totp and totp.confirmed),
@@ -581,17 +734,38 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             body = TotpSetupBody.model_validate_json(raw) if raw.strip() else TotpSetupBody()
         except ValueError:
             return _bad_body('A second-factor setup is {"code"} or {}')
+        await prune_totp_replacements()
         existing = await totp_credential(user)
-        if (
-            existing is not None
-            and existing.confirmed
-            and (body.code is None or not await check_totp_or_recovery(existing, body.code))
-        ):
-            raise Unauthorized(
-                "A current second-factor code is needed to replace it",
-                hint="Enter the code from your authenticator app.",
+        if existing is not None and existing.confirmed:
+            if body.code is None or not await check_totp_or_recovery(existing, body.code):
+                raise Unauthorized(
+                    "A current second-factor code is needed to replace it",
+                    hint="Enter the code from your authenticator app.",
+                )
+            secret, ref = await new_totp_secret(user.id)
+            codes = generate_recovery_codes()
+            previous = totp_replacements.pop(user.id, None)
+            if previous is not None:
+                await delete_secret(previous.ref)
+            totp_replacements[user.id] = _TotpReplacement(
+                ref=ref,
+                recovery_hashes=[hash_recovery_code(code) for code in codes],
+                expires_at=clock.now() + TOTP_REPLACEMENT_LIFETIME,
             )
-        secret, codes = await setup_totp(user)
+            return answer(request, {"secret": secret, "recovery_codes": codes})
+        secret, ref = await new_totp_secret(user.id)
+        codes = generate_recovery_codes()
+        if existing is not None:
+            await delete_secret(existing.secret)
+        await hub.upsert_record(
+            TotpCredential(
+                user=user.handle,
+                user_id=user.id,
+                secret=ref,
+                confirmed=False,
+                recovery_hashes=[hash_recovery_code(code) for code in codes],
+            )
+        )
         return answer(request, {"secret": secret, "recovery_codes": codes})
 
     async def totp_confirm(request: Request) -> Response:
@@ -600,9 +774,56 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             body = CodeBody.model_validate_json(await request.body())
         except ValueError:
             return _bad_body('A second-factor confirmation is {"code"}')
+        await prune_totp_replacements()
         credential = await totp_credential(user)
         if credential is None:
             raise DoesNotExist("No second factor is set up")
+        pending = totp_replacements.get(user.id)
+        if pending is not None:
+            try:
+                stored = await app.state.service.secrets.get(pending.ref)
+            except SecretStoreError, ConfigError:
+                stored = None
+            step = (
+                verify_totp(stored.get_secret_value(), body.code, at=clock.now())
+                if stored is not None
+                else None
+            )
+            if step is None:
+                raise Unauthorized(
+                    "That second-factor code is not valid",
+                    hint="Check the code and your device's clock, then try again.",
+                )
+            old_ref = credential.secret
+            updated = credential.model_copy(
+                update={
+                    "secret": pending.ref,
+                    "confirmed": True,
+                    "last_step": step,
+                    "recovery_hashes": pending.recovery_hashes,
+                }
+            )
+            if not await hub.swap_record(credential, updated):
+                current = await totp_credential(user)
+                if current is None:
+                    raise DoesNotExist("No second factor is set up")
+                old_ref = current.secret
+                updated = current.model_copy(
+                    update={
+                        "secret": pending.ref,
+                        "confirmed": True,
+                        "last_step": step,
+                        "recovery_hashes": pending.recovery_hashes,
+                    }
+                )
+                if not await hub.swap_record(current, updated):
+                    raise NotAllowed(
+                        "The second factor was changed by another request",
+                        hint="Try replacing it again.",
+                    )
+            del totp_replacements[user.id]
+            await delete_secret(old_ref)
+            return answer(request, {"confirmed": True})
         if not await check_totp(credential, body.code):
             raise Unauthorized(
                 "That second-factor code is not valid",
@@ -695,6 +916,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
     for route in (
         Route("/auth/sign-in", sign_in, methods=["POST"]),
         Route("/auth/invite/lookup", invite_lookup, methods=["POST"]),
+        Route("/auth/invite/password/options", invite_password_options, methods=["POST"]),
         Route("/auth/invite/accept", invite_accept_password, methods=["POST"]),
         Route("/auth/invite/passkey/options", invite_passkey_options, methods=["POST"]),
         Route("/auth/invite/passkey/verify", invite_passkey_verify, methods=["POST"]),
