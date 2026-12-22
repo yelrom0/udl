@@ -98,6 +98,14 @@ class WorkspaceServices:
         return self._hub
 
     async def __aenter__(self) -> Self:
+        from udl.hub.init import primary_sqlite_file, require_hub_ready
+
+        await require_hub_ready(
+            self.settings,
+            self.registry,
+            self.clock,
+            require_workspace=primary_sqlite_file(self.settings.hub) is not None,
+        )
         await self._connect()
         return self
 
