@@ -29,6 +29,8 @@ from udl.interfaces.web.sessions import (
     SessionStore,
     browser_label,
     local_host,
+    pairing_links,
+    web_links,
 )
 
 KEY = "s3cret"
@@ -49,6 +51,18 @@ KEY = "s3cret"
 )
 def test_the_local_host_for_an_address(host: str, expected: str) -> None:
     assert local_host(host) == expected
+
+
+async def test_pairing_and_web_links_use_ipv6_loopback_when_api_host_is_ipv6_loopback(
+    tmp_path: Path,
+) -> None:
+    harness = Harness(
+        tmp_path,
+        api=APISettings(api_key=SecretStr(KEY), host="::1", port=9999),
+        web=WebSettings(enabled=True),
+    )
+    assert pairing_links(harness.settings, "code") == ["http://[::1]:9999/ui/pair#code"]
+    assert web_links(harness.settings) == ["http://[::1]:9999/ui/"]
 
 
 def secured(
