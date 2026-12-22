@@ -16,11 +16,13 @@ secrets with it.
 
 # System Imports
 import logging
+import os
 import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Final
+from uuid import UUID
 
 # Package Imports
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt, ValidationError
@@ -28,8 +30,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 # Local Imports
-from udl.config import DBConnectionConfig, Settings, expand_path
-from udl.core.operations import APISpec, Operation, OperationHints, valid_name
+from udl.config import DBConnectionConfig, Settings, data_dir, expand_path
+from udl.core.operations import APISpec, Operation, OperationHints, checks_paths, valid_name
 from udl.core.service import UDLService
 from udl.db.models import DownloadQuery, SiteQuery
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
@@ -300,6 +302,18 @@ class HubOperations:
         await self.hub.delete_record(Workspace, workspace.id)
         return workspace.model_copy(update={"status": WorkspaceStatus.DELETING})
 
+    def _check_path(self, path: Path, action: str) -> None:
+        """Confine API and MCP export/import paths to the hub's exports folder."""
+        if not checks_paths():
+            return
+        root = (data_dir() / "exports").resolve()
+        target = path.resolve()
+        if not target.is_relative_to(root):
+            raise NotAllowed(
+                f"The path {target} is not allowed ({action} files must be under {root})",
+                hint=f"Choose a path under {root}.",
+            )
+
     async def export_workspace(self, request: ExportWorkspaceRequest) -> ExportWorkspaceResponse:
         await self._authorize("export_workspace")
         workspace = await self._workspace(request.name)
@@ -309,17 +323,48 @@ class HubOperations:
                 hint="Wait for the deletion to finish.",
             )
         path = expand_path(request.file)
+        self._check_path(path, "export")
         manifest_path = _manifest_path(path)
         if path.exists() or manifest_path.exists():
             raise AlreadyExists(
                 f"{path} or its manifest already exists",
                 hint="Choose a file that does not exist yet.",
             )
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if workspace.status is WorkspaceStatus.SUSPENDED:
+            async with self.services.temporary(workspace) as service:
+                return await self._write_export(workspace, path, manifest_path, service)
         service = await self.services.get(request.name)
+        return await self._write_export(workspace, path, manifest_path, service)
+
+    async def _write_export(
+        self,
+        workspace: Workspace,
+        path: Path,
+        manifest_path: Path,
+        service: UDLService,
+    ) -> ExportWorkspaceResponse:
         source = service.db.database(service.db.primary)
         secrets = list(await service.secrets.list())
         exported_at = self.services.clock.now()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            file_fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError as e:
+            raise AlreadyExists(
+                f"{path} already exists", hint="Choose a file that does not exist yet."
+            ) from e
+        os.close(file_fd)
+        try:
+            try:
+                manifest_fd = os.open(manifest_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError as e:
+                raise AlreadyExists(
+                    f"{manifest_path} already exists",
+                    hint="Choose a file that does not exist yet.",
+                ) from e
+        except BaseException:
+            _remove(path)
+            raise
         target = _sqlite(self.services, "export", path)
         try:
             try:
@@ -327,28 +372,40 @@ class HubOperations:
                 counts = await _copy_workspace(source, target)
             finally:
                 await target.close()
-        except Exception:
-            path.unlink(missing_ok=True)
+            manifest = WorkspaceExportManifest(
+                workspace=workspace.name,
+                title=workspace.title,
+                exported_at=exported_at,
+                sites=counts.sites,
+                strategies=counts.strategies,
+                downloads=counts.downloads,
+                records=counts.records,
+                secrets=secrets,
+            )
+            with os.fdopen(manifest_fd, "w") as stream:
+                manifest_fd = -1
+                stream.write(manifest.model_dump_json(indent=2))
+        except BaseException:
+            if manifest_fd != -1:
+                os.close(manifest_fd)
+            _remove(path)
+            _remove(manifest_path)
             raise
-        manifest = WorkspaceExportManifest(
-            workspace=workspace.name,
-            title=workspace.title,
-            exported_at=exported_at,
-            sites=counts.sites,
-            strategies=counts.strategies,
-            downloads=counts.downloads,
-            records=counts.records,
-            secrets=secrets,
-        )
-        path.chmod(0o600)
-        manifest_path.write_text(manifest.model_dump_json(indent=2))
-        manifest_path.chmod(0o600)
         return ExportWorkspaceResponse(file=path, manifest=manifest)
 
     async def import_workspace(self, request: ImportWorkspaceRequest) -> Workspace:
         await self._authorize("import_workspace")
         _check_name(request.name)
+        existing = await self.hub.list_records(
+            Workspace, RecordQuery(where={"name": request.name}, limit=1)
+        )
+        if existing:
+            raise AlreadyExists(
+                f"There already is a workspace called {request.name!r}",
+                hint="Choose another name for the imported workspace.",
+            )
         path = expand_path(request.file)
+        self._check_path(path, "import")
         if not path.is_file():
             raise DoesNotExist(
                 f"The export file {path} does not exist",
@@ -356,6 +413,7 @@ class HubOperations:
             )
         manifest = _read_manifest(path)
         candidate = Workspace(name=request.name)
+        self._ensure_droppable(candidate)
         if await self._shares_the_hubs_database(candidate):
             raise NotAllowed(
                 f"The workspace {request.name!r} would use storage that another workspace or "
@@ -368,7 +426,6 @@ class HubOperations:
                 "imported into",
                 hint="Choose another workspace name, or remove that storage first.",
             )
-        self._ensure_droppable(candidate)
         try:
             await self.hub.upsert_record(
                 Workspace(
@@ -523,6 +580,10 @@ def _manifest_path(file: Path) -> Path:
     return file.with_name(file.name + ".manifest.json")
 
 
+def _remove(path: Path) -> None:
+    _remove(path)
+
+
 def _read_manifest(file: Path) -> WorkspaceExportManifest | None:
     sidecar = _manifest_path(file)
     if not sidecar.is_file():
@@ -617,9 +678,13 @@ async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Co
             await target.upsert_strategy(strategy)
             counts.strategies += 1
     offset = 0
+    seen_downloads: set[UUID] = set()
     while page := await source.list_downloads(DownloadQuery(limit=500, offset=offset)):
         offset += len(page)
         for download in page:
+            if download.id in seen_downloads:
+                continue
+            seen_downloads.add(download.id)
             if await target.get_download(download.id) is None:
                 await target.add_download(download)
             else:
@@ -630,9 +695,13 @@ async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Co
             continue
         total = 0
         offset = 0
+        seen_records: set[UUID] = set()
         while page := await source.list_records(kind, RecordQuery(limit=500, offset=offset)):
             offset += len(page)
             for record in page:
+                if record.id in seen_records:
+                    continue
+                seen_records.add(record.id)
                 await _store_record(target, record)
                 total += 1
         if total:

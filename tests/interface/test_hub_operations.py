@@ -31,12 +31,14 @@ from udl.config import (
     DBConnectionConfig,
     DBSettings,
     Settings,
+    data_dir,
 )
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
-from udl.db.models import Site
+from udl.db.models import DownloadRecord, Site
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import AlreadyExists, ConfigError, DatabaseError, DoesNotExist, NotAllowed
+from udl.hub import operations as hub_operations_module
 from udl.hub.config import HubSettings
 from udl.hub.operations import (
     DeleteWorkspaceRequest,
@@ -405,8 +407,10 @@ async def test_a_failed_import_leaves_no_workspace_behind(hub: Hub, tmp_path: Pa
         assert not (tmp_path / "workspaces" / "bad.db").exists()
 
 
-async def test_the_api_exports_and_imports_a_workspace(hub: Hub, tmp_path: Path) -> None:
-    file = tmp_path / "acme.db"
+async def test_the_api_exports_and_imports_a_workspace(hub: Hub) -> None:
+    exports = data_dir() / "exports"
+    exports.mkdir(parents=True, exist_ok=True)
+    file = exports / "acme.db"
     async with hub.client() as client:
         made = await client.post("/hub/workspaces", json={"name": "acme", "title": "Acme"})
         assert made.status_code == 201, made.text
@@ -898,3 +902,124 @@ async def test_a_failed_import_whose_cleanup_fails_leaves_the_workspace_deleting
         assert not await services.hub.list_records(
             Workspace, RecordQuery(where={"name": "bad"}, limit=1)
         )
+
+
+async def test_export_workspace_works_while_suspended_and_creates_no_folder_when_refused(
+    hub: Hub, tmp_path: Path
+) -> None:
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.suspend_workspace(WorkspaceRequest(name="a"))
+        file = tmp_path / "suspended" / "export.db"
+        exported = await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        assert exported.manifest.workspace == "a"
+        assert file.exists()
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "a"}, limit=1)
+        )
+        assert found
+        await services.hub.upsert_record(
+            found[0].model_copy(update={"status": WorkspaceStatus.DELETING})
+        )
+        refused = tmp_path / "deleting" / "export.db"
+        with pytest.raises(NotAllowed):
+            await ops.export_workspace(ExportWorkspaceRequest(name="a", file=refused))
+        assert not refused.parent.exists()
+
+
+async def test_export_creates_both_files_private_before_copying(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "export.db"
+    manifest = file.with_name(file.name + ".manifest.json")
+    seen: list[tuple[int, int]] = []
+    original = hub_operations_module._copy_workspace  # pyright: ignore[reportPrivateUsage]
+
+    async def spy(source: DatabasePlugin, target: DatabasePlugin) -> Any:
+        seen.append((stat.S_IMODE(file.stat().st_mode), stat.S_IMODE(manifest.stat().st_mode)))
+        return await original(source, target)
+
+    monkeypatch.setattr(hub_operations_module, "_copy_workspace", spy)
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+    assert seen == [(0o600, 0o600)]
+
+
+async def test_import_refuses_an_existing_workspace_before_probing_its_storage(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "export.db"
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        probed: list[Workspace] = []
+        original = ops._storage_has_data  # pyright: ignore[reportPrivateUsage]
+
+        async def spy(workspace: Workspace) -> bool:
+            probed.append(workspace)
+            return await original(workspace)
+
+        monkeypatch.setattr(ops, "_storage_has_data", spy)
+        with pytest.raises(AlreadyExists, match="workspace called 'a'"):
+            await ops.import_workspace(ImportWorkspaceRequest(file=file, name="a"))
+        assert probed == []
+
+
+async def test_export_counts_repeated_pages_once(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await hub.services() as services:
+        service = await services.get("a")
+        await service.db.add_download(
+            DownloadRecord(url="https://example.com/one", site_key="example.com")
+        )
+        await service.db.add_download(
+            DownloadRecord(url="https://example.com/two", site_key="example.com")
+        )
+        kind = next(k for k in record_kinds() if k.scope is not RecordScope.HUB)
+        await service.db.upsert_record(kind.example())
+        source = service.db.database(service.db.primary)
+        original_downloads = source.list_downloads
+        original_records = source.list_records
+
+        async def repeated_downloads(query: Any) -> Any:
+            page = await original_downloads(query)
+            if query.offset == 0 and page:
+                return [*page, *page]
+            return page
+
+        async def repeated_records(kind_arg: Any, query: Any) -> Any:
+            page = await original_records(kind_arg, query)
+            if kind_arg is kind and query.offset == 0 and page:
+                return [*page, *page]
+            return page
+
+        monkeypatch.setattr(source, "list_downloads", repeated_downloads)
+        monkeypatch.setattr(source, "list_records", repeated_records)
+        ops = HubOperations(services)
+        exported = await ops.export_workspace(
+            ExportWorkspaceRequest(name="a", file=tmp_path / "export.db")
+        )
+        assert exported.manifest.downloads == 2
+        assert exported.manifest.records[kind.kind] == 1
+
+
+async def test_api_and_mcp_refuse_export_and_import_paths_outside_the_exports_folder(
+    hub: Hub, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside.db"
+    async with hub.client() as client:
+        refused = await client.post("/hub/workspaces/a/export", json={"file": str(outside)})
+        assert refused.status_code == 403, refused.text
+        assert not outside.exists()
+        session = await _mcp_session(client)
+        answer = await _mcp_call(
+            client, session, "export_workspace", {"name": "a", "file": str(outside)}
+        )
+        assert answer["result"]["isError"] is True
+        assert not outside.exists()
+        refused_import = await client.post(
+            "/hub/workspaces/import", json={"file": str(outside), "name": "copy"}
+        )
+        assert refused_import.status_code == 403, refused_import.text

@@ -203,4 +203,4 @@ async def test_drop_storage_drops_udl_tables_in_a_database_without_a_schema(
         other = raw.execute("SELECT to_regclass('other_app')").fetchone()
         raw.execute("DROP TABLE IF EXISTS other_app")
     assert ours == (None,)
-    assert other is not None
+    assert other == ("other_app",)
