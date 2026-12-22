@@ -78,6 +78,7 @@ from udl.errors import (
     PluginError,
 )
 from udl.fetch.models import BatchStatus, FetchBatch
+from udl.hub.config import HubSettings
 from udl.plugins.databases.memory import MemoryDatabase
 from udl.plugins.registry import (
     AI,
@@ -1225,6 +1226,33 @@ async def test_the_config_is_shown_with_its_secrets_hidden(tmp_path: Path, make:
     assert data["tools"]["yt-dlp"]["params"]["username"] == "me"
     assert data["db"]["connections"][0]["url"] == "memory://udl:***@nas/udl"
     assert shown.settings.download_dir == config.download_dir
+
+
+async def test_the_config_hides_passwords_in_hub_database_urls(tmp_path: Path, make: Make) -> None:
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "postgres",
+                    "url": "postgresql://udl:hub-db-secret@db/udl",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": "postgresql://udl:hub-ws-secret@db/udl?udl_schema=ws_{workspace}",
+        }
+    )
+    service = await make(settings(tmp_path, hub=hub))
+
+    shown = await service.get_config(GetConfigRequest())
+
+    text = shown.model_dump_json()
+    assert "hub-db-secret" not in text
+    assert "hub-ws-secret" not in text
+    data = json.loads(text)["settings"]
+    assert data["hub"]["db"][0]["url"] == "postgresql://udl:***@db/udl"
+    assert data["hub"]["workspace_db"] == "postgresql://udl:***@db/udl?udl_schema=ws_{workspace}"
 
 
 # ---------------------------------------------------------------------------------------------

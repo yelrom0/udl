@@ -15,8 +15,10 @@ ids, so they are the same records in every database, and are listed newest first
 
 A kind's `scope` says whose its records are: `config` records (subscriptions, settings...) follow
 the read and write policies, as sites do; `runtime` records (leases, events, runs, a watcher's
-state) belong to the one runtime that owns them, on the primary connection only. Its `sync` rule
-says what db sync copies: `always`, `ended` (history, once it has ended) or `never`.
+state) belong to the one runtime that owns them, on the primary connection only; `hub` records
+(workspaces, users, audit entries) are the hub's own, kept in the hub's database and never in a
+workspace's. Its `sync` rule says what db sync copies: `always`, `ended` (history, once it has
+ended) or `never`.
 
 Leases are records too: claim_lease() is how one udl, of several on one database, does work
 that only one may do (running the automations).
@@ -61,6 +63,7 @@ class RecordScope(StrEnum):
 
     CONFIG = "config"  # the user's: read and written by the policies, like sites
     RUNTIME = "runtime"  # one runtime's: on the primary connection only
+    HUB = "hub"  # the hub's own: in the hub's database, never a workspace's
 
 
 class SyncRule(StrEnum):
@@ -89,6 +92,7 @@ _UDL_KINDS: Final = (
     "udl.fetch.ladder",
     "udl.fetch.models",
     "udl.hosts.shell",
+    "udl.hub.records",
     "udl.plugins.ai.base",
     "udl.interfaces.web.records",
 )

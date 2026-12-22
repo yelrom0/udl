@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 import pytest
 
 # Local Imports
-from support.records import Detail, Note, NoteStatus, Tally
+from support.records import Detail, HubNote, Note, NoteStatus, Tally
 from udl.db.records import Lease, Record, RecordQuery, record_kinds
 from udl.errors import DuplicateKey
 from udl.plugins.databases.base import DatabasePlugin
@@ -449,3 +449,42 @@ async def test_migrate_keeps_records(db: DatabasePlugin) -> None:
     await db.migrate()
 
     assert await db.list_records(Note, RecordQuery()) == records[::-1]
+
+
+# ---------------------------------------------------------------------------------------------
+# Hub-level records (RecordScope.HUB)
+# ---------------------------------------------------------------------------------------------
+
+
+async def test_hub_records_are_stored_looked_up_updated_and_deleted(db: DatabasePlugin) -> None:
+    original = HubNote(name="acme", note="old", created_at=T0, updated_at=T0)
+    stored_record = await db.upsert_record(original)
+
+    assert stored_record == original
+    assert await db.get_record(HubNote, original.id) == original
+    assert await db.list_records(HubNote, RecordQuery(where={"name": "acme"})) == [original]
+    assert await db.list_records(Note, RecordQuery()) == []
+
+    updated = await db.upsert_record(
+        original.model_copy(update={"note": "new", "updated_at": T0 + MINUTE})
+    )
+    assert (updated.created_at, updated.note) == (T0, "new")
+    assert await db.list_records(HubNote, RecordQuery()) == [updated]
+
+    with pytest.raises(DuplicateKey):
+        await db.upsert_record(HubNote(name="acme"))
+
+    assert await db.delete_record(HubNote, original.id) is True
+    assert await db.delete_record(HubNote, original.id) is False
+    assert await db.get_record(HubNote, original.id) is None
+
+
+async def test_hub_records_are_stored_in_batches_and_pruned(db: DatabasePlugin) -> None:
+    old = HubNote(name="old", created_at=T0, updated_at=T0)
+    new = HubNote(name="new", created_at=T0 + MINUTE, updated_at=T0 + MINUTE)
+
+    stored_batch = await db.upsert_records([old, new])
+
+    assert stored_batch == [old, new]
+    assert await db.prune_records(HubNote, T0 + MINUTE) == 1
+    assert await db.list_records(HubNote, RecordQuery()) == [new]

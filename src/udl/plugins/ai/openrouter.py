@@ -69,6 +69,7 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         if response.status_code >= 400:
             return ProviderHealth(ok=False, problems=[self._error(response).message])
         key = self._parsed(response, _Key).data
+        label = key.label if isinstance(key.label, str) else ""
         used, limit = as_money(key.usage), as_money(key.limit)
         # (A key with limit_reset spends up to its limit each period: usage is all-time, so what
         # is left is OpenRouter's own limit_remaining, and limit - usage only when it says none.)
@@ -78,28 +79,28 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         if credit is None and limit is not None:
             credit = limit - (used or Decimal(0))
         if used is None and limit is None:
-            detail = key.label
+            detail = label
         elif used is None:
-            detail = f"{key.label}: {credit} of {limit} USD left"
+            detail = f"{label}: {credit} of {limit} USD left"
         elif limit is None:
-            detail = f"{key.label}: used {used} USD"
+            detail = f"{label}: used {used} USD"
         elif resets:
             # (All-time usage and a per-period limit are not the same period: say each plainly.)
-            detail = f"{key.label}: used {used} USD; {credit} of {limit} USD left"
+            detail = f"{label}: used {used} USD; {credit} of {limit} USD left"
         else:
-            detail = f"{key.label}: used {used} of {limit} USD ({credit} left)"
+            detail = f"{label}: used {used} of {limit} USD ({credit} left)"
         return ProviderHealth(
             ok=True,
             detail=detail,
             credit_left=credit,
             key=KeyStatus(
-                label=key.label,
+                label=label,
                 spent=used,
                 limit=limit,
                 left=credit,
                 spent_today=as_money(key.usage_daily),
-                is_free_tier=key.is_free_tier,
-                free_model_daily_requests=key.free_model_daily_requests,
+                is_free_tier=key.is_free_tier if isinstance(key.is_free_tier, bool) else None,
+                free_model_daily_requests=_requests(key.free_model_daily_requests),
             ),
         )
 
@@ -137,17 +138,18 @@ class OpenRouterProvider(OpenAICompatibleProvider):
 
 
 class _KeyInfo(BaseModel):
-    """A key as OpenRouter describes it."""
+    """A key as OpenRouter describes it. Every field is JSON: a field udl only shows, given in a
+    shape udl does not expect, is no value rather than a key that failed to parse."""
 
     model_config = ConfigDict(extra="ignore")
 
-    label: str = ""
+    label: JsonValue = None
     usage: JsonValue = None
     limit: JsonValue = None
     limit_remaining: JsonValue = None
     usage_daily: JsonValue = None
-    is_free_tier: bool | None = None
-    free_model_daily_requests: int | None = None
+    is_free_tier: JsonValue = None
+    free_model_daily_requests: JsonValue = None
 
 
 class _Key(BaseModel):
@@ -184,6 +186,17 @@ class _Models(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     data: list[_ModelEntry] = Field(default_factory=list[_ModelEntry])
+
+
+def _requests(given: JsonValue) -> int | None:
+    """OpenRouter's count of the free-model requests the account has sent today: the `used` of
+    the object it answers with (`{"used": n, "limit": n, "remaining": n}`), a plain number as it
+    once answered, or None when it gives neither."""
+    if isinstance(given, dict):
+        given = given.get("used")
+    if isinstance(given, int) and not isinstance(given, bool):
+        return given
+    return None
 
 
 def _pricing(given: _Pricing | None) -> ModelPricing | None:

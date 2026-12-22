@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Self
 from pydantic import BaseModel, ConfigDict, RootModel, SecretStr, StringConstraints
 
 # Local Imports
-from udl.config import SecretsSettings
 from udl.errors import ConfigError, SecretStoreError
 from udl.plugins.requirements import Requirement, unmet
 from udl.plugins.ui.base import UIBundle
@@ -58,6 +57,11 @@ class SecretRef(RootModel[Annotated[str, StringConstraints(pattern=rf"^{_PART}(/
         return self.root == prefix.root or self.root.startswith(f"{prefix.root}/")
 
 
+# (Imported after SecretRef is defined: udl.config's HubSettings imports FileOnly, whose module
+# imports SecretRef, so this module may be imported while udl.config is still loading.)
+from udl.config import SecretsSettings  # noqa: E402
+
+
 class SecretStore(ABC):
     """Where secrets are kept, by reference."""
 
@@ -76,6 +80,12 @@ class SecretStore(ABC):
         """Why the store cannot keep secrets on this machine (e.g. there is no keyring), or None
         when it can."""
         return None
+
+    async def resolved(self, value: SecretStr, *, fresh: bool = False) -> SecretStr:
+        """`value`, resolved when it names a reference: a store without resolvers has none to
+        read, so it is the value itself (see ResolvingStore.resolved). `fresh` reads the
+        reference again rather than answering from the cache."""
+        return value
 
     @abstractmethod
     async def get(self, ref: SecretRef) -> SecretStr | None:

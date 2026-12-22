@@ -11,6 +11,7 @@ import copy
 import logging
 from collections.abc import Awaitable, Callable, Collection, Hashable, Iterable, Sequence
 from datetime import datetime, timedelta
+from enum import StrEnum
 from itertools import chain
 from types import TracebackType
 from typing import NoReturn, Self
@@ -36,6 +37,15 @@ from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 
 log = logging.getLogger(__name__)
+
+
+class DBRole(StrEnum):
+    """What a manager's databases are: a standalone node's (every kind), the hub's (hub-level
+    records only) or a workspace's (everything but hub-level records)."""
+
+    STANDALONE = "standalone"
+    HUB = "hub"
+    WORKSPACE = "workspace"
 
 
 def _first_of_each[T](items: Iterable[T], key: Callable[[T], Hashable]) -> list[T]:
@@ -74,9 +84,15 @@ class DBManager:
     """
 
     def __init__(
-        self, settings: DBSettings, registry: PluginRegistry, *, clock: Clock | None = None
+        self,
+        settings: DBSettings,
+        registry: PluginRegistry,
+        *,
+        clock: Clock | None = None,
+        role: DBRole = DBRole.STANDALONE,
     ) -> None:
         self._clock: Clock = clock or SystemClock()
+        self._role = role
         self._read_policy = settings.read_policy
         self._connections = sorted(settings.connections, key=lambda c: c.priority)
         self._databases = {c.name: registry.get(DATABASES, c.plugin)(c) for c in self._connections}
@@ -179,6 +195,29 @@ class DBManager:
         if self._primary not in self._live:
             raise DatabaseError("The databases are not connected")
 
+    def _check_scope(self, kind: type[Record]) -> None:
+        """Refuse a kind that does not belong in this manager's database: a workspace's database
+        keeps no hub-level records, and the hub's keeps no workspace ones. A standalone node
+        keeps both."""
+        if self._role is DBRole.HUB and kind.scope is not RecordScope.HUB:
+            raise DatabaseError(
+                f"{kind.kind} records belong to a workspace, not the hub's database",
+                hint="Store workspace records in the workspace's database.",
+            )
+        if self._role is DBRole.WORKSPACE and kind.scope is RecordScope.HUB:
+            raise DatabaseError(
+                f"{kind.kind} records are the hub's, not a workspace's",
+                hint="Store hub-level records in the hub's database.",
+            )
+
+    def _check_workspace_data(self, what: str) -> None:
+        """Refuse workspace data (sites, strategies, downloads) in the hub's database."""
+        if self._role is DBRole.HUB:
+            raise DatabaseError(
+                f"{what} belong to a workspace, not the hub's database",
+                hint="Store workspace data in the workspace's database.",
+            )
+
     # -----------------------------------------------------------------------------------------
     # Reads
     # -----------------------------------------------------------------------------------------
@@ -206,15 +245,19 @@ class DBManager:
         return answers
 
     async def get_site(self, key: str) -> Site | None:
+        self._check_workspace_data("Sites")
         answers = await self._read(lambda db: db.get_site(key), until=lambda s: s is not None)
         return next((site for site in answers if site is not None), None)
 
     async def list_sites(self, query: SiteQuery) -> list[Site]:
+        self._check_workspace_data("Sites")
         answers = await self._read(lambda db: db.list_sites(_from_start(query)))
         sites = _first_of_each(chain.from_iterable(answers), key=lambda site: site.key)
         return query.page(sorted(sites, key=lambda site: site.key))
 
     async def strategies_for(self, site_key: str) -> list[Strategy]:
+        self._check_workspace_data("Strategies")
+
         def read(db: DatabasePlugin) -> Awaitable[list[Strategy]]:
             return db.strategies_for(site_key)
 
@@ -229,17 +272,20 @@ class DBManager:
         return sorted(strategies, key=strategy_order)
 
     async def get_download(self, download_id: UUID) -> DownloadRecord | None:
+        self._check_workspace_data("Downloads")
         answers = await self._read(
             lambda db: db.get_download(download_id), until=lambda r: r is not None
         )
         return next((record for record in answers if record is not None), None)
 
     async def list_downloads(self, query: DownloadQuery) -> list[DownloadRecord]:
+        self._check_workspace_data("Downloads")
         answers = await self._read(lambda db: db.list_downloads(_from_start(query)))
         records = _first_of_each(chain.from_iterable(answers), key=lambda record: record.id)
         return query.page(sorted(records, key=download_order, reverse=True))
 
     async def get_record[R: Record](self, kind: type[R], record_id: UUID) -> R | None:
+        self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(lambda db: db.get_record(kind, record_id))
         answers = await self._read(
@@ -248,6 +294,7 @@ class DBManager:
         return next((record for record in answers if record is not None), None)
 
     async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
+        self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(lambda db: db.list_records(kind, query))
         answers = await self._read(lambda db: db.list_records(kind, query.from_start()))
@@ -292,21 +339,27 @@ class DBManager:
         return answer
 
     async def upsert_site(self, site: Site) -> Site:
+        self._check_workspace_data("Sites")
         return await self._write(lambda db: db.upsert_site(site))
 
     async def delete_site(self, key: str) -> bool:
+        self._check_workspace_data("Sites")
         return await self._write(lambda db: db.delete_site(key))
 
     async def upsert_strategy(self, strategy: Strategy) -> Strategy:
+        self._check_workspace_data("Strategies")
         return await self._write(lambda db: db.upsert_strategy(strategy))
 
     async def record_outcome(self, strategy_id: UUID, outcome: Outcome) -> Strategy | None:
+        self._check_workspace_data("Strategies")
         return await self._write(lambda db: db.record_outcome(strategy_id, outcome))
 
     async def add_download(self, record: DownloadRecord) -> None:
+        self._check_workspace_data("Downloads")
         await self._write(lambda db: db.add_download(record))
 
     async def update_download(self, record: DownloadRecord) -> None:
+        self._check_workspace_data("Downloads")
         await self._write(lambda db: db.update_download(record))
 
     async def upsert_record[R: Record](self, record: R) -> R:
@@ -335,6 +388,7 @@ class DBManager:
                 f"A batch of records cannot mix scopes ({named}): it is one write, on one "
                 "connection"
             )
+        self._check_scope(type(records[0]))
         now = self._clock.now()
         stamped = [
             record.model_copy(update={"created_at": now, "updated_at": now}) for record in records
@@ -350,16 +404,19 @@ class DBManager:
     async def _record_write[T](
         self, kind: type[Record], write: Callable[[DatabasePlugin], Awaitable[T]]
     ) -> T:
+        self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(write)
         return await self._write(write)
 
     async def claim_lease(self, name: str, holder: str, ttl: timedelta) -> Lease | None:
         """Claim a lease (in the primary connection, at the clock's time: see DatabasePlugin)."""
+        self._check_scope(Lease)
         now = self._clock.now()
         return await self._on_primary(lambda db: db.claim_lease(name, holder, ttl, now=now))
 
     async def release_lease(self, name: str, holder: str) -> bool:
+        self._check_scope(Lease)
         return await self._on_primary(lambda db: db.release_lease(name, holder))
 
 
