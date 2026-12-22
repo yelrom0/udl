@@ -378,6 +378,12 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 hint="Wait for the lock to end before trying again.",
             )
         user = await lookup_user(identifier)
+        lockout_key = user.handle if user is not None else identifier
+        if lockout_key != identifier and lockout.is_locked(lockout_key, client):
+            raise RateLimited(
+                "Too many sign-in attempts: try again later",
+                hint="Wait for the lock to end before trying again.",
+            )
         credential = await password_credential(user) if user is not None else None
         stored_hash = credential.hash if credential is not None else _DUMMY_HASH
         checked = verify_password(body.password, stored_hash)
@@ -387,11 +393,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             or credential is None
             or not checked.matches
         ):
-            lockout.fail(
-                user.handle if user is not None else identifier,
-                client,
-                known=user is not None,
-            )
+            lockout.fail(lockout_key, client, known=user is not None)
             raise Unauthorized(BAD_SIGN_IN, hint=BAD_SIGN_IN_HINT)
         if checked.rehashed is not None:
             await hub.swap_record(
@@ -400,9 +402,9 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             )
         totp = await totp_credential(user)
         if totp is not None and not await check_totp_or_recovery(totp, body.code or ""):
-            lockout.fail(user.handle, client, known=True)
+            lockout.fail(lockout_key, client, known=True)
             raise Unauthorized(BAD_SIGN_IN, hint=BAD_SIGN_IN_HINT)
-        lockout.succeeded(user.handle, client)
+        lockout.succeeded(lockout_key, client)
         token = await person_sessions().sign_in(
             user,
             ip=client,

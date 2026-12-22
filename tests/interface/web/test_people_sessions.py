@@ -267,6 +267,21 @@ async def test_lockout_is_checked_before_the_password_and_expires(tmp_path: Path
     assert allowed.status_code == 200, allowed.text
 
 
+async def test_lockout_follows_the_account_when_sign_in_uses_the_email(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, clock, _app):
+        for _ in range(2):
+            failed = await client.post(
+                "/auth/sign-in",
+                json={"user": "alice@example.com", "password": "wrong", "code": "000000"},
+            )
+            assert failed.status_code == 401
+        by_handle = await sign_in(client, clock)
+        by_email = await sign_in(client, clock, user="alice@example.com")
+
+    assert by_handle.status_code == 429
+    assert by_email.status_code == 429
+
+
 async def test_a_recovery_code_works_once_and_ends_nothing(
     tmp_path: Path,
 ) -> None:
