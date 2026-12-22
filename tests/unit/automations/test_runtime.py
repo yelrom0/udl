@@ -182,7 +182,7 @@ async def test_a_runtime_that_loses_its_lease_stops_the_automations(
         assert run.status is RunStatus.FAILED  # (interrupted)
 
 
-async def test_the_runtime_waits_for_its_scheduler_again_after_regaining_the_lease(
+async def test_the_scheduler_starts_again_after_regaining_the_lease(
     service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     original = service.scheduler.serve
@@ -190,13 +190,13 @@ async def test_the_runtime_waits_for_its_scheduler_again_after_regaining_the_lea
     gate = asyncio.Event()
     calls = 0
 
-    async def serve(stop: asyncio.Event, *, ready: asyncio.Event | None = None) -> None:
+    async def serve(stop: asyncio.Event) -> None:
         nonlocal calls
         calls += 1
         if calls == 2:
             entered.set()
             await gate.wait()
-        await original(stop, ready=ready)
+        await original(stop)
 
     monkeypatch.setattr(service.scheduler, "serve", serve)
     async with AutomationRuntime(service, holder="here:1:a") as runtime:
@@ -209,9 +209,27 @@ async def test_the_runtime_waits_for_its_scheduler_again_after_regaining_the_lea
         await until(lambda: _reached(calls, 2), clock)
         await asyncio.wait_for(entered.wait(), timeout=2)
 
-        assert not runtime.active
         gate.set()
         await until(lambda: _active(runtime), clock)
+
+
+async def test_the_runtime_is_active_without_waiting_for_the_scheduler(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def serve(stop: asyncio.Event) -> None:
+        entered.set()
+        await gate.wait()
+        await stop.wait()
+
+    monkeypatch.setattr(service.scheduler, "serve", serve)
+    async with AutomationRuntime(service, holder="here:1:a") as runtime:
+        await clock.advance(timedelta(0))
+        assert runtime.active
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        gate.set()
 
 
 async def _reached(found: int, expected: int) -> bool:
@@ -223,7 +241,7 @@ async def test_a_stop_while_the_runtime_is_beginning_ends_promptly(
 ) -> None:
     entered = asyncio.Event()
 
-    async def serve(stop: asyncio.Event, *, ready: asyncio.Event | None = None) -> None:
+    async def serve(stop: asyncio.Event) -> None:
         entered.set()
         await stop.wait()
 
@@ -242,7 +260,7 @@ async def test_a_stop_while_the_runtime_is_beginning_does_not_cancel_the_work(
     entered = asyncio.Event()
     cancelled = asyncio.Event()
 
-    async def serve(stop: asyncio.Event, *, ready: asyncio.Event | None = None) -> None:
+    async def serve(stop: asyncio.Event) -> None:
         entered.set()
         try:
             await asyncio.sleep(0.2)  # (work in progress: a database's answer, or such)
