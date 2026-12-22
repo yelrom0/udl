@@ -24,7 +24,13 @@ import pytest
 
 # Local Imports
 from udl.errors import Cancelled, ToolUnavailable
-from udl.process import CancelToken, ProcessResult, _stop, run_process  # pyright: ignore[reportPrivateUsage]
+from udl.process import (
+    CancelToken,
+    ProcessResult,
+    _stop,  # pyright: ignore[reportPrivateUsage]
+    run_process,
+    wait_ended,
+)
 
 
 def python(code: str) -> list[str]:
@@ -176,16 +182,15 @@ async def test_cancelling_the_task_stops_a_program_whose_child_holds_its_output(
     token = CancelToken()
     pid_file = tmp_path / "child-pid"
     code = f"sleep 30 & echo $! > {pid_file}; wait"
-    task = asyncio.create_task(
-        run_process(["/bin/sh", "-c", code], cancel=token, interval=0.05, grace=0.5)
-    )
+    task = asyncio.create_task(run_process(["/bin/sh", "-c", code], cancel=token, interval=0.05))
     try:
         await asyncio.to_thread(wait_for, pid_file)
         start = time.monotonic()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 5)
-        assert time.monotonic() - start < 2
+        elapsed = time.monotonic() - start
+        assert elapsed < 2, f"Python {sys.version}; stopping took {elapsed:.3f}s"
     finally:
         if pid_file.exists():
             with contextlib.suppress(ProcessLookupError, ValueError):
@@ -208,6 +213,84 @@ async def test_stopping_a_program_that_has_already_ended_closes_its_pipes() -> N
         del process
         gc.collect()
     assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+
+
+async def test_wait_ended_sees_returncode_when_wait_is_not_woken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(On Python 3.14.4, wait() is woken only when the pipes close, so a child holding the
+    output leaves a waiter asleep after the program has ended: returncode is set by then.)"""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(0.1)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    async def never_wakes() -> int:
+        return await asyncio.Future[int]()
+
+    monkeypatch.setattr(process, "wait", never_wakes)
+    start = time.monotonic()
+    ended = await wait_ended(process, 2.0)
+    elapsed = time.monotonic() - start
+
+    assert ended is True
+    assert elapsed < 1.5, f"Python {sys.version}; wait_ended took {elapsed:.3f}s"
+
+
+async def test_wait_ended_waits_without_a_limit_when_none_is_given() -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(0.05)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    assert await wait_ended(process) is True
+
+
+async def test_wait_ended_returns_false_after_its_limit() -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        start = time.monotonic()
+        ended = await wait_ended(process, 0.2)
+        elapsed = time.monotonic() - start
+        assert ended is False
+        assert 0.15 <= elapsed < 1.5
+    finally:
+        process.kill()
+        await process.wait()
+
+
+async def test_stopping_a_program_waits_by_returncode_when_wait_is_not_woken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    async def never_wakes() -> int:
+        return await asyncio.Future[int]()
+
+    monkeypatch.setattr(process, "wait", never_wakes)
+    start = time.monotonic()
+    await asyncio.wait_for(_stop(process, grace=2.0), 3)
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 1.5, f"Python {sys.version}; _stop took {elapsed:.3f}s"
 
 
 async def test_cancelling_the_token_stops_a_program_whose_output_has_ended(

@@ -98,18 +98,47 @@ def close_pipes(process: asyncio.subprocess.Process) -> None:
     process._transport.close()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType] - (Process has no public close for its pipes)
 
 
+async def wait_ended(process: asyncio.subprocess.Process, limit: float | None = None) -> bool:
+    """Wait up to `limit` seconds (None: no limit) for the program to end: True once its
+    `returncode` is set or `wait()` returns, whichever says so first; False if `limit` passes
+    first.
+
+    Python 3.14.4 wakes wait() only when the pipes close, which a child holding the output puts
+    off, though `returncode` is already set when the program exits (23.9)."""
+    if process.returncode is not None:
+        return True
+    waiter = asyncio.ensure_future(process.wait())
+    loop = asyncio.get_running_loop()
+    deadline = None if limit is None else loop.time() + limit
+    try:
+        while process.returncode is None:
+            if deadline is None:
+                done, _ = await asyncio.wait({waiter})
+            else:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return False
+                done, _ = await asyncio.wait({waiter}, timeout=min(remaining, 0.05))
+            if waiter in done or process.returncode is not None:
+                return True
+        return True
+    finally:
+        if not waiter.done():
+            waiter.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await waiter
+
+
 async def _stop(process: asyncio.subprocess.Process, grace: float) -> None:
     """Ask the program to exit (SIGTERM), then kill it if it has not within `grace` seconds, and
     close its pipes once it has ended (see close_pipes)."""
     if process.returncode is None:
         with contextlib.suppress(ProcessLookupError):
             process.terminate()
-        try:
-            await asyncio.wait_for(process.wait(), timeout=grace)
-        except TimeoutError:
+        if not await wait_ended(process, grace):
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
-            await process.wait()
+            await wait_ended(process, grace)
     close_pipes(process)
 
 
