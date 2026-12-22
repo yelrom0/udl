@@ -39,7 +39,7 @@ from udl.config import AutomationsSettings, DBConnectionConfig, DBSettings, Sett
 from udl.core.models import JobRequest
 from udl.core.service import UDLService
 from udl.db.models import DownloadRecord, JobStatus
-from udl.db.records import Lease, RecordQuery
+from udl.db.records import Lease, Record, RecordQuery
 from udl.errors import DatabaseError, DoesNotExist, ErrorCode, NotAllowed
 from udl.hub.config import HubSettings, workspace_url
 from udl.hub.manager import workspace_manager
@@ -634,6 +634,31 @@ async def test_statuses_time_out_a_hanging_hub_database(
         assert statuses == []
     finally:
         hung.set()
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_status_report_reads_the_hub_database_once(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a"))
+    calls: list[type[Record]] = []
+    original = services.hub.list_records
+
+    async def counted(kind: type[Record], query: RecordQuery) -> list[Record]:
+        calls.append(kind)
+        return await original(kind, query)
+
+    monkeypatch.setattr(services.hub, "list_records", counted)
+    try:
+        statuses, error = await services.status_report()
+        assert [status.name for status in statuses] == ["a"]
+        assert error is None
+        assert len(calls) == 1
+    finally:
         await services.close_all()
         await services.hub.close()
 
