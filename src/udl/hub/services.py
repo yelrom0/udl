@@ -47,7 +47,7 @@ from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
 from udl.errors import ConfigError, DoesNotExist, NotAllowed, UDLError
 from udl.hub.manager import connections_for, hub_manager, workspace_manager
-from udl.hub.records import Workspace, WorkspaceStatus
+from udl.hub.records import WORKSPACE_NAME_PATTERN, Workspace, WorkspaceStatus
 from udl.hub.secrets import NamespacedStore
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.secrets.base import SecretRef, SecretStore, open_secret_store
@@ -221,6 +221,8 @@ class WorkspaceServices:
         return sorted(found, key=lambda workspace: workspace.name)
 
     async def _workspace(self, name: str) -> Workspace:
+        if re.fullmatch(WORKSPACE_NAME_PATTERN, name) is None:
+            raise DoesNotExist(f"No workspace called {name!r}")
         found = await self._hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
         if not found:
             raise DoesNotExist(f"No workspace called {name!r}")
@@ -291,13 +293,14 @@ class WorkspaceServices:
         updates["hub"] = self.settings.hub.model_copy(
             update={"workspaces": {workspace.name: own} if own is not None else {}}
         )
-        updates["browser"] = self.settings.browser.model_copy(
-            update={
-                "profile_dir": workspace_profile_dir(
-                    self.settings.browser.profile_dir, workspace.name
-                )
-            }
-        )
+        if not workspace.node_db:
+            updates["browser"] = self.settings.browser.model_copy(
+                update={
+                    "profile_dir": workspace_profile_dir(
+                        self.settings.browser.profile_dir, workspace.name
+                    )
+                }
+            )
         return self.settings.model_copy(update=updates)
 
     def _base_store(self) -> SecretStore:

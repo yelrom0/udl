@@ -21,6 +21,7 @@ from typing import Annotated
 import typer
 
 # Local Imports
+from udl.core.service import UDLService
 from udl.core.urls import URL
 from udl.fetch.models import ImportCookiesRequest
 from udl.interfaces.cli import render
@@ -30,7 +31,6 @@ from udl.interfaces.cli.common import (
     parse,
     parse_url,
     run,
-    run_async,
     runs,
     show,
     stderr,
@@ -98,19 +98,19 @@ def login(
     when you have signed in."""
     page = parse_url(url)
     runtime = Runtime.of(ctx)
-    settings = runtime.settings
-    if settings.hub.enabled:
-        from udl.hub.services import workspace_profile_dir
+    node_profile = runtime.settings.browser.profile_dir
 
-        profile_dir = workspace_profile_dir(
-            settings.browser.profile_dir, runtime.workspace or "default"
+    async def sign_in(service: UDLService) -> list[Cookie]:
+        profile_dir = (
+            service.settings.browser.profile_dir if runtime.settings.hub.enabled else node_profile
         )
-    else:
-        profile_dir = settings.browser.profile_dir
-    stderr().print(
-        f"Sign in to {page.site_key} in the browser, then press Enter here (or close the browser)."
-    )
-    cookies = run_async(login_on(page, profile_dir))
+        stderr().print(
+            f"Sign in to {page.site_key} in the browser, then press Enter here (or close the "
+            "browser)."
+        )
+        return await login_on(page, profile_dir)
+
+    cookies = run(ctx, sign_in)
     stdout().print(f"udl's browser profile has {len(cookies)} cookies for {page.site_key}.")
 
 
