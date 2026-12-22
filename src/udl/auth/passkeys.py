@@ -322,7 +322,14 @@ class Passkeys:
         rp_id: str | None = None,
         user_id: UUID | None = None,
     ) -> list[PasskeyCredential]:
-        """A user's passkeys, optionally only those of one RP ID (or one User id)."""
+        """The active user's passkeys, optionally only those of one RP ID (or one User id).
+
+        A handle later reused by another person never shows the removed person's passkeys."""
+        if user_id is None:
+            found = await self._hub.list_records(User, RecordQuery(where={"handle": user}, limit=1))
+            if not found:
+                return []
+            user_id = found[0].id
         return await self._credentials(user, rp=rp_id, user_id=user_id)
 
     async def get(self, credential_id: str) -> PasskeyCredential | None:
@@ -534,9 +541,17 @@ class Passkeys:
         """Remove one of a user's passkeys, refusing to remove their last way to sign in."""
         async with self._lock_for(user):
             record = await self.get(credential_id)
-            if record is None or record.user != user:
+            found_user = await self._hub.list_records(
+                User, RecordQuery(where={"handle": user}, limit=1)
+            )
+            if (
+                record is None
+                or record.user != user
+                or not found_user
+                or record.user_id != found_user[0].id
+            ):
                 return False
-            passkeys = await self._credentials(user, rp=self.rp_id)
+            passkeys = await self._credentials(user, rp=self.rp_id, user_id=found_user[0].id)
             password = await self._hub.list_records(
                 PasswordCredential,
                 RecordQuery(where={"user": user}, limit=1),
