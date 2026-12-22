@@ -1,7 +1,7 @@
 """
-------------------------
+-----------------------
 - test_memberships.py -
-------------------------
+-----------------------
 
 Memberships of a hub's workspaces (32.1): the last owner of a workspace cannot be removed or
 demoted, and the people records validate and default as their card says.
