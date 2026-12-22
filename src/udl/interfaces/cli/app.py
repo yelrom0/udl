@@ -40,6 +40,7 @@ from udl.interfaces.cli.commands import (
     probe,
     secrets,
     servers,
+    service,
     sites,
     system,
     web,
@@ -238,6 +239,7 @@ app.add_typer(hub.app, name="hub")
 app.add_typer(workspaces.app, name="workspaces")
 app.command("serve")(servers.serve)
 app.command("mcp")(servers.mcp)
+app.add_typer(service.app, name="service")
 app.add_typer(browser.app, name="browser")
 app.add_typer(web.app, name="web")
 app.add_typer(accounts.app, name="accounts")

@@ -70,6 +70,20 @@ class IssuedToken:
     access_token: AccessToken
 
 
+def _known_scope(value: str) -> TokenScope:
+    """`value` when it is a known token scope, else NotAllowed."""
+    if value == "read":
+        return "read"
+    if value == "write":
+        return "write"
+    if value == "admin":
+        return "admin"
+    raise NotAllowed(
+        f"Unknown token scope {value!r}",
+        hint="Choose one or more of: read, write, admin.",
+    )
+
+
 class AccessTokens:
     """The hub's personal access tokens: issue, list, revoke, and check a presented token."""
 
@@ -82,7 +96,7 @@ class AccessTokens:
         user: UserHandle,
         name: str,
         *,
-        scopes: Sequence[TokenScope],
+        scopes: Sequence[str],
         workspaces: Sequence[WorkspaceName] | None = None,
         expires_at: datetime | None = None,
         allow_long: bool = False,
@@ -113,7 +127,10 @@ class AccessTokens:
         if not 1 <= len(name) <= NAME_LENGTH or not re.fullmatch(NAME_PATTERN, name):
             raise NotAllowed(
                 "A personal token needs a valid name",
-                hint="Use 1 to 100 letters, digits, or ._:- starting with a letter or digit.",
+                hint=(
+                    f"Use 1 to {NAME_LENGTH} letters, digits, or ._:- "
+                    "starting with a letter or digit."
+                ),
             )
         if not scopes:
             raise NotAllowed(
@@ -122,13 +139,9 @@ class AccessTokens:
             )
         unique_scopes: list[TokenScope] = []
         for scope in scopes:
-            if scope not in ("read", "write", "admin"):
-                raise NotAllowed(
-                    f"Unknown token scope {scope!r}",
-                    hint="Choose one or more of: read, write, admin.",
-                )
-            if scope not in unique_scopes:
-                unique_scopes.append(scope)
+            known = _known_scope(scope)
+            if known not in unique_scopes:
+                unique_scopes.append(known)
         found_user = await self._user(user)
         if found_user is None:
             raise NotAllowed(
