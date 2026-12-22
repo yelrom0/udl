@@ -322,7 +322,14 @@ class Passkeys:
         rp_id: str | None = None,
         user_id: UUID | None = None,
     ) -> list[PasskeyCredential]:
-        """A user's passkeys, optionally only those of one RP ID (or one User id)."""
+        """The active user's passkeys, optionally only those of one RP ID (or one User id).
+
+        A handle later reused by another person never shows the removed person's passkeys."""
+        if user_id is None:
+            found = await self._hub.list_records(User, RecordQuery(where={"handle": user}, limit=1))
+            if not found:
+                return []
+            user_id = found[0].id
         return await self._credentials(user, rp=rp_id, user_id=user_id)
 
     async def get(self, credential_id: str) -> PasskeyCredential | None:

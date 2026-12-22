@@ -316,6 +316,24 @@ async def test_a_removed_users_passkey_does_not_work_for_a_new_user_with_their_h
         await passkeys.verify_authentication(credential)
 
 
+async def test_a_removed_users_passkey_does_not_count_for_a_new_user_with_their_handle(
+    tmp_path: Path,
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    old = await add_user(hub)
+    first = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    old_record = await register(passkeys, first, name="Old")
+    await hub.delete_record(User, old.id)
+    await add_user(hub)
+    second = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    new_record = await register(passkeys, second, name="New")
+
+    assert await passkeys.for_user("alice") == [new_record]
+    assert await passkeys.remove("alice", old_record.credential_id) is False
+    with pytest.raises(NotAllowed, match="way to sign in"):
+        await passkeys.remove("alice", new_record.credential_id)
+
+
 async def test_unknown_or_wrong_user_credentials_are_refused(tmp_path: Path) -> None:
     passkeys, hub, _ = await make_passkeys(tmp_path)
     await add_user(hub)
