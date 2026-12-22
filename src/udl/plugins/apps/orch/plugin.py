@@ -935,7 +935,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "import_plan",
                 title="Read plan files into udl",
-                hints=OperationHints(admin=True, idempotent=True),
+                hints=OperationHints(admin=True, idempotent=True, local=True),
                 cli=CLISpec(path=("orch", "import"), arguments=("files",)),
                 ui=UISpec(group="Import", order=0),
             ),
@@ -1004,7 +1004,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "chat_start",
                 title="Start a chat with your own harness",
-                hints=OperationHints(open_world=True),
+                hints=OperationHints(open_world=True, local=True),
                 cli=CLISpec(
                     path=(*_CHATS, "start"),
                     options={
@@ -1019,7 +1019,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "chat_send",
                 title="Say something to a chat",
-                hints=OperationHints(open_world=True),
+                hints=OperationHints(open_world=True, local=True),
                 cli=CLISpec(path=(*_CHATS, "send"), arguments=("chat", "text")),
             ),
             cls.operation(
@@ -1056,7 +1056,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "chat_permission",
                 title="Answer what a chat's harness asked",
-                hints=OperationHints(),
+                hints=OperationHints(local=True),
                 cli=CLISpec(path=(*_CHATS, "allow"), arguments=("chat", "request")),
             ),
         ]

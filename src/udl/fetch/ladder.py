@@ -32,7 +32,7 @@ stopped blocking is noticed). A rung the caller names is where it starts, whatev
 # System Imports
 import http.cookiejar
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -442,6 +442,7 @@ class Fetcher:
         tabs: Tabs,
         sites: FetchSites,
         clock: Clock,
+        guard: Callable[[], None] | None = None,
     ) -> None:
         self.settings = settings
         self.static = static
@@ -449,6 +450,7 @@ class Fetcher:
         self.tabs = tabs
         self.sites = sites
         self.clock = clock
+        self.guard = guard or (lambda: None)
 
     async def settle(self) -> None:
         """Write what plain requests were given back to udl's browser profile (a batch
@@ -464,6 +466,7 @@ class Fetcher:
 
     async def fetch(self, url: URL, options: FetchOptions, *, cancel: CancelToken) -> FetchOutcome:
         """Read `url`'s page, climbing the ladder as far as it has to. Raises Cancelled."""
+        self.guard()
         known = await self.sites.get(url.site_key)
         start, relearning = self._start(known, options.via)
         attempts: list[FetchAttempt] = []

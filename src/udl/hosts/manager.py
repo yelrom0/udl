@@ -76,10 +76,12 @@ class Hosts:
 
     async def shell(self, name: str) -> HostShell:
         """The shell that acts on the host called `name` (its own, or an SSH one)."""
+        self._service.require_local()
         return self.shell_of(await self.get(name))
 
     def shell_of(self, host: Host) -> HostShell:
         """The shell for a host already read (its own, or an SSH one): one read, not two."""
+        self._service.require_local()
         return shell_for(host, self._caps)
 
     def shown(self, host: Host) -> HostInfo:
