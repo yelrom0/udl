@@ -654,7 +654,10 @@ async def _output(
 
 
 async def _stopped(process: asyncio.subprocess.Process) -> None:
-    """Ask a program that is still running to end, then kill it if it does not within GRACE."""
+    """Ask a program that is still running to end, then kill it if it does not within GRACE,
+    and close its pipes once it has ended: a child it started can still hold the write end of
+    its output, so asyncio would never see EOF and would leave the pipe's transport open until
+    garbage collection (a ResourceWarning, 23.8)."""
     if process.returncode is None:
         with contextlib.suppress(ProcessLookupError):
             process.terminate()
@@ -664,6 +667,7 @@ async def _stopped(process: asyncio.subprocess.Process) -> None:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await process.wait()
+    process._transport.close()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType] - (Process has no public close for its pipes)
 
 
 def _checked(result: ProcessResult, *, program: str, via_ssh: bool = False) -> ProcessResult:
