@@ -424,6 +424,7 @@ async def test_readyz_checks_the_hubs_database_and_shows_no_password(
     assert response.json() == {"status": "unavailable"}
     assert "s3cret" not in response.text
     assert "s3cret" not in caplog.text
+    assert "The hub database failed its readiness check" in caplog.text
 
 
 async def test_healthz_never_touches_the_database(

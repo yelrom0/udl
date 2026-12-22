@@ -92,7 +92,8 @@ _LOCAL_HOSTS: Final = frozenset({"localhost"})
 MCP_PATH: Final = "/mcp"
 
 READY_TIMEOUT: Final = 2.0
-"""How long /readyz waits for the primary database's health check before answering 503."""
+"""How long /readyz waits for each database's health check (the primary, and a hub's) before
+answering 503."""
 
 _DESCRIPTION: Final = """\
 udl works out how to download a URL (yt-dlp, gallery-dl, a plain HTTP download, the page's
@@ -262,17 +263,19 @@ async def _ready(request: Request) -> JSONResponse:
     """Readiness: the service's primary database, and on a hub the hub's own database, answer
     their health checks."""
     service: UDLService = request.app.state.service
-    managers: list[DBManager] = [service.db]
+    targets: list[tuple[str, DBManager]] = [("primary", service.db)]
     workspaces = request.app.state.workspace_services
     if request.app.state.settings.hub.enabled and workspaces is not None:
-        managers.append(workspaces.hub)
+        targets.append(("hub", workspaces.hub))
     healthy = True
-    for manager in managers:
+    for name, manager in targets:
         try:
             async with asyncio.timeout(READY_TIMEOUT):
                 healthy = healthy and await manager.database(manager.primary).health()
         except Exception as error:  # noqa: BLE001 - readiness reports it, never raises
-            log.warning("The primary database failed its readiness check: %s", type(error).__name__)
+            log.warning(
+                "The %s database failed its readiness check: %s", name, type(error).__name__
+            )
             healthy = False
     if healthy:
         return JSONResponse({"status": "ok"})
