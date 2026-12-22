@@ -28,11 +28,11 @@ from support.actions import FakeAction, FakeActionOptions
 from support.clock import FakeClock
 from support.integrations import FakeAccountOptions, FakeSettings, FakeTokens
 from support.interfaces import Harness
+from support.secrets import FakeResolver
 from udl.automations.bus import NewEvent
 from udl.automations.events import AccountEventData, EventRecord
 from udl.automations.models import RunActionRequest, SubscriptionTestRequest
 from udl.automations.subscriptions import Subscription
-from udl.config import SecretsSettings
 from udl.core.models import SetPluginSettingsRequest
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
@@ -49,9 +49,9 @@ from udl.integrations.models import ConnectAccountRequest
 from udl.plugins.actions.base import Action
 from udl.plugins.integrations.base import Account, AccountStatus, ConnectMethod
 from udl.plugins.registry import ACTIONS
-from udl.plugins.secrets.base import SecretRef, SecretStore
+from udl.plugins.secrets.base import SecretRef
 from udl.plugins.secrets.memory import MemorySecretStore
-from udl.plugins.secrets.resolvers import ResolverHealth, ResolvingStore, SecretResolver
+from udl.plugins.secrets.resolvers import ResolvingStore
 
 
 @pytest.fixture
@@ -75,46 +75,16 @@ async def service(harness: Harness, fakes: Fakes) -> AsyncIterator[UDLService]:
         yield found
 
 
-class _Resolver(SecretResolver):
-    """A resolver that reads any `op://vault-a/…` reference as `secret`, when it is up."""
-
-    scheme = "op"
-
-    def __init__(
-        self,
-        settings: SecretsSettings,
-        *,
-        store: SecretStore | None = None,
-        value: str = "the-real-token-42",
-    ) -> None:
-        super().__init__(settings, store=store)
-        self.value = SecretStr(value)
-        self.fails = False
-        self.asked: list[str] = []
-
-    def allows(self, reference: str) -> bool:
-        return reference.startswith("vault-a/")
-
-    async def resolve(self, reference: str) -> SecretStr:
-        self.asked.append(reference)
-        if self.fails:
-            raise SecretStoreError("op is down")
-        return self.value
-
-    async def check(self) -> ResolverHealth:
-        return ResolverHealth(ok=True, vaults=["vault-a"])
-
-
 @pytest.fixture
-def resolver(harness: Harness) -> _Resolver:
-    return _Resolver(harness.settings.secrets)
+def resolver(harness: Harness) -> FakeResolver:
+    return FakeResolver(harness.settings.secrets)
 
 
 @pytest.fixture
 async def resolving_service(
-    harness: Harness, fakes: Fakes, resolver: _Resolver, clock: FakeClock
+    harness: Harness, fakes: Fakes, resolver: FakeResolver, clock: FakeClock
 ) -> AsyncIterator[UDLService]:
-    """A service whose secret store reads `op://` references through `resolver`."""
+    """A service whose secret store reads `fake://` references through `resolver`."""
     harness.secrets = ResolvingStore(
         MemorySecretStore(harness.settings.secrets),
         [resolver],
@@ -349,7 +319,7 @@ async def test_tokens_an_account_was_given_are_its_credentials(service: UDLServi
 async def test_tokens_given_as_a_reference_are_identified_with_the_secret_and_kept_as_it(
     resolving_service: UDLService,
 ) -> None:
-    """(30.4: a token given as `op://…` is read when it is used, never kept as its secret.)"""
+    """(30.4: a token given as `fake://…` is read when it is used, never kept as its secret.)"""
     service = resolving_service
 
     connection = await service.connect_account(
@@ -357,20 +327,20 @@ async def test_tokens_given_as_a_reference_are_identified_with_the_secret_and_ke
             {
                 "integration": "fake",
                 "name": "bot",
-                "tokens": {"api_key": "op://vault-a/fake/api-key"},
+                "tokens": {"api_key": "fake://allowed/api-key"},
             }
         )
     )
 
     assert connection.account.identity is not None
-    assert connection.account.identity.display == "API key ...n-42"
+    assert connection.account.identity.display == "API key ...-key"
     stored = await service.accounts.get("fake:bot")
     assert stored.secret_ref is not None
     assert isinstance(service.secrets, ResolvingStore)
     kept = await service.secrets.wrapped.get(stored.secret_ref)
     assert kept is not None
-    assert json.loads(kept.get_secret_value()) == {"api_key": "op://vault-a/fake/api-key"}
-    assert "the-real-token-42" not in kept.get_secret_value()
+    assert json.loads(kept.get_secret_value()) == {"api_key": "fake://allowed/api-key"}
+    assert "resolved:allowed/api-key" not in kept.get_secret_value()
 
 
 async def test_credentials_of_an_account_connected_with_a_reference_are_resolved(
@@ -382,19 +352,19 @@ async def test_credentials_of_an_account_connected_with_a_reference_are_resolved
             {
                 "integration": "fake",
                 "name": "bot",
-                "tokens": {"api_key": "op://vault-a/fake/api-key"},
+                "tokens": {"api_key": "fake://allowed/api-key"},
             }
         )
     )
     stored = await service.accounts.get("fake:bot")
 
     assert await (await service.accounts.handle(stored)).credentials() == FakeTokens(
-        api_key=SecretStr("the-real-token-42")
+        api_key=SecretStr("resolved:allowed/api-key")
     )
 
 
 async def test_a_reconnect_reads_a_changed_reference_afresh_and_identifies_with_the_new_value(
-    resolving_service: UDLService, resolver: _Resolver
+    resolving_service: UDLService, resolver: FakeResolver
 ) -> None:
     """(30.4: a reconnect reads the reference afresh, so a token rotated in 1Password is
     identified with its new value even while the old one is still cached.)"""
@@ -403,15 +373,15 @@ async def test_a_reconnect_reads_a_changed_reference_afresh_and_identifies_with_
         {
             "integration": "fake",
             "name": "bot",
-            "tokens": {"api_key": "op://vault-a/fake/api-key"},
+            "tokens": {"api_key": "fake://allowed/api-key"},
         }
     )
     await service.connect_account(request)
     stored = await service.accounts.get("fake:bot")
     assert await (await service.accounts.handle(stored)).credentials() == FakeTokens(
-        api_key=SecretStr("the-real-token-42")
+        api_key=SecretStr("resolved:allowed/api-key")
     )
-    resolver.value = SecretStr("the-new-token-99")
+    resolver.value = "the-new-token-99"
 
     connection = await service.connect_account(request.model_copy(update={"reconnect": True}))
 
@@ -420,7 +390,7 @@ async def test_a_reconnect_reads_a_changed_reference_afresh_and_identifies_with_
 
 
 async def test_credentials_after_a_reconnect_give_the_new_value_and_are_cached_after(
-    resolving_service: UDLService, resolver: _Resolver
+    resolving_service: UDLService, resolver: FakeResolver
 ) -> None:
     """(30.4: after a reconnect the credentials are the new value; then they are kept for the
     cache TTL, so the watcher's asks do not read 1Password every minute.)"""
@@ -429,24 +399,24 @@ async def test_credentials_after_a_reconnect_give_the_new_value_and_are_cached_a
         {
             "integration": "fake",
             "name": "bot",
-            "tokens": {"api_key": "op://vault-a/fake/api-key"},
+            "tokens": {"api_key": "fake://allowed/api-key"},
         }
     )
     await service.connect_account(request)
-    resolver.value = SecretStr("the-new-token-99")
+    resolver.value = "the-new-token-99"
     await service.connect_account(request.model_copy(update={"reconnect": True}))
     stored = await service.accounts.get("fake:bot")
 
     first = await (await service.accounts.handle(stored)).credentials()
-    resolver.value = SecretStr("rotated-again")
+    resolver.value = "rotated-again"
     second = await (await service.accounts.handle(stored)).credentials()
 
     assert first == second == FakeTokens(api_key=SecretStr("the-new-token-99"))
-    assert resolver.asked == ["vault-a/fake/api-key"] * 3
+    assert resolver.asked == ["allowed/api-key"] * 3
 
 
 async def test_a_resolver_that_fails_leaves_the_account_connected(
-    resolving_service: UDLService, resolver: _Resolver, clock: FakeClock
+    resolving_service: UDLService, resolver: FakeResolver, clock: FakeClock
 ) -> None:
     service = resolving_service
     await service.connect_account(
@@ -454,7 +424,7 @@ async def test_a_resolver_that_fails_leaves_the_account_connected(
             {
                 "integration": "fake",
                 "name": "bot",
-                "tokens": {"api_key": "op://vault-a/fake/api-key"},
+                "tokens": {"api_key": "fake://allowed/api-key"},
             }
         )
     )
@@ -467,14 +437,14 @@ async def test_a_resolver_that_fails_leaves_the_account_connected(
 
     health = await service.accounts.check("fake:bot")
     assert not health.ok
-    assert "op is down" in health.problems[0]
+    assert "the fake resolver is down" in health.problems[0]
     again = await service.accounts.get("fake:bot")
     assert again.status is AccountStatus.CONNECTED
     assert await needs_reauth_events(service) == []
 
 
 async def test_a_reference_outside_the_allow_list_is_refused_at_connect_and_saves_nothing(
-    resolving_service: UDLService, resolver: _Resolver
+    resolving_service: UDLService, resolver: FakeResolver
 ) -> None:
     service = resolving_service
 
@@ -484,7 +454,7 @@ async def test_a_reference_outside_the_allow_list_is_refused_at_connect_and_save
                 {
                     "integration": "fake",
                     "name": "bot",
-                    "tokens": {"api_key": "op://vault-b/fake/api-key"},
+                    "tokens": {"api_key": "fake://outside/api-key"},
                 }
             )
         )
@@ -494,11 +464,11 @@ async def test_a_reference_outside_the_allow_list_is_refused_at_connect_and_save
 
 
 async def test_oauth_tokens_are_never_resolved(
-    resolving_service: UDLService, fakes: Fakes, clock: FakeClock, resolver: _Resolver
+    resolving_service: UDLService, fakes: Fakes, clock: FakeClock, resolver: FakeResolver
 ) -> None:
     service = resolving_service
     tokens = issued(fakes.server, clock)
-    weird = tokens.model_copy(update={"access_token": SecretStr("op://vault-a/x/y")})
+    weird = tokens.model_copy(update={"access_token": SecretStr("fake://allowed/x/y")})
     account = await connected(service, credentials=weird)
 
     assert await (await service.accounts.handle(account)).credentials() == weird
