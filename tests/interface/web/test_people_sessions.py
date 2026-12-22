@@ -12,6 +12,7 @@ closed-by-default rule for a plain person's session.
 import asyncio
 import hashlib
 import re
+import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -534,9 +535,18 @@ async def test_a_passkey_only_person_is_told_the_account_has_no_password(
             json={"current_password": PASSWORD, "new_password": "a new password"},
             headers=write_headers(cookie),
         )
+        totp_setup = await client.post(
+            "/auth/account/totp/setup", json={}, headers=write_headers(cookie)
+        )
+        totp_records = await hub.list_records(
+            TotpCredential, RecordQuery(where={"user_id": bob.id})
+        )
     assert bob.handle == "bob"
     assert changed.status_code == 404, changed.text
     assert "no password" in changed.text.lower()
+    assert totp_setup.status_code == 404, totp_setup.text
+    assert "no password" in totp_setup.text.lower()
+    assert totp_records == []
 
 
 async def test_changing_password_retries_once_when_the_swap_lost(
@@ -944,6 +954,66 @@ async def test_a_cancelled_passkey_prompt_leaves_the_invitation_unused(tmp_path:
         assert users[0].email == "dana@example.com"
 
 
+async def test_password_invitation_options_store_no_secret_and_accept_stores_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        token = "secret-timing-token"  # noqa: S105
+        invite = await hub.upsert_record(
+            Invite(
+                workspace="default",
+                role=Role.MEMBER,
+                email="frank@example.com",
+                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                created_by="alice",
+            )
+        )
+        before = set(await harness.secrets.list())
+        options = await client.post("/auth/invite/password/options", json={"token": token})
+        assert options.status_code == 200, options.text
+        secret = options.json()["secret"]
+        assert set(await harness.secrets.list()) == before
+
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
+        original_upsert = hub.upsert_record
+
+        async def failing_membership(record: Record) -> Record:
+            if isinstance(record, Membership):
+                raise RuntimeError("disk full")
+            return await original_upsert(record)
+
+        monkeypatch.setattr(hub, "upsert_record", failing_membership)
+        with pytest.raises(RuntimeError, match="disk full"):
+            await client.post(
+                "/auth/invite/accept",
+                json={
+                    "token": token,
+                    "handle": "frank",
+                    "password": "franks password",
+                    "code": code,
+                },
+            )
+        assert set(await harness.secrets.list()) == before
+        assert await hub.list_records(User, RecordQuery(where={"handle": "frank"})) == []
+        unchanged = await hub.get_record(Invite, invite.id)
+        assert unchanged is not None
+        assert unchanged.used_by is None
+
+        monkeypatch.setattr(hub, "upsert_record", original_upsert)
+        accepted = await client.post(
+            "/auth/invite/accept",
+            json={
+                "token": token,
+                "handle": "frank",
+                "password": "franks password",
+                "code": code,
+            },
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert len(set(await harness.secrets.list()) - before) == 1
+
+
 async def test_an_expired_password_setup_creates_nothing(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
         token = "expired-password-token"  # noqa: S105
@@ -1064,3 +1134,112 @@ async def test_a_standalone_node_has_no_people_routes(tmp_path: Path) -> None:
             "/auth/sign-in", json={"user": "alice", "password": "x", "code": "000000"}
         )
     assert answer.status_code == 404
+
+
+async def test_change_password_uses_the_sign_in_lockout(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        for _ in range(2):
+            failed = await client.post(
+                "/auth/account/password",
+                json={"current_password": "wrong", "new_password": "a brand new password"},
+                headers=headers,
+            )
+            assert failed.status_code == 401
+        locked = await client.post(
+            "/auth/account/password",
+            json={"current_password": PASSWORD, "new_password": "a brand new password"},
+            headers=headers,
+        )
+    assert locked.status_code == 429
+
+
+async def test_totp_setup_uses_the_sign_in_lockout(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        for _ in range(2):
+            failed = await client.post(
+                "/auth/account/totp/setup", json={"code": "000000"}, headers=headers
+            )
+            assert failed.status_code == 401
+        locked = await client.post(
+            "/auth/account/totp/setup", json={"code": "000000"}, headers=headers
+        )
+    assert locked.status_code == 429
+
+
+async def test_totp_confirm_uses_the_sign_in_lockout(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        await clock.advance(timedelta(seconds=30))
+        setup = await client.post(
+            "/auth/account/totp/setup",
+            json={"code": totp(SECRET, at=clock.now())},
+            headers=headers,
+        )
+        assert setup.status_code == 200, setup.text
+        for _ in range(2):
+            failed = await client.post(
+                "/auth/account/totp/confirm", json={"code": "000000"}, headers=headers
+            )
+            assert failed.status_code == 401
+        locked = await client.post(
+            "/auth/account/totp/confirm", json={"code": "000000"}, headers=headers
+        )
+    assert locked.status_code == 429
+
+
+async def test_argon2_checking_does_not_block_another_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+    original = verify_password
+
+    def blocking(password: str, hashed: str):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+            if active >= 4:
+                entered.set()
+        try:
+            release.wait(timeout=3)
+            return original(password, hashed)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr("udl.interfaces.web.people.verify_password", blocking)
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        await clock.advance(timedelta(seconds=30))
+        tasks = [
+            asyncio.create_task(
+                client.post(
+                    "/auth/sign-in",
+                    json={"user": "alice", "password": "wrong", "code": "000000"},
+                )
+            )
+            for _ in range(5)
+        ]
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        health = await asyncio.wait_for(client.get("/healthz"), timeout=1.0)
+        assert health.status_code == 200
+        release.set()
+        answers = await asyncio.gather(*tasks)
+
+    assert max_active <= 4
+    assert [answer.status_code for answer in answers] == [401] * 5
