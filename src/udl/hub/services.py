@@ -144,9 +144,15 @@ class WorkspaceServices:
         hub: DBManager | None = None,
         secrets: SecretStore | None = None,
         workspace_timeout: timedelta | float = WORKSPACE_TIMEOUT,
+        callback_url: str | None = None,
     ) -> None:
         self.settings = settings
         self.clock: Clock = clock or SystemClock()
+        self.callback_url = callback_url
+        """The OAuth callback URL every workspace service gets when this hub serves HTTP
+        (`udl serve`); None keeps each service's own listener (the CLI on a hub's machine)."""
+        self._pending_authorizations: dict[str, tuple[str, datetime]] = {}
+        """Which workspace started each OAuth authorization, by its one-time state."""
         self.workspace_timeout = workspace_timeout
         if registry is None:
             registry = PluginRegistry.discover(settings.plugin_dirs)
@@ -316,6 +322,13 @@ class WorkspaceServices:
             service.workspace = workspace.name
             if not workspace.node_db:
                 service.use_workspace_lock(workspace.name)
+        if self.callback_url is not None:
+            service.accounts.callback_url = self.callback_url
+        name = workspace.name
+        service.accounts.authorization_started = lambda state, until, name=name: (
+            self._remember_authorization(name, state, until)
+        )
+        service.accounts.authorization_finished = self._forget_authorization
         return service
 
     async def suspend(self, name: str) -> Workspace:
@@ -354,10 +367,35 @@ class WorkspaceServices:
         """Forget every secret under the workspace's `ws/<name>/` namespace."""
         return await self._base_store().delete_prefix(SecretRef.of("ws", name))
 
+    def _remember_authorization(self, workspace: str, state: str, until: datetime) -> None:
+        now = self.clock.now()
+        for old, (_, old_until) in list(self._pending_authorizations.items()):
+            if old_until <= now:
+                del self._pending_authorizations[old]
+        self._pending_authorizations[state] = (workspace, until)
+
+    def _forget_authorization(self, state: str) -> None:
+        self._pending_authorizations.pop(state, None)
+
+    def workspace_for_state(self, state: str) -> str | None:
+        """The workspace that started the OAuth authorization `state`; None when no flow this
+        hub started is waiting for it. The workspace's own `complete()` forgets the state, so a
+        retry after a failed start (e.g. a suspended workspace) can still find it."""
+        found = self._pending_authorizations.get(state)
+        return found[0] if found is not None else None
+
+    def _forget_workspace_authorizations(self, name: str) -> None:
+        self._pending_authorizations = {
+            state: (workspace, until)
+            for state, (workspace, until) in self._pending_authorizations.items()
+            if workspace != name
+        }
+
     async def close(self, name: str) -> None:
         """Close one workspace's service (if it is open) and forget it."""
         async with self._lock_for(name):
             service = self._services.pop(name, None)
+            self._forget_workspace_authorizations(name)
             if service is not None:
                 await service.close()
 
@@ -366,6 +404,7 @@ class WorkspaceServices:
         for name in sorted(set(self._services) | set(self._locks)):
             async with self._lock_for(name):
                 service = self._services.pop(name, None)
+                self._forget_workspace_authorizations(name)
                 if service is None:
                     continue
                 try:
