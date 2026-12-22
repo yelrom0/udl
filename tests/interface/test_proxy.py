@@ -32,16 +32,20 @@ from starlette.types import Message
 
 # Local Imports
 from support.api import BASE_URL
+from support.engine import registry
 from support.granian import FakeGranian
 from support.interfaces import Harness
 from udl.config import APISettings, Settings, normalise_public_url
 from udl.errors import ConfigError, NotAllowed
 from udl.hub.config import HubSettings
+from udl.hub.init import init_hub
 from udl.interfaces.api import app as app_module
 from udl.interfaces.api import serve
 from udl.interfaces.api.app import create_app
 from udl.interfaces.proxy import ForwardedHeaders, client_from_forwarded, parse_networks
 from udl.interfaces.web.sessions import check_write_origin
+from udl.plugins.databases.sqlite import SQLitePlugin
+from udl.plugins.registry import DATABASES
 
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 INITIALIZE = {
@@ -248,8 +252,30 @@ def test_a_hub_public_url_is_used_for_oauth_callbacks(tmp_path: Path) -> None:
     assert app.state.service.accounts.callback_url == "https://hub.example.com/accounts/callback"
 
 
-def test_serve_refuses_a_public_url_with_no_api_key() -> None:
-    settings = Settings(hub=hub(public_url="https://hub.example.com"))
+def initialized_hub(tmp_path: Path, *, public_url: str | None = None) -> HubSettings:
+    found = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "sqlite",
+                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+            "public_url": public_url,
+        }
+    )
+    plugins = registry()
+    plugins.register(DATABASES, SQLitePlugin)
+    asyncio.run(init_hub(Settings(hub=found), plugins))
+    return found
+
+
+def test_serve_refuses_a_public_url_with_no_api_key(tmp_path: Path) -> None:
+    settings = Settings(hub=initialized_hub(tmp_path, public_url="https://hub.example.com"))
     with pytest.raises(ConfigError, match=r"api\.api_key"):
         serve.serve(settings)
 
@@ -261,16 +287,16 @@ def test_serve_refuses_a_standalone_public_url_with_no_api_key() -> None:
 
 
 def test_serve_allows_a_public_url_with_a_key_or_loopback(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(serve, "Granian", FakeGranian)
     serve.serve(
         Settings(
-            hub=hub(public_url="https://hub.example.com"),
+            hub=initialized_hub(tmp_path / "a", public_url="https://hub.example.com"),
             api=APISettings(api_key=SecretStr("s3cret")),
         )
     )
-    serve.serve(Settings(hub=hub(public_url="http://127.0.0.1:8765")))
+    serve.serve(Settings(hub=initialized_hub(tmp_path / "b", public_url="http://127.0.0.1:8765")))
 
 
 @pytest.mark.parametrize("bind", ["127.0.0.1", "0.0.0.0"])  # noqa: S104

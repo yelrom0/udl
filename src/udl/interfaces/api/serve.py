@@ -9,6 +9,7 @@ serve started with.
 """
 
 # System Imports
+import asyncio
 import functools
 import logging
 from typing import Final
@@ -33,6 +34,12 @@ _GRANIAN_LEVELS: Final[dict[int, LogLevels]] = {-1: LogLevels.warning, 0: LogLev
 
 def serve(settings: Settings, *, verbosity: int = 0) -> None:
     """Serve the API on api.host and api.port until stopped (Ctrl-C, or SIGTERM)."""
+    if settings.hub.enabled:
+        from udl.hub.init import require_hub_ready
+        from udl.plugins.registry import PluginRegistry
+
+        registry = PluginRegistry.discover(settings.plugin_dirs)
+        asyncio.run(require_hub_ready(settings, registry))
     api = settings.api
     public = settings.public_url
     if public is not None:
