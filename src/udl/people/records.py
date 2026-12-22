@@ -12,9 +12,10 @@ import hashlib
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Self
+from uuid import UUID
 
 # Package Imports
-from pydantic import AwareDatetime, Field, StringConstraints, field_validator, model_validator
+from pydantic import AwareDatetime, Field, StringConstraints, field_validator
 
 # Local Imports
 from udl.auth.passwords import hash_password
@@ -177,11 +178,12 @@ class AccessToken(Record):
     stops working at once."""
 
     kind = "access_token"
-    indexed = ("user", "prefix", "hash")
+    indexed = ("user", "user_id", "prefix", "hash")
     unique = (("hash",),)
     scope = RecordScope.HUB
 
     user: UserHandle
+    user_id: UUID
     name: Name
     prefix: TokenPrefix
     hash: TokenHash
@@ -193,12 +195,6 @@ class AccessToken(Record):
     """When it stops working (90 days after creation by default)."""
     last_used_at: AwareDatetime | None = None
     """When it was last used successfully, if it has been."""
-
-    @model_validator(mode="after")
-    def _default_expiry(self) -> Self:
-        if "expires_at" not in self.model_fields_set:
-            self.expires_at = self.created_at + DEFAULT_TOKEN_LIFETIME
-        return self
 
     def allows(
         self,
@@ -229,6 +225,7 @@ class AccessToken(Record):
     def example(cls) -> Self:
         return cls(
             user="alice",
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
             name="laptop",
             prefix="udl_pat_AbCdEfGh",
             hash=hashlib.sha256(b"udl_pat_example").hexdigest(),

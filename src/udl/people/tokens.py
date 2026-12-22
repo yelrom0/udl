@@ -4,12 +4,13 @@
 -------------
 
 Personal access tokens (32.5): issuing one (shown once, stored hashed), listing and revoking
-them, and checking a presented token against its workspace, scope and expiry. `udl login` and
-the HTTP/MCP authentication are 32.6 and 32.9's; this module is the record and its checks.
+them, and checking a presented token against its workspace, scope and expiry. `udl login` is
+32.9's; the HTTP/MCP authentication is 32.6's. This module is the record and its checks.
 """
 
 # System Imports
 import hashlib
+import re
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -20,7 +21,7 @@ from uuid import UUID
 # Local Imports
 from udl.clock import Clock, SystemClock
 from udl.db.manager import DBManager
-from udl.db.records import RecordQuery
+from udl.db.records import NAME_LENGTH, NAME_PATTERN, RecordQuery
 from udl.errors import NotAllowed
 from udl.hub.records import WorkspaceName
 from udl.people.records import (
@@ -109,14 +110,45 @@ class AccessTokens:
                 "A personal token may last at most a year",
                 hint="Ask a hub admin to issue one that lasts longer.",
             )
+        if not 1 <= len(name) <= NAME_LENGTH or not re.fullmatch(NAME_PATTERN, name):
+            raise NotAllowed(
+                "A personal token needs a valid name",
+                hint="Use 1 to 100 letters, digits, or ._:- starting with a letter or digit.",
+            )
+        if not scopes:
+            raise NotAllowed(
+                "A personal token needs at least one scope",
+                hint="Choose one or more of: read, write, admin.",
+            )
+        unique_scopes: list[TokenScope] = []
+        for scope in scopes:
+            if scope not in ("read", "write", "admin"):
+                raise NotAllowed(
+                    f"Unknown token scope {scope!r}",
+                    hint="Choose one or more of: read, write, admin.",
+                )
+            if scope not in unique_scopes:
+                unique_scopes.append(scope)
+        found_user = await self._user(user)
+        if found_user is None:
+            raise NotAllowed(
+                f"Unknown user {user!r}",
+                hint="Create the user before issuing a token.",
+            )
+        if found_user.status is not UserStatus.ACTIVE:
+            raise NotAllowed(
+                f"User {user!r} is not active",
+                hint="Activate the user before issuing a token.",
+            )
         token = f"{TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
         record = AccessToken(
             user=user,
+            user_id=found_user.id,
             name=name,
             prefix=prefix_of(token),
             hash=hash_token(token),
             workspaces=list(workspaces) if workspaces is not None else None,
-            scopes=list(scopes),
+            scopes=unique_scopes,
             expires_at=expiry,
         )
         stored = await self._hub.upsert_record(record)
@@ -161,7 +193,8 @@ class AccessTokens:
             return None
         if not found.allows(workspace=workspace, scope=scope, now=self._clock.now()):
             return None
-        if not await self._user_is_active(found.user):
+        user = await self._user(found.user)
+        if user is None or user.status is not UserStatus.ACTIVE or user.id != found.user_id:
             return None
         return found
 
@@ -182,10 +215,10 @@ class AccessTokens:
             return found
         updated = found.model_copy(update={"last_used_at": now})
         if await self._hub.swap_record(found, updated):
-            return updated
+            return await self.get(found.id)
         return await self.verify(token, workspace=workspace, scope=scope)
 
-    async def _user_is_active(self, handle: UserHandle) -> bool:
-        """Whether `handle` is an active user on the hub."""
+    async def _user(self, handle: UserHandle) -> User | None:
+        """The user with `handle` on the hub, or None."""
         found = await self._hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
-        return bool(found) and found[0].status is UserStatus.ACTIVE
+        return found[0] if found else None
