@@ -172,12 +172,14 @@ class Executor:
         *,
         cookies: CookieSource,
         retry: RetryPolicy | None = None,
+        guard: Callable[[], None] | None = None,
     ) -> None:
         self.settings = settings
         self.resolver = resolver
         self.toolbox = toolbox
         self.cookies = cookies
         self.retry = retry or RetryPolicy()
+        self.guard = guard or _ignore
 
     async def run(
         self,
@@ -190,6 +192,7 @@ class Executor:
     ) -> Execution:
         """Download job.url. Raises the error that stopped it (see the module docs), or
         Cancelled. `on_attempt` hears of every try as it ends."""
+        self.guard()
         cancel.check()
         return await _Run(self, job, db, cancel, progress, on_attempt).execute()
 
@@ -298,6 +301,7 @@ class _Run:
             return result, bool(cookies)
 
     async def _download(self, candidate: Candidate, cookies: list[Cookie]) -> DownloadResult:
+        self.x.guard()
         downloader = self.x.toolbox.get(candidate.tool, candidate.options, chain=candidate.chain)
         tool = candidate.tool
 

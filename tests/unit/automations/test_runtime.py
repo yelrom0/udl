@@ -182,6 +182,102 @@ async def test_a_runtime_that_loses_its_lease_stops_the_automations(
         assert run.status is RunStatus.FAILED  # (interrupted)
 
 
+async def test_the_scheduler_starts_again_after_regaining_the_lease(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = service.scheduler.serve
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    calls = 0
+
+    async def serve(stop: asyncio.Event) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            entered.set()
+            await gate.wait()
+        await original(stop)
+
+    monkeypatch.setattr(service.scheduler, "serve", serve)
+    async with AutomationRuntime(service, holder="here:1:a") as runtime:
+        await clock.advance(timedelta(0))
+        assert runtime.active
+        [lease] = await leases(service)
+        await service.db.upsert_record(lease.model_copy(update={"holder": "thief:2:b"}))
+        await until(lambda: _not(runtime), clock)
+        await service.db.delete_record(Lease, lease.id)
+        await until(lambda: _reached(calls, 2), clock)
+        await asyncio.wait_for(entered.wait(), timeout=2)
+
+        gate.set()
+        await until(lambda: _active(runtime), clock)
+
+
+async def test_the_runtime_is_active_without_waiting_for_the_scheduler(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def serve(stop: asyncio.Event) -> None:
+        entered.set()
+        await gate.wait()
+        await stop.wait()
+
+    monkeypatch.setattr(service.scheduler, "serve", serve)
+    async with AutomationRuntime(service, holder="here:1:a") as runtime:
+        await clock.advance(timedelta(0))
+        assert runtime.active
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        gate.set()
+
+
+async def _reached(found: int, expected: int) -> bool:
+    return found >= expected
+
+
+async def test_a_stop_while_the_runtime_is_beginning_ends_promptly(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+
+    async def serve(stop: asyncio.Event) -> None:
+        entered.set()
+        await stop.wait()
+
+    monkeypatch.setattr(service.scheduler, "serve", serve)
+    runtime = AutomationRuntime(service, holder="here:1:a")
+    await runtime.__aenter__()
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    await asyncio.wait_for(runtime.stop(), timeout=2)
+    assert not runtime.active
+    assert await leases(service) == []
+
+
+async def test_a_stop_while_the_runtime_is_beginning_does_not_cancel_the_work(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def serve(stop: asyncio.Event) -> None:
+        entered.set()
+        try:
+            await asyncio.sleep(0.2)  # (work in progress: a database's answer, or such)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(service.scheduler, "serve", serve)
+    runtime = AutomationRuntime(service, holder="here:1:a")
+    await runtime.__aenter__()
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    await asyncio.wait_for(runtime.stop(), timeout=2)
+    assert not runtime.active
+    assert not cancelled.is_set()
+    assert await leases(service) == []
+
+
 async def _running(service: UDLService) -> bool:
     return any(run.status is RunStatus.RUNNING for run in await runs(service))
 

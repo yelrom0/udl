@@ -54,6 +54,7 @@ from udl.config import Settings
 from udl.db.manager import DBManager
 from udl.db.records import Lease, Record, RecordQuery
 from udl.errors import ConfigError, DatabaseError
+from udl.hub.records import WorkspaceStatus
 from udl.integrations.watchers import WatcherStatus, watcher_statuses
 
 if TYPE_CHECKING:
@@ -98,6 +99,27 @@ class UpcomingSchedule(BaseModel):
     """When it fires next (without its jitter)."""
 
 
+class WorkspaceRuntimeStatus(BaseModel):
+    """One workspace's runtime on a hub: its own automations lease and state."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+    name: str
+    """The workspace's name."""
+    status: WorkspaceStatus
+    """The workspace's own status (active, suspended or deleting)."""
+    automations: AutomationState
+    """Who runs this workspace's automations."""
+    holder: str | None = None
+    """The udl that holds (or last held) this workspace's automations lease."""
+    lease_expires_at: AwareDatetime | None = None
+    """When this workspace's lease expires unless its holder renews it."""
+    here: str | None = None
+    """This udl's own name, when it runs this workspace's runtime."""
+    error: str | None = None
+    """Why this workspace's status could not be read, when it could not (no passwords)."""
+
+
 class RuntimeStatus(BaseModel):
     """Who runs the automations, and what waits."""
 
@@ -128,6 +150,10 @@ class RuntimeStatus(BaseModel):
     """How each account's watcher is (stopped, all, while nothing runs the automations)."""
     apps: list[AppStatus] = Field(default_factory=list[AppStatus])
     """How each app's service is (stopped, all, while nothing runs the automations)."""
+    workspaces: list[WorkspaceRuntimeStatus] = Field(default_factory=list[WorkspaceRuntimeStatus])
+    """Each workspace's runtime on a hub (empty on a standalone udl)."""
+    hub_error: str | None = None
+    """What is wrong with the hub's own database, when it cannot be read (no passwords)."""
 
 
 def check_scripts_dir(settings: Settings) -> None:
@@ -166,6 +192,9 @@ class AutomationRuntime:
         """Whether it holds the lease (and runs the automations)."""
         self._task: asyncio.Task[None] | None = None
         self._stopping = asyncio.Event()
+        self.ready = asyncio.Event()
+        """Set once the first lease claim has been answered (and its work started, if it got
+        the lease), or when the runtime could not start at all."""
 
     @staticmethod
     def name_holder() -> str:
@@ -211,8 +240,10 @@ class AutomationRuntime:
                     log.warning("This udl lost the automations' lease: it stops running them")
                     await self._end(work)
                     work = None
+                self.ready.set()
                 await self._pause(settings.lease_ttl / 3, self._stopping)
         finally:
+            self.ready.set()
             if work is not None:
                 await self._end(work)
             with contextlib.suppress(DatabaseError):

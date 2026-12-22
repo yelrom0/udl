@@ -288,6 +288,8 @@ class BrowserLane:
         self._closing = False
         """Whether the lane is closing for good (udl is stopping): it opens nothing more, so a
         close that races the first tab cannot leave its holder running after the loop is gone."""
+        self._closed = asyncio.Event()
+        self._closed.set()
         self._user_agent: str | None = None
         self._open_to_tabs = asyncio.Event()  # (cleared while the window has the profile)
         self._open_to_tabs.set()
@@ -351,6 +353,7 @@ class BrowserLane:
 
     async def _opened(self) -> BrowserContext:
         """The browser's context, opening it if it is closed."""
+        await self._closed.wait()
         async with self._opening:
             if self._closing:
                 raise ToolUnavailable("The browser lane is closed", tool="browser")
@@ -401,11 +404,15 @@ class BrowserLane:
         holder = self._holder
         if holder is None:
             return
+        self._closed.clear()
         self._holder = None
         self._release.set()
-        await asyncio.wait([holder])
-        if not holder.cancelled() and (problem := holder.exception()) is not None:
-            log.warning("udl's browser closed with a problem: %s", problem)
+        try:
+            await asyncio.wait([holder])
+            if not holder.cancelled() and (problem := holder.exception()) is not None:
+                log.warning("udl's browser closed with a problem: %s", problem)
+        finally:
+            self._closed.set()
 
 
 @asynccontextmanager

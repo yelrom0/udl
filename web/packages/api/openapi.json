@@ -6649,6 +6649,13 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "max_active_runtimes": {
+            "default": 50,
+            "description": "How many workspaces' runtimes `udl serve` runs at once. Past it, a workspace with no\nsubscriptions, schedules or apps has its runtime started only when one appears.",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Active Runtimes",
+            "type": "integer"
+          },
           "public_url": {
             "anyOf": [
               {
@@ -6665,10 +6672,27 @@
             "fileOnly": true,
             "title": "Public Url"
           },
+          "trusted_proxies": {
+            "description": "The CIDRs of the reverse proxies whose X-Forwarded-For and X-Forwarded-Proto are\nbelieved. Empty trusts nobody, loopback included.",
+            "fileOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "title": "Trusted Proxies",
+            "type": "array"
+          },
           "workspace_db": {
             "description": "The URL template of each workspace's database, with `{workspace}` in it.",
             "title": "Workspace Db",
             "type": "string"
+          },
+          "workspaces": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WorkspaceSettings"
+            },
+            "description": "Each workspace's own settings, by name.",
+            "title": "Workspaces",
+            "type": "object"
           }
         },
         "title": "HubSettings",
@@ -12191,6 +12215,18 @@
             "description": "The udl that holds (or last held) the automations' lease: its host:process:random.",
             "title": "Holder"
           },
+          "hub_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is wrong with the hub's own database, when it cannot be read (no passwords).",
+            "title": "Hub Error"
+          },
           "last_dispatch": {
             "anyOf": [
               {
@@ -12259,6 +12295,14 @@
               "$ref": "#/components/schemas/WatcherStatus"
             },
             "title": "Watchers",
+            "type": "array"
+          },
+          "workspaces": {
+            "description": "Each workspace's runtime on a hub (empty on a standalone udl).",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceRuntimeStatus"
+            },
+            "title": "Workspaces",
             "type": "array"
           }
         },
@@ -16723,6 +16767,106 @@
         },
         "title": "WebSettings",
         "type": "object"
+      },
+      "WorkspaceRuntimeStatus": {
+        "additionalProperties": false,
+        "description": "One workspace's runtime on a hub: its own automations lease and state.",
+        "properties": {
+          "automations": {
+            "$ref": "#/components/schemas/AutomationState",
+            "description": "Who runs this workspace's automations."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why this workspace's status could not be read, when it could not (no passwords).",
+            "title": "Error"
+          },
+          "here": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This udl's own name, when it runs this workspace's runtime.",
+            "title": "Here"
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The udl that holds (or last held) this workspace's automations lease.",
+            "title": "Holder"
+          },
+          "lease_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this workspace's lease expires unless its holder renews it.",
+            "title": "Lease Expires At"
+          },
+          "name": {
+            "description": "The workspace's name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkspaceStatus",
+            "description": "The workspace's own status (active, suspended or deleting)."
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "automations"
+        ],
+        "title": "WorkspaceRuntimeStatus",
+        "type": "object"
+      },
+      "WorkspaceSettings": {
+        "additionalProperties": false,
+        "description": "A workspace's own settings: `[hub.workspaces.<name>]`.",
+        "properties": {
+          "local": {
+            "default": false,
+            "description": "Whether operations that run on this machine are allowed in the workspace (the config file\nonly sets it).",
+            "fileOnly": true,
+            "title": "Local",
+            "type": "boolean"
+          }
+        },
+        "title": "WorkspaceSettings",
+        "type": "object"
+      },
+      "WorkspaceStatus": {
+        "description": "Where a workspace is: serving, paused, or on its way out.",
+        "enum": [
+          "active",
+          "suspended",
+          "deleting"
+        ],
+        "title": "WorkspaceStatus",
+        "type": "string"
       },
       "WritePolicy": {
         "description": "Which databases receive writes (a list of connection names is also allowed).",
@@ -31473,7 +31617,7 @@
     },
     "/status": {
       "get": {
-        "description": "Say which udl runs the automations (running here, elsewhere, stopped: start `udl\nserve`, or disabled) and what waits: queued, running and waiting runs, pending events,\nwhen an event was last dispatched, the next schedules, and how each account's watcher\nis (running, or failing and started again after a while).",
+        "description": "Say which udl runs the automations (running here, elsewhere, stopped: start `udl\nserve`, or disabled) and what waits: queued, running and waiting runs, pending events,\nwhen an event was last dispatched, the next schedules, and how each account's watcher\nis (running, or failing and started again after a while). On a hub, also each\nworkspace's runtime separately.",
         "operationId": "get_status",
         "responses": {
           "200": {

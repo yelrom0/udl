@@ -9,10 +9,19 @@ each workspace keeps its database
 
 from __future__ import annotations
 
+import ipaddress
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 
 if TYPE_CHECKING:
     from udl.config import DBConnectionConfig
@@ -66,6 +75,16 @@ def workspace_url(template: str, workspace: str) -> str:
     return f"{rendered}?{'&'.join(pairs)}"
 
 
+class WorkspaceSettings(BaseModel):
+    """A workspace's own settings: `[hub.workspaces.<name>]`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+    local: Annotated[bool, FileOnly()] = False
+    """Whether operations that run on this machine are allowed in the workspace (the config file
+    only sets it)."""
+
+
 class HubSettings(BaseModel):
     """The [hub] table: whether this node is a hub, its own database, and workspace URLs."""
 
@@ -82,8 +101,34 @@ class HubSettings(BaseModel):
     public_url: Annotated[HttpUrl | None, FileOnly()] = None
     """The URL other machines reach this hub at (devices, OAuth and passkeys)."""
 
+    trusted_proxies: Annotated[list[str], FileOnly()] = Field(default_factory=list)
+    """The CIDRs of the reverse proxies whose X-Forwarded-For and X-Forwarded-Proto are
+    believed. Empty trusts nobody, loopback included."""
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _check_trusted_proxies(cls, values: list[str]) -> list[str]:
+        for value in values:
+            try:
+                network = ipaddress.ip_network(value, strict=False)
+            except ValueError as error:
+                raise ValueError(f"trusted_proxies entry {value!r} is not a CIDR") from error
+            if network.prefixlen == 0:
+                raise ValueError(
+                    f"trusted_proxies entry {value!r} trusts every address; name the proxy's "
+                    "network instead"
+                )
+        return values
+
     workspace_db: str = Field(default_factory=_default_workspace_db)
     """The URL template of each workspace's database, with `{workspace}` in it."""
+
+    max_active_runtimes: PositiveInt = 50
+    """How many workspaces' runtimes `udl serve` runs at once. Past it, a workspace with no
+    subscriptions, schedules or apps has its runtime started only when one appears."""
+
+    workspaces: dict[str, WorkspaceSettings] = Field(default_factory=dict)
+    """Each workspace's own settings, by name."""
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -105,11 +150,13 @@ class HubSettings(BaseModel):
 from udl.config import DBConnectionConfig, DBSettings, Settings  # noqa: E402
 from udl.plugins.settings import FileOnly  # noqa: E402
 
+WorkspaceSettings.model_rebuild(_types_namespace={"FileOnly": FileOnly})
 HubSettings.model_rebuild(
     _types_namespace={
         "DBConnectionConfig": DBConnectionConfig,
         "DBSettings": DBSettings,
         "FileOnly": FileOnly,
+        "WorkspaceSettings": WorkspaceSettings,
     }
 )
 Settings.model_rebuild(_types_namespace={"HubSettings": HubSettings})
