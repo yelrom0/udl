@@ -14,6 +14,7 @@ browser can show one.
 """
 
 # System Imports
+import asyncio
 import logging
 import os
 import secrets
@@ -108,6 +109,7 @@ class _SharedLane:
         self.lane = lane
         self.users = 0
         self.closing = False
+        self.closing_task: asyncio.Task[None] | None = None
 
 
 _SHARED_LANES: dict[Path, _SharedLane] = {}
@@ -178,8 +180,15 @@ class LazyBrowser:
     ) -> AbstractAsyncContextManager[Tab]:
         return self._tab(headers, cancel)
 
+    async def _wait_for_shared_close(self) -> None:
+        shared = _SHARED_LANES.get(self.profile_dir.resolve())
+        task = shared.closing_task if shared is not None else None
+        if task is not None and not task.done():
+            await asyncio.shield(task)
+
     @asynccontextmanager
     async def _tab(self, headers: Mapping[str, str], cancel: CancelToken) -> AsyncGenerator[Tab]:
+        await self._wait_for_shared_close()
         async with self.lane().tab(headers=headers, cancel=cancel) as tab:
             yield tab
 
@@ -196,6 +205,7 @@ class LazyBrowser:
 
     async def pause(self) -> None:
         """Let go of the profile (for the window), taking no tabs meanwhile."""
+        await self._wait_for_shared_close()
         await self.lane().pause()
 
     def resume(self) -> None:
@@ -216,9 +226,25 @@ class LazyBrowser:
             return
         shared.users -= 1
         shared.closing = shared.closing or closing
-        if shared.users <= 0:
-            _SHARED_LANES.pop(key, None)
-            await shared.lane.close(closing=shared.closing)
+        if shared.users > 0:
+            return
+        task = shared.closing_task
+        if task is None:
+
+            async def finish() -> None:
+                try:
+                    closed_for_good = shared.closing
+                    await shared.lane.close(closing=closed_for_good)
+                    if shared.closing and not closed_for_good:
+                        await shared.lane.close(closing=True)
+                finally:
+                    shared.closing_task = None
+                    if shared.users <= 0 and _SHARED_LANES.get(key) is shared:
+                        _SHARED_LANES.pop(key, None)
+
+            task = asyncio.create_task(finish())
+            shared.closing_task = task
+        await asyncio.shield(task)
 
 
 class LazyAsker:

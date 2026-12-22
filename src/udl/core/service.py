@@ -281,6 +281,7 @@ class UDLService:
         progress_interval: float = 0.25,
         person: Person | None = None,
         workspace: str | None = None,
+        workspace_lock: bool = True,
     ) -> None:
         self.settings = settings
         self.workspace = workspace
@@ -361,7 +362,7 @@ class UDLService:
         )
         if lock is not None:
             self._lock = lock
-        elif workspace is not None:
+        elif workspace is not None and workspace_lock:
             self._lock = InstanceLock(data_dir() / "workspaces" / f"{workspace}.lock")
         else:
             self._lock = InstanceLock(data_dir() / "udl.lock")
@@ -1445,12 +1446,14 @@ class UDLService:
         status = await self.automations.status(request)
         if self.workspace is None and self.settings.hub.enabled:
             if self.workspace_runtimes is not None:
-                workspaces = await self.workspace_runtimes.statuses()
+                workspaces, hub_error = await self.workspace_runtimes.status_report()
             else:
-                from udl.hub.services import workspace_statuses
+                from udl.hub.services import workspace_status_report
 
-                workspaces = await workspace_statuses(self.settings, self.registry, self.clock)
-            status = status.model_copy(update={"workspaces": workspaces})
+                workspaces, hub_error = await workspace_status_report(
+                    self.settings, self.registry, self.clock
+                )
+            status = status.model_copy(update={"workspaces": workspaces, "hub_error": hub_error})
         return status
 
     # -- schedules -----------------------------------------------------------------------------
