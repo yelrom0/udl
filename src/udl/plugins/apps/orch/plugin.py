@@ -1341,7 +1341,7 @@ class Orch(AppPlugin[OrchSettings]):
                 provider.options_model.model_validate(connection.options),
                 service.secrets,
             )
-            service.require_local_for(options)
+            service.require_local_for(provider, options)
             made = provider(options, http=service.http, clock=self.clock)
             return await made.health(), connection.name
         except (UDLError, PluginError, ValidationError, SecretStoreError) as error:

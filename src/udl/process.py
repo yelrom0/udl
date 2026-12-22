@@ -91,16 +91,26 @@ class ProcessResult(BaseModel):
     enforced (`unenforced`: no user systemd there), or not asked for (None, 27.12)."""
 
 
+def close_pipes(process: asyncio.subprocess.Process) -> None:
+    """Close a process's pipes once it has ended: a child it started can still hold the write
+    end of its output, so asyncio would never see EOF and would leave the pipe's transport open
+    until garbage collection (a ResourceWarning, 23.8)."""
+    process._transport.close()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType] - (Process has no public close for its pipes)
+
+
 async def _stop(process: asyncio.subprocess.Process, grace: float) -> None:
-    """Ask the program to exit (SIGTERM), then kill it if it has not within `grace` seconds."""
-    with contextlib.suppress(ProcessLookupError):
-        process.terminate()
-    try:
-        await asyncio.wait_for(process.wait(), timeout=grace)
-    except TimeoutError:
+    """Ask the program to exit (SIGTERM), then kill it if it has not within `grace` seconds, and
+    close its pipes once it has ended (see close_pipes)."""
+    if process.returncode is None:
         with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.wait()
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), timeout=grace)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+    close_pipes(process)
 
 
 async def _first(stream: asyncio.StreamReader | None, limit: int | None) -> tuple[bytes, bool]:
