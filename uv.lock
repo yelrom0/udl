@@ -2212,6 +2212,7 @@ mongodb = [
     { name = "pymongo" },
 ]
 postgres = [
+    { name = "greenlet" },
     { name = "psycopg", extra = ["binary"] },
 ]
 
@@ -2243,6 +2244,7 @@ requires-dist = [
     { name = "gallery-dl", specifier = ">=1.32.16" },
     { name = "google-re2", specifier = ">=1.1.20251105" },
     { name = "granian", specifier = ">=2.8.4" },
+    { name = "greenlet", marker = "extra == 'postgres'", specifier = ">=3.5.6" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "keyring", specifier = ">=25.7.0" },

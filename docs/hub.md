@@ -1,0 +1,83 @@
+# Running a hub
+
+The hub is one `udl` container and a PostgreSQL container, from `deploy/compose.yaml`. The hub's
+own database is schema `hub`; each workspace's is `ws_<name>` in the same PostgreSQL database,
+`udl` (user `udl`).
+
+## First run
+
+From a checkout of udl:
+
+```sh
+cd deploy
+cp config.example.toml config.toml
+cp env.example env
+chmod 600 env
+```
+
+Edit `config.toml` to set `[hub] public_url` to the URL people and devices use (for example
+`https://hub.example.com`; the default is `http://localhost:8765`). It holds nothing secret.
+
+Fill in both values in `env`:
+
+- `UDL_API__API_KEY`: a long random string, sent in the `X-API-Key` header and used to sign in
+  to the web UI;
+- `PGPASSWORD`: the PostgreSQL user's password. It is not in `config.toml` or the database URLs.
+
+Then create the hub database and the default workspace, and start the containers:
+
+```sh
+docker compose run --rm udl hub init
+docker compose up -d
+```
+
+The web UI is at `http://127.0.0.1:8765/ui/` on the machine running the hub (or at the
+`public_url` behind a reverse proxy; see [docs/proxy.md](proxy.md)). Check readiness with
+`curl http://127.0.0.1:8765/readyz`.
+
+The hub publishes only `127.0.0.1:8765`; PostgreSQL publishes no port. Put a reverse proxy in
+front to serve other machines.
+
+The default workspace has `local = false`: a hub's workspaces run nothing on the hub's machine.
+Set the same for every workspace you add.
+
+The config and env files can be kept elsewhere with `UDL_CONFIG` and `UDL_ENV_FILE`, for
+example `UDL_CONFIG=/etc/udl/config.toml UDL_ENV_FILE=/etc/udl/env docker compose ...`.
+
+## The image
+
+The compose file uses `${UDL_IMAGE:-ghcr.io/yelrom0/udl:latest}`. To pin an exact commit, set
+`UDL_IMAGE=ghcr.io/yelrom0/udl:<full commit SHA>` in the environment or an operator override
+file. Version tags are also published as `ghcr.io/yelrom0/udl:<version>`, and `latest` is
+published with each version tag and manual main build.
+
+The image has no browser: the fetcher says plainly if asked to read a page in the browser (it
+needs Playwright, udl's browser extra, which is not in the image).
+
+## Data, backups and restores
+
+Two named volumes hold the state:
+
+- `udl-data` at `/data`: the config file is mounted read-only at `/data/udl/config.toml`, and
+  the secret store is `/data/udl/secrets.json`. The image itself holds `/data/udl`, owned by
+  uid/gid `10001`, so a new volume starts with the right owner. The uid is fixed and must never
+  change: a restored file keeps the number it had.
+- `postgres-data` at `/var/lib/postgresql`: PostgreSQL 18's data directory.
+
+PostgreSQL's own socket is open without a password inside its container (the image's default),
+so a dump or restore runs there with `docker compose exec postgres`, for example:
+
+```sh
+docker compose exec postgres psql -U udl -d udl -c 'select 1'
+```
+
+To restore the secret store into a container that has been created but not yet started:
+
+```sh
+docker compose create
+docker cp -a /path/to/secrets.json "$(docker compose ps -aq udl):/data/udl/secrets.json"
+docker compose up -d
+```
+
+`docker cp -a` keeps the file's owner and mode, and the `/data/udl` folder in the image lets a
+new volume receive it before the first start.

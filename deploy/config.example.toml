@@ -1,0 +1,29 @@
+# Copy to config.toml. Nothing here is secret: the API key and PostgreSQL password come from
+# env (see env.example). The config is mounted read-only at /data/udl/config.toml.
+
+[api]
+port = 8765
+
+[secrets]
+# A container has no keyring: keep secrets in the file store on the /data volume.
+store = "file"
+file = "/data/udl/secrets.json"
+
+[db]
+connections = [
+  { name = "workspace", plugin = "postgres", url = "postgresql://udl@postgres/udl?udl_schema=ws_default", primary = true },
+]
+
+[hub]
+enabled = true
+db = [
+  { name = "hub", plugin = "postgres", url = "postgresql://udl@postgres/udl?udl_schema=hub", primary = true },
+]
+workspace_db = "postgresql://udl@postgres/udl?udl_schema=ws_{workspace}"
+# The URL browsers, devices and OAuth callbacks use. Change it before exposing the hub, for
+# example to https://hub.example.com.
+public_url = "http://localhost:8765"
+
+[hub.workspaces.default]
+# A hub's workspaces run nothing on the hub's machine.
+local = false

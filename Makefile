@@ -8,7 +8,7 @@ export UV_LOCKED := 1
 # runners have four cores. `make check PYTEST_WORKERS=0` runs one process.
 PYTEST_WORKERS ?= 4
 
-.PHONY: check check-py check-openapi check-web fmt test smoke web e2e openapi
+.PHONY: check check-py check-openapi check-web fmt test smoke web e2e openapi image-check
 
 check: check-py check-openapi check-web
 
@@ -52,3 +52,8 @@ e2e: web
 # udl against real sites (tests/smoke): they need the internet, so they are never part of check.
 smoke:
 	uv run pytest -m network
+
+# The image and its compose deployment (39.1): builds and runs the image on a free port under
+# its own compose project, then removes only what it made. Not part of check.
+image-check:
+	bash scripts/image-check.sh

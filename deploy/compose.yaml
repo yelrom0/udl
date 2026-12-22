@@ -1,0 +1,56 @@
+name: udl
+
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    restart: unless-stopped
+    env_file:
+      - ${UDL_ENV_FILE:-./env}
+    environment:
+      POSTGRES_DB: udl
+      POSTGRES_USER: udl
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        export POSTGRES_PASSWORD="$$PGPASSWORD"
+        unset UDL_API__API_KEY PGPASSWORD
+        exec docker-entrypoint.sh postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U udl -d udl"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  udl:
+    image: ${UDL_IMAGE:-ghcr.io/yelrom0/udl:latest}
+    restart: unless-stopped
+    env_file:
+      - ${UDL_ENV_FILE:-./env}
+    ports:
+      - "127.0.0.1:${UDL_PORT:-8765}:8765"
+    volumes:
+      - udl-data:/data
+      - ${UDL_CONFIG:-./config.toml}:/data/udl/config.toml:ro
+    # Stopping waits for a reconcile pass (STOP_GRACE, 5s) and then each workspace's runtime
+    # (WORKSPACE_TIMEOUT, 15s), plus closing the services.
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/readyz', timeout=2)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  postgres-data:
+  udl-data:
