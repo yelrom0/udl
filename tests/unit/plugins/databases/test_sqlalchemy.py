@@ -9,19 +9,23 @@ regression tests for the Phase 0 bugs (the per-class singleton, writes that were
 
 # System Imports
 import asyncio
+import logging
 import re
 import sqlite3
-import threading
+import subprocess
+import sys
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
 # Package Imports
+import aiosqlite
 import pytest
 from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 # Local Imports
+from support.threads import aiosqlite_workers, workers_ended
 from udl.config import DBConnectionConfig
 from udl.db.models import DownloadQuery, DownloadRecord, Site, SiteQuery
 from udl.db.records import Lease, Record, RecordQuery, record_kinds
@@ -43,29 +47,6 @@ def make_db(tmp_path: Path) -> MakeDB:
         return SQLAlchemyDatabase(connection(f"sqlite+aiosqlite:///{tmp_path / name}"))
 
     return make
-
-
-def aiosqlite_workers() -> set[threading.Thread]:
-    """The aiosqlite connections' worker threads running now (a thread's default name ends with
-    its target's)."""
-    return {t for t in threading.enumerate() if t.name.endswith("(_connection_worker_thread)")}
-
-
-async def workers_ended(before: set[threading.Thread]) -> None:
-    """Wait for the aiosqlite workers started since `before` to end, while this test's loop is
-    still open.
-
-    A connect that fails leaves its worker to stop on its own: aiosqlite (0.22.1) queues the stop
-    with a future on this loop and never awaits it, and the worker's last act is a callback on that
-    loop. If the test has ended first, the loop is closed, the worker raises "Event loop is closed",
-    and the warning fails whichever test runs next on the worker (CI's four workers on four cores
-    did, and so does pinning this module to one core).
-
-    A worker that has already ended is not listed, so finding none is no failure here; that the
-    workers are found by their name at all is test_an_open_connections_worker_is_found_by_name's."""
-    for worker in aiosqlite_workers() - before:
-        await asyncio.to_thread(worker.join, 10)
-        assert not worker.is_alive(), f"{worker.name} did not end"
 
 
 def table_names(path: Path) -> set[str]:
@@ -143,6 +124,127 @@ async def test_a_database_that_cannot_be_opened_raises_database_error(tmp_path: 
     finally:
         # (Also when an assertion above fails: a worker left behind would fail the next test.)
         await workers_ended(before)  # (each failed open left one: see workers_ended)
+
+
+def test_a_program_that_ends_without_closing_its_database_exits(tmp_path: Path) -> None:
+    database = tmp_path / "udl.db"
+    program = (
+        "import asyncio\n"
+        "from udl.config import DBConnectionConfig\n"
+        "from udl.plugins.databases.sqlite import SQLitePlugin\n"
+        "async def main():\n"
+        "    db = SQLitePlugin(DBConnectionConfig(name='x', plugin='sqlite', "
+        f"url={'sqlite:///' + str(database)!r}))\n"
+        "    await db.connect()\n"
+        "asyncio.run(main())\n"
+    )
+
+    done = subprocess.run(  # noqa: S603 - (this Python, running fixed code)
+        [sys.executable, "-c", program],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert done.returncode == 0, done.stderr
+
+
+async def test_a_failed_connect_leaves_no_aiosqlite_worker(tmp_path: Path) -> None:
+    broken = tmp_path / "not-a-file"
+    broken.mkdir()
+    db = SQLAlchemyDatabase(connection(f"sqlite+aiosqlite:///{broken}", name="broken"))
+    before = aiosqlite_workers()
+
+    try:
+        with pytest.raises(DatabaseError, match="'broken' database"):
+            await db.connect()
+
+        assert aiosqlite_workers() == before
+    finally:
+        await db.close()
+
+
+async def test_a_cancelled_connect_leaves_no_aiosqlite_worker(
+    make_db: MakeDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = make_db("udl.db")
+    started = asyncio.Event()
+
+    async def slow_migrate() -> None:
+        async with db.engine.connect():
+            started.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(db, "migrate", slow_migrate)
+    before = aiosqlite_workers()
+    task = asyncio.create_task(db.connect())
+    await started.wait()
+    task.cancel()
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert aiosqlite_workers() == before
+    finally:
+        await db.close()
+
+
+async def test_a_worker_that_does_not_end_is_logged(
+    make_db: MakeDB, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = make_db("udl.db")
+    connection = await aiosqlite.connect(":memory:")
+
+    async def no_wait(_: object, *args: object) -> None:
+        return None
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "to_thread", no_wait)
+            with caplog.at_level(logging.WARNING):
+                await db._join_aiosqlite(connection)  # pyright: ignore[reportPrivateUsage]
+        assert "did not end within 5 seconds" in caplog.text
+        assert "'test' database" in caplog.text
+    finally:
+        # (The worker was asked to stop while `to_thread` was patched away; wait for it now
+        # rather than calling close(), which would queue another stop and wait for ever.)
+        await asyncio.to_thread(
+            connection._thread.join,  # pyright: ignore[reportPrivateUsage] - (no public wait)
+            5,
+        )
+
+
+async def test_ended_aiosqlite_connections_are_forgotten(make_db: MakeDB) -> None:
+    db = make_db("udl.db")
+    ended = await aiosqlite.connect(":memory:")
+    await ended.close()
+    live = await aiosqlite.connect(":memory:")
+    try:
+        db._aiosqlite_connections.extend([ended, live])  # pyright: ignore[reportPrivateUsage]
+        await db.connect()
+        assert ended not in db._aiosqlite_connections  # pyright: ignore[reportPrivateUsage]
+        assert live in db._aiosqlite_connections  # pyright: ignore[reportPrivateUsage]
+    finally:
+        await live.close()
+        await db.close()
+
+
+async def test_close_stops_a_checked_out_aiosqlite_connection(
+    make_db: MakeDB, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = make_db("udl.db")
+    await db.connect()
+    checked_out = await db.engine.connect()
+    raw = db._aiosqlite_connections[-1]  # pyright: ignore[reportPrivateUsage]
+    try:
+        with caplog.at_level(logging.WARNING):
+            await db.close()
+        assert not raw._thread.is_alive()  # pyright: ignore[reportPrivateUsage]
+        assert "did not end within 5 seconds" not in caplog.text
+    finally:
+        await checked_out.close()
 
 
 async def test_an_open_connections_worker_is_found_by_name(make_db: MakeDB) -> None:
