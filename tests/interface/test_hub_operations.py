@@ -8,10 +8,12 @@ and import, through the hub-level registry and its interfaces.
 """
 
 # System Imports
+import asyncio
 import json
 import os
 import stat
-from collections.abc import AsyncGenerator
+import time
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,7 @@ from support.clock import FakeClock
 from support.engine import registry, settings
 from udl.automations.events import EventRecord
 from udl.automations.models import SetScheduleRequest
+from udl.automations.runtime import AutomationState
 from udl.config import (
     APISettings,
     AutomationsSettings,
@@ -47,6 +50,7 @@ from udl.hub.operations import (
     DeleteWorkspaceRequest,
     ExportWorkspaceRequest,
     HubOperations,
+    HubStatusRequest,
     ImportWorkspaceRequest,
     ListWorkspacesRequest,
     WorkspaceRequest,
@@ -81,7 +85,9 @@ def plugins() -> PluginRegistry:
     return found
 
 
-def hub_config(tmp_path: Path, *, api_key: str | None = None) -> Settings:
+def hub_config(
+    tmp_path: Path, *, api_key: str | None = None, automations_enabled: bool = False
+) -> Settings:
     hub = HubSettings.model_validate(
         {
             "enabled": True,
@@ -100,7 +106,7 @@ def hub_config(tmp_path: Path, *, api_key: str | None = None) -> Settings:
     fields: dict[str, Any] = {
         "hub": hub,
         "automations": AutomationsSettings(
-            enabled=False, scripts_dir=tmp_path / "scripts", timezone="UTC"
+            enabled=automations_enabled, scripts_dir=tmp_path / "scripts", timezone="UTC"
         ),
     }
     if api_key is not None:
@@ -109,12 +115,21 @@ def hub_config(tmp_path: Path, *, api_key: str | None = None) -> Settings:
 
 
 class Hub:
-    def __init__(self, tmp_path: Path, *, api_key: str | None = None) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        api_key: str | None = None,
+        automations_enabled: bool = False,
+    ) -> None:
         self.tmp_path = tmp_path
         self.clock = FakeClock()
         self.registry = plugins()
-        self.settings = hub_config(tmp_path, api_key=api_key)
+        self.settings = hub_config(
+            tmp_path, api_key=api_key, automations_enabled=automations_enabled
+        )
         self.calls = 0
+        self.app: Any = None
 
     def make_service(self, config: Settings) -> UDLService:
         self.calls += 1
@@ -146,12 +161,21 @@ class Hub:
     @asynccontextmanager
     async def client(self) -> AsyncGenerator[httpx.AsyncClient]:
         made = create_app(self.settings, make_service=self.make_service)
+        self.app = made
         transport = httpx.ASGITransport(app=made)
         async with (
             made.router.lifespan_context(made),
             httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
         ):
             yield client
+
+
+async def wait_until(check: Callable[[], bool], *, limit: float = 10.0) -> None:
+    deadline = time.monotonic() + limit
+    while not check():
+        if time.monotonic() >= deadline:
+            raise AssertionError("the condition never became true")
+        await asyncio.sleep(0.01)
 
 
 @pytest.fixture
@@ -632,12 +656,12 @@ async def test_export_writes_0600_files_refuses_an_existing_manifest_and_expands
         assert not other.exists()
 
 
-async def _mcp_session(client: httpx.AsyncClient) -> dict[str, str]:
-    started = await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+async def _mcp_session(client: httpx.AsyncClient, path: str = "/mcp") -> dict[str, str]:
+    started = await client.post(path, json=INITIALIZE, headers=MCP_HEADERS)
     assert started.status_code == 200, started.text
     session = {"mcp-session-id": started.headers.get("mcp-session-id", "")}
     await client.post(
-        "/mcp",
+        path,
         json={"jsonrpc": "2.0", "method": "notifications/initialized"},
         headers={**MCP_HEADERS, **session},
     )
@@ -645,10 +669,14 @@ async def _mcp_session(client: httpx.AsyncClient) -> dict[str, str]:
 
 
 async def _mcp_call(
-    client: httpx.AsyncClient, session: dict[str, str], name: str, arguments: dict[str, Any]
+    client: httpx.AsyncClient,
+    session: dict[str, str],
+    name: str,
+    arguments: dict[str, Any],
+    path: str = "/mcp",
 ) -> Any:
     answer = await client.post(
-        "/mcp",
+        path,
         json={
             "jsonrpc": "2.0",
             "id": 2,
@@ -1099,3 +1127,221 @@ async def test_exporting_a_suspended_workspace_does_not_run_a_due_schedule(
         resumed = await services.get("a")
         events = await resumed.db.list_records(EventRecord, RecordQuery())
         assert events == []
+
+
+def _runtime_active(app: Any, name: str) -> bool:
+    runtimes = app.state.workspace_runtimes
+    runtime = runtimes.runtime(name)
+    return runtime is not None and runtime.active
+
+
+async def test_the_hub_status_names_each_workspace_and_its_runtime_through_all_three(
+    tmp_path: Path,
+) -> None:
+    hub = Hub(tmp_path, automations_enabled=True)
+    await hub.seed()
+    async with await hub.services() as services:
+        await services.hub.upsert_record(Workspace(name="acme"))
+        await services.hub.upsert_record(Workspace(name="off", status=WorkspaceStatus.SUSPENDED))
+
+    async with hub.client() as client:
+        await wait_until(lambda: _runtime_active(hub.app, "default"))
+        await wait_until(lambda: _runtime_active(hub.app, "acme"))
+
+        answer = await client.get("/hub/status")
+        assert answer.status_code == 200, answer.text
+        body = answer.json()
+        assert body["hub_error"] is None
+        assert [one["name"] for one in body["workspaces"]] == ["a", "acme", "default", "off"]
+        by_name = {one["name"]: one for one in body["workspaces"]}
+        assert by_name["acme"]["automations"] == AutomationState.RUNNING
+        assert by_name["default"]["automations"] == AutomationState.RUNNING
+        assert by_name["acme"]["status"] == "active"
+        assert by_name["off"]["status"] == "suspended"
+        assert by_name["off"]["automations"] == AutomationState.STOPPED
+
+        session = await _mcp_session(client)
+        mcp_answer = await _mcp_call(client, session, "get_hub_status", {})
+        assert not mcp_answer["result"].get("isError"), mcp_answer
+        structured = mcp_answer["result"]["structuredContent"]
+        assert structured["hub_error"] is None
+        assert [one["name"] for one in structured["workspaces"]] == [
+            "a",
+            "acme",
+            "default",
+            "off",
+        ]
+        mcp_by_name = {one["name"]: one for one in structured["workspaces"]}
+        assert mcp_by_name["acme"]["automations"] == AutomationState.RUNNING
+        assert mcp_by_name["default"]["automations"] == AutomationState.RUNNING
+        assert mcp_by_name["off"]["automations"] == AutomationState.STOPPED
+
+        config = write_config(tmp_path)
+
+        def cli_status() -> dict[str, Any]:
+            result = CliRunner().invoke(
+                cli_app,
+                ["--config", str(config), "hub", "status", "--json"],
+                obj=hub.make_service,
+                env={"COLUMNS": "200"},
+            )
+            assert result.exit_code == 0, result.output
+            return json.loads(result.stdout)
+
+        cli = await asyncio.to_thread(cli_status)
+        assert cli["hub_error"] is None
+        assert [one["name"] for one in cli["workspaces"]] == ["a", "acme", "default", "off"]
+        cli_by_name = {one["name"]: one for one in cli["workspaces"]}
+        assert cli_by_name["acme"]["automations"] == AutomationState.ELSEWHERE
+        assert cli_by_name["acme"]["holder"]
+        assert cli_by_name["default"]["automations"] == AutomationState.ELSEWHERE
+        assert cli_by_name["default"]["holder"]
+        assert cli_by_name["off"]["automations"] == AutomationState.STOPPED
+
+
+async def test_the_hub_status_shows_a_broken_workspace_without_stopping_the_others(
+    tmp_path: Path,
+) -> None:
+    hub = Hub(tmp_path, automations_enabled=True)
+    await hub.seed()
+    broken = tmp_path / "not-a-file"
+    broken.mkdir()
+    bad = DBConnectionConfig(
+        name="workspace", plugin="sqlite", url=f"sqlite:///{broken}", primary=True
+    )
+    async with await hub.services() as services:
+        await services.hub.upsert_record(Workspace(name="broken", db=[bad]))
+        await services.hub.upsert_record(Workspace(name="off", status=WorkspaceStatus.SUSPENDED))
+
+    async with hub.client() as client:
+        await wait_until(lambda: _runtime_active(hub.app, "default"))
+        answer = await client.get("/hub/status")
+        assert answer.status_code == 200, answer.text
+        body = answer.json()
+        by_name = {one["name"]: one for one in body["workspaces"]}
+        assert by_name["broken"]["error"] is not None
+        assert "password" not in by_name["broken"]["error"].lower()
+        assert by_name["default"]["error"] is None
+        assert by_name["default"]["automations"] == AutomationState.RUNNING
+
+
+async def test_the_hub_status_reports_a_hub_database_that_cannot_be_read(tmp_path: Path) -> None:
+    hub = Hub(tmp_path)
+    (tmp_path / "hub.db").mkdir()
+    config = write_config(tmp_path)
+
+    services = WorkspaceServices(
+        hub.settings, registry=hub.registry, clock=hub.clock, make_service=hub.make_service
+    )
+    status = await HubOperations(services).get_hub_status(HubStatusRequest())
+    assert status.hub_error is not None
+    assert "password" not in status.hub_error.lower()
+    assert status.workspaces == []
+
+    runner = CliRunner()
+    hub_result = await asyncio.to_thread(
+        runner.invoke,
+        cli_app,
+        ["--config", str(config), "hub", "status"],
+        obj=hub.make_service,
+        env={"COLUMNS": "200"},
+    )
+    status_result = await asyncio.to_thread(
+        runner.invoke,
+        cli_app,
+        ["--config", str(config), "status"],
+        obj=hub.make_service,
+        env={"COLUMNS": "200"},
+    )
+    assert hub_result.exit_code == status_result.exit_code == 1
+    assert "hub' database failed" in hub_result.output
+
+
+async def test_get_status_in_a_workspace_names_no_other_workspace(tmp_path: Path) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        await services.hub.upsert_record(Workspace(name="acme"))
+        await services.hub.upsert_record(Workspace(name="off", status=WorkspaceStatus.SUSPENDED))
+
+    async with hub.client() as client:
+        answer = await client.get("/status", headers={"X-UDL-Workspace": "acme"})
+        assert answer.status_code == 200, answer.text
+        body = answer.json()
+        assert "workspaces" not in body
+        assert "hub_error" not in body
+        text = json.dumps(body)
+        assert "default" not in text
+        assert "off" not in text
+
+        session = await _mcp_session(client, "/w/acme/mcp")
+        mcp_answer = await _mcp_call(client, session, "get_status", {}, "/w/acme/mcp")
+        assert not mcp_answer["result"].get("isError"), mcp_answer
+        structured = mcp_answer["result"]["structuredContent"]
+        assert "workspaces" not in structured
+        assert "hub_error" not in structured
+        assert "default" not in json.dumps(structured)
+        assert "off" not in json.dumps(structured)
+
+    config = write_config(tmp_path)
+
+    def cli_status() -> dict[str, Any]:
+        result = CliRunner().invoke(
+            cli_app,
+            ["--config", str(config), "-W", "acme", "status", "--json"],
+            obj=hub.make_service,
+            env={"COLUMNS": "200"},
+        )
+        assert result.exit_code == 0, result.output
+        return json.loads(result.stdout)
+
+    body = await asyncio.to_thread(cli_status)
+    assert "workspaces" not in body
+    assert "hub_error" not in body
+    assert "default" not in json.dumps(body)
+    assert "off" not in json.dumps(body)
+
+
+async def test_the_hub_status_refuses_agent_and_chat_tokens(hub: Hub) -> None:
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        for principal in (
+            Principal(kind=PrincipalKind.AGENT, name="a", role="manager"),
+            Principal(kind=PrincipalKind.AGENT, name="a", role="implementer"),
+            Principal(kind=PrincipalKind.CHAT, name="c"),
+        ):
+            token = current_principal.set(principal)
+            try:
+                with pytest.raises(NotAllowed):
+                    await ops.get_hub_status(HubStatusRequest())
+            finally:
+                current_principal.reset(token)
+
+
+def test_the_cli_refuses_hub_status_on_a_standalone_udl(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text("[db]\n")
+    hub = Hub(tmp_path)
+    result = CliRunner().invoke(
+        cli_app,
+        ["--config", str(config), "hub", "status"],
+        obj=hub.make_service,
+        env={"COLUMNS": "200"},
+    )
+    assert result.exit_code == 2
+    assert "isn't a hub" in result.output
+
+
+async def test_the_api_refuses_hub_status_on_a_standalone_udl(tmp_path: Path) -> None:
+    standalone = Hub(tmp_path)
+    standalone.settings = standalone.settings.model_copy(
+        update={"hub": standalone.settings.hub.model_copy(update={"enabled": False})}
+    )
+    made = create_app(standalone.settings, make_service=standalone.make_service)
+    transport = httpx.ASGITransport(app=made)
+    async with (
+        made.router.lifespan_context(made),
+        httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
+    ):
+        answer = await client.get("/hub/status")
+        assert answer.status_code == 404

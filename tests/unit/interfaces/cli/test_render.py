@@ -62,6 +62,7 @@ from udl.core.models import (
 )
 from udl.db.models import JobStatus, JsonObject, Site, Strategy, StrategySource
 from udl.errors import AuthRequired, ErrorCode, ErrorInfo, NoStrategyFound, PluginError
+from udl.hub.operations import HubStatus
 from udl.hub.records import WorkspaceStatus
 from udl.integrations.models import AccountInfo
 from udl.integrations.watchers import WatcherState, WatcherStatus
@@ -652,9 +653,8 @@ def test_the_status_says_who_holds_the_lease_and_the_last_dispatch() -> None:
     assert "disabled ([automations] enabled = false)" in shown(render.status, off)
 
 
-def test_the_status_lists_each_workspace_and_a_failing_workspaces_error() -> None:
-    status = RuntimeStatus(
-        automations=AutomationState.RUNNING,
+def test_the_hub_status_lists_each_workspace_and_a_failing_hub_database() -> None:
+    status = HubStatus(
         workspaces=[
             WorkspaceRuntimeStatus(
                 name="a",
@@ -676,7 +676,7 @@ def test_the_status_lists_each_workspace_and_a_failing_workspaces_error() -> Non
         hub_error="the hub database is gone",
     )
 
-    text = shown(render.status, status)
+    text = shown(render.hub_status, status)
 
     assert "a  running here" in text
     assert "b (suspended)  stopped" in text

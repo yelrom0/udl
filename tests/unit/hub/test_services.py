@@ -28,7 +28,7 @@ from support.clock import FakeClock
 from support.engine import registry, settings
 from support.threads import aiosqlite_workers
 from udl.automations.events import EventRecord
-from udl.automations.models import SetActionRequest, SetScheduleRequest, StatusRequest
+from udl.automations.models import SetActionRequest, SetScheduleRequest
 from udl.automations.runtime import (
     AutomationState,
     RuntimeStatus,
@@ -44,6 +44,7 @@ from udl.db.records import Lease, Record, RecordQuery
 from udl.errors import DatabaseError, DoesNotExist, ErrorCode, NotAllowed
 from udl.hub.config import HubSettings, WorkspaceSettings, workspace_url
 from udl.hub.manager import workspace_manager
+from udl.hub.operations import HubOperations, HubStatusRequest
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import (
     WorkspaceRuntimes,
@@ -725,7 +726,7 @@ async def test_statuses_time_out_a_hanging_workspace_and_report_the_others(
         await services.hub.close()
 
 
-async def test_get_status_reports_a_hub_database_that_fails(
+async def test_get_hub_status_reports_a_hub_database_that_fails(
     tmp_path: Path, clock: FakeClock
 ) -> None:
     found = plugins()
@@ -745,13 +746,16 @@ async def test_get_status_reports_a_hub_database_that_fails(
             "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
         }
     )
-    service = UDLService(settings_for(tmp_path, hub), registry=found, clock=clock)
-    async with service:
-        status = await service.get_status(StatusRequest())
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    try:
+        status = await HubOperations(services).get_hub_status(HubStatusRequest())
+    finally:
+        await services.close_all()
+        await services.hub.close()
 
     assert status.hub_error is not None
     assert "password" not in status.hub_error.lower()
-    assert status.automations is AutomationState.STOPPED
+    assert status.workspaces == []
 
 
 async def test_status_report_with_a_broken_hub_database_leaves_no_aiosqlite_worker(
