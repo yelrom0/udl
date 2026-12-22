@@ -558,6 +558,19 @@ udl serve                       # http://127.0.0.1:8765, docs at /docs
 udl serve --host 0.0.0.0 --port 8765
 ```
 
+To keep `udl serve` running in the background as a systemd user service:
+
+```sh
+udl service install            # write ~/.config/systemd/user/udl.service and reload systemd
+udl service install --now      # also enable and start it now
+loginctl enable-linger $USER   # keep it running while you are logged out
+udl service uninstall          # disable and remove the unit
+```
+
+`udl service install --config FILE` records `UDL_CONFIG` in the unit. udl refuses to overwrite
+a unit it did not write (including an existing `udl-serve.service`); service management on macOS
+comes later.
+
 Behind a reverse proxy (Caddy, Pangolin, Cloudflare Tunnel, a Kubernetes ingress), see
 **[docs/proxy.md](docs/proxy.md)** for `public_url`, `trusted_proxies` and `/healthz`/`/readyz`.
 

@@ -92,6 +92,7 @@ from udl.fetch.models import (
     SolveReport,
 )
 from udl.hosts.models import HostCheck, HostInfo, HostList
+from udl.hub.operations import HubStatus
 from udl.hub.records import WorkspaceStatus
 from udl.integrations.models import AccountInfo, AccountList, Disconnected
 from udl.integrations.watchers import WatcherState, WatcherStatus
@@ -879,12 +880,20 @@ def status(console: Console, shown: RuntimeStatus) -> None:
         )
     if shown.watchers:
         rows.append(("Watchers", "\n".join(_watcher(found) for found in shown.watchers)))
+    _lines(console, rows)
+
+
+def hub_status(console: Console, shown: HubStatus) -> None:
+    """The hub's own status: each workspace's runtime, and any hub database error."""
+    rows: list[tuple[str, str]] = []
     if shown.hub_error is not None:
         rows.append(("Hub", f"[red]failing[/]: {escape(shown.hub_error)}"))
     if shown.workspaces:
         rows.append(
             ("Workspaces", "\n".join(_workspace_runtime(found) for found in shown.workspaces))
         )
+    if not rows:
+        rows.append(("Workspaces", "[dim]none[/]"))
     _lines(console, rows)
 
 

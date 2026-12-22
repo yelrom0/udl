@@ -30,6 +30,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 # Local Imports
+from udl.automations.runtime import WorkspaceRuntimeStatus
 from udl.config import DBConnectionConfig, Settings, data_dir, expand_path
 from udl.core.operations import APISpec, Operation, OperationHints, checks_paths, valid_name
 from udl.core.service import UDLService
@@ -76,6 +77,25 @@ class WorkspaceList(_Frozen):
     """The hub's workspaces."""
 
     workspaces: list[Workspace] = Field(description="Every workspace, by name.")
+
+
+class HubStatusRequest(_Frozen):
+    """The hub's own status."""
+
+
+class HubStatus(_Frozen):
+    """The hub's status: each workspace's runtime and any hub database error."""
+
+    workspaces: list[WorkspaceRuntimeStatus] = Field(
+        default_factory=list[WorkspaceRuntimeStatus],
+        description="Each workspace's runtime, by name.",
+    )
+    hub_error: str | None = Field(
+        default=None,
+        description=(
+            "What is wrong with the hub's own database, when it cannot be read (no passwords)."
+        ),
+    )
 
 
 class WorkspaceRequest(_Frozen):
@@ -209,6 +229,15 @@ class HubOperations:
         await self._authorize("list_workspaces")
         found = await self.hub.list_records(Workspace, RecordQuery())
         return WorkspaceList(workspaces=sorted(found, key=lambda workspace: workspace.name))
+
+    async def get_hub_status(self, request: HubStatusRequest) -> HubStatus:
+        """The hub's own status: each workspace's runtime and any hub database error."""
+        await self._authorize("get_hub_status")
+        if self.runtimes is not None:
+            workspaces, hub_error = await self.runtimes.status_report()
+        else:
+            workspaces, hub_error = await self.services.status_report()
+        return HubStatus(workspaces=workspaces, hub_error=hub_error)
 
     async def get_workspace(self, request: WorkspaceRequest) -> Workspace:
         await self._authorize("get_workspace")
@@ -754,6 +783,17 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Every workspace on this hub, with its status, title and database.",
             method=HubOperations.list_workspaces,
             api=APISpec("GET", "/hub/workspaces", status=200),
+            hints=OperationHints(read_only=True, idempotent=True, admin=True),
+        ),
+        Operation(
+            name="get_hub_status",
+            title="Show the hub's status",
+            request=HubStatusRequest,
+            response=HubStatus,
+            summary="Show the hub's status",
+            description="Each workspace's runtime on this hub, and any hub database error.",
+            method=HubOperations.get_hub_status,
+            api=APISpec("GET", "/hub/status", status=200),
             hints=OperationHints(read_only=True, idempotent=True, admin=True),
         ),
         Operation(
