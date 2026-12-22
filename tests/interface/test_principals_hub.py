@@ -10,6 +10,7 @@ disagree are refused; and current_principal does not leak from one request to th
 """
 
 # System Imports
+import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -40,7 +41,7 @@ from udl.people.tokens import AccessTokens
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import Agent as AgentRecord
-from udl.plugins.apps.orch.records import AgentRecords
+from udl.plugins.apps.orch.records import AgentRecords, Chat, ChatTokenRecords
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
@@ -123,7 +124,7 @@ async def hub_client(
             "workspace": principal.workspace,
             "via": str(principal.via) if principal.via is not None else None,
             "credential": principal.credential,
-            "scopes": sorted(principal.scopes),
+            "scopes": sorted(principal.scopes) if principal.scopes is not None else None,
             "on_behalf_of": (
                 str(principal.on_behalf_of.kind) if principal.on_behalf_of is not None else None
             ),
@@ -176,12 +177,16 @@ async def test_a_standalone_without_a_key_is_still_the_owner(tmp_path: Path) -> 
         httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
     ):
         assert (await client.get("/status")).status_code == 200
-        for bad in (
+        for headers in (
             {"Authorization": "Bearer unknown"},
             {"Authorization": "Basic abc"},
             {"X-API-Key": "unknown"},
         ):
-            assert (await client.get("/status", headers=bad)).status_code == 401, bad
+            assert (await client.get("/status", headers=headers)).status_code == 200, headers
+        for token in ("udl_agent_unknown", "udl_chat_unknown"):
+            assert (
+                await client.get("/status", headers={"Authorization": f"Bearer {token}"})
+            ).status_code == 401, token
 
 
 async def test_a_personal_token_is_its_user_with_role_and_scopes(tmp_path: Path) -> None:
@@ -341,3 +346,121 @@ async def test_current_principal_is_not_left_over_from_the_request_before(tmp_pa
         assert refused.status_code == 401
         assert current_principal.get() is None
         assert OWNER.kind is PrincipalKind.OWNER
+
+
+async def test_a_read_token_cannot_change_things_through_the_api_or_mcp(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.ADMIN)
+        token = await token_for(hub, "alice", scopes=("read",))
+        headers = {"Authorization": f"Bearer {token}"}
+        assert (
+            await client.post("/hub/workspaces", json={"name": "made-by-read"}, headers=headers)
+        ).status_code == 403
+        assert (
+            await client.post("/orch/projects", json={"name": "p1"}, headers=headers)
+        ).status_code == 403
+        call = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "orch_set_project", "arguments": {"request": {"name": "p2"}}},
+        }
+        answer = await client.post("/mcp", json=call, headers={**MCP_HEADERS, **headers})
+        assert answer.status_code == 200
+        assert "not allowed" in answer.text.lower() or "needs a token" in answer.text.lower()
+        assert (await client.get("/status", headers=headers)).status_code == 200
+        assert app is not None
+
+
+async def test_account_and_sign_in_routes_refuse_tokens(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.ADMIN)
+        await add_user(hub, "bob", hub_admin=False, role=Role.MEMBER)
+        for handle in ("alice", "bob"):
+            token = await token_for(hub, handle, scopes=("read", "write", "admin"))
+            headers = {"Authorization": f"Bearer {token}"}
+            for method, path, body in (
+                ("POST", "/auth/passkeys/register/options", {"user": handle}),
+                ("POST", "/auth/account/tokens", {"name": "x", "scopes": ["admin"]}),
+                ("GET", "/auth/account", None),
+                ("POST", "/session", {"api_key": KEY}),
+                ("DELETE", "/session", None),
+                ("POST", "/web/pairing", {}),
+            ):
+                answer = await client.request(method, path, json=body, headers=headers)
+                assert answer.status_code == 403, (handle, method, path, answer.status_code)
+
+
+async def test_pairing_and_paired_browsers_are_the_owners_alone(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.ADMIN)
+        token = await token_for(hub, "alice", scopes=("read", "admin"))
+        headers = {"Authorization": f"Bearer {token}"}
+        assert (await client.post("/web/pairing", json={}, headers=headers)).status_code == 403
+        assert (await client.get("/web/browsers", headers=headers)).status_code == 403
+        owner = await client.post("/web/pairing", json={}, headers={"X-API-Key": KEY})
+        assert owner.status_code == 200, owner.text
+
+
+async def test_basic_authorization_is_ignored_beside_a_session(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
+        signed = await client.post("/session", json={"api_key": KEY})
+        assert signed.status_code == 204, signed.text
+        token = None
+        for header in signed.headers.get_list("set-cookie"):
+            if header.startswith(f"{SESSION_COOKIE}="):
+                token = header.split(";", 1)[0].split("=", 1)[1]
+        assert token is not None
+        cookie = {"Cookie": f"{SESSION_COOKIE}={token}"}
+        answer = await client.get(
+            "/_whoami", headers={**cookie, "Authorization": "Basic dXNlcjpwdw=="}
+        )
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["kind"] == "owner"
+        keyed = await client.get(
+            "/_whoami", headers={"X-API-Key": KEY, "Authorization": "Basic dXNlcjpwdw=="}
+        )
+        assert keyed.status_code == 200, keyed.text
+        assert keyed.json()["kind"] == "owner"
+
+
+async def test_a_chat_token_is_its_own_caller(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
+        services = app.state.workspace_services
+        assert services is not None
+        ws = await services.get("default")
+        records = AppRecords(ws.db)
+        chat = await records.save(
+            Chat.model_validate({"owner": "human:alice", "runner": "fake", "title": "A chat"})
+        )
+        token = f"udl_chat_{secrets.token_urlsafe(24)}"
+        await ChatTokenRecords(records).issue(chat, token)
+        headers = {"Authorization": f"Bearer {token}"}
+        who = await client.get("/_whoami", headers=headers)
+        assert who.status_code == 200, who.text
+        assert who.json()["kind"] == "chat"
+        assert who.json()["name"] == "human:alice"
+        assert who.json()["scopes"] is None
+
+
+async def test_the_owners_paired_browser_on_a_hub_is_the_owner(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
+        pairing = await client.post("/web/pairing", json={}, headers={"X-API-Key": KEY})
+        assert pairing.status_code == 200, pairing.text
+        link = pairing.json()["links"][0]
+        code = link.split("#", 1)[1]
+        signed = await client.post("/session", json={"pairing": code})
+        assert signed.status_code == 204, signed.text
+        token = None
+        for header in signed.headers.get_list("set-cookie"):
+            if header.startswith(f"{SESSION_COOKIE}="):
+                token = header.split(";", 1)[0].split("=", 1)[1]
+        assert token is not None
+        who = await client.get("/_whoami", headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert who.status_code == 200, who.text
+        assert who.json()["kind"] == "owner"
+        assert who.json()["workspace"] == "default"
+        assert who.json()["scopes"] is None

@@ -12,8 +12,10 @@ a signed-in person who is not a hub admin may reach only these (closed by defaul
 # System Imports
 import asyncio
 import contextlib
+import functools
 import hashlib
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Final
@@ -45,6 +47,7 @@ from udl.errors import (
     Unauthorized,
 )
 from udl.hub.records import WorkspaceName
+from udl.interfaces.security import refuse_token_headers
 from udl.interfaces.web.sessions import (
     authenticate,
     browser_label,
@@ -238,10 +241,20 @@ def _token_json(record: AccessToken) -> JsonObject:
 def add_people_routes(app: FastAPI, settings: Settings) -> None:
     """Add the people sign-in and account routes to `app` (and `/auth/methods` everywhere)."""
 
+    def no_tokens(
+        endpoint: Callable[[Request], Awaitable[Response]],
+    ) -> Callable[[Request], Awaitable[Response]]:
+        @functools.wraps(endpoint)
+        async def guarded(request: Request) -> Response:
+            refuse_token_headers(request.headers)
+            return await endpoint(request)
+
+        return guarded
+
     async def auth_methods(_request: Request) -> Response:
         return JSONResponse({"people": app.state.workspace_services is not None}, headers=_NO_STORE)
 
-    app.router.routes.insert(0, Route("/auth/methods", auth_methods, methods=["GET"]))
+    app.router.routes.insert(0, Route("/auth/methods", no_tokens(auth_methods), methods=["GET"]))
     services = app.state.workspace_services
     if services is None:
         return
@@ -962,26 +975,40 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         return answer(request, {"removed": True})
 
     for route in (
-        Route("/auth/sign-in", sign_in, methods=["POST"]),
-        Route("/auth/invite/lookup", invite_lookup, methods=["POST"]),
-        Route("/auth/invite/password/options", invite_password_options, methods=["POST"]),
-        Route("/auth/invite/accept", invite_accept_password, methods=["POST"]),
-        Route("/auth/invite/passkey/options", invite_passkey_options, methods=["POST"]),
-        Route("/auth/invite/passkey/verify", invite_passkey_verify, methods=["POST"]),
-        Route("/auth/account", account, methods=["GET"]),
-        Route("/auth/account/password", change_password, methods=["POST"]),
-        Route("/auth/account/totp/setup", totp_setup, methods=["POST"]),
-        Route("/auth/account/totp/confirm", totp_confirm, methods=["POST"]),
-        Route("/auth/account/sessions", list_sessions, methods=["GET"]),
-        Route("/auth/account/sessions/sign-out-others", sign_out_others, methods=["POST"]),
-        Route("/auth/account/sessions/{session_id}", revoke_session, methods=["DELETE"]),
-        Route("/auth/account/tokens", list_tokens, methods=["GET"]),
-        Route("/auth/account/tokens", create_token, methods=["POST"]),
-        Route("/auth/account/tokens/{token_id}", revoke_token, methods=["DELETE"]),
-        Route("/auth/account/passkeys", list_passkeys, methods=["GET"]),
+        Route("/auth/sign-in", no_tokens(sign_in), methods=["POST"]),
+        Route("/auth/invite/lookup", no_tokens(invite_lookup), methods=["POST"]),
+        Route(
+            "/auth/invite/password/options", no_tokens(invite_password_options), methods=["POST"]
+        ),
+        Route("/auth/invite/accept", no_tokens(invite_accept_password), methods=["POST"]),
+        Route("/auth/invite/passkey/options", no_tokens(invite_passkey_options), methods=["POST"]),
+        Route("/auth/invite/passkey/verify", no_tokens(invite_passkey_verify), methods=["POST"]),
+        Route("/auth/account", no_tokens(account), methods=["GET"]),
+        Route("/auth/account/password", no_tokens(change_password), methods=["POST"]),
+        Route("/auth/account/totp/setup", no_tokens(totp_setup), methods=["POST"]),
+        Route("/auth/account/totp/confirm", no_tokens(totp_confirm), methods=["POST"]),
+        Route("/auth/account/sessions", no_tokens(list_sessions), methods=["GET"]),
+        Route(
+            "/auth/account/sessions/sign-out-others",
+            no_tokens(sign_out_others),
+            methods=["POST"],
+        ),
+        Route(
+            "/auth/account/sessions/{session_id}",
+            no_tokens(revoke_session),
+            methods=["DELETE"],
+        ),
+        Route("/auth/account/tokens", no_tokens(list_tokens), methods=["GET"]),
+        Route("/auth/account/tokens", no_tokens(create_token), methods=["POST"]),
+        Route(
+            "/auth/account/tokens/{token_id}",
+            no_tokens(revoke_token),
+            methods=["DELETE"],
+        ),
+        Route("/auth/account/passkeys", no_tokens(list_passkeys), methods=["GET"]),
         Route(
             "/auth/account/passkeys/{credential_id}",
-            remove_passkey,
+            no_tokens(remove_passkey),
             methods=["DELETE"],
         ),
     ):

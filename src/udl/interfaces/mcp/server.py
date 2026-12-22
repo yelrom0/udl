@@ -49,6 +49,7 @@ from udl.core.operations import (
     OperationRegistry,
     current_caller,
     current_workspace,
+    refuse_scopes,
 )
 from udl.core.service import UDLService
 from udl.db.models import JsonObject
@@ -295,6 +296,9 @@ def _tool[Q: BaseModel](
         try:
             found = await _resolved(service if workspace_service else (auth_service or service))
             await _as_caller(ctx, found)
+            who = current_principal.get()
+            if who is not None:
+                refuse_scopes(who, op.name, op.hints)
             answer = await run(found, request.model_validate(arguments), ctx)
             return _as_prompt_answer(op, answer)
         except UDLError as e:

@@ -50,6 +50,8 @@ from udl.interfaces.security import (
     API_KEY_HEADER,
     CHAT_PREFIX,
     AgentTokens,
+    is_token_credential,
+    refuse_token_headers,
 )
 from udl.interfaces.security import authenticate as authenticate_request
 from udl.interfaces.web.records import WebPairing, WebSession
@@ -473,6 +475,7 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
     attempts = Attempts()
 
     async def sign_in(request: Request) -> Response:
+        refuse_token_headers(request.headers)
         check_write_origin(settings, request.method, request.headers)
         client = request.client.host if request.client else "unknown"
         if not attempts.allowed(client):
@@ -511,6 +514,7 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
         return answer
 
     async def sign_out(request: Request) -> Response:
+        refuse_token_headers(request.headers)
         check_write_origin(settings, request.method, request.headers)
         token = request.cookies.get(SESSION_COOKIE)
         await store.sign_out(token)
@@ -636,12 +640,15 @@ async def authenticate(
     if auth_header is not None:
         scheme, _, rest = auth_header.partition(" ")
         token = rest.strip()
-        if scheme.lower() != "bearer" or not token:
-            raise Unauthorized(
-                "The Authorization header must be a Bearer token",
-                hint="Send `Authorization: Bearer <token>`, or use X-API-Key.",
-            )
-        bearer = token
+        if scheme.lower() == "bearer":
+            if not token:
+                raise Unauthorized(
+                    "The Authorization header must be a Bearer token",
+                    hint="Send `Authorization: Bearer <token>`, or use X-API-Key.",
+                )
+            bearer = token
+        # (Another scheme, such as Basic from a proxy in front of udl, is not udl's credential:
+        # it is ignored, as if it were not there.)
     key_header = _header_value(request.headers, API_KEY_HEADER)
     if given is not None and bearer is None and key_header is None:
         key_header = given
@@ -655,6 +662,15 @@ async def authenticate(
             hint="Send one: Authorization: Bearer, or X-API-Key, not two different ones.",
         )
     header_token = key_header if key_header is not None else bearer
+    if (
+        header_token is not None
+        and is_token_credential(header_token)
+        and not _token_route_allowed(request)
+    ):
+        raise NotAllowed(
+            "A token may only call operations and their streams",
+            hint="Sign in with your account for the web UI, or use the owner's API key.",
+        )
 
     cookie_principal: Principal | None = None
     if allow_cookie:
@@ -792,6 +808,20 @@ async def _cookie_principal(
     )
 
 
+def _token_route_allowed(request: Request) -> bool:
+    """Whether the matched route is an operation, its stream or MCP: the only things a token
+    calls. (No route context is a direct Python call; nothing is refused there.)"""
+    route = request.scope.get("route")
+    if route is None:
+        return True
+    if isinstance(getattr(route, "operation_id", None), str):
+        return True
+    path = getattr(getattr(request, "url", None), "path", "") or ""
+    if path == "/_whoami":
+        return True
+    return path == "/mcp" or (path.startswith("/w/") and path.rstrip("/").endswith("/mcp"))
+
+
 async def _header_principal(
     settings: Settings,
     request: Request,
@@ -803,7 +833,33 @@ async def _header_principal(
     workspace: str,
     hub: bool,
 ) -> Principal:
+    if token.startswith((AGENT_PREFIX, CHAT_PREFIX)):
+        if tokens is None:
+            raise Unauthorized(
+                "That is a token udl issues, and this udl keeps none",
+                hint="An owner issues one with `udl orch issue-token <agent>`.",
+            )
+        found = await tokens.principal_for(token)
+        if found is None:
+            if token.startswith(CHAT_PREFIX):
+                raise Unauthorized(
+                    "This udl does not know that chat token",
+                    hint="Its chat may have been stopped or deleted: start it again.",
+                )
+            raise Unauthorized(
+                "This udl does not know that agent token",
+                hint="It may have been rotated: ask for a new one.",
+            )
+        return found.model_copy(
+            update={
+                "via": via,
+                "workspace": workspace if hub else None,
+                "credential": _credential_prefix(token),
+            }
+        )
     if token.startswith(TOKEN_PREFIX):
+        if not hub and settings.api.api_key is None:
+            return Principal(kind=PrincipalKind.OWNER, name="owner", via=via, workspace=None)
         if people is None:
             raise Unauthorized(
                 "This udl has no people accounts, so a personal token cannot be used",
@@ -849,30 +905,6 @@ async def _header_principal(
                 hint="A hub admin may do this, or a role you are given (32.6).",
             )
         return principal
-    if token.startswith((AGENT_PREFIX, CHAT_PREFIX)):
-        if tokens is None:
-            raise Unauthorized(
-                "That is a token udl issues, and this udl keeps none",
-                hint="An owner issues one with `udl orch issue-token <agent>`.",
-            )
-        found = await tokens.principal_for(token)
-        if found is None:
-            if token.startswith(CHAT_PREFIX):
-                raise Unauthorized(
-                    "This udl does not know that chat token",
-                    hint="Its chat may have been stopped or deleted: start it again.",
-                )
-            raise Unauthorized(
-                "This udl does not know that agent token",
-                hint="It may have been rotated: ask for a new one.",
-            )
-        return found.model_copy(
-            update={
-                "via": via,
-                "workspace": workspace if hub else None,
-                "credential": _credential_prefix(token),
-            }
-        )
     expected = settings.api.api_key
     if expected is None:
         if hub:
@@ -880,10 +912,7 @@ async def _header_principal(
                 "This hub needs a credential: sign in, or send a token or API key",
                 hint="Sign in at /ui/login, send a personal token or agent token, or the API key.",
             )
-        raise Unauthorized(
-            "This udl server does not know that credential",
-            hint="Send no credential on a standalone udl with no api.api_key, or set the key.",
-        )
+        return Principal(kind=PrincipalKind.OWNER, name="owner", via=via, workspace=None)
     if not hmac.compare_digest(token.encode(), expected.get_secret_value().encode()):
         raise Unauthorized(
             f"This udl server needs its API key, in the {API_KEY_HEADER} header",

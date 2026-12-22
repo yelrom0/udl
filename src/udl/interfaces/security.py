@@ -21,7 +21,7 @@ from typing import Final, Protocol, runtime_checkable
 
 # Local Imports
 from udl.config import Settings
-from udl.errors import Unauthorized
+from udl.errors import NotAllowed, Unauthorized
 from udl.people.principals import OWNER, Principal
 
 API_KEY_HEADER = "X-API-Key"
@@ -74,6 +74,31 @@ AGENT_PREFIX: Final = "udl_agent_"
 
 CHAT_PREFIX: Final = "udl_chat_"
 """What a chat's own token starts with (27.11): it reaches one chat, and nothing else."""
+
+
+def is_token_credential(given: str | None) -> bool:
+    """Whether `given` is one of udl's own tokens (personal, agent or chat), not a key."""
+    if given is None:
+        return False
+    from udl.people.records import TOKEN_PREFIX
+
+    return given.startswith((TOKEN_PREFIX, AGENT_PREFIX, CHAT_PREFIX))
+
+
+def token_credential(headers: Mapping[str, str]) -> str | None:
+    """The udl token a request sends, if it sends one (ignoring any other scheme)."""
+    given = api_key_of(headers)
+    return given if is_token_credential(given) else None
+
+
+def refuse_token_headers(headers: Mapping[str, str]) -> None:
+    """Refuse a token on a route that is not an operation or its stream: a token calls
+    operations and their streams, nothing else (a web sign-in or account route is a session's)."""
+    if token_credential(headers) is not None:
+        raise NotAllowed(
+            "A token may only call operations and their streams",
+            hint="Sign in with your account for the web UI, or use the owner's API key.",
+        )
 
 
 @runtime_checkable

@@ -17,7 +17,7 @@ from typing import Final
 from uuid import UUID
 
 # Package Imports
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 # Local Imports
 from udl.core.operations import Caller
@@ -54,8 +54,9 @@ class Principal(BaseModel):
     """The hub user's id for a person signed in to the web UI (None for other kinds)."""
     hub_admin: bool = False
     """Whether a signed-in hub user is a hub admin (always False for other kinds)."""
-    scopes: frozenset[str] = Field(default_factory=frozenset)
-    """What the credential may do: a personal token's scopes, or an agent's."""
+    scopes: frozenset[str] | None = None
+    """What the credential may do: a personal token's scopes; None is not limited (the key, a
+    session, an agent or a chat), and an empty set allows nothing."""
     workspace: str | None = None
     """The workspace the request is for (None for a standalone udl)."""
     via: Caller | None = None

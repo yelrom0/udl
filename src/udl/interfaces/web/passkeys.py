@@ -12,6 +12,8 @@ replacing, and the challenge/credential JSON is WebAuthn's own shape, not udl's 
 """
 
 # System Imports
+import functools
+from collections.abc import Awaitable, Callable
 from typing import Final
 
 # Package Imports
@@ -27,6 +29,7 @@ from udl.config import Settings
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
+from udl.interfaces.security import refuse_token_headers
 from udl.interfaces.web.sessions import (
     authenticate,
     browser_label,
@@ -165,10 +168,20 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
         set_person_session_cookie(answer, token, settings)
         return answer
 
+    def no_tokens(
+        endpoint: Callable[[Request], Awaitable[Response]],
+    ) -> Callable[[Request], Awaitable[Response]]:
+        @functools.wraps(endpoint)
+        async def guarded(request: Request) -> Response:
+            refuse_token_headers(request.headers)
+            return await endpoint(request)
+
+        return guarded
+
     for route in (
-        Route("/auth/passkeys/register/options", register_options, methods=["POST"]),
-        Route("/auth/passkeys/register/verify", register_verify, methods=["POST"]),
-        Route("/auth/passkeys/sign-in/options", sign_in_options, methods=["POST"]),
-        Route("/auth/passkeys/sign-in/verify", sign_in_verify, methods=["POST"]),
+        Route("/auth/passkeys/register/options", no_tokens(register_options), methods=["POST"]),
+        Route("/auth/passkeys/register/verify", no_tokens(register_verify), methods=["POST"]),
+        Route("/auth/passkeys/sign-in/options", no_tokens(sign_in_options), methods=["POST"]),
+        Route("/auth/passkeys/sign-in/verify", no_tokens(sign_in_verify), methods=["POST"]),
     ):
         app.router.routes.insert(0, route)
