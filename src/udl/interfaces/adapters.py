@@ -525,7 +525,7 @@ def add_hub_routes(app: FastAPI, ops: Mapping[str, Operation]) -> None:
         )
 
 
-def _endpoint(op: Operation, spec: APISpec, service_dependency: Any) -> Callable[..., Any]:
+def _endpoint(op: Operation, spec: APISpec, service_dependency: object) -> Callable[..., Any]:
     """The route's function: its path parameters, then the rest of the request as the body (or
     the query), and it runs the operation."""
     from fastapi import Path as InPath

@@ -20,7 +20,7 @@ import contextlib
 import logging
 import re
 import traceback
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 from datetime import datetime, timedelta
 from types import TracebackType
 from typing import Final, Self
@@ -29,7 +29,6 @@ from uuid import UUID
 # Package Imports
 from pydantic import SecretStr
 
-# Package Imports
 # Local Imports
 from udl.automations.runtime import (
     LEASE,
@@ -334,22 +333,16 @@ class WorkspaceServices:
         service.accounts.authorization_finished = self._forget_authorization
         return service
 
-    async def suspend(self, name: str) -> Workspace:
-        """Mark a workspace suspended, closing its service. Raises DoesNotExist when it is
-        unknown and NotAllowed when it is being deleted."""
-        workspace = await self._workspace(name)
-        if workspace.status is WorkspaceStatus.SUSPENDED:
-            return workspace
-        if workspace.status is WorkspaceStatus.DELETING:
-            raise NotAllowed(
-                f"The workspace {name!r} is being deleted",
-                hint="It cannot be suspended while it is being deleted.",
-            )
-        updated = await self.hub.upsert_record(
-            workspace.model_copy(update={"status": WorkspaceStatus.SUSPENDED})
-        )
-        await self.close(name)
-        return updated
+    @contextlib.asynccontextmanager
+    async def temporary(self, workspace: Workspace) -> AsyncGenerator[UDLService]:
+        """A workspace's service, built and started for a one-off read (export), not cached,
+        even when the workspace is suspended."""
+        service = self._build(workspace)
+        try:
+            await service.start()
+            yield service
+        finally:
+            await service.close()
 
     async def resume(self, name: str) -> Workspace:
         """Mark a suspended workspace active again. Raises DoesNotExist when it is unknown and
