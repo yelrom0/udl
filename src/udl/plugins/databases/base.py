@@ -156,6 +156,12 @@ class DatabasePlugin(ABC):
         queue with two tasks in one place. Returns the stored records, in the order given. A
         database that cannot make a batch atomic says so with `transactions`."""
 
+    @abstractmethod
+    async def swap_record[R: Record](self, old: R, new: R) -> bool:
+        """Replace `old` with `new` only when the stored record is still `old`, as one write.
+        Returns whether it did. `new` must have the same id and a later `updated_at` than `old`,
+        so two writers that read the same record cannot both replace it."""
+
     @property
     def transactions(self) -> bool:
         """Whether a batch is all or nothing here (MongoDB on a standalone server is not)."""

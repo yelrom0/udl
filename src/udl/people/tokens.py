@@ -13,7 +13,7 @@ import hashlib
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
@@ -29,7 +29,9 @@ from udl.people.records import (
     TOKEN_PREFIX,
     AccessToken,
     TokenScope,
+    User,
     UserHandle,
+    UserStatus,
 )
 
 __all__ = [
@@ -44,6 +46,9 @@ __all__ = [
 
 PREFIX_LENGTH: Final = len(TOKEN_PREFIX) + 8
 """How many characters of a token are its shown prefix."""
+
+USED_AT_INTERVAL: Final = timedelta(minutes=1)
+"""How often a token's `last_used_at` is written: at most once a minute."""
 
 
 def hash_token(token: str) -> str:
@@ -87,6 +92,17 @@ class AccessTokens:
         `expires_at` defaults to 90 days; it may not be more than a year away unless
         `allow_long` (a hub admin's choice)."""
         now = self._clock.now()
+        if expires_at is not None:
+            if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+                raise NotAllowed(
+                    "A personal token's expiry must include a time zone",
+                    hint="Pass an aware datetime (for example, in UTC).",
+                )
+            if expires_at <= now:
+                raise NotAllowed(
+                    "A personal token must expire in the future",
+                    hint="Give an expiry after now, or leave it unset for 90 days.",
+                )
         expiry = expires_at or now + DEFAULT_TOKEN_LIFETIME
         if expiry > now + MAX_TOKEN_LIFETIME and not allow_long:
             raise NotAllowed(
@@ -134,12 +150,18 @@ class AccessTokens:
         workspace: WorkspaceName | None = None,
         scope: TokenScope | None = None,
     ) -> AccessToken | None:
-        """The token's record when `token` is known, unexpired and allowed for `workspace` and
-        `scope`; otherwise None. Does not note its use (see `use`)."""
+        """The token's record when `token` is known, its user is active, and it is unexpired and
+        allowed for `workspace` and `scope`; otherwise None. Does not note its use (see `use`).
+
+        `workspace=None` only skips the token's own workspace limit; it does not mean the user
+        may use any workspace. Whoever calls this (32.6) must still check the user's membership
+        of the workspace it is serving."""
         found = await self.by_hash(hash_token(token))
         if found is None:
             return None
         if not found.allows(workspace=workspace, scope=scope, now=self._clock.now()):
+            return None
+        if not await self._user_is_active(found.user):
             return None
         return found
 
@@ -150,10 +172,23 @@ class AccessTokens:
         workspace: WorkspaceName | None = None,
         scope: TokenScope | None = None,
     ) -> AccessToken | None:
-        """`verify`, and when it passes, note `last_used_at` on the token."""
+        """`verify`, and when it passes, note `last_used_at` on the token (at most once a
+        minute). Never writes the record back if it was revoked or changed since the check."""
         found = await self.verify(token, workspace=workspace, scope=scope)
         if found is None:
             return None
-        return await self._hub.upsert_record(
-            found.model_copy(update={"last_used_at": self._clock.now()})
-        )
+        now = self._clock.now()
+        if found.last_used_at is not None and now - found.last_used_at < USED_AT_INTERVAL:
+            return found
+        updated = found.model_copy(update={"last_used_at": now})
+        if await self._hub.swap_record(found, updated):
+            return updated
+        again = await self.get(found.id)
+        if again is None:
+            return None
+        return again
+
+    async def _user_is_active(self, handle: UserHandle) -> bool:
+        """Whether `handle` is an active user on the hub."""
+        found = await self._hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
+        return bool(found) and found[0].status is UserStatus.ACTIVE

@@ -17,9 +17,12 @@ from typing import Annotated, Final, Literal, Self
 from pydantic import AwareDatetime, Field, StringConstraints, field_validator, model_validator
 
 # Local Imports
+from udl.auth.passwords import hash_password
+from udl.auth.recovery import generate_recovery_codes, hash_recovery_code
 from udl.db.models import utcnow
 from udl.db.records import Name, Record, RecordScope
 from udl.hub.records import WorkspaceName
+from udl.plugins.secrets.base import SecretRef
 
 USER_HANDLE_PATTERN = r"^[a-z0-9][a-z0-9_-]{1,38}$"
 """A user's handle: 2 to 39 lowercase letters, digits, `_` and `-`."""
@@ -232,4 +235,47 @@ class AccessToken(Record):
             workspaces=["acme"],
             scopes=["read"],
             expires_at=utcnow() + DEFAULT_TOKEN_LIFETIME,
+        )
+
+
+class PasswordCredential(Record):
+    """A user's password: only its argon2id hash is stored, never the password itself."""
+
+    kind = "password_credential"
+    indexed = ("user",)
+    unique = (("user",),)
+    scope = RecordScope.HUB
+
+    user: UserHandle
+    hash: Annotated[str, Field(min_length=1)]
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(user="alice", hash=hash_password("example password"))
+
+
+class TotpCredential(Record):
+    """A user's TOTP second factor: its secret lives in the hub's secret store, and `confirmed`
+    becomes true on the first good code; `last_step` refuses a code used again. The hashes of
+    the user's ten recovery codes are kept here too, each removed when it is used."""
+
+    kind = "totp_credential"
+    indexed = ("user", "confirmed")
+    unique = (("user",),)
+    scope = RecordScope.HUB
+
+    user: UserHandle
+    secret: SecretRef
+    confirmed: bool = False
+    last_step: int | None = None
+    recovery_hashes: list[str] = Field(default_factory=list)
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            user="alice",
+            secret=SecretRef.of("hub", "auth", "alice", "totp"),
+            confirmed=True,
+            last_step=1,
+            recovery_hashes=[hash_recovery_code(code) for code in generate_recovery_codes()],
         )
