@@ -27,7 +27,7 @@ from typing import Annotated, Final
 from urllib.parse import urlsplit
 
 # Package Imports
-from fastapi import FastAPI, Request, Security
+from fastapi import FastAPI, Request, Response, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
@@ -69,7 +69,7 @@ from udl.interfaces.web.sessions import (
     add_session_routes,
     authenticate,
     check_write_origin,
-    session_store,
+    set_session_cookie,
 )
 
 log = logging.getLogger(__name__)
@@ -136,7 +136,9 @@ class _WorkspaceTokens:
         return await tokens_for(service).principal_for(token)
 
 
-async def require_api_key(request: Request, key: Annotated[str | None, Security(_api_key)]) -> None:
+async def require_api_key(
+    request: Request, response: Response, key: Annotated[str | None, Security(_api_key)]
+) -> None:
     # (The key's header, or a live session's cookie: udl.interfaces.web.sessions. The header is
     # asked for here as well as read there, so the schema documents it.)
     # (Which sets current_principal as well: the operations the request runs are held to it.)
@@ -146,6 +148,10 @@ async def require_api_key(request: Request, key: Annotated[str | None, Security(
         given=key if key is not None else api_key_of(request.headers),
         tokens=_WorkspaceTokens(request.app.state.service, request.app.state.workspace_services),
     )
+    slid = getattr(request.state, "slid_session", None)
+    if slid is not None:
+        store = request.app.state.sessions
+        set_session_cookie(response, slid, request.app.state.settings, store)
 
 
 def accounts_callback_url(settings: Settings) -> str:
@@ -226,7 +232,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.state.service = service
     app.state.workspace_services = workspace_services
     app.state.workspace_runtimes = workspace_runtimes
-    app.state.sessions = session_store(settings)
+    app.state.sessions = service.sessions
     # (Health checks call these by address, with any Host, and need no key: a status and no
     # other detail.)
     app.router.routes.insert(0, Route("/healthz", _health, methods=["GET"]))

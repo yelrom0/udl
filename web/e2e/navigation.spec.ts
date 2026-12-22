@@ -71,7 +71,8 @@ test.describe("a browser that signs in itself", () => {
 		await page.getByRole("button", { name: "Sign out" }).click();
 
 		await expect(page.getByRole("heading", { level: 1, name: "udl" })).toBeVisible();
-		await expect(page.getByLabel("API key")).toBeVisible();
+		await expect(page.getByText("This browser isn't paired with udl yet.")).toBeVisible();
+		await expect(page.getByRole("button", { name: "Use the API key instead" })).toBeVisible();
 		await expect(page.getByRole("button", { name: "Sign out" })).toHaveCount(0);
 
 		const answer = await page.request.get("/sites");
@@ -85,6 +86,7 @@ test.describe("a browser that has not signed in", () => {
 	test("a page that is not signed in goes to the login page", async ({ page }) => {
 		await page.goto("/ui/downloads");
 
-		await expect(page.getByLabel("API key")).toBeVisible();
+		await expect(page.getByText("This browser isn't paired with udl yet.")).toBeVisible();
+		await expect(page.getByRole("button", { name: "Use the API key instead" })).toBeVisible();
 	});
 });

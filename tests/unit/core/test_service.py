@@ -237,6 +237,9 @@ def test_the_operations_are_the_feature_matrix_s() -> None:
         "list_ai_models",
         "get_secrets_status",
         "set_onepassword_token",
+        "pair_browser",
+        "list_browsers",
+        "forget_browser",
     }
 
 

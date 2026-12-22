@@ -43,10 +43,36 @@ export async function check(): Promise<SessionState> {
 
 /** Sign in with the API key the user typed (the cookie it answers with signs the page in). */
 export async function signIn(apiKey: string): Promise<void> {
+	await postSession({ api_key: apiKey });
+}
+
+// (One request per code: the route can mount again as the page changes from signed-out to
+// signed-in, and a code works once.)
+const pairing = new Map<string, Promise<void>>();
+
+/** Pair this browser with a one-time code from `udl web pair` / `udl web open` (in the URL's
+ * fragment, never sent to a server but this one, as the sign-in's body). */
+export async function pair(code: string): Promise<void> {
+	const existing = pairing.get(code);
+	if (existing) {
+		await existing;
+		return;
+	}
+	const work = postSession({ pairing: code });
+	pairing.set(code, work);
+	try {
+		await work;
+	} catch (error) {
+		pairing.delete(code);
+		throw error;
+	}
+}
+
+async function postSession(body: Record<string, string>): Promise<void> {
 	const answer = await fetch("/session", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ api_key: apiKey }),
+		body: JSON.stringify(body),
 	});
 	if (!answer.ok) {
 		// (One read of the body: the message is made from the error it held.)
@@ -58,7 +84,10 @@ export async function signIn(apiKey: string): Promise<void> {
 
 /** Sign out: udl drops the session, and the page goes back to the login page. */
 export async function signOut(): Promise<void> {
-	await fetch("/session", { method: "DELETE" });
+	await fetch("/session", {
+		method: "DELETE",
+		headers: { "X-UDL-CSRF": "1" },
+	});
 	session.setState({ state: "signed-out" });
 }
 

@@ -3,35 +3,46 @@
 - sessions.py -
 ------------------
 
-Web sessions: signing in with the API key gives a browser a cookie (a 256-bit token, kept in
-this process) that the API accepts in place of the header, so that a page can call it and an
-`EventSource` can stream from it, which cannot send a header of its own.
+Web sessions and pairing: a browser signs in once (with the API key, or a one-time pairing code
+from `udl web pair` / `udl web open`) and keeps a 256-bit token in an HttpOnly cookie. The
+session is a WebSession record in the database (its HMAC, not the token), so it outlives a
+restart of `udl serve`, and it slides: a use renews it, written at most once an hour.
 
 The cookie alone must not let another site drive udl: a write that comes with the cookie also
 needs the CSRF header and an `Origin` naming this server (a browser sends one on every write), and
 a write whose `Origin` names another origin is refused, with the key or with the cookie. A sign-in
 is origin-checked too, so another site's page cannot post the guesses (a script may send none).
-The MCP server takes the key alone: no page speaks MCP with a cookie.
-
-Sessions live in memory: restarting `udl serve` means signing in again.
+The MCP server takes the key alone: no page speaks MCP with a cookie. A request from loopback
+with no cookie is still unauthorized: a session is the person's own, never the address's.
 """
 
 # System Imports
+import hashlib
+import hmac
+import ipaddress
+import re
 import secrets
+import socket
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final
 from urllib.parse import urlsplit
+from uuid import UUID
 
 # Package Imports
 from fastapi import FastAPI
-from pydantic import BaseModel, SecretStr
+from fastapi.sse import EventSourceResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 # Local Imports
+from udl.clock import Clock, SystemClock
 from udl.config import Settings, normalise_public_url
+from udl.db.manager import DBManager
+from udl.db.records import RecordQuery
 from udl.errors import NotAllowed, RateLimited, Unauthorized
 from udl.interfaces.security import (
     API_KEY_HEADER,
@@ -43,6 +54,7 @@ from udl.interfaces.security import (
 from udl.interfaces.security import (
     authenticate as authenticate_request,
 )
+from udl.interfaces.web.records import WebPairing, WebSession
 
 # The cookie the browser keeps, and the header a script must add to a write that uses it.
 SESSION_COOKIE: Final = "udl_session"
@@ -56,66 +68,235 @@ WRITES: Final = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 ATTEMPTS: Final = 10
 ATTEMPT_WINDOW: Final = timedelta(minutes=1)
 
+# How often a used session is written again (and its cookie sent again): at most once an hour.
+SLIDE_INTERVAL: Final = timedelta(hours=1)
+
+# The one message a spent, expired or unknown pairing code gets.
+BAD_PAIRING: Final = "This pairing code is not valid or has expired"
+
+
+@dataclass(frozen=True)
+class SessionCheck:
+    """What a request's session cookie is: live or not, and whether this use slid it."""
+
+    live: bool
+    slid: bool = False
+
 
 class SignInRequest(BaseModel):
-    """What a browser sends to sign in: the API key the user typed."""
+    """What a browser sends to sign in: exactly one of the API key or a pairing code."""
 
-    api_key: SecretStr
+    model_config = ConfigDict(extra="forbid")
+
+    api_key: SecretStr | None = None
+    pairing: str | None = Field(default=None, max_length=43)  # (a real code is 43 chars)
+
+    @model_validator(mode="after")
+    def exactly_one(self) -> SignInRequest:
+        if (self.api_key is None) == (self.pairing is None):
+            raise ValueError('A sign-in is {"api_key": "..."} or {"pairing": "..."}, not both')
+        return self
+
+
+def browser_label(user_agent: str | None) -> str:
+    """A short label for a browser, from its User-Agent: "Firefox on Linux", cut to 80
+    characters (untrusted text is never stored whole)."""
+    if not user_agent:
+        return "unknown browser"
+    browser = "unknown browser"
+    for name, pattern in (
+        ("Firefox", r"Firefox/"),
+        ("Edge", r"Edg/"),
+        ("Chrome", r"Chrome/"),
+        ("Safari", r"Version/.*Safari/"),
+        ("Chromium", r"Chromium/"),
+    ):
+        if re.search(pattern, user_agent):
+            browser = name
+            break
+    system = "unknown system"
+    for name, pattern in (
+        ("Windows", r"Windows NT"),
+        ("Android", r"Android"),
+        ("iPhone", r"iPhone|iPad"),
+        ("macOS", r"Mac OS X|Macintosh"),
+        ("Linux", r"Linux|X11"),
+    ):
+        if re.search(pattern, user_agent):
+            system = name
+            break
+    if browser == "unknown browser" and system == "unknown system":
+        return user_agent[:80]
+    if system == "unknown system":
+        return browser[:80]
+    return f"{browser} on {system}"[:80]
 
 
 class SessionStore:
-    """Live sessions: a token to the moment it expires. (In memory: this process's.)"""
+    """Web sessions and pairing codes, as records on the database (their HMACs, keyed by
+    api.api_key, never the token or code itself)."""
 
     def __init__(
         self,
-        ttl: timedelta,
+        settings: Settings,
+        db: DBManager,
         *,
-        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        clock: Clock | None = None,
     ) -> None:
-        self.ttl = ttl
-        self._now = now
-        self._expires: dict[str, datetime] = {}
+        self.settings = settings
+        self.db = db
+        self.clock = clock or SystemClock()
+        self.ttl = timedelta(hours=settings.web.session_hours)
+        self.pairing_ttl = timedelta(minutes=settings.web.pairing_minutes)
 
-    def sign_in(self) -> str:
-        """A new token, for a browser that gave the key (and the expired ones are swept)."""
-        self._sweep()
+    @property
+    def _key(self) -> bytes | None:
+        key = self.settings.api.api_key
+        return None if key is None else key.get_secret_value().encode()
+
+    def _digest(self, token: str) -> str | None:
+        key = self._key
+        if key is None:
+            return None
+        return hmac.new(key, token.encode(), hashlib.sha256).hexdigest()
+
+    def _now(self) -> datetime:
+        return self.clock.now()
+
+    # -- sessions -----------------------------------------------------------------------------
+
+    async def sign_in(self, label: str = "unknown browser") -> str:
+        """A new session token for a browser (and the expired ones are swept)."""
+        await self._sweep_sessions()
         token = secrets.token_urlsafe(32)  # (256 bits)
-        self._expires[token] = self._now() + self.ttl
+        digest = self._digest(token)
+        if digest is None:
+            return token
+        now = self._now()
+        await self.db.upsert_record(
+            WebSession(
+                hash=digest,
+                label=label[:80] or "unknown browser",
+                expires_at=now + self.ttl,
+                last_seen_at=now,
+            )
+        )
         return token
 
-    def is_live(self, token: str | None) -> bool:
-        """Whether `token` is a session that has not expired (which drops it when it has)."""
+    async def _find_session(self, token: str | None) -> WebSession | None:
         if not token:
+            return None
+        digest = self._digest(token)
+        if digest is None:
+            return None
+        found = await self.db.list_records(WebSession, RecordQuery(where={"hash": digest}))
+        return found[0] if found else None
+
+    async def is_live(self, token: str | None) -> bool:
+        """Whether `token` is a session that has not expired (dropping it when it has)."""
+        return (await self.check(token)).live
+
+    async def check(self, token: str | None, *, slide: bool = True) -> SessionCheck:
+        """Whether `token` is live, and slide it when it is used after an hour (if `slide`; a
+        stream does not, because its own Response would lose the renewed cookie)."""
+        record = await self._find_session(token)
+        if record is None:
+            return SessionCheck(False)
+        now = self._now()
+        if record.expires_at <= now:
+            await self.db.delete_record(WebSession, record.id)
+            return SessionCheck(False)
+        if not slide or now - record.last_seen_at < SLIDE_INTERVAL:
+            return SessionCheck(True, False)
+        slid = await self.db.update_record(
+            record.model_copy(
+                update={
+                    "expires_at": now + self.ttl,
+                    "last_seen_at": now,
+                }
+            )
+        )
+        return SessionCheck(slid, slid)
+
+    async def sign_out(self, token: str | None) -> None:
+        """End a session (an unknown token is nothing to do)."""
+        record = await self._find_session(token)
+        if record is not None:
+            await self.db.delete_record(WebSession, record.id)
+
+    async def live(self) -> int:
+        """How many sessions have not expired (the expired ones are dropped first)."""
+        return await self.count()
+
+    async def count(self) -> int:
+        """How many session records there are (sweeping expired ones first)."""
+        await self._sweep_sessions()
+        return len(await self.db.list_records(WebSession, RecordQuery()))
+
+    async def browsers(self) -> list[WebSession]:
+        """The live sessions, newest first (the expired ones are dropped first)."""
+        await self._sweep_sessions()
+        return await self.db.list_records(WebSession, RecordQuery())
+
+    async def forget(self, record_id: UUID) -> bool:
+        """End the session with this id at once; False when there was none."""
+        return await self.db.delete_record(WebSession, record_id)
+
+    async def _sweep_sessions(self) -> None:
+        now = self._now()
+        for record in await self.db.list_records(WebSession, RecordQuery()):
+            if record.expires_at <= now:
+                await self.db.delete_record(WebSession, record.id)
+
+    # -- pairing ------------------------------------------------------------------------------
+
+    async def new_pairing(self) -> tuple[str, datetime]:
+        """A new one-time pairing code, and when it expires."""
+        await self._sweep_pairings()
+        code = secrets.token_urlsafe(32)  # (256 bits)
+        expires = self._now() + self.pairing_ttl
+        digest = self._digest(code)
+        if digest is not None:
+            await self.db.upsert_record(WebPairing(hash=digest, expires_at=expires))
+        return code, expires
+
+    async def _find_pairing(self, code: str) -> WebPairing | None:
+        digest = self._digest(code)
+        if digest is None:
+            return None
+        found = await self.db.list_records(WebPairing, RecordQuery(where={"hash": digest}))
+        return found[0] if found else None
+
+    async def pairing_live(self, code: str) -> bool:
+        """Whether `code` is a pairing code that has not been spent or expired."""
+        record = await self._find_pairing(code)
+        if record is None:
             return False
-        expires = self._expires.get(token)
-        if expires is None:
-            return False
-        if expires <= self._now():
-            del self._expires[token]
+        if record.expires_at <= self._now():
+            await self.db.delete_record(WebPairing, record.id)
             return False
         return True
 
-    def sign_out(self, token: str | None) -> None:
-        """End a session (an unknown token is nothing to do)."""
-        if token:
-            self._expires.pop(token, None)
+    async def pair(self, code: str, label: str = "unknown browser") -> str | None:
+        """Redeem `code` for a new session token; None when it is spent, expired or unknown.
 
-    @property
-    def live(self) -> int:
-        """How many sessions have not expired (the expired ones are dropped first)."""
-        self._sweep()
-        return len(self._expires)
+        The code is spent with delete_record(), whose True only one of two racing requests
+        gets."""
+        record = await self._find_pairing(code)
+        if record is None:
+            return None
+        if record.expires_at <= self._now():
+            await self.db.delete_record(WebPairing, record.id)
+            return None
+        if not await self.db.delete_record(WebPairing, record.id):
+            return None
+        return await self.sign_in(label)
 
-    def __len__(self) -> int:
-        """How many tokens it holds (the expired ones too, until something sweeps them)."""
-        return len(self._expires)
-
-    def _sweep(self) -> None:
-        """Drop the sessions that have expired (so a browser that never comes back is not kept)."""
+    async def _sweep_pairings(self) -> None:
         now = self._now()
-        for token, expires in list(self._expires.items()):
-            if expires <= now:
-                del self._expires[token]
+        for record in await self.db.list_records(WebPairing, RecordQuery()):
+            if record.expires_at <= now:
+                await self.db.delete_record(WebPairing, record.id)
 
 
 class Attempts:
@@ -163,33 +344,87 @@ class Attempts:
         return recent
 
 
-def session_store(settings: Settings) -> SessionStore:
+def session_store(settings: Settings, db: DBManager, *, clock: Clock | None = None) -> SessionStore:
     """The store for `settings`: a session lives [web] session_hours."""
-    return SessionStore(timedelta(hours=settings.web.session_hours))
+    return SessionStore(settings, db, clock=clock)
 
 
-def set_session_cookie(answer: Response, store: SessionStore, *, secure: bool) -> None:
-    """Give `answer` a new session's cookie (a sign-in by the key or a passkey)."""
+def _is_loopback(host: str) -> bool:
+    if host in {"localhost"}:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_wildcard(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        return False
+
+
+def local_host(host: str) -> str:
+    """The host to reach a udl listening on `host` from this machine: 127.0.0.1 for a loopback
+    or wildcard address (except IPv6 loopback, which only listens on ::1), else that one address
+    itself (bracketed when it is IPv6)."""
+    if host.strip("[]") == "::1":
+        return "[::1]"
+    if not host or _is_loopback(host) or _is_wildcard(host):
+        return "127.0.0.1"
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def _web_bases(settings: Settings) -> list[str]:
+    """The base URLs this udl's web UI may be reached at: the public URL if set; else the one
+    address the API listens on when api.host names one, or loopback and this machine's host name
+    when it listens beyond loopback."""
+    if settings.public_url:
+        return [settings.public_url.rstrip("/")]
+    port = settings.api.port
+    host = settings.api.host
+    if host and not _is_loopback(host) and not _is_wildcard(host):
+        return [f"http://{local_host(host)}:{port}"]
+    bases = [f"http://{local_host(host)}:{port}"]
+    if not _is_loopback(host):
+        bases.append(f"http://{socket.gethostname()}:{port}")
+    return bases
+
+
+def web_links(settings: Settings) -> list[str]:
+    """The URLs the web UI is reached at (without a pairing code: the server is open)."""
+    return [f"{base}/ui/" for base in _web_bases(settings)]
+
+
+def pairing_links(settings: Settings, code: str) -> list[str]:
+    """The URLs a pairing code may be opened at (see _web_bases)."""
+    return [f"{base}/ui/pair#{code}" for base in _web_bases(settings)]
+
+
+def set_session_cookie(
+    answer: Response, token: str, settings: Settings, store: SessionStore
+) -> None:
+    """Give `answer` a session cookie for `token` (a sign-in by the key, a pairing or a passkey)."""
     answer.set_cookie(
         SESSION_COOKIE,
-        store.sign_in(),
+        token,
         max_age=int(store.ttl.total_seconds()),
         httponly=True,
         samesite="strict",
-        secure=secure,
+        secure=is_https(settings),
         path="/",
     )
 
 
 def add_session_routes(app: FastAPI, settings: Settings) -> None:
-    """`POST /session` (sign in) and `DELETE /session` (sign out) on `app`.
+    """`POST /session` (sign in, or pair) and `DELETE /session` (sign out) on `app`.
 
     (Starlette routes rather than operations: signing in cannot need the key it is given, and
     these are the page's, not the API's — so they are out of the schema and out of the key's
     dependency.)"""
     store: SessionStore = app.state.sessions
     attempts = Attempts()
-    secure = is_https(settings)
 
     async def sign_in(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
@@ -201,19 +436,37 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
             )
         attempts.record(client)
         try:
-            given = SignInRequest.model_validate_json(await request.body()).api_key
+            given = SignInRequest.model_validate_json(await request.body())
         except ValueError:
-            return JSONResponse({"detail": 'A sign-in is {"api_key": "..."}'}, 400)
-        await authenticate_request(settings, given.get_secret_value())
-        # (Without a key the server is open: there is nothing to sign in to, so no cookie.)
-        if settings.api.api_key is None:
-            return Response(status_code=204)
+            return JSONResponse(
+                {"detail": 'A sign-in is {"api_key": "..."} or {"pairing": "..."}'}, 400
+            )
+        if given.pairing is not None:
+            token = await store.pair(
+                given.pairing, browser_label(request.headers.get("user-agent"))
+            )
+            if token is None:
+                raise Unauthorized(
+                    BAD_PAIRING,
+                    hint="Run `udl web pair` again for a new link.",
+                )
+        else:
+            if given.api_key is None:
+                return JSONResponse(
+                    {"detail": 'A sign-in is {"api_key": "..."} or {"pairing": "..."}'}, 400
+                )
+            await authenticate_request(settings, given.api_key.get_secret_value())
+            # (Without a key the server is open: there is nothing to sign in to, so no cookie.)
+            if settings.api.api_key is None:
+                return Response(status_code=204)
+            token = await store.sign_in(browser_label(request.headers.get("user-agent")))
         answer = Response(status_code=204)
-        set_session_cookie(answer, store, secure=secure)
+        set_session_cookie(answer, token, settings, store)
         return answer
 
     async def sign_out(request: Request) -> Response:
-        store.sign_out(request.cookies.get(SESSION_COOKIE))
+        check_write_origin(settings, request.method, request.headers)
+        await store.sign_out(request.cookies.get(SESSION_COOKIE))
         answer = Response(status_code=204)
         answer.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
         return answer
@@ -223,6 +476,13 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
         Route("/session", sign_out, methods=["DELETE"]),
     ):
         app.router.routes.insert(0, route)
+
+
+def _is_stream(request: Request) -> bool:
+    """Whether the matched route is a server-sent-events stream (its own Response, which would
+    lose a renewed cookie): decided by the route's kind, not its path."""
+    route = request.scope.get("route")
+    return getattr(route, "response_class", None) is EventSourceResponse
 
 
 async def authenticate(
@@ -245,11 +505,15 @@ async def authenticate(
         current_principal.set(OWNER)  # (no key: the server is open, as it was before the UI)
         return OWNER
     store: SessionStore = request.app.state.sessions
-    if not store.is_live(request.cookies.get(SESSION_COOKIE)):
+    token = request.cookies.get(SESSION_COOKIE)
+    checked = await store.check(token, slide=not _is_stream(request))
+    if not checked.live:
         raise Unauthorized(
             f"This udl server needs its API key, in the {API_KEY_HEADER} header, or a session",
             hint="Sign in at /ui/login, or send the key as api.api_key has it.",
         )
+    if checked.slid:
+        request.state.slid_session = token
     if request.method in WRITES:
         if request.headers.get(CSRF_HEADER) != CSRF_VALUE:
             raise NotAllowed(

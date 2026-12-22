@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { check, SignInError, session, signIn, signOut, useSession } from "./session";
+import { check, pair, SignInError, session, signIn, signOut, useSession } from "./session";
 
 /** An answer as `fetch` gives one: a status and a JSON body. */
 function answer(status: number, body: unknown): Response {
@@ -62,6 +62,36 @@ describe("the session store", () => {
 		expect(url).toBe("/session");
 		expect(sent?.method).toBe("POST");
 		expect(sent?.body).toBe(JSON.stringify({ api_key: "s3cret" }));
+	});
+
+	it("pairs with a one-time code, which is the session's sign-in body", async () => {
+		signingInWith(new Response(null, { status: 204 }));
+
+		await pair("code-123");
+
+		expect(session.getState().state).toBe("signed-in");
+		const [url, sent] = vi.mocked(globalThis.fetch).mock.calls[0] ?? [];
+		expect(url).toBe("/session");
+		expect(sent?.method).toBe("POST");
+		expect(sent?.body).toBe(JSON.stringify({ pairing: "code-123" }));
+	});
+
+	it("says what udl said about a spent or expired pairing code", async () => {
+		signingInWith(
+			answer(401, {
+				code: "unauthorized",
+				message: "This pairing code is not valid or has expired",
+				hint: "Run `udl web pair` again for a new link.",
+			}),
+		);
+
+		const failed = await pair("spent").catch((error: unknown) => error);
+
+		expect(failed).toBeInstanceOf(SignInError);
+		expect((failed as SignInError).message).toBe(
+			"This pairing code is not valid or has expired (Run `udl web pair` again for a new link.)",
+		);
+		expect(session.getState().state).toBe("unknown");
 	});
 
 	it("says what udl said about a wrong key, with its hint", async () => {
@@ -130,6 +160,7 @@ describe("the session store", () => {
 		expect(session.getState().state).toBe("signed-out");
 		const [, sent] = vi.mocked(globalThis.fetch).mock.calls[0] ?? [];
 		expect(sent?.method).toBe("DELETE");
+		expect(new Headers(sent?.headers).get("X-UDL-CSRF")).toBe("1");
 	});
 
 	it("hands the state to a component", async () => {
