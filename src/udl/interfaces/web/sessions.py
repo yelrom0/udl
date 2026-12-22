@@ -400,7 +400,7 @@ def _web_bases(settings: Settings) -> list[str]:
     host = settings.api.host
     if host and not _is_loopback(host) and not _is_wildcard(host):
         return [f"http://{local_host(host)}:{port}"]
-    bases = [f"http://127.0.0.1:{port}"]
+    bases = [f"http://{local_host(host)}:{port}"]
     if not _is_loopback(host):
         bases.append(f"http://{socket.gethostname()}:{port}")
     return bases
