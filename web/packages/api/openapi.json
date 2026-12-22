@@ -16770,7 +16770,7 @@
       },
       "WorkspaceOnePasswordSettings": {
         "additionalProperties": false,
-        "description": "A workspace's `[hub.workspaces.<name>.onepassword]` table: which vaults its 1Password\nresolver may read (file-only: the hub's admin decides), and the rest of the resolver's\nsettings.",
+        "description": "A workspace's `[hub.workspaces.<name>.onepassword]` table: which vaults its 1Password\nresolver may read (file-only: the hub's admin decides), and the rest of the resolver's\nsettings. Listing `vaults` turns the resolver on for the workspace unless `enabled = false`\nsays otherwise.",
         "properties": {
           "cache_ttl": {
             "$ref": "#/components/schemas/Duration-Output",
