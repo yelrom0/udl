@@ -109,6 +109,7 @@ MATRIX: dict[str, tuple[str, str]] = {
     "delete_workspace": ("workspaces rm", "DELETE /hub/workspaces/{name}"),
     "export_workspace": ("workspaces export", "POST /hub/workspaces/{name}/export"),
     "import_workspace": ("workspaces import", "POST /hub/workspaces/import"),
+    "get_hub_status": ("hub status", "GET /hub/status"),
 }
 
 # Interface-only, so exempt: they run the other interfaces, need a browser on the user's

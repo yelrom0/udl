@@ -150,10 +150,6 @@ class RuntimeStatus(BaseModel):
     """How each account's watcher is (stopped, all, while nothing runs the automations)."""
     apps: list[AppStatus] = Field(default_factory=list[AppStatus])
     """How each app's service is (stopped, all, while nothing runs the automations)."""
-    workspaces: list[WorkspaceRuntimeStatus] = Field(default_factory=list[WorkspaceRuntimeStatus])
-    """Each workspace's runtime on a hub (empty on a standalone udl)."""
-    hub_error: str | None = None
-    """What is wrong with the hub's own database, when it cannot be read (no passwords)."""
 
 
 def check_scripts_dir(settings: Settings) -> None:

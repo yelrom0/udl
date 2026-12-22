@@ -1,0 +1,333 @@
+"""
+----------------
+- permissions.py -
+----------------
+
+The permission catalogue (32.7-engine): what permissions exist, what each operation needs, and
+the built-in roles' statements. The policy engine (`udl.people.policy`) evaluates them.
+"""
+
+# System Imports
+from collections.abc import Iterable, Mapping
+from glob import escape as escape_glob
+from typing import Final
+
+# Package Imports
+from pydantic import BaseModel, ConfigDict
+
+# Local Imports
+from udl.core.operations import Operation, OperationRegistry
+from udl.errors import PluginError
+from udl.people.policy import EVERY, NAMED_AREAS, WORKSPACE, Statement, evaluate
+
+__all__ = [
+    "AREAS",
+    "BUILT_IN_ROLES",
+    "NAMED_PERMISSIONS",
+    "PermissionInfo",
+    "area_of",
+    "catalogue",
+    "project_statements",
+    "required_permission",
+    "role_table_lines",
+]
+
+AREAS: Final[tuple[str, ...]] = (
+    "downloads",
+    "events",
+    "automations",
+    "accounts",
+    "ai",
+    "hosts",
+    "settings",
+    "people",
+    "hub",
+)
+"""The areas udl's own operations are in (a plugin's area is its name)."""
+
+
+class PermissionInfo(BaseModel):
+    """A permission in the catalogue, with plain words for a person to read."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    """The permission's name (e.g. `orch.write`, `sessions.read`)."""
+    title: str
+    """A few words naming it."""
+    summary: str
+    """One plain sentence about what it allows."""
+
+
+def _named(name: str, title: str, summary: str) -> PermissionInfo:
+    return PermissionInfo(name=name, title=title, summary=summary)
+
+
+NAMED_PERMISSIONS: Final[tuple[PermissionInfo, ...]] = (
+    _named("decide.answer", "Answer questions", "Answer questions tasks and features ask."),
+    _named(
+        "decide.assign",
+        "Assign work",
+        "Assign tasks to agents and reorder or remove them from queues.",
+    ),
+    _named("decide.merge", "Merge pulls", "Merge a task's pull request."),
+    _named("decide.done", "Finish tasks", "Mark a task or promotion done."),
+    _named(
+        "decide.accept_proposal",
+        "Accept proposals",
+        "Accept a proposed change to the knowledge base.",
+    ),
+    _named("decide.grant", "Grant access", "Grant a device or person access."),
+    _named("audit.read", "Read the audit log", "See who did what and when."),
+    _named("analytics.read", "Read analytics", "See task and agent metrics."),
+    _named("pages.publish", "Publish pages", "Make a page visible outside the workspace."),
+    _named("sessions.read", "Read sessions", "Read an agent session's transcript."),
+    _named("workspace.delete", "Delete a workspace", "Delete a workspace and its data."),
+    _named(
+        "workspace.owners",
+        "Manage workspace owners",
+        "Add, remove or change a workspace's owners.",
+    ),
+    _named("hub.admin", "Administer the hub", "Manage the hub's workspaces and settings."),
+)
+"""The permissions named beside the areas' own."""
+
+_NAMED_BY_NAME: Final = {info.name: info for info in NAMED_PERMISSIONS}
+
+_AREA_WORDS: Final[dict[str, tuple[str, str]]] = {
+    "downloads": ("Downloads", "Download URLs and manage sites, chains and their files."),
+    "events": ("Events", "See, emit and replay events on udl's event bus."),
+    "automations": ("Automations", "Manage automations, schedules and their runs."),
+    "accounts": ("Accounts", "Connect and manage the accounts udl uses."),
+    "ai": ("AI providers", "Configure the AI providers udl talks to."),
+    "hosts": ("Hosts", "See and manage the machines udl runs commands on."),
+    "settings": ("Settings", "See and change udl's settings, plugins and databases."),
+    "people": ("People", "Manage people, their sign-in and their access."),
+    "hub": ("Hub", "Manage the hub, its workspaces and its settings."),
+}
+"""Plain words for udl's own areas: a title and one sentence describing each."""
+
+_CORE_MODULE_AREAS: Final[dict[str, str]] = {
+    "udl.core.models": "downloads",
+    "udl.db.models": "downloads",
+    "udl.fetch.models": "downloads",
+    "udl.automations.models": "automations",
+    "udl.integrations.models": "accounts",
+    "udl.hosts.models": "hosts",
+    "udl.plugins.ai.models": "ai",
+    "udl.plugins.secrets.models": "settings",
+}
+_EVENT_OPERATIONS: Final = frozenset(
+    {"list_event_types", "list_events", "get_event", "emit_event", "replay_event"}
+)
+_SETTINGS_OPERATIONS: Final = frozenset(
+    {
+        "list_databases",
+        "sync_databases",
+        "list_plugins",
+        "get_plugin_settings",
+        "set_plugin_settings",
+        "get_config",
+    }
+)
+
+
+def _in_package(module: str, package: str) -> bool:
+    """Whether `module` is `package` or one of its submodules."""
+    return module == package or module.startswith(f"{package}.")
+
+
+def area_of(op: Operation) -> str:
+    """The area `op` belongs to: its plugin's name, or the module a core operation is in."""
+    if op.namespace is not None:
+        return op.namespace
+    module = op.request.__module__
+    if module == "udl.automations.models" and op.name in _EVENT_OPERATIONS:
+        return "events"
+    if op.name in _SETTINGS_OPERATIONS:
+        return "settings"
+    if module in _CORE_MODULE_AREAS:
+        return _CORE_MODULE_AREAS[module]
+    method_module = op.method.__module__
+    if _in_package(module, "udl.people") or _in_package(method_module, "udl.people"):
+        return "people"
+    if _in_package(module, "udl.hub") or _in_package(method_module, "udl.hub"):
+        return "hub"
+    raise PluginError(
+        f"The operation {op.name} is in an unknown area ({module})",
+        hint="Put it in a plugin namespace, or add its module to the permission catalogue.",
+    )
+
+
+def required_permission(op: Operation) -> str:
+    """The permission `op` needs: its explicit `OperationHints.permission`, else its area's
+    `admin` for an admin operation, `read` for a read-only one and `write` otherwise."""
+    area = area_of(op)
+    if op.hints.permission is not None:
+        permission = op.hints.permission
+        known = _known_names({area})
+        if permission not in known:
+            raise PluginError(
+                f"The operation {op.name} needs {permission!r}, which is not in the permission "
+                "catalogue",
+                hint="Add it to the catalogue, or use one of the catalogue's names.",
+            )
+        return permission
+    if op.hints.admin:
+        return f"{area}.admin"
+    if op.hints.read_only:
+        return f"{area}.read"
+    return f"{area}.write"
+
+
+def _known_names(areas: Iterable[str]) -> set[str]:
+    names = set(_NAMED_BY_NAME)
+    for area in (*AREAS, *areas):
+        for action in ("read", "write", "admin"):
+            names.add(f"{area}.{action}")
+    return names
+
+
+def _area_permission(
+    area: str, action: str, title: str | None = None, summary: str = ""
+) -> PermissionInfo:
+    name = f"{area}.{action}"
+    if name in _NAMED_BY_NAME:
+        return _NAMED_BY_NAME[name]
+    if area in _AREA_WORDS:
+        display, sentence = _AREA_WORDS[area]
+    else:
+        display = title or area
+        sentence = ""
+    if action == "read":
+        if sentence:
+            return _named(name, f"Read {display}", sentence)
+        about = f"See what {display} holds."
+        return _named(name, f"Read {display}", f"{about} {summary}".strip())
+    if action == "write":
+        if sentence:
+            return _named(name, f"Change {display}", sentence)
+        return _named(name, f"Change {display}", f"Change what {display} holds.")
+    if sentence:
+        return _named(name, f"Administer {display}", sentence)
+    return _named(name, f"Administer {display}", f"Change {display}'s settings and administration.")
+
+
+def catalogue(registry: OperationRegistry) -> dict[str, PermissionInfo]:
+    """The permission catalogue: every area's `read`, `write` and `admin`, and the named ones.
+
+    Raises PluginError naming the operation when one needs a permission not in the catalogue, or
+    a plugin uses one of the named permission areas as its namespace."""
+    ops = list(registry)
+    areas: set[str] = set(AREAS)
+    for op in ops:
+        if op.namespace is not None and op.namespace in NAMED_AREAS:
+            raise PluginError(
+                f"The operation {op.name} uses the named permission area {op.namespace!r} as "
+                "its namespace",
+                hint="Rename the plugin so it does not shadow a named permission area.",
+            )
+        areas.add(area_of(op))
+    titles = registry.plugin_titles
+    summaries = registry.plugin_summaries
+    found: dict[str, PermissionInfo] = {}
+    for area in sorted(areas):
+        for action in ("read", "write", "admin"):
+            info = _area_permission(area, action, titles.get(area), summaries.get(area, ""))
+            found[info.name] = info
+    for info in NAMED_PERMISSIONS:
+        found[info.name] = info
+    for op in ops:
+        required_permission(op)
+    return found
+
+
+def _allow(permissions: tuple[str, ...], resources: tuple[str, ...] = (WORKSPACE,)) -> Statement:
+    return Statement(effect="allow", permissions=permissions, resources=resources)
+
+
+BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
+    "owner": (_allow((EVERY,)),),
+    "admin": (
+        _allow(
+            (
+                "*.read",
+                "*.write",
+                "*.admin",
+                "decide.*",
+                "audit.read",
+                "analytics.read",
+                "pages.publish",
+                "sessions.read",
+            )
+        ),
+    ),
+    "member": (_allow(("*.read", "*.write")),),
+    # A guest's access is what its project roles give it; the workspace role alone gives nothing.
+    "guest": (),
+}
+"""The built-in workspace roles' statements: only allows (a deny would hold for a stronger
+role too)."""
+
+
+_PROJECT_ROLE_PERMISSIONS: Final[Mapping[str, tuple[str, ...]]] = {
+    "guest": ("orch.read",),
+    "maintainer": (
+        "orch.*",
+        "decide.answer",
+        "decide.assign",
+        "decide.merge",
+        "decide.done",
+        "decide.accept_proposal",
+        "sessions.read",
+    ),
+    "contributor": ("orch.read", "orch.write"),
+    "viewer": ("orch.read",),
+}
+
+
+def project_statements(role: str, project: str) -> tuple[Statement, ...]:
+    """The project-bound statements for `role` on exactly `project:<name>`.
+
+    A project role is a function of one project: its statements never cover another project,
+    and glob characters in the project's name are matched literally.
+    """
+    permissions = _PROJECT_ROLE_PERMISSIONS.get(role)
+    if permissions is None:
+        known = ", ".join(sorted(_PROJECT_ROLE_PERMISSIONS))
+        raise ValueError(f"{role!r} is not a project role (the project roles: {known})")
+    resource = f"project:{escape_glob(project)}"
+    return (_allow(permissions, (resource,)),)
+
+
+def role_table_lines(registry: OperationRegistry) -> list[str]:
+    """The built-in roles' permission table, one line per role, operation and resource."""
+    from udl.hub.operations import hub_operations
+
+    hub_ops = hub_operations()
+    ops = {**{op.name: op for op in registry}, **hub_ops}
+    roles = [
+        ("owner", BUILT_IN_ROLES["owner"]),
+        ("admin", BUILT_IN_ROLES["admin"]),
+        ("member", BUILT_IN_ROLES["member"]),
+        ("guest", BUILT_IN_ROLES["guest"]),
+        ("guest (project demo)", project_statements("guest", "demo")),
+        ("maintainer (project demo)", project_statements("maintainer", "demo")),
+        ("contributor (project demo)", project_statements("contributor", "demo")),
+        ("viewer (project demo)", project_statements("viewer", "demo")),
+    ]
+    lines: list[str] = []
+    for role, statements in roles:
+        for name in sorted(ops):
+            op = ops[name]
+            permission = required_permission(op)
+            if name in hub_ops or permission == "hub.admin":
+                resources = ["hub"]
+            elif op.hints.resource is not None:
+                resources = ["project:demo", "project:other"]
+            else:
+                resources = ["workspace"]
+            for resource in resources:
+                allowed = evaluate(statements, permission, resource).allowed
+                lines.append(f"{role}\t{name}\t{permission}\t{resource}\t{allowed}")
+    return lines
