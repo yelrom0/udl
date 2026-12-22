@@ -16,7 +16,6 @@ import pytest
 from mcp_types import TextContent
 
 # Local Imports
-from support.api import client_for as api_client_for
 from support.interfaces import A, Harness
 from support.mcp import client_for as mcp_client_for
 from udl.automations.models import SetActionRequest
@@ -127,10 +126,22 @@ def test_action_kinds_say_whether_they_are_local() -> None:
 async def test_a_local_operation_is_refused_over_the_api_in_a_file_only_workspace(
     tmp_path: Path,
 ) -> None:
+    import httpx
+
+    from support.api import BASE_URL
+    from udl.hub.records import Workspace
+    from udl.interfaces.api.app import create_app
+
     harness = LocalHarness(tmp_path, "a", hub=hub_settings(tmp_path, {"a": False}))
-    async with api_client_for(harness) as client:
-        refused = await client.post("/downloads", json={"urls": [A]})
-        allowed = await client.get("/sites")
+    app = create_app(harness.settings, make_service=harness.service)
+    async with app.router.lifespan_context(app):
+        hub = app.state.workspace_services.hub
+        await hub.upsert_record(Workspace(name="a"))
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+            headers = {"X-UDL-Workspace": "a"}
+            refused = await client.post("/downloads", json={"urls": [A]}, headers=headers)
+            allowed = await client.get("/sites", headers=headers)
 
     assert refused.status_code == 403
     info = ErrorInfo.model_validate(refused.json())
