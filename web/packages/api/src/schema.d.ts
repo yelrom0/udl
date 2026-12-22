@@ -3280,7 +3280,7 @@ export interface paths {
          * Make a one-time code that pairs a new browser with this udl, and give its link (or
          * @description Make a one-time code that pairs a new browser with this udl, and give its link (or
          *     links). The code is in the link's fragment, never sent in a request or a log. Without an
-         *     api.api_key the server is open: the link is plain /ui/.
+         *     api.api_key the server is open: the link is the plain web UI URL.
          */
         post: operations["pair_browser"];
         delete?: never;
