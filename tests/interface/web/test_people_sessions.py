@@ -636,6 +636,45 @@ async def test_a_removed_users_password_and_totp_do_not_work_for_a_new_user_with
     assert fresh.status_code == 200, fresh.text
 
 
+async def test_a_signed_in_person_may_register_passkeys_only_for_themselves(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path, admin=False) as (client, hub, _harness, clock, _app):
+        bob = await hub.upsert_record(
+            User(handle="bob", display_name="Bob", status=UserStatus.ACTIVE, hub_admin=False)
+        )
+        await hub.upsert_record(
+            PasswordCredential(user="bob", user_id=bob.id, hash=hash_password("bobs password"))
+        )
+        await clock.advance(timedelta(seconds=30))
+        answer = await client.post(
+            "/auth/sign-in",
+            json={"user": "bob", "password": "bobs password"},
+        )
+        assert answer.status_code == 200, answer.text
+        cookie = session_cookie(answer)
+        other = await client.post(
+            "/auth/passkeys/register/options",
+            json={"user": "alice"},
+            headers=write_headers(cookie),
+        )
+        own = await client.post(
+            "/auth/passkeys/register/options",
+            json={"user": "bob"},
+            headers=write_headers(cookie),
+        )
+        assert other.status_code == 403
+        assert own.status_code == 200, own.text
+        credential = auth.register(own.json())
+        verified = await client.post(
+            "/auth/passkeys/register/verify",
+            json={"user": "bob", "credential": credential, "name": "Laptop"},
+            headers=write_headers(cookie),
+        )
+        assert verified.status_code == 200, verified.text
+
+
 async def test_a_plain_person_reaches_only_the_people_routes(tmp_path: Path) -> None:
     async with hub_client(tmp_path, admin=False) as (client, _hub, _harness, clock, app):
         answer = await sign_in(client, clock)
