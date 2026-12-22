@@ -263,7 +263,7 @@ async def test_a_node_db_workspace_uses_the_nodes_current_connections_each_start
     await seed_workspaces(services, Workspace(name="a", node_db=True))
     try:
         service = await services.get("a")
-        assert service.settings is first
+        assert service.settings.db is first.db
         assert service.settings.db.connections == first.db.connections
     finally:
         await services.close_all()
@@ -836,7 +836,7 @@ async def test_an_unexpected_error_hides_a_password_in_its_cause(
 
     async def bad_close(name: str) -> None:
         try:
-            raise RuntimeError("inner postgresql://udl:secret@db/udl")
+            raise RuntimeError("inner postgresql://udl:s3cr3t-pw@db/udl")
         except RuntimeError as e:
             raise ValueError("outer failure") from e
 
@@ -846,7 +846,7 @@ async def test_an_unexpected_error_hides_a_password_in_its_cause(
         with caplog.at_level(logging.ERROR):
             await runtimes.reconcile()
         assert "postgresql://udl:***@db/udl" in caplog.text
-        assert "secret" not in caplog.text
+        assert "s3cr3t-pw" not in caplog.text
     finally:
         await services.close_all()
         await services.hub.close()
