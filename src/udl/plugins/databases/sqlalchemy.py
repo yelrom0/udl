@@ -341,9 +341,16 @@ class SQLAlchemyDatabase(DatabasePlugin):
 
     async def _join_aiosqlite(self, connection: aiosqlite.Connection) -> None:
         thread = connection._thread  # pyright: ignore[reportPrivateUsage] - (no public wait)
+        if thread.is_alive():
+            # (A connection checked out of the pool is not closed by `dispose()`: ask it to stop
+            # first, or its worker would wait out the whole join.)
+            connection.stop()  # pyright: ignore[reportUnknownMemberType] - (untyped aiosqlite)
         await asyncio.to_thread(thread.join, 5)
         if thread.is_alive():
-            log.warning("An aiosqlite worker thread did not end within 5 seconds")
+            log.warning(
+                "An aiosqlite worker thread of the %r database did not end within 5 seconds",
+                self.connection.name,
+            )
 
     def _create_engine(self) -> AsyncEngine:
         """Subclasses can tune the engine (pooling, dialect options) here."""

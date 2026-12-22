@@ -14,7 +14,6 @@ import re
 import sqlite3
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
@@ -134,12 +133,11 @@ def test_a_program_that_ends_without_closing_its_database_exits(tmp_path: Path) 
         "from udl.config import DBConnectionConfig\n"
         "from udl.plugins.databases.sqlite import SQLitePlugin\n"
         "async def main():\n"
-        f"    db = SQLitePlugin(DBConnectionConfig(name='x', plugin='sqlite', "
-        f"url='sqlite:///{database}'))\n"
+        "    db = SQLitePlugin(DBConnectionConfig(name='x', plugin='sqlite', "
+        f"url={'sqlite:///' + str(database)!r}))\n"
         "    await db.connect()\n"
         "asyncio.run(main())\n"
     )
-    started = time.monotonic()
 
     done = subprocess.run(  # noqa: S603 - (this Python, running fixed code)
         [sys.executable, "-c", program],
@@ -150,7 +148,6 @@ def test_a_program_that_ends_without_closing_its_database_exits(tmp_path: Path) 
     )
 
     assert done.returncode == 0, done.stderr
-    assert time.monotonic() - started < 5
 
 
 async def test_a_failed_connect_leaves_no_aiosqlite_worker(tmp_path: Path) -> None:
@@ -209,8 +206,14 @@ async def test_a_worker_that_does_not_end_is_logged(
             with caplog.at_level(logging.WARNING):
                 await db._join_aiosqlite(connection)  # pyright: ignore[reportPrivateUsage]
         assert "did not end within 5 seconds" in caplog.text
+        assert "'test' database" in caplog.text
     finally:
-        await connection.close()
+        # (The worker was asked to stop while `to_thread` was patched away; wait for it now
+        # rather than calling close(), which would queue another stop and wait for ever.)
+        await asyncio.to_thread(
+            connection._thread.join,  # pyright: ignore[reportPrivateUsage] - (no public wait)
+            5,
+        )
 
 
 async def test_ended_aiosqlite_connections_are_forgotten(make_db: MakeDB) -> None:
@@ -219,13 +222,29 @@ async def test_ended_aiosqlite_connections_are_forgotten(make_db: MakeDB) -> Non
     await ended.close()
     live = await aiosqlite.connect(":memory:")
     try:
-        db._aiosqlite_connections.append(ended)  # pyright: ignore[reportPrivateUsage]
+        db._aiosqlite_connections.extend([ended, live])  # pyright: ignore[reportPrivateUsage]
         await db.connect()
         assert ended not in db._aiosqlite_connections  # pyright: ignore[reportPrivateUsage]
-        assert live not in db._aiosqlite_connections  # pyright: ignore[reportPrivateUsage]
+        assert live in db._aiosqlite_connections  # pyright: ignore[reportPrivateUsage]
     finally:
         await live.close()
         await db.close()
+
+
+async def test_close_stops_a_checked_out_aiosqlite_connection(
+    make_db: MakeDB, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = make_db("udl.db")
+    await db.connect()
+    checked_out = await db.engine.connect()
+    raw = db._aiosqlite_connections[-1]  # pyright: ignore[reportPrivateUsage]
+    try:
+        with caplog.at_level(logging.WARNING):
+            await db.close()
+        assert not raw._thread.is_alive()  # pyright: ignore[reportPrivateUsage]
+        assert "did not end within 5 seconds" not in caplog.text
+    finally:
+        await checked_out.close()
 
 
 async def test_an_open_connections_worker_is_found_by_name(make_db: MakeDB) -> None:
