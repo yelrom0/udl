@@ -34,6 +34,7 @@ _GRANIAN_LEVELS: Final[dict[int, LogLevels]] = {-1: LogLevels.warning, 0: LogLev
 
 def serve(settings: Settings, *, verbosity: int = 0) -> None:
     """Serve the API on api.host and api.port until stopped (Ctrl-C, or SIGTERM)."""
+    registry = None
     if settings.hub.enabled:
         from udl.hub.init import require_hub_ready
         from udl.plugins.registry import PluginRegistry
@@ -45,11 +46,17 @@ def serve(settings: Settings, *, verbosity: int = 0) -> None:
     if public is not None:
         host = urlsplit(public).hostname or ""
         if not is_local(host) and api.api_key is None:
-            raise ConfigError(
-                f"udl serve will not answer the public_url {public} without api.api_key",
-                hint="Set api.api_key in the config: behind a proxy, anyone who finds the "
-                "public URL would otherwise be the owner.",
+            from udl.hub.init import has_active_hub_admin
+
+            hub_admin = registry is not None and asyncio.run(
+                has_active_hub_admin(settings, registry)
             )
+            if not hub_admin:
+                raise ConfigError(
+                    f"udl serve will not answer the public_url {public} without api.api_key",
+                    hint="Set api.api_key in the config, or create an active hub admin: behind "
+                    "a proxy, anyone who finds the public URL would otherwise be the owner.",
+                )
     if not is_local(api.host) and api.api_key is None:
         log.warning(
             "udl serve answers other machines on %s, and api.api_key is not set: anyone who "

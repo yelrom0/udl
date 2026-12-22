@@ -51,6 +51,7 @@ from udl.interfaces.web.sessions import (
     check_write_origin,
     renew_session_cookie,
     set_person_session_cookie,
+    tokens_for_request,
 )
 from udl.people.credentials import consume_recovery_code, consume_totp
 from udl.people.lockout import Lockout
@@ -289,10 +290,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         return response
 
     async def current_person(request: Request) -> tuple[User, PersonSession]:
-        service = request.app.state.service
-        from udl.plugins.apps.orch.tokens import tokens_for
-
-        principal = await authenticate(settings, request, tokens=tokens_for(service))
+        principal = await authenticate(settings, request, tokens=tokens_for_request(request))
         if not principal.is_user or principal.user_id is None:
             raise Unauthorized(
                 "Sign in with a hub account",

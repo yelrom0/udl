@@ -212,6 +212,24 @@ async def require_hub_ready(
         await db.close()
 
 
+async def has_active_hub_admin(
+    settings: Settings,
+    registry: PluginRegistry,
+    *,
+    clock: Clock | None = None,
+) -> bool:
+    """Whether the hub database has at least one active hub admin account."""
+    from udl.people.records import User, UserStatus
+
+    db = hub_manager(settings.hub, registry, clock=clock)
+    try:
+        await db.connect()
+        users = await db.list_records(User, RecordQuery())
+        return any(user.hub_admin and user.status is UserStatus.ACTIVE for user in users)
+    finally:
+        await db.close()
+
+
 async def init_hub(
     settings: Settings,
     registry: PluginRegistry,

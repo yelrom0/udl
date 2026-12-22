@@ -32,7 +32,7 @@ from udl.clock import Clock, SystemClock
 from udl.db.records import Name
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError
 from udl.interfaces.security import AGENT_PREFIX
-from udl.people.principals import Principal, PrincipalKind
+from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.chat import chat_secret_ref
@@ -308,7 +308,9 @@ class OrchTokens:
         if agent is None:
             return None  # (the agent is gone: its token goes with it)
         await self._tokens.touch(found)
-        return Principal(kind=PrincipalKind.AGENT, name=agent.name, role=str(agent.role))
+        return Principal(
+            kind=PrincipalKind.AGENT, name=agent.name, role=str(agent.role), on_behalf_of=OWNER
+        )
 
     async def issue(self, agent: str, token: str) -> AgentToken:
         """Keep `token`'s hash for `agent`, replacing any it had (rotating)."""

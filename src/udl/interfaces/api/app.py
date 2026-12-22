@@ -55,17 +55,15 @@ from udl.interfaces.security import (
     API_KEY_HEADER,
     WORKSPACE_HEADER,
     AgentTokens,
-    api_key_of,
     workspace_in_path,
 )
-from udl.interfaces.security import authenticate as authenticate_request
 from udl.interfaces.web.app import add_web_routes
 from udl.interfaces.web.passkeys import add_passkey_routes
 from udl.interfaces.web.people import add_people_routes
 from udl.interfaces.web.sessions import (
+    PeopleAuth,
     add_session_routes,
     authenticate,
-    check_write_origin,
     set_person_session_cookie,
     set_session_cookie,
 )
@@ -145,7 +143,6 @@ async def require_api_key(
     await authenticate(
         request.app.state.settings,
         request,
-        given=key if key is not None else api_key_of(request.headers),
         tokens=_WorkspaceTokens(request.app.state.service, request.app.state.workspace_services),
     )
     slid = getattr(request.state, "slid_session", None)
@@ -236,9 +233,15 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.state.workspace_services = workspace_services
     app.state.workspace_runtimes = workspace_runtimes
     app.state.sessions = service.sessions
-    app.state.person_sessions = (
+    person_sessions = (
         PersonSessions(workspace_services.hub, clock=service.clock)
         if workspace_services is not None
+        else None
+    )
+    app.state.person_sessions = person_sessions
+    app.state.people = (
+        PeopleAuth(workspace_services.hub, person_sessions, service.clock)
+        if workspace_services is not None and person_sessions is not None
         else None
     )
     # (Health checks call these by address, with any Host, and need no key: a status and no
@@ -253,11 +256,18 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         add_hub_routes(app, hub_operations())  # (the hub's workspace operations)
     # (A route rather than a mount, which would answer only /mcp/...)
     tokens = _WorkspaceTokens(service, workspace_services)
+    people = app.state.people
     app.router.routes.append(
-        Route(MCP_PATH, McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens)))
+        Route(
+            MCP_PATH,
+            McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens, people=people)),
+        )
     )
     app.router.routes.append(
-        Route("/w/{workspace}/mcp", McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens)))
+        Route(
+            "/w/{workspace}/mcp",
+            McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens, people=people)),
+        )
     )
     # (Before /accounts/{account}; and a route of Starlette's, so no API key is asked for: the
     # authorization's one-time state is what it is checked by.)
@@ -388,19 +398,33 @@ class McpWorkspace:
 class KeyRequired:
     """An ASGI app (the MCP server) behind the API key, when the server has one."""
 
-    def __init__(self, app: ASGIApp, settings: Settings, tokens: AgentTokens | None = None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        settings: Settings,
+        tokens: AgentTokens | None = None,
+        *,
+        people: PeopleAuth | None = None,
+    ) -> None:
         self.app = app
         self.settings = settings
         self.tokens = tokens
-        """The book of agent tokens, so an agent may call the tools its role allows."""
+        self.people = people
+        """The hub's people stores, so a personal token reaches /mcp as it does the API."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        headers = Headers(scope=scope)
         try:
-            # (The key alone, or an agent's own token: no page speaks MCP with a cookie. A
-            # write's origin is still checked, as everywhere.)
-            check_write_origin(self.settings, scope["method"], headers)
-            principal = await authenticate_request(self.settings, api_key_of(headers), self.tokens)
+            # (The key, a token or the owner: no page speaks MCP with a cookie. A write's origin
+            # is still checked, as everywhere.)
+            request = Request(scope)
+            principal = await authenticate(
+                self.settings,
+                request,
+                tokens=self.tokens,
+                allow_cookie=False,
+                via=Caller.MCP,
+                people=self.people,
+            )
         except Unauthorized as e:
             refused = JSONResponse(
                 e.to_info().model_dump(mode="json"), 401, {"WWW-Authenticate": API_KEY_HEADER}
@@ -447,9 +471,11 @@ class CalledThroughTheAPI:
             return
         called = current_caller.set(Caller.API)
         chosen = current_workspace.set(Headers(scope=scope).get(WORKSPACE_HEADER) or "default")
+        principal = current_principal.set(None)
         try:
             await self.app(scope, receive, send)
         finally:
+            current_principal.reset(principal)
             current_workspace.reset(chosen)
             current_caller.reset(called)
 

@@ -54,6 +54,7 @@ from udl.core.service import UDLService
 from udl.db.models import JsonObject
 from udl.errors import UDLError
 from udl.hub.operations import HubOperations
+from udl.people.principals import current_principal
 from udl.plugins.apps.orch.chat import PermissionAnswer
 
 DEFAULT_WAIT: Final = 120.0
@@ -219,25 +220,44 @@ def _annotations(op: Operation) -> ToolAnnotations:
 
 
 async def _as_caller(ctx: Context, service: UDLService) -> None:
-    """Bind who the message's own request is — its API key, or an agent's token — so a call is
+    """Bind who the message's own request is — its session, token or API key — so a call is
     never made as whoever opened the session it belongs to.
 
     A session is opened by one request and then serves every call on it, which may come from
-    another token; the caller is therefore read from each message's own request, not from the
-    session's. A transport that names no request (stdio, a test's in-process server) leaves
+    another credential; the caller is therefore read from each message's own request, not from
+    the session's. A transport that names no request (stdio, a test's in-process server) leaves
     whatever the caller of the server already set."""
     try:
-        request = ctx.request_context.request
+        raw = ctx.request_context.request
     except ValueError:  # (no request: a stdio server, where the caller is the one who started it)
         return
-    if not isinstance(request, Request):
+    if not isinstance(raw, Request):
         return
-    from udl.interfaces.security import api_key_of, authenticate
-    from udl.people.principals import current_principal
+    request = Request(raw.scope)
+    from udl.interfaces.security import AGENT_PREFIX, CHAT_PREFIX, api_key_of
+    from udl.interfaces.web.sessions import authenticate, current_workspace_name
     from udl.plugins.apps.orch.tokens import tokens_for
 
+    state = getattr(request.app, "state", None)
+    people = getattr(state, "people", None)
+    workspaces = getattr(state, "workspace_services", None)
+    token_book = tokens_for(service)
+    given = api_key_of(request.headers) or ""
+    if workspaces is not None and given.startswith((AGENT_PREFIX, CHAT_PREFIX)):
+        workspace_service: UDLService | None = None
+        try:
+            workspace_service = await workspaces.get(current_workspace_name())
+        except Exception:  # noqa: BLE001 - (an unknown workspace is refused below)
+            workspace_service = None
+        if workspace_service is not None:
+            token_book = tokens_for(workspace_service)
     principal = await authenticate(
-        service.settings, api_key_of(request.headers), tokens_for(service)
+        service.settings,
+        request,
+        tokens=token_book,
+        allow_cookie=False,
+        via=Caller.MCP,
+        people=people,
     )
     current_principal.set(principal)
 
@@ -271,6 +291,7 @@ def _tool[Q: BaseModel](
         called = current_caller.set(Caller.MCP)
         workspace = _request_workspace(ctx)
         chosen = current_workspace.set(workspace) if workspace is not None else None
+        principal_before = current_principal.get()
         try:
             found = await _resolved(service if workspace_service else (auth_service or service))
             await _as_caller(ctx, found)
@@ -281,6 +302,7 @@ def _tool[Q: BaseModel](
         except ValidationError as e:  # (what the request's own checks refuse)
             raise ToolError(f"invalid arguments: {_problems(e)}") from e
         finally:
+            current_principal.set(principal_before)
             if chosen is not None:
                 current_workspace.reset(chosen)
             current_caller.reset(called)

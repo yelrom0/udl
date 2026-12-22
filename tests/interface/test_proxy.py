@@ -98,7 +98,10 @@ async def client_for(
         async with hub_manager(hub_settings, plugins) as hub:
             await hub.upsert_record(Workspace(name="a"))
         settings = settings.model_copy(update={"hub": hub_settings})
-    harness = Harness(tmp_path, api=settings.api, hub=hub_settings, web=settings.web)
+    api = settings.api
+    if hub_settings.enabled and api.api_key is None:
+        api = api.model_copy(update={"api_key": SecretStr("s3cret")})
+    harness = Harness(tmp_path, api=api, hub=hub_settings, web=settings.web)
     harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)
     if whoami:
@@ -116,6 +119,8 @@ async def client_for(
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
     ):
+        if api.api_key is not None:
+            client.headers["X-API-Key"] = api.api_key.get_secret_value()
         yield client
 
 

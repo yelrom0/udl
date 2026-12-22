@@ -379,6 +379,11 @@ class ActionRunner:
             )
         )
         called = current_caller.set(Caller.AUTOMATION)
+        from udl.people.principals import OWNER, Principal, current_principal
+
+        principal = current_principal.set(
+            Principal(kind=OWNER.kind, name=OWNER.name, via=Caller.AUTOMATION)
+        )
         try:
             try:
                 async with service.clock.timeout(action.timeout):
@@ -391,6 +396,7 @@ class ActionRunner:
                 ) from e
         finally:
             current_caller.reset(called)
+            current_principal.reset(principal)
             current_run.reset(running)
 
     def _plugin(self, name: str) -> ActionPlugin[Any]:

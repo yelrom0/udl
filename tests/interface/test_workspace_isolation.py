@@ -204,6 +204,7 @@ UNPROVEN: dict[str, str] = {
     "orch_wait": "the dispatcher's internal wait records; no read-only operation lists them",
     "plugin_settings": "only read for a registered plugin with settings; gmail is not here",
     "plugin_state": "an integration watcher's state; no read-only operation returns it",
+    "web_pairing": "one-time pairing codes are never listed; only their hashes are kept",
 }
 
 MARK_FIELDS = (
