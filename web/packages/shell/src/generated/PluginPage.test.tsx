@@ -325,6 +325,46 @@ describe("a plugin's generated page", () => {
 		expect(await screen.findByText("2")).toBeDefined();
 	});
 
+	it("draws the latest list answer, not an older one that lands after it", async () => {
+		const fake = new FakeUdl();
+		let asked = 0;
+		let finish: ((value: { name: string }[]) => void)[] = [];
+		const api: UdlApi = {
+			...fake.api(),
+			callAt: () => {
+				asked += 1;
+				return new Promise<{ name: string }[]>((resolve) => {
+					finish.push(resolve);
+				});
+			},
+		};
+		draw(
+			plugin({
+				operations: [
+					operation("fake_list_things", {
+						method: "POST",
+						path: "/integrations/fake/list_things",
+						response_schema: tableSchema("fakes"),
+					}),
+				],
+			}),
+			fake,
+			api,
+		);
+
+		await waitFor(() => expect(asked).toBe(1));
+		// (Refresh while the first run is still running: it must not be dropped.)
+		fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+		await waitFor(() => expect(asked).toBe(2));
+
+		finish[1]?.([{ name: "second" }]);
+		await screen.findByText("second");
+		finish[0]?.([{ name: "first" }]);
+		await waitFor(() => expect(screen.queryByText("first")).toBeNull());
+		expect(screen.getByText("second")).toBeDefined();
+		finish = [];
+	});
+
 	it("asks before a destructive operation, and runs it only when told to", async () => {
 		const fake = draw(
 			plugin({
