@@ -89,6 +89,9 @@ class HubSettings(BaseModel):
     """How many workspaces' runtimes `udl serve` runs at once. Past it, a workspace with no
     subscriptions, schedules or apps has its runtime started only when one appears."""
 
+    workspaces: dict[str, WorkspaceSettings] = Field(default_factory=dict)
+    """Each workspace's own settings, by name."""
+
     @model_validator(mode="after")
     def _check(self) -> Self:
         from udl.config import DBSettings
@@ -106,14 +109,37 @@ class HubSettings(BaseModel):
 
 # (Imported here, after HubSettings is defined: udl.config imports HubSettings at the bottom of
 # its module, so either module may be imported first.)
-from udl.config import DBConnectionConfig, DBSettings, Settings  # noqa: E402
+from udl.config import DBConnectionConfig, DBSettings, OnePasswordSettings, Settings  # noqa: E402
 from udl.plugins.settings import FileOnly  # noqa: E402
 
+
+class WorkspaceOnePasswordSettings(OnePasswordSettings):
+    """A workspace's `[hub.workspaces.<name>.onepassword]` table: which vaults its 1Password
+    resolver may read (file-only: the hub's admin decides), and the rest of the resolver's
+    settings."""
+
+    vaults: Annotated[list[str], FileOnly()] = Field(default_factory=list[str])
+
+
+class WorkspaceSettings(BaseModel):
+    """A workspace's own settings: `[hub.workspaces.<name>]`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+    onepassword: WorkspaceOnePasswordSettings = Field(default_factory=WorkspaceOnePasswordSettings)
+    """The workspace's 1Password resolver: its own vault allow-list and service account token."""
+
+
+WorkspaceOnePasswordSettings.model_rebuild(_types_namespace={"FileOnly": FileOnly})
+WorkspaceSettings.model_rebuild(
+    _types_namespace={"WorkspaceOnePasswordSettings": WorkspaceOnePasswordSettings}
+)
 HubSettings.model_rebuild(
     _types_namespace={
         "DBConnectionConfig": DBConnectionConfig,
         "DBSettings": DBSettings,
         "FileOnly": FileOnly,
+        "WorkspaceSettings": WorkspaceSettings,
     }
 )
 Settings.model_rebuild(_types_namespace={"HubSettings": HubSettings})

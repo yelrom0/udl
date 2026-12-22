@@ -34,15 +34,17 @@ from udl.automations.runtime import (
 from udl.automations.schedules import Schedule
 from udl.automations.subscriptions import Subscription
 from udl.clock import Clock, SystemClock, pause
-from udl.config import DBSettings, Settings
+from udl.config import DBSettings, OnePasswordSettings, Settings
 from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, UDLError
 from udl.hub.manager import hub_manager, workspace_connections, workspace_manager
 from udl.hub.records import Workspace, WorkspaceStatus
+from udl.hub.secrets import NamespacedStore
 from udl.plugins.registry import APPS, PluginRegistry
-from udl.plugins.secrets.base import SecretStore
+from udl.plugins.secrets.base import SecretStore, open_secret_store
+from udl.plugins.secrets.resolvers import ResolvingStore, open_resolvers
 
 log = logging.getLogger(__name__)
 
@@ -158,22 +160,70 @@ class WorkspaceServices:
             self._services[name] = service
             return service
 
-    def _build(self, workspace: Workspace) -> UDLService:
+    def _workspace_config(self, workspace: Workspace) -> Settings:
+        """The hub's settings as `workspace` sees them: its own databases, its own secret
+        settings (1Password resolver) and only its own `[hub.workspaces.<name>]` table."""
+        updates: dict[str, object] = {}
         if workspace.node_db:
-            config = self.settings.model_copy(update={"db": self.settings.db})
+            updates["db"] = self.settings.db
         else:
             connections = (
                 workspace.db
                 if workspace.db is not None
                 else workspace_connections(self.settings.hub, workspace.name)
             )
-            config = self.settings.model_copy(update={"db": DBSettings(connections=connections)})
+            updates["db"] = DBSettings(connections=connections)
+        own = self.settings.hub.workspaces.get(workspace.name)
+        if own is not None:
+            onepassword = own.onepassword
+            enabled = onepassword.enabled or (
+                bool(onepassword.vaults) and "enabled" not in onepassword.model_fields_set
+            )
+            settings_onepassword = OnePasswordSettings(
+                enabled=enabled,
+                vaults=list(onepassword.vaults),
+                cache_ttl=onepassword.cache_ttl,
+                timeout=onepassword.timeout,
+            )
+        else:
+            settings_onepassword = OnePasswordSettings(enabled=False)
+        updates["secrets"] = self.settings.secrets.model_copy(
+            update={"onepassword": settings_onepassword}
+        )
+        updates["hub"] = self.settings.hub.model_copy(
+            update={"workspaces": {workspace.name: own} if own is not None else {}}
+        )
+        return self.settings.model_copy(update=updates)
+
+    def _base_store(self) -> SecretStore:
+        if self._secrets is None:
+            self._secrets = open_secret_store(self.settings.secrets, self.registry)
+        return self._secrets
+
+    def _store_for(self, name: str, config: Settings) -> SecretStore:
+        namespaced = NamespacedStore(self._base_store(), name)
+        resolvers = [
+            resolver
+            for resolver in open_resolvers(self.registry, config.secrets, store=namespaced)
+            if resolver.enabled
+        ]
+        if not resolvers:
+            return namespaced
+        return ResolvingStore(
+            namespaced,
+            resolvers,
+            clock=self.clock,
+            cache_ttl=min(resolver.cache_ttl for resolver in resolvers),
+        )
+
+    def _build(self, workspace: Workspace) -> UDLService:
+        config = self._workspace_config(workspace)
         if self._make_service is UDLService:
             service = UDLService(
                 config,
                 registry=self.registry,
                 clock=self.clock,
-                secrets=self._secrets,
+                secrets=self._store_for(workspace.name, config),
                 workspace=workspace.name,
             )
         else:

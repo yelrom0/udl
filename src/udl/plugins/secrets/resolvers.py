@@ -234,6 +234,9 @@ class ResolvingStore(SecretStore):
         self._resolved[text] = (self._clock.now() + self.cache_ttl, resolved)
         return resolved
 
+    async def list(self) -> list[SecretRef]:
+        return await self.wrapped.list()
+
     async def set(self, ref: SecretRef, value: SecretStr) -> None:
         self._allowed(ref, value.get_secret_value())
         self._cache.pop(ref, None)
