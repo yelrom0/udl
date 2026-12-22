@@ -21,11 +21,12 @@ PERMISSIONS = (
     "orch.admin",
     "downloads.read",
     "sessions.read",
+    "hub.admin",
     "*",
     "orch.*",
     "*.read",
 )
-RESOURCES = ("workspace", "project:alpha", "project:beta", "project:*", "*")
+RESOURCES = ("workspace", "project:alpha", "project:beta", "project:*", "hub", "*")
 
 
 def statement_strategy() -> st.SearchStrategy[Statement]:
@@ -202,6 +203,7 @@ def test_a_wildcard_statement_covers_workspace_and_projects() -> None:
 
     assert evaluate([allow], "orch.read", "workspace").allowed
     assert evaluate([allow], "orch.read", "project:alpha").allowed
+    assert not evaluate([allow], "orch.read", "hub").allowed
 
 
 def test_hub_admin_is_never_granted_on_a_workspace() -> None:
@@ -209,18 +211,32 @@ def test_hub_admin_is_never_granted_on_a_workspace() -> None:
 
     assert not evaluate([allow], "hub.admin", "workspace").allowed
     assert not evaluate([allow], "hub.admin", "project:alpha").allowed
-    assert evaluate(
+    assert not evaluate(
         [Statement(effect="allow", permissions=("*",), resources=("*",))], "hub.admin", "hub"
+    ).allowed
+    assert evaluate(
+        [Statement(effect="allow", permissions=("*",), resources=("hub",))], "hub.admin", "hub"
     ).allowed
 
 
 def test_hub_permissions_count_only_on_the_hub_resource() -> None:
-    allow = Statement(effect="allow", permissions=("hub.*",), resources=("*",))
+    allow = Statement(effect="allow", permissions=("hub.*",), resources=("hub",))
 
     assert evaluate([allow], "hub.admin", "hub").allowed
     assert evaluate([allow], "hub.read", "hub").allowed
     assert not evaluate([allow], "hub.admin", "workspace").allowed
     assert not evaluate([allow], "hub.read", "project:alpha").allowed
+    wildcard = Statement(effect="allow", permissions=("hub.*",), resources=("*",))
+    assert not evaluate([wildcard], "hub.admin", "hub").allowed
+
+
+@given(st.sampled_from(("hub.admin", "hub.read", "hub.write")))
+def test_a_wildcard_resource_never_covers_the_hub(permission: str) -> None:
+    allow = Statement(effect="allow", permissions=("*",), resources=("*",))
+
+    assert not evaluate([allow], permission, "hub").allowed
+    named = Statement(effect="allow", permissions=("*",), resources=("hub",))
+    assert evaluate([named], permission, "hub").allowed
 
 
 def test_a_statement_is_frozen_and_extra_fields_are_refused() -> None:

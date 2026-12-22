@@ -418,6 +418,51 @@ def test_a_plugin_whose_operations_fail_is_reported_and_the_others_kept() -> Non
     assert "no operations today" in problem.error
 
 
+def test_a_plugin_with_an_unknown_permission_is_reported_and_left_out() -> None:
+    class Broken(SitePlugin):
+        name = "broken"
+
+        @classmethod
+        def operations(cls) -> list[Operation]:
+            return [
+                Operation.of(
+                    echo,
+                    name="echo",
+                    title="Echo",
+                    hints=OperationHints(permission="bogus.permission"),
+                )
+            ]
+
+    plugins = gizmo_registry(Gizmo, Broken)
+
+    ops = OperationRegistry.discover(plugins)
+
+    assert ops.namespaces() == ["gizmo"]
+    assert "broken_echo" not in ops
+    [problem] = plugins.problems
+    assert "bogus.permission" in problem.error
+    assert "broken_echo" in problem.error
+
+
+def test_a_plugin_using_a_named_permission_area_as_its_namespace_is_reported_and_left_out() -> None:
+    class Audit(SitePlugin):
+        name = "audit"
+
+        @classmethod
+        def operations(cls) -> list[Operation]:
+            return [Operation.of(echo, name="echo", title="Echo")]
+
+    plugins = gizmo_registry(Gizmo, Audit)
+
+    ops = OperationRegistry.discover(plugins)
+
+    assert ops.namespaces() == ["gizmo"]
+    assert "audit_echo" not in ops
+    [problem] = plugins.problems
+    assert "audit" in problem.error
+    assert "audit_echo" in problem.error
+
+
 # ---------------------------------------------------------------------------------------------
 # A service's operations
 # ---------------------------------------------------------------------------------------------

@@ -21,13 +21,15 @@ from udl.errors import PluginError
 from udl.hub.operations import hub_operations
 from udl.people.permissions import (
     BUILT_IN_ROLES,
+    NAMED_PERMISSIONS,
     PermissionInfo,
     area_of,
     catalogue,
     project_statements,
     required_permission,
+    role_table_lines,
 )
-from udl.people.policy import evaluate
+from udl.people.policy import NAMED_AREAS, evaluate
 from udl.plugins.registry import PluginRegistry
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "permissions_table.txt"
@@ -38,40 +40,10 @@ def registry() -> OperationRegistry:
     return OperationRegistry.discover(PluginRegistry.discover(builtin_only=True))
 
 
-def table_lines(registry: OperationRegistry) -> list[str]:
-    hub_ops = hub_operations()
-    ops = {**{op.name: op for op in registry}, **hub_ops}
-    roles = [
-        ("owner", BUILT_IN_ROLES["owner"]),
-        ("admin", BUILT_IN_ROLES["admin"]),
-        ("member", BUILT_IN_ROLES["member"]),
-        ("guest", BUILT_IN_ROLES["guest"]),
-        ("guest (project demo)", project_statements("guest", "demo")),
-        ("maintainer (project demo)", project_statements("maintainer", "demo")),
-        ("contributor (project demo)", project_statements("contributor", "demo")),
-        ("viewer (project demo)", project_statements("viewer", "demo")),
-    ]
-    lines: list[str] = []
-    for role, statements in roles:
-        for name in sorted(ops):
-            op = ops[name]
-            permission = required_permission(op)
-            if name in hub_ops:
-                resources = ["hub"]
-            elif op.hints.resource is not None:
-                resources = ["project:demo", "project:other"]
-            else:
-                resources = ["workspace"]
-            for resource in resources:
-                allowed = evaluate(statements, permission, resource).allowed
-                lines.append(f"{role}\t{name}\t{permission}\t{resource}\t{allowed}")
-    return lines
-
-
 def test_the_built_in_role_table_matches_the_committed_fixture(
     registry: OperationRegistry,
 ) -> None:
-    actual = table_lines(registry)
+    actual = role_table_lines(registry)
     expected = FIXTURE.read_text().splitlines()
     if actual != expected:
         diff = "\n".join(
@@ -317,7 +289,7 @@ def test_the_table_includes_the_hub_operations_on_the_hub_resource(
     registry: OperationRegistry,
 ) -> None:
     hub_names = set(hub_operations())
-    lines = table_lines(registry)
+    lines = role_table_lines(registry)
     hub_lines = [line for line in lines if line.split("\t")[1] in hub_names]
 
     assert hub_lines
@@ -326,7 +298,7 @@ def test_the_table_includes_the_hub_operations_on_the_hub_resource(
 
 
 def test_the_table_shows_projects_the_role_is_in_and_not_in(registry: OperationRegistry) -> None:
-    lines = table_lines(registry)
+    lines = role_table_lines(registry)
     maintainer = {
         (line.split("\t")[1], line.split("\t")[3]): line.split("\t")[4] == "True"
         for line in lines
@@ -367,3 +339,21 @@ def test_an_operation_without_a_known_area_fails_at_start_up() -> None:
     with pytest.raises(PluginError, match="stray") as raised:
         area_of(op)
     assert "area" in str(raised.value).lower()
+
+
+def test_named_areas_are_the_namespaces_of_the_named_permissions() -> None:
+    assert {info.name.split(".", 1)[0] for info in NAMED_PERMISSIONS} == NAMED_AREAS
+
+
+def test_a_plugin_cannot_use_a_named_permission_area_as_its_namespace() -> None:
+    class Request(BaseModel):
+        pass
+
+    async def read(service: object, request: Request) -> Request:
+        """Read."""
+        return request
+
+    op = Operation.of(read, name="read", title="Read").in_namespace("audit", kind="udl.apps")
+    with pytest.raises(PluginError, match="audit") as raised:
+        catalogue(OperationRegistry([op]))
+    assert op.name in str(raised.value)

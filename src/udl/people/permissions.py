@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict
 # Local Imports
 from udl.core.operations import Operation, OperationRegistry
 from udl.errors import PluginError
-from udl.people.policy import EVERY, WORKSPACE, Statement
+from udl.people.policy import EVERY, NAMED_AREAS, WORKSPACE, Statement, evaluate
 
 __all__ = [
     "AREAS",
@@ -29,6 +29,7 @@ __all__ = [
     "catalogue",
     "project_statements",
     "required_permission",
+    "role_table_lines",
 ]
 
 AREAS: Final[tuple[str, ...]] = (
@@ -215,13 +216,20 @@ def _area_permission(
 def catalogue(registry: OperationRegistry) -> dict[str, PermissionInfo]:
     """The permission catalogue: every area's `read`, `write` and `admin`, and the named ones.
 
-    Raises PluginError naming the operation when one needs a permission not in the catalogue."""
+    Raises PluginError naming the operation when one needs a permission not in the catalogue, or
+    a plugin uses one of the named permission areas as its namespace."""
     ops = list(registry)
     areas: set[str] = set(AREAS)
     for op in ops:
+        if op.namespace is not None and op.namespace in NAMED_AREAS:
+            raise PluginError(
+                f"The operation {op.name} uses the named permission area {op.namespace!r} as "
+                "its namespace",
+                hint="Rename the plugin so it does not shadow a named permission area.",
+            )
         areas.add(area_of(op))
-    titles = getattr(registry, "plugin_titles", {})
-    summaries = getattr(registry, "plugin_summaries", {})
+    titles = registry.plugin_titles
+    summaries = registry.plugin_summaries
     found: dict[str, PermissionInfo] = {}
     for area in sorted(areas):
         for action in ("read", "write", "admin"):
@@ -230,13 +238,7 @@ def catalogue(registry: OperationRegistry) -> dict[str, PermissionInfo]:
     for info in NAMED_PERMISSIONS:
         found[info.name] = info
     for op in ops:
-        permission = required_permission(op)
-        if permission not in found:
-            raise PluginError(
-                f"The operation {op.name} needs {permission!r}, which is not in the permission "
-                "catalogue",
-                hint="Add it to the catalogue, or use one of the catalogue's names.",
-            )
+        required_permission(op)
     return found
 
 
@@ -296,3 +298,36 @@ def project_statements(role: str, project: str) -> tuple[Statement, ...]:
         raise ValueError(f"{role!r} is not a project role (the project roles: {known})")
     resource = f"project:{escape_glob(project)}"
     return (_allow(permissions, (resource,)),)
+
+
+def role_table_lines(registry: OperationRegistry) -> list[str]:
+    """The built-in roles' permission table, one line per role, operation and resource."""
+    from udl.hub.operations import hub_operations
+
+    hub_ops = hub_operations()
+    ops = {**{op.name: op for op in registry}, **hub_ops}
+    roles = [
+        ("owner", BUILT_IN_ROLES["owner"]),
+        ("admin", BUILT_IN_ROLES["admin"]),
+        ("member", BUILT_IN_ROLES["member"]),
+        ("guest", BUILT_IN_ROLES["guest"]),
+        ("guest (project demo)", project_statements("guest", "demo")),
+        ("maintainer (project demo)", project_statements("maintainer", "demo")),
+        ("contributor (project demo)", project_statements("contributor", "demo")),
+        ("viewer (project demo)", project_statements("viewer", "demo")),
+    ]
+    lines: list[str] = []
+    for role, statements in roles:
+        for name in sorted(ops):
+            op = ops[name]
+            permission = required_permission(op)
+            if name in hub_ops:
+                resources = ["hub"]
+            elif op.hints.resource is not None:
+                resources = ["project:demo", "project:other"]
+            else:
+                resources = ["workspace"]
+            for resource in resources:
+                allowed = evaluate(statements, permission, resource).allowed
+                lines.append(f"{role}\t{name}\t{permission}\t{resource}\t{allowed}")
+    return lines

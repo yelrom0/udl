@@ -20,7 +20,7 @@ WORKSPACE: Final = "workspace"
 """The workspace itself, and the resource for operations that touch no single project."""
 EVERY: Final = "*"
 """The wildcard permission or resource."""
-_NAMED_AREAS: Final = frozenset(
+NAMED_AREAS: Final = frozenset(
     {"decide", "audit", "analytics", "pages", "sessions", "workspace", "hub"}
 )
 """Permission namespaces that are named permissions rather than operation areas."""
@@ -70,7 +70,7 @@ def _matches_permission(pattern: str, permission: str, effect: Effect) -> bool:
     return not (
         pattern != EVERY
         and _first_part_is_glob(pattern)
-        and permission.split(".", 1)[0] in _NAMED_AREAS
+        and permission.split(".", 1)[0] in NAMED_AREAS
     )
 
 
@@ -78,8 +78,11 @@ def _matches_resource(pattern: str, resource: str) -> bool:
     """Whether a statement on `pattern` covers `resource`.
 
     A statement on `workspace` or `*` covers every project; one on a project covers only that
-    project. A name with glob characters in it is matched literally as the asked resource.
+    project. The hub is covered only by a statement naming the resource `hub` itself: `*` never
+    reaches it. A name with glob characters in it is matched literally as the asked resource.
     """
+    if resource == "hub":
+        return pattern == "hub"
     if pattern == EVERY:
         return True
     if resource == WORKSPACE:

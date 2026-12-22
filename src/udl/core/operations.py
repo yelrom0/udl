@@ -48,6 +48,7 @@ from udl.errors import DoesNotExist, NotAllowed, PluginError
 
 if TYPE_CHECKING:
     from udl.core.service import UDLService
+    from udl.people.permissions import PermissionInfo
     from udl.plugins.registry import PluginRegistry
 
 log = logging.getLogger(__name__)
@@ -639,6 +640,7 @@ class OperationRegistry:
         self._ops: dict[str, Operation] = {}
         self.plugin_titles: dict[str, str] = {}
         self.plugin_summaries: dict[str, str] = {}
+        self.permissions: dict[str, PermissionInfo] = {}
         for op in ops:
             self.add(op)
 
@@ -652,7 +654,10 @@ class OperationRegistry:
         """udl's own operations, then those each plugin in `plugins` adds (by kind and name). A
         plugin's operation that cannot be added (named like another, or not an operation) is
         left out and reported as one of the plugins' problems."""
+        from udl.people.permissions import catalogue
+
         found = cls.core()
+        validated = False
         for info, plugin in plugins.entries():
             provide = getattr(plugin, "operations", None)
             if not callable(provide):
@@ -662,20 +667,31 @@ class OperationRegistry:
             except Exception as e:  # noqa: BLE001 - a broken plugin must never stop udl
                 plugins.report(info.kind, info.origin, e)
                 continue
+            accepted: list[Operation] = []
             for op in added:
                 try:
                     if not isinstance(op, Operation):
                         raise PluginError(
                             f"{info.name}'s operations() gave {op!r}, not an Operation"
                         )
-                    found.add(op.in_namespace(info.name, kind=info.kind))
+                    namespaced = op.in_namespace(info.name, kind=info.kind)
+                    found.add(namespaced)
+                    accepted.append(namespaced)
                 except PluginError as e:
                     plugins.report(info.kind, info.origin, e)
             found.plugin_titles[info.name] = str(getattr(plugin, "title", info.name))
             found.plugin_summaries[info.name] = str(getattr(plugin, "summary", ""))
-        from udl.people.permissions import catalogue
-
-        catalogue(found)  # (a permission that isn't in the catalogue fails at start-up)
+            try:
+                found.permissions = catalogue(found)
+                validated = True
+            except PluginError as e:
+                for op in accepted:
+                    found._ops.pop(op.name, None)
+                found.plugin_titles.pop(info.name, None)
+                found.plugin_summaries.pop(info.name, None)
+                plugins.report(info.kind, info.origin, e)
+        if not validated:
+            found.permissions = catalogue(found)
         return found
 
     def add(self, op: Operation) -> None:
