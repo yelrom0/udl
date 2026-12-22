@@ -38,3 +38,6 @@ class MemorySecretStore(SecretStore):
         for ref in under:
             del self._secrets[ref]
         return len(under)
+
+    async def list(self) -> list[SecretRef]:
+        return list(self._secrets)
