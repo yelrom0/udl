@@ -536,3 +536,40 @@ def test_the_shared_mongodb_keeps_a_small_cache(docker: FakeDocker, run: servers
 
     [started] = docker.started()
     assert started[-3:] == ("mongo:8", "--wiredTigerCacheSizeGB", "0.25")
+
+
+@pytest.mark.parametrize(
+    ("server", "env_var", "mounts"),
+    [
+        pytest.param(
+            servers.POSTGRES,
+            "UDL_TEST_POSTGRES_URL",
+            ("/var/lib/postgresql:rw,size=1g",),
+            id="postgres",
+        ),
+        pytest.param(
+            servers.MONGODB,
+            "UDL_TEST_MONGODB_URL",
+            ("/data/db:rw,size=2g", "/data/configdb"),
+            id="mongodb",
+        ),
+    ],
+)
+def test_each_server_keeps_its_data_in_memory(
+    docker: FakeDocker,
+    run: servers.Run,
+    server: servers.Server,
+    env_var: str,
+    mounts: tuple[str, ...],
+) -> None:
+    """The test containers throw their data away, so keep it in tmpfs (memory): on disk
+    MongoDB's indexes waited 11.7 s against 0.19 s in memory for six databases, and PostgreSQL
+    started in 7.0 s against 1.5 s (measured 22 Dec 2026; at most 437 MB and 63 MB a run)."""
+    servers.serve(server, env_var, _answers, run)
+
+    [started] = docker.started()
+    image_at = started.index(server.image)
+    for mount in mounts:
+        at = started.index(mount)
+        assert at < image_at
+        assert started[at - 1] == "--tmpfs"

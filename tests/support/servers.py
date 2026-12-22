@@ -75,6 +75,10 @@ POSTGRES: Final = Server(
     port=5432,
     url=lambda address: f"postgresql://udl:udl@{address}/postgres",
     env={"POSTGRES_USER": "udl", "POSTGRES_PASSWORD": "udl"},
+    # The tests throw their data away, so keep it in memory (tmpfs): on disk PostgreSQL was
+    # ready in 7.0 s instead of 1.5 s and made 20 databases in 3.2 s instead of 1.0 s; a run's
+    # data was at most 63 MB (measured on jeff-wiggle, 22 Dec 2026).
+    options=("--tmpfs", "/var/lib/postgresql:rw,size=1g"),
 )
 MONGODB: Final = Server(
     image="mongo:8",
@@ -82,7 +86,17 @@ MONGODB: Final = Server(
     url=lambda address: f"mongodb://{address}",
     # Each collection and index is a file MongoDB keeps open, and every test makes a database of
     # them: Docker's usual limit (1024) runs out partway (MongoDB asks for 64000).
-    options=("--ulimit", "nofile=64000:64000"),
+    # The tests throw their data away, so keep it in memory (tmpfs): on disk six databases of
+    # 12 collections with 2 indexes each took 11.7 s against 0.19 s in memory; a run's data was
+    # at most 437 MB (measured on jeff-wiggle, 22 Dec 2026).
+    options=(
+        "--ulimit",
+        "nofile=64000:64000",
+        "--tmpfs",
+        "/data/db:rw,size=2g",
+        "--tmpfs",
+        "/data/configdb",
+    ),
     # Its cache is half the machine's memory by default, and one server holds every worker's
     # databases: a test's data needs a fraction of it (it grew to 1.6 GiB in a suite, 28 Nov).
     command=("--wiredTigerCacheSizeGB", "0.25"),
