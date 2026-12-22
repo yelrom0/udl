@@ -34,7 +34,7 @@ class WebSession(Record):
     last_seen_at: AwareDatetime
 
     @classmethod
-    def example(cls) -> "WebSession":
+    def example(cls) -> WebSession:
         now = datetime(2026, 1, 1, tzinfo=UTC)
         return cls.model_validate(
             {
@@ -59,8 +59,6 @@ class WebPairing(Record):
     expires_at: AwareDatetime
 
     @classmethod
-    def example(cls) -> "WebPairing":
+    def example(cls) -> WebPairing:
         now = datetime(2026, 1, 1, tzinfo=UTC)
-        return cls.model_validate(
-            {"hash": "1" * 64, "expires_at": now + timedelta(minutes=5)}
-        )
+        return cls.model_validate({"hash": "1" * 64, "expires_at": now + timedelta(minutes=5)})
