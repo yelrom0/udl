@@ -10,23 +10,23 @@ refused, and sign-in offers only credentials of the current host.
 """
 
 # System Imports
+import asyncio
 from pathlib import Path
-from typing import Any
 
 # Package Imports
 import pytest
 
 # Local Imports
 from support.clock import FakeClock
-from support.engine import registry, settings
-from support.webauthn import SoftAuthenticator, b64url
+from support.engine import registry
+from support.webauthn import Algorithm, SoftAuthenticator, b64url
 from udl.auth.passkeys import Passkeys, origin, rp_id
 from udl.config import Settings
 from udl.db.manager import DBManager
 from udl.errors import NotAllowed, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
-from udl.people.records import PasswordCredential, PasskeyCredential, User
+from udl.people.records import PasskeyCredential, PasswordCredential, User
 
 
 def hub_settings(public_url: str | None = "https://hub.example.com") -> HubSettings:
@@ -81,7 +81,7 @@ def test_the_rp_id_is_public_urls_host_or_localhost() -> None:
 
 
 @pytest.mark.parametrize("algorithm", ["ES256", "Ed25519"])
-async def test_a_passkey_registers_and_signs_in(tmp_path: Path, algorithm: str) -> None:
+async def test_a_passkey_registers_and_signs_in(tmp_path: Path, algorithm: Algorithm) -> None:
     passkeys, hub, clock = await make_passkeys(tmp_path)
     await add_user(hub)
     authenticator = SoftAuthenticator(
@@ -120,7 +120,7 @@ async def test_a_passkey_registers_and_signs_in(tmp_path: Path, algorithm: str) 
 
 @pytest.mark.parametrize("algorithm", ["ES256", "Ed25519"])
 async def test_a_wrong_origin_is_refused_on_registration_and_sign_in(
-    tmp_path: Path, algorithm: str
+    tmp_path: Path, algorithm: Algorithm
 ) -> None:
     passkeys, hub, _ = await make_passkeys(tmp_path)
     await add_user(hub)
@@ -192,7 +192,7 @@ async def test_a_challenge_works_only_once(tmp_path: Path) -> None:
 
 
 async def test_sign_in_only_offers_passkeys_of_the_current_host(tmp_path: Path) -> None:
-    passkeys, hub, _ = await make_passkeys(tmp_path)
+    _, hub, _ = await make_passkeys(tmp_path)
     await add_user(hub)
     old = SoftAuthenticator(origin="https://old.example.com", rp_id="old.example.com")
     old_passkeys = Passkeys(hub, settings_for("https://old.example.com"))
@@ -244,3 +244,23 @@ async def test_unknown_or_wrong_user_credentials_are_refused(tmp_path: Path) -> 
     with pytest.raises(Unauthorized):
         await passkeys.verify_authentication(authenticator.authenticate(sign_in))
     assert record.user == "alice"
+
+
+async def test_two_concurrent_removals_cannot_remove_the_last_passkeys(tmp_path: Path) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    first = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    second = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    one = await register(passkeys, first, name="Laptop")
+    two = await register(passkeys, second, name="Phone")
+    other = Passkeys(hub, settings_for())
+
+    outcomes = await asyncio.gather(
+        passkeys.remove("alice", one.credential_id),
+        other.remove("alice", two.credential_id),
+        return_exceptions=True,
+    )
+
+    assert sum(outcome is True for outcome in outcomes) == 1
+    assert any(isinstance(outcome, NotAllowed) for outcome in outcomes)
+    assert len(await passkeys.for_user("alice")) == 1

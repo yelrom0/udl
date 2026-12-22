@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 from urllib.parse import urlsplit
+from weakref import WeakValueDictionary
 
 # Package Imports
 from webauthn import (
@@ -46,12 +47,18 @@ from udl.config import Settings
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import DuplicateKey, NotAllowed, Unauthorized
-from udl.people.records import PasswordCredential, PasskeyCredential, User, UserHandle
+from udl.people.records import PasskeyCredential, PasswordCredential, User, UserHandle
 
 CHALLENGE_LIFETIME: Final = timedelta(minutes=5)
 """How long a passkey challenge works."""
 
 Kind = Literal["registration", "authentication"]
+
+# One lock per (hub database, user), shared by every Passkeys in this process, so two concurrent
+# removals cannot both see two passkeys and each remove one.
+_LOCKS: WeakValueDictionary[tuple[tuple[tuple[str, str, str], ...], str], asyncio.Lock] = (
+    WeakValueDictionary()
+)
 
 
 def b64url(data: bytes) -> str:
@@ -108,7 +115,23 @@ class Passkeys:
         self._settings = settings
         self._clock = clock or SystemClock()
         self._challenges: dict[str, _Pending] = {}
-        self._lock = asyncio.Lock()
+
+    def _database_key(self) -> tuple[tuple[str, str, str], ...]:
+        """What identifies the hub's database across managers and Passkeys."""
+        connections = self._hub.connections
+        if any(connection.plugin == "memory" for connection in connections):
+            return (("memory", str(id(self._hub)), ""),)
+        return tuple(
+            (connection.name, connection.plugin, connection.url) for connection in connections
+        )
+
+    def _lock_for(self, user: UserHandle) -> asyncio.Lock:
+        key = (self._database_key(), user)
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            _LOCKS[key] = lock
+        return lock
 
     @property
     def rp_id(self) -> str:
@@ -303,7 +326,7 @@ class Passkeys:
 
     async def remove(self, user: UserHandle, credential_id: str) -> bool:
         """Remove one of a user's passkeys, refusing to remove their last way to sign in."""
-        async with self._lock:
+        async with self._lock_for(user):
             record = await self.get(credential_id)
             if record is None or record.user != user:
                 return False

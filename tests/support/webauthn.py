@@ -23,8 +23,10 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.hazmat.primitives.asymmetric.ec import ECDSA
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from pydantic import TypeAdapter
 
 Algorithm = Literal["ES256", "Ed25519"]
+_OPTIONS: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
 
 UP: Final = 0x01
 UV: Final = 0x04
@@ -92,7 +94,7 @@ class SoftAuthenticator:
         loaded = json.loads(options) if isinstance(options, str) else options
         if not isinstance(loaded, dict):
             raise TypeError("WebAuthn options must be a JSON object")
-        return loaded
+        return _OPTIONS.validate_python(loaded)
 
     @staticmethod
     def _client_data(kind: str, challenge: bytes, origin: str) -> bytes:

@@ -168,6 +168,19 @@ def session_store(settings: Settings) -> SessionStore:
     return SessionStore(timedelta(hours=settings.web.session_hours))
 
 
+def set_session_cookie(answer: Response, store: SessionStore, *, secure: bool) -> None:
+    """Give `answer` a new session's cookie (a sign-in by the key or a passkey)."""
+    answer.set_cookie(
+        SESSION_COOKIE,
+        store.sign_in(),
+        max_age=int(store.ttl.total_seconds()),
+        httponly=True,
+        samesite="strict",
+        secure=secure,
+        path="/",
+    )
+
+
 def add_session_routes(app: FastAPI, settings: Settings) -> None:
     """`POST /session` (sign in) and `DELETE /session` (sign out) on `app`.
 
@@ -176,7 +189,7 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
     dependency.)"""
     store: SessionStore = app.state.sessions
     attempts = Attempts()
-    secure = _is_https(settings)
+    secure = is_https(settings)
 
     async def sign_in(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
@@ -196,15 +209,7 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
         if settings.api.api_key is None:
             return Response(status_code=204)
         answer = Response(status_code=204)
-        answer.set_cookie(
-            SESSION_COOKIE,
-            store.sign_in(),
-            max_age=int(store.ttl.total_seconds()),
-            httponly=True,
-            samesite="strict",
-            secure=secure,
-            path="/",
-        )
+        set_session_cookie(answer, store, secure=secure)
         return answer
 
     async def sign_out(request: Request) -> Response:
@@ -306,7 +311,7 @@ def origin_netloc(origin: str) -> str | None:
         return None
 
 
-def _is_https(settings: Settings) -> bool:
+def is_https(settings: Settings) -> bool:
     """Whether the UI is reached over HTTPS (then the cookie may not travel over plain HTTP)."""
     public = settings.public_url
     return bool(public and public.startswith("https://"))
