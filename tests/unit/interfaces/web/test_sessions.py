@@ -23,9 +23,32 @@ from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
 from udl.db.records import Record, RecordQuery, RecordScope, SyncRule, record_kinds
 from udl.interfaces.web.records import WebPairing, WebSession
-from udl.interfaces.web.sessions import Attempts, SessionCheck, SessionStore, browser_label
+from udl.interfaces.web.sessions import (
+    Attempts,
+    SessionCheck,
+    SessionStore,
+    browser_label,
+    local_host,
+)
 
 KEY = "s3cret"
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("localhost", "127.0.0.1"),
+        ("127.0.0.1", "127.0.0.1"),
+        ("0.0.0.0", "127.0.0.1"),  # noqa: S104
+        ("::", "127.0.0.1"),
+        ("::1", "[::1]"),
+        ("[::1]", "[::1]"),
+        ("192.0.2.10", "192.0.2.10"),
+        ("2001:db8::1", "[2001:db8::1]"),
+    ],
+)
+def test_the_local_host_for_an_address(host: str, expected: str) -> None:
+    assert local_host(host) == expected
 
 
 def secured(

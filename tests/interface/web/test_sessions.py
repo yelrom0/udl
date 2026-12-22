@@ -14,15 +14,17 @@ import socket
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, TypedDict
+from typing import TypedDict
 from uuid import UUID
 
 # Package Imports
 import httpx
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.sse import EventSourceResponse
 from pydantic import SecretStr
 from starlette.requests import Request
+from starlette.routing import BaseRoute
 
 # Local Imports
 from support.api import client_for
@@ -531,9 +533,9 @@ async def test_a_slid_session_sends_the_cookie_again_with_its_new_max_age(tmp_pa
     assert "set-cookie" not in quiet.headers
 
 
-def all_routes(routes: list[Any]) -> list[Any]:
+def all_routes(routes: list[BaseRoute]) -> list[BaseRoute]:
     """Every route, descending into FastAPI's included routers."""
-    found: list[Any] = []
+    found: list[BaseRoute] = []
     for route in routes:
         original = getattr(route, "original_router", None)
         if original is not None:
@@ -553,7 +555,7 @@ async def test_every_stream_route_does_not_slide_a_session(tmp_path: Path) -> No
     streams = [
         route
         for route in all_routes(app.router.routes)
-        if getattr(route, "response_class", None) is EventSourceResponse
+        if isinstance(route, APIRoute) and route.response_class is EventSourceResponse
     ]
     assert {
         "/events/stream",
