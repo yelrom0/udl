@@ -6997,6 +6997,13 @@ export interface components {
              * @description The URL template of each workspace's database, with `{workspace}` in it.
              */
             workspace_db?: string;
+            /**
+             * Workspaces
+             * @description Each workspace's own settings, by name.
+             */
+            workspaces?: {
+                [key: string]: components["schemas"]["WorkspaceSettings"];
+            };
         };
         /**
          * ImportChainsRequest
@@ -12618,6 +12625,19 @@ export interface components {
             name: string;
             /** @description The workspace's own status (active, suspended or deleting). */
             status: components["schemas"]["WorkspaceStatus"];
+        };
+        /**
+         * WorkspaceSettings
+         * @description A workspace's own settings: `[hub.workspaces.<name>]`.
+         */
+        WorkspaceSettings: {
+            /**
+             * Local
+             * @description Whether operations that run on this machine are allowed in the workspace (the config file
+             *     only sets it).
+             * @default false
+             */
+            local: boolean;
         };
         /**
          * WorkspaceStatus
