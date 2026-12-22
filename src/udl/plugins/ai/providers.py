@@ -165,6 +165,7 @@ class AIProviders:
         are not its plugin's."""
         provider = self._plugin(connection.plugin)
         options = await load_secrets(provider.options_of(connection.options), self._service.secrets)
+        self._service.require_local_for(options)
         return self._make(provider, options)
 
     async def _health(self, connection: AIProviderConnection) -> ProviderHealth | None:

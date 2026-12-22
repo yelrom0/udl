@@ -303,6 +303,9 @@ class OperationHints(BaseModel):
     """It reaches outside udl: the web, a service, someone else's inbox."""
     admin: bool = False
     """It changes automations, accounts, AI setup or settings: never a tool for an AI action."""
+    local: bool = False
+    """It runs programs, opens a browser, or reads or writes files on the machine that runs it:
+    refused in a hub workspace that is not allowed local work."""
     mcp: bool = True
     """It is an MCP tool (False: a merge, or a power command, is the person's own: no tool, and
     it refuses an MCP or automation caller itself)."""
@@ -453,6 +456,8 @@ def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> Op
     async def refuse(service: UDLService, request: BaseModel, **extra: object) -> BaseModel:
         from udl.interfaces.security import current_principal
 
+        if hints.local:
+            service.require_local()
         who = current_principal.get()
         if who is not None and who.is_agent:
             from udl.plugins.apps.orch.tokens import refused

@@ -437,6 +437,29 @@ class UDLService:
         await self.db.close()
         self._lock.release()
 
+    def allows_local(self) -> bool:
+        """Whether operations that run programs or touch files on this machine may run here: on
+        a standalone node always, and on a hub only in a workspace whose `local = true`."""
+        if self.workspace is None or not self.settings.hub.enabled:
+            return True
+        workspace = self.settings.hub.workspaces.get(self.workspace)
+        return workspace.local if workspace is not None else False
+
+    def require_local(self) -> None:
+        """Refuse local work when this workspace is not allowed it (raises NotAllowed)."""
+        if not self.allows_local():
+            raise NotAllowed(
+                "This runs programs on the hub's machine. Run it on one of your devices: "
+                "on=<device>"
+            )
+
+    def require_local_for(self, options: object) -> None:
+        """Refuse an AI provider whose options start a program (`command`), when local work is
+        not allowed here."""
+        command: object = getattr(options, "command", None)
+        if isinstance(command, list) and command:
+            self.require_local()
+
     async def call(self, name: str, request: BaseModel | Mapping[str, Any]) -> BaseModel:
         """Run the operation called `name` (udl's own, or a plugin's) with `request`: its request
         model, or plain data that is validated into one (raising ValidationError). An agent may
@@ -485,7 +508,7 @@ class UDLService:
 
     # -- downloads -----------------------------------------------------------------------------
 
-    @operation("download", title="Download URLs", hints=OperationHints(open_world=True))
+    @operation("download", title="Download URLs", hints=OperationHints(open_world=True, local=True))
     async def download(
         self,
         request: DownloadRequest,
@@ -589,7 +612,7 @@ class UDLService:
     @operation(
         "probe_url",
         title="Probe a URL",
-        hints=OperationHints(read_only=True, open_world=True),
+        hints=OperationHints(read_only=True, open_world=True, local=True),
     )
     async def probe(self, request: ProbeRequest) -> ProbeReport:
         """Find out which downloaders can download a URL, and what media they see, without
@@ -701,7 +724,7 @@ class UDLService:
     @operation(
         "suggest_chain",
         title="Suggest tag chains",
-        hints=OperationHints(read_only=True, open_world=True),
+        hints=OperationHints(read_only=True, open_world=True, local=True),
     )
     async def suggest_chain(self, request: SuggestChainRequest) -> ChainSuggestions:
         """Suggest tag chains for a page's media: for a site that no downloader handles.
@@ -755,7 +778,7 @@ class UDLService:
     @operation(
         "test_chain",
         title="Test a tag chain",
-        hints=OperationHints(read_only=True, open_world=True),
+        hints=OperationHints(read_only=True, open_world=True, local=True),
     )
     async def test_chain(self, request: ChainTestRequest) -> ChainReport:
         """Try a tag chain on a page, without downloading anything: what each step found, and
@@ -1611,7 +1634,7 @@ class UDLService:
     @operation(
         "list_hosts",
         title="List the hosts",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, local=True),
         cli=CLISpec(path=("hosts", "list")),
         api=APISpec(method="GET", path="/hosts"),
         ui=UISpec(group="Hosts", order=0),
@@ -1624,7 +1647,7 @@ class UDLService:
     @operation(
         "set_host",
         title="Add or change a host",
-        hints=OperationHints(idempotent=True, admin=True),
+        hints=OperationHints(idempotent=True, admin=True, local=True),
         cli=CLISpec(path=("hosts", "set")),
         api=APISpec(method="PUT", path="/hosts"),
         ui=UISpec(group="Hosts", order=1),
@@ -1638,7 +1661,7 @@ class UDLService:
     @operation(
         "delete_host",
         title="Delete a host",
-        hints=OperationHints(destructive=True, idempotent=True, admin=True),
+        hints=OperationHints(destructive=True, idempotent=True, admin=True, local=True),
         cli=CLISpec(path=("hosts", "rm"), arguments=("host",)),
         api=APISpec(method="DELETE", path="/hosts/{host}"),
         ui=UISpec(group="Hosts", order=3),
@@ -1651,7 +1674,7 @@ class UDLService:
     @operation(
         "check_host",
         title="Check a host",
-        hints=OperationHints(read_only=True, open_world=True),
+        hints=OperationHints(read_only=True, open_world=True, local=True),
         cli=CLISpec(path=("hosts", "check"), arguments=("host",)),
         api=APISpec(method="POST", path="/hosts/{host}/check"),
         ui=UISpec(group="Hosts", order=2),
@@ -1766,7 +1789,7 @@ class UDLService:
     @operation(
         "fetch_pages",
         title="Read web pages",
-        hints=OperationHints(read_only=True, open_world=True),
+        hints=OperationHints(read_only=True, open_world=True, local=True),
         api=APISpec(method="POST", path="/fetches"),
     )
     async def fetch_pages(self, request: FetchRequest) -> FetchBatchInfo:
@@ -1816,7 +1839,7 @@ class UDLService:
     @operation(
         "solve_challenges",
         title="Show the checks waiting for you",
-        hints=OperationHints(open_world=True),
+        hints=OperationHints(open_world=True, local=True),
         api=APISpec(method="POST", path="/fetches/challenges/solve"),
     )
     async def solve_challenges(self, request: SolveChallengesRequest) -> SolveReport:
@@ -1870,7 +1893,7 @@ class UDLService:
     @operation(
         "retry_fetch",
         title="Retry a fetch",
-        hints=OperationHints(open_world=True),
+        hints=OperationHints(open_world=True, local=True),
         cli=CLISpec(path=("fetch", "retry"), arguments=("id",), options={"items": "--item"}),
         api=APISpec(method="POST", path="/fetches/{id}/retry"),
     )
@@ -1883,7 +1906,7 @@ class UDLService:
     @operation(
         "import_cookies",
         title="Import cookies",
-        hints=OperationHints(idempotent=True, admin=True),
+        hints=OperationHints(idempotent=True, admin=True, local=True),
         api=APISpec(method="POST", path="/browser/cookies"),
     )
     async def import_cookies(self, request: ImportCookiesRequest) -> ImportedCookies:

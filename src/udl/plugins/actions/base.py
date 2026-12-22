@@ -140,6 +140,9 @@ class ActionPlugin[O: ActionOptions](ABC):
 
     name: ClassVar[str]  # its kind's name, e.g. "script"
     options_model: ClassVar[type[ActionOptions]]
+    local: ClassVar[bool] = False
+    """It runs programs or touches files on the machine that runs it (refused in a hub workspace
+    that is not allowed local work)."""
     # What it needs installed (`udl plugins list` says what is missing).
     requires: ClassVar[tuple[Requirement, ...]] = ()
     ui: ClassVar[UIBundle | None] = None  # its UI plugin, if it has one (18.7)
