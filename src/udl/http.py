@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 import http.cookiejar
 import importlib.metadata
-from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Coroutine, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Final, Protocol
 
@@ -44,14 +44,17 @@ def with_user_agent(headers: Mapping[str, str], user_agent: str) -> dict[str, st
 
 
 class _Settling(httpcore.AsyncNetworkBackend):
-    """httpcore's network backend (anyio's), with each TCP connect in a task of its own: a request
-    cancelled as it connects waits for the connect to finish and closes the stream it opened.
-    anyio's happy-eyeballs connect opens the socket in a child task and returns it to the awaiting
-    task; cancelled at that moment, the awaiting task loses the stream and the socket stays open
-    until garbage collection (the `::1` socket leak in 12.6's CI)."""
+    """httpcore's network backend (anyio's), with each connect in a task of its own: a request
+    cancelled as it connects gets its CancelledError at once, and the connect is left to finish
+    in the background — closing the stream it opened, or taking the error it failed with, so
+    neither is lost (a reference to it is kept until it ends). anyio's happy-eyeballs connect
+    opens the socket in a child task and returns it to the awaiting task; cancelled at that
+    moment, the awaiting task lost the stream and the socket stayed open until garbage
+    collection (the `::1` socket leak in 12.6's CI)."""
 
     def __init__(self, inner: httpcore.AsyncNetworkBackend) -> None:
         self._inner = inner
+        self._running: set[asyncio.Task[object]] = set()
 
     async def connect_tcp(
         self,
@@ -61,7 +64,7 @@ class _Settling(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
     ) -> httpcore.AsyncNetworkStream:
-        task = asyncio.create_task(
+        return await self._connect(
             self._inner.connect_tcp(
                 host,
                 port,
@@ -70,16 +73,6 @@ class _Settling(httpcore.AsyncNetworkBackend):
                 socket_options=socket_options,
             )
         )
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            while not task.done():
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(task)
-            if not task.cancelled() and task.exception() is None:
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(task.result().aclose())
-            raise
 
     async def connect_unix_socket(
         self,
@@ -87,23 +80,54 @@ class _Settling(httpcore.AsyncNetworkBackend):
         timeout: float | None = None,  # noqa: ASYNC109 - (httpcore's backend interface)
         socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
     ) -> httpcore.AsyncNetworkStream:
-        return await self._inner.connect_unix_socket(
-            path, timeout=timeout, socket_options=socket_options
+        return await self._connect(
+            self._inner.connect_unix_socket(path, timeout=timeout, socket_options=socket_options)
         )
+
+    async def _connect(
+        self, connect: Coroutine[object, object, httpcore.AsyncNetworkStream]
+    ) -> httpcore.AsyncNetworkStream:
+        """`connect` in a task of its own: awaited, or abandoned at once on cancel (see the
+        class's docstring)."""
+        task = asyncio.create_task(connect)
+        self._running.add(task)
+        task.add_done_callback(self._done)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            task.add_done_callback(self._abandoned)
+            raise
+
+    def _done(self, task: asyncio.Task[object]) -> None:
+        self._running.discard(task)
+
+    def _abandoned(self, task: asyncio.Task[httpcore.AsyncNetworkStream]) -> None:
+        self._running.discard(task)
+        if task.cancelled() or task.exception() is not None:
+            return  # (the error is taken: the loop does not log "exception was never retrieved")
+        closing = asyncio.create_task(self._close(task.result()))
+        self._running.add(closing)
+        closing.add_done_callback(self._done)
+
+    async def _close(self, stream: httpcore.AsyncNetworkStream) -> None:
+        with contextlib.suppress(Exception):
+            await stream.aclose()
 
     async def sleep(self, seconds: float) -> None:
         await self._inner.sleep(seconds)
 
 
-class SafeHTTPTransport(httpx.AsyncHTTPTransport):
-    """httpx's async transport, whose connects settle and close what they opened when a request
-    is cancelled as the connection is made (see _Settling)."""
-
-    def __init__(self, *, retries: int = 0) -> None:
-        super().__init__(retries=retries)
-        self._pool._network_backend = _Settling(  # pyright: ignore[reportPrivateUsage] - (httpx has no public way to give its pool a backend)
-            self._pool._network_backend  # pyright: ignore[reportPrivateUsage]
-        )
+def settled(client: httpx.AsyncClient) -> httpx.AsyncClient:
+    """`client`, with each of its HTTP transports' connects settling (see _Settling): its own
+    and every proxy mount httpx made from the environment (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY,
+    NO_PROXY). httpx reads those variables only when it makes its transports itself (given no
+    `transport=`), so a client that is to honour them is made without one and settled here."""
+    for transport in (client._transport, *client._mounts.values()):  # pyright: ignore[reportPrivateUsage] - (httpx has no public way to give its transports a backend)
+        if isinstance(transport, httpx.AsyncHTTPTransport):
+            transport._pool._network_backend = _Settling(  # pyright: ignore[reportPrivateUsage]
+                transport._pool._network_backend  # pyright: ignore[reportPrivateUsage]
+            )
+    return client
 
 
 @asynccontextmanager
@@ -124,13 +148,16 @@ async def http_client(
     for cookie in cookies:
         jar.set_cookie(cookie.to_http_cookie())
     try:
-        async with httpx.AsyncClient(
-            headers=with_user_agent(headers, user_agent),
-            cookies=jar,
-            follow_redirects=True,
-            timeout=seconds,
-            transport=SafeHTTPTransport(retries=retries),
-        ) as client:
+        client = settled(
+            httpx.AsyncClient(
+                headers=with_user_agent(headers, user_agent),
+                cookies=jar,
+                follow_redirects=True,
+                timeout=seconds,
+                transport=httpx.AsyncHTTPTransport(retries=retries),
+            )
+        )
+        async with client:
             yield client
     except httpx.HTTPError as e:
         raise httpx_error(e, tool=tool) from e
