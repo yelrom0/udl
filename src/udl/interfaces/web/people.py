@@ -554,18 +554,18 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 "This invitation's password setup has expired",
                 hint="Start again from the invitation.",
             )
-        candidate = User(
-            id=pending.user_id,
-            handle=body.handle,
-            display_name=body.display_name,
-            email=invite.email,
-            status=UserStatus.ACTIVE,
-            default_workspace=invite.workspace,
-        )
         try:
-            await check_invite_available(invite, candidate.handle)
-        except NotAllowed as error:
-            raise error
+            candidate = User(
+                id=pending.user_id,
+                handle=body.handle,
+                display_name=body.display_name,
+                email=invite.email,
+                status=UserStatus.ACTIVE,
+                default_workspace=invite.workspace,
+            )
+        except ValueError as error:
+            return _bad_body(str(error))
+        await check_invite_available(invite, candidate.handle)
         step = verify_totp(pending.secret, body.code, at=clock.now())
         if step is None:
             raise Unauthorized(
@@ -647,14 +647,17 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 "This invitation's passkey setup has expired",
                 hint="Start again from the invitation.",
             )
-        candidate = User(
-            id=pending.user_id,
-            handle=pending.handle,
-            display_name=pending.display_name,
-            email=invite.email,
-            status=UserStatus.ACTIVE,
-            default_workspace=invite.workspace,
-        )
+        try:
+            candidate = User(
+                id=pending.user_id,
+                handle=pending.handle,
+                display_name=pending.display_name,
+                email=invite.email,
+                status=UserStatus.ACTIVE,
+                default_workspace=invite.workspace,
+            )
+        except ValueError as error:
+            return _bad_body(str(error))
         try:
             await check_invite_available(invite, candidate.handle)
             passkey = await passkeys().verify_invitation_registration(
