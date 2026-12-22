@@ -50,16 +50,25 @@ class Decision(BaseModel):
     """The statement that decided it (a deny, an allow, or None when nothing matched)."""
 
 
+def _first_part_is_glob(pattern: str) -> bool:
+    """Whether the area part of `pattern` is a glob (e.g. `*.read` or `?.write`)."""
+    return any(character in pattern.split(".", 1)[0] for character in "*?[")
+
+
 def _matches_permission(pattern: str, permission: str) -> bool:
     """Whether `pattern` matches the whole permission name `permission`.
 
     A wildcard over the area part (`*.read`, `*.write`, `*.admin`) matches the operation areas'
     permissions only, never a named permission. A glob with an explicit named prefix
-    (`decide.*`) matches that named area.
+    (`decide.*`) matches that named area; the full `*` matches everything.
     """
     if not fnmatchcase(permission, pattern):
         return False
-    return not (pattern.startswith("*.") and permission.split(".", 1)[0] in _NAMED_AREAS)
+    return not (
+        pattern != EVERY
+        and _first_part_is_glob(pattern)
+        and permission.split(".", 1)[0] in _NAMED_AREAS
+    )
 
 
 def _matches_resource(pattern: str, resource: str) -> bool:

@@ -637,6 +637,8 @@ class OperationRegistry:
 
     def __init__(self, ops: Iterable[Operation] = ()) -> None:
         self._ops: dict[str, Operation] = {}
+        self.plugin_titles: dict[str, str] = {}
+        self.plugin_summaries: dict[str, str] = {}
         for op in ops:
             self.add(op)
 
@@ -669,6 +671,8 @@ class OperationRegistry:
                     found.add(op.in_namespace(info.name, kind=info.kind))
                 except PluginError as e:
                     plugins.report(info.kind, info.origin, e)
+            found.plugin_titles[info.name] = str(getattr(plugin, "title", info.name))
+            found.plugin_summaries[info.name] = str(getattr(plugin, "summary", ""))
         from udl.people.permissions import catalogue
 
         catalogue(found)  # (a permission that isn't in the catalogue fails at start-up)

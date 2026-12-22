@@ -113,7 +113,7 @@ def test_a_glob_matches_whole_names_only() -> None:
 
 
 def test_a_wildcard_area_glob_matches_area_permissions_only() -> None:
-    allow = Statement(effect="allow", permissions=("*.read", "*.write", "*.admin"))
+    allow = Statement(effect="allow", permissions=("*.read", "*.write", "*.admin", "?.read"))
 
     assert evaluate([allow], "orch.read", "workspace").allowed
     assert evaluate([allow], "downloads.write", "workspace").allowed

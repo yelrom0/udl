@@ -18,12 +18,13 @@ from pydantic import BaseModel
 # Local Imports
 from udl.core.operations import Operation, OperationHints, OperationRegistry, project_resource
 from udl.errors import PluginError
+from udl.hub.operations import hub_operations
 from udl.people.permissions import (
     BUILT_IN_ROLES,
     PermissionInfo,
     area_of,
     catalogue,
-    project_roles,
+    project_statements,
     required_permission,
 )
 from udl.people.policy import evaluate
@@ -38,14 +39,32 @@ def registry() -> OperationRegistry:
 
 
 def table_lines(registry: OperationRegistry) -> list[str]:
+    hub_ops = hub_operations()
+    ops = {**{op.name: op for op in registry}, **hub_ops}
+    roles = [
+        ("owner", BUILT_IN_ROLES["owner"]),
+        ("admin", BUILT_IN_ROLES["admin"]),
+        ("member", BUILT_IN_ROLES["member"]),
+        ("guest", BUILT_IN_ROLES["guest"]),
+        ("guest (project demo)", project_statements("guest", "demo")),
+        ("maintainer (project demo)", project_statements("maintainer", "demo")),
+        ("contributor (project demo)", project_statements("contributor", "demo")),
+        ("viewer (project demo)", project_statements("viewer", "demo")),
+    ]
     lines: list[str] = []
-    roles = {**BUILT_IN_ROLES, **project_roles("demo")}
-    for role, statements in roles.items():
-        for op in sorted(registry, key=lambda one: one.name):
+    for role, statements in roles:
+        for name in sorted(ops):
+            op = ops[name]
             permission = required_permission(op)
-            resource = "project:demo" if op.hints.resource is not None else "workspace"
-            allowed = evaluate(statements, permission, resource).allowed
-            lines.append(f"{role}\t{op.name}\t{permission}\t{resource}\t{allowed}")
+            if name in hub_ops:
+                resources = ["hub"]
+            elif op.hints.resource is not None:
+                resources = ["project:demo", "project:other"]
+            else:
+                resources = ["workspace"]
+            for resource in resources:
+                allowed = evaluate(statements, permission, resource).allowed
+                lines.append(f"{role}\t{name}\t{permission}\t{resource}\t{allowed}")
     return lines
 
 
@@ -252,11 +271,11 @@ def test_guest_alone_gets_nothing() -> None:
     assert not evaluate(guest, "downloads.read", "workspace").allowed
 
 
-def test_project_roles_are_a_function_of_one_project() -> None:
-    alpha = project_roles("alpha")
-    maintainer = alpha["maintainer"]
-    contributor = alpha["contributor"]
-    viewer = alpha["viewer"]
+def test_project_statements_are_bound_to_one_project() -> None:
+    maintainer = project_statements("maintainer", "alpha")
+    contributor = project_statements("contributor", "alpha")
+    viewer = project_statements("viewer", "alpha")
+    guest = project_statements("guest", "alpha")
 
     assert evaluate(maintainer, "orch.write", "project:alpha").allowed
     assert evaluate(maintainer, "decide.answer", "project:alpha").allowed
@@ -276,9 +295,64 @@ def test_project_roles_are_a_function_of_one_project() -> None:
     assert not evaluate(viewer, "orch.read", "workspace").allowed
     assert not evaluate(viewer, "orch.read", "project:beta").allowed
 
+    assert evaluate(guest, "orch.read", "project:alpha").allowed
+    assert not evaluate(guest, "orch.write", "project:alpha").allowed
+    assert not evaluate(guest, "orch.read", "workspace").allowed
+    assert not evaluate(guest, "orch.read", "project:beta").allowed
 
-def test_project_roles_are_the_three_project_roles() -> None:
-    assert set(project_roles("alpha")) == {"maintainer", "contributor", "viewer"}
+
+def test_project_statements_escape_glob_characters_in_the_project_name() -> None:
+    statements = project_statements("viewer", "alpha*")
+
+    assert evaluate(statements, "orch.read", "project:alpha*").allowed
+    assert not evaluate(statements, "orch.read", "project:alphab").allowed
+
+
+def test_project_statements_need_a_project_role() -> None:
+    with pytest.raises(ValueError, match="owner"):
+        project_statements("owner", "alpha")
+
+
+def test_the_table_includes_the_hub_operations_on_the_hub_resource(
+    registry: OperationRegistry,
+) -> None:
+    hub_names = set(hub_operations())
+    lines = table_lines(registry)
+    hub_lines = [line for line in lines if line.split("\t")[1] in hub_names]
+
+    assert hub_lines
+    assert all(line.split("\t")[3] == "hub" for line in hub_lines)
+    assert all(line.split("\t")[4] == "False" for line in hub_lines)
+
+
+def test_the_table_shows_projects_the_role_is_in_and_not_in(registry: OperationRegistry) -> None:
+    lines = table_lines(registry)
+    maintainer = {
+        (line.split("\t")[1], line.split("\t")[3]): line.split("\t")[4] == "True"
+        for line in lines
+        if line.startswith("maintainer (project demo)\t")
+    }
+    assert maintainer[("orch_get_task", "project:demo")]
+    assert not maintainer[("orch_get_task", "project:other")]
+
+
+def test_plugin_areas_use_the_plugins_own_title(registry: OperationRegistry) -> None:
+    found = catalogue(registry)
+
+    assert found["orch.read"].title == "Read Orchestrator"
+    assert "Orchestrator" in found["orch.read"].summary
+    assert found["orch.write"].title == "Change Orchestrator"
+    assert found["orch.admin"].title == "Administer Orchestrator"
+
+
+def test_udl_areas_have_written_sentences(registry: OperationRegistry) -> None:
+    found = catalogue(registry)
+
+    assert found["downloads.read"].title == "Read Downloads"
+    assert found["downloads.read"].summary == (
+        "Download URLs and manage sites, chains and their files."
+    )
+    assert found["people.admin"].summary == "Manage people, their sign-in and their access."
 
 
 def test_an_operation_without_a_known_area_fails_at_start_up() -> None:
