@@ -20,6 +20,7 @@ from typer.core import TyperGroup
 from udl.config import Settings
 from udl.core.operations import operations
 from udl.core.service import UDLService
+from udl.hub.operations import hub_operations
 
 # The Feature Matrices of planning/archive/01-core.md and planning/archive/planning.md: each
 # operation's CLI command and API route (its MCP tool is named after the operation).
@@ -97,6 +98,14 @@ MATRIX: dict[str, tuple[str, str]] = {
     "list_ai_models": ("ai models", "GET /ai/models"),
     "get_secrets_status": ("secrets status", "GET /secrets"),
     "set_onepassword_token": ("secrets onepassword login", "PUT /secrets/onepassword"),
+    "list_workspaces": ("workspaces", "GET /hub/workspaces"),
+    "get_workspace": ("workspaces show", "GET /hub/workspaces/{name}"),
+    "create_workspace": ("workspaces create", "POST /hub/workspaces"),
+    "suspend_workspace": ("workspaces suspend", "POST /hub/workspaces/{name}/suspend"),
+    "resume_workspace": ("workspaces resume", "POST /hub/workspaces/{name}/resume"),
+    "delete_workspace": ("workspaces rm", "DELETE /hub/workspaces/{name}"),
+    "export_workspace": ("workspaces export", "POST /hub/workspaces/{name}/export"),
+    "import_workspace": ("workspaces import", "POST /hub/workspaces/import"),
 }
 
 # Interface-only, so exempt: they run the other interfaces, need a browser on the user's
@@ -115,7 +124,7 @@ API_ONLY = {
 
 
 def test_the_matrix_lists_every_operation() -> None:
-    assert set(MATRIX) == set(operations())
+    assert set(MATRIX) == set(operations()) | set(hub_operations())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -126,6 +135,8 @@ def test_the_matrix_lists_every_operation() -> None:
 def _commands(command: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[str, Any]]:
     # (Typer's commands are its own Click's, which it does not export.)
     if isinstance(command, TyperGroup):
+        if path and getattr(command, "callback", None) is not None:
+            yield " ".join(path), command
         for name, sub in command.commands.items():
             yield from _commands(sub, (*path, name))
     else:
@@ -193,5 +204,5 @@ async def test_every_operation_has_its_mcp_tool() -> None:
     server = create_server(no_service)
 
     assert {tool.name for tool in await server.list_tools()} == {
-        op.name for op in operations().values() if op.hints.mcp
+        op.name for op in [*operations().values(), *hub_operations().values()] if op.hints.mcp
     }

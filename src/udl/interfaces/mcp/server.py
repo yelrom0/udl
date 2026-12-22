@@ -126,21 +126,29 @@ def _request_workspace(ctx: Context) -> str | None:
 
 
 def create_server(
-    service: ServiceProvider, operations: OperationRegistry | None = None
+    service: ServiceProvider,
+    operations: OperationRegistry | None = None,
+    hub_operations: Callable[[], Any | None] | None = None,
 ) -> MCPServer:
-    """The MCP server, whose tools are `operations` (by default, udl's own) and run on
-    `service()` (a started service)."""
+    """The MCP server, whose tools are `operations` (by default, udl's own) and the hub's
+    workspace operations, and run on `service()` (a started service)."""
+    from udl.hub.operations import hub_operations as hub_operation_table
+
     server = MCPServer(
         name="udl",
         title="udl",
         version=importlib.metadata.version("udl"),
         instructions=INSTRUCTIONS,
     )
-    for op in operations if operations is not None else OperationRegistry.core():
+    core = list(operations if operations is not None else OperationRegistry.core())
+    hub = list(hub_operation_table().values())
+    for op in [*core, *hub]:
         if not op.hints.mcp:
             continue  # (a merge, a power command: the person's own, never a tool)
         if op.name == "download" and op.namespace is None:
             tool = _tool(op, DownloadRequest, _download, service)
+        elif op in hub:
+            tool = _tool(op, op.request, functools.partial(_call_hub, op, hub_operations), service)
         else:
             tool = _tool(op, op.request, functools.partial(_call, op), service)
         # (The SDK publishes a response's *validation* schema, which leaves computed fields out —
@@ -329,6 +337,24 @@ def _described(error: UDLError) -> str:
 
 async def _call(op: Operation, service: UDLService, request: BaseModel, ctx: Context) -> BaseModel:
     return await op.method(service, request)
+
+
+async def _call_hub(
+    op: Operation,
+    provider: Callable[[], Any | None] | None,
+    service: UDLService,
+    request: BaseModel,
+    ctx: Context,
+) -> BaseModel:
+    from udl.errors import ConfigError
+
+    found = provider() if provider is not None else None
+    if found is None:
+        raise ConfigError(
+            "This udl isn't a hub",
+            hint="Add [hub] enabled = true and its database to the config to use workspaces.",
+        )
+    return await found.call(op.name, request)
 
 
 async def _download(service: UDLService, request: DownloadRequest, ctx: Context) -> BaseModel:

@@ -17,6 +17,7 @@ from udl.core.operations import Operation, current_workspace, operations
 from udl.core.service import UDLService
 from udl.errors import ErrorInfo
 from udl.hub.config import not_a_hub
+from udl.hub.operations import HubOperations
 
 
 async def service(request: Request) -> UDLService:
@@ -32,6 +33,17 @@ async def service(request: Request) -> UDLService:
 
 
 ServiceDep = Annotated[UDLService, Depends(service)]
+
+
+async def hub_service(request: Request) -> HubOperations:
+    """The hub's workspace operations, on the app's started workspace services."""
+    workspaces = request.app.state.workspace_services
+    if workspaces is None:
+        raise not_a_hub("hub")
+    return HubOperations(workspaces, request.app.state.workspace_runtimes)
+
+
+HubDep = Annotated[HubOperations, Depends(hub_service)]
 
 
 def documented(name: str, *errors: int) -> dict[str, Any]:

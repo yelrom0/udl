@@ -1,0 +1,636 @@
+"""
+-------------------
+- operations.py -
+-------------------
+
+The hub's own operations (31.7): list, show, create, suspend, resume, delete, export and
+import workspaces. They are not a workspace's operations: they have their own registry, and
+each interface publishes them beside the workspace operations (the same names and requests
+through the CLI, the API and MCP).
+
+An export writes the workspace's primary database to a SQLite file, beside a JSON manifest:
+the workspace's name and title, what was copied, and the references of its secrets. The file
+never holds a secret's value; importing a workspace copies the records only, and never brings
+secrets with it.
+"""
+
+# System Imports
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Annotated, Any, Final
+
+# Package Imports
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+# Local Imports
+from udl.config import DBConnectionConfig, Settings, expand_path
+from udl.core.operations import APISpec, Operation, OperationHints, valid_name
+from udl.core.service import UDLService
+from udl.db.models import DownloadQuery, SiteQuery
+from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
+from udl.errors import (
+    AlreadyExists,
+    ConfigError,
+    DatabaseError,
+    DoesNotExist,
+    DuplicateKey,
+    NotAllowed,
+    UDLError,
+)
+from udl.hub.manager import connections_for
+from udl.hub.records import Workspace, WorkspaceStatus
+from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
+from udl.plugins.databases.base import DatabasePlugin
+from udl.plugins.registry import DATABASES
+from udl.plugins.secrets.base import SecretRef
+
+log = logging.getLogger(__name__)
+
+_CONFIG: Final = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+WorkspaceName = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=64,
+        pattern=r"^[a-z0-9][a-z0-9-]*$",
+        description="The workspace's name: lowercase letters, digits and hyphens.",
+    ),
+]
+
+
+class _Frozen(BaseModel):
+    model_config = _CONFIG
+
+
+class ListWorkspacesRequest(_Frozen):
+    """Every workspace on the hub."""
+
+
+class WorkspaceList(_Frozen):
+    """The hub's workspaces."""
+
+    workspaces: list[Workspace] = Field(description="Every workspace, by name.")
+
+
+class WorkspaceRequest(_Frozen):
+    """One workspace, by name."""
+
+    name: WorkspaceName = Field(description="The workspace's name.")
+
+
+class CreateWorkspaceRequest(_Frozen):
+    """Create a workspace."""
+
+    name: WorkspaceName = Field(description="The workspace's name.")
+    title: str = Field(default="", description="A title for people to read.")
+
+
+class DeleteWorkspaceRequest(_Frozen):
+    """Delete a workspace, after confirming its name."""
+
+    name: WorkspaceName = Field(description="The workspace's name.")
+    confirm: str = Field(description="The workspace's name again, to confirm the deletion.")
+
+
+class ExportWorkspaceRequest(_Frozen):
+    """Export a workspace's records to a file."""
+
+    name: WorkspaceName = Field(description="The workspace's name.")
+    file: Path = Field(description="The SQLite file to write.")
+
+
+class ImportWorkspaceRequest(_Frozen):
+    """Import a workspace's records from an export file."""
+
+    file: Path = Field(description="The SQLite file an export wrote.")
+    name: WorkspaceName = Field(description="The name of the new workspace.")
+
+
+class WorkspaceExportManifest(_Frozen):
+    """What an export file holds: the workspace's details, what was copied and its secret
+    references (never their values)."""
+
+    workspace: str = Field(description="The exported workspace's name.")
+    title: str = Field(default="", description="The exported workspace's title.")
+    exported_at: AwareDatetime = Field(description="When the export was made.")
+    sites: NonNegativeInt = Field(default=0, description="Sites copied.")
+    strategies: NonNegativeInt = Field(default=0, description="Strategies copied.")
+    downloads: NonNegativeInt = Field(default=0, description="Downloads copied.")
+    records: dict[str, NonNegativeInt] = Field(
+        default_factory=dict[str, NonNegativeInt], description="Records copied, by kind."
+    )
+    secrets: list[SecretRef] = Field(
+        default_factory=list[SecretRef],
+        description="Secret references the workspace held (not values).",
+    )
+
+
+class ExportWorkspaceResponse(_Frozen):
+    """The file an export wrote, and its manifest."""
+
+    file: Path = Field(description="The SQLite file written.")
+    manifest: WorkspaceExportManifest = Field(description="What the file holds.")
+
+
+@dataclass
+class _Counts:
+    sites: int = 0
+    strategies: int = 0
+    downloads: int = 0
+    records: dict[str, int] = field(default_factory=dict[str, int])
+
+
+# ---------------------------------------------------------------------------------------------
+# Operations
+# ---------------------------------------------------------------------------------------------
+
+
+class HubOperations:
+    """The hub's workspace operations, on a started WorkspaceServices (and the runtimes, when
+    they are running)."""
+
+    def __init__(
+        self, services: WorkspaceServices, runtimes: WorkspaceRuntimes | None = None
+    ) -> None:
+        self.services = services
+        self.runtimes = runtimes
+
+    @property
+    def hub(self) -> DatabasePlugin:
+        """The hub's own database."""
+        manager = self.services.hub
+        return manager.database(manager.primary)
+
+    @property
+    def settings(self) -> Settings:
+        return self.services.settings
+
+    async def call(self, name: str, request: BaseModel) -> BaseModel:
+        """Run the hub operation called `name`, with `request`."""
+        op = hub_operations()[name]
+        if not isinstance(request, op.request):
+            request = op.request.model_validate(request.model_dump())
+        return await op.method(self, request)
+
+    async def _authorize(self, name: str) -> None:
+        """Only the hub's owner (its key or its user) runs the hub's operations. An agent's
+        token may not, and neither may a chat's."""
+        from udl.interfaces.security import current_principal
+
+        who = current_principal.get()
+        if who is None:
+            return
+        if who.is_chat:
+            raise NotAllowed(
+                f"{name} is not one of the operations a chat's token may call",
+                hint="Only the hub's owner runs the hub's workspace operations.",
+            )
+        if who.is_agent:
+            from udl.plugins.apps.orch.tokens import refused
+
+            refused(who, name, admin=True)
+
+    async def _workspace(self, name: str) -> Workspace:
+        found = await self.hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
+        if not found:
+            raise DoesNotExist(
+                f"No workspace called {name!r}",
+                hint="List the workspaces with `udl workspaces` (or GET /hub/workspaces).",
+            )
+        return found[0]
+
+    async def list_workspaces(self, request: ListWorkspacesRequest) -> WorkspaceList:
+        await self._authorize("list_workspaces")
+        found = await self.hub.list_records(Workspace, RecordQuery())
+        return WorkspaceList(workspaces=sorted(found, key=lambda workspace: workspace.name))
+
+    async def get_workspace(self, request: WorkspaceRequest) -> Workspace:
+        await self._authorize("get_workspace")
+        return await self._workspace(request.name)
+
+    async def create_workspace(self, request: CreateWorkspaceRequest) -> Workspace:
+        await self._authorize("create_workspace")
+        _check_name(request.name)
+        try:
+            await self.hub.upsert_record(Workspace(name=request.name, title=request.title))
+        except DuplicateKey as e:
+            raise AlreadyExists(
+                f"There already is a workspace called {request.name!r}",
+                hint="Choose another name, or show it with `udl workspaces show`.",
+            ) from e
+        return await self._workspace(request.name)
+
+    async def suspend_workspace(self, request: WorkspaceRequest) -> Workspace:
+        await self._authorize("suspend_workspace")
+        workspace = await self._workspace(request.name)
+        if workspace.status is WorkspaceStatus.SUSPENDED:
+            return workspace
+        if self.runtimes is not None:
+            await self.runtimes.stop(request.name)
+        await self.services.suspend(request.name)
+        return await self._workspace(request.name)
+
+    async def resume_workspace(self, request: WorkspaceRequest) -> Workspace:
+        await self._authorize("resume_workspace")
+        workspace = await self._workspace(request.name)
+        if workspace.status is WorkspaceStatus.DELETING:
+            raise NotAllowed(
+                f"The workspace {request.name!r} is being deleted",
+                hint="Create a workspace with the same name once the deletion has finished.",
+            )
+        if workspace.status is WorkspaceStatus.ACTIVE:
+            return workspace
+        await self.services.resume(request.name)
+        return await self._workspace(request.name)
+
+    async def delete_workspace(self, request: DeleteWorkspaceRequest) -> Workspace:
+        await self._authorize("delete_workspace")
+        workspace = await self._workspace(request.name)
+        if request.confirm != workspace.name:
+            raise ConfigError(
+                f"Deleting workspace {workspace.name!r} needs its name as confirmation",
+                hint=f"Pass confirm={workspace.name!r} (--confirm {workspace.name}).",
+            )
+        if workspace.node_db:
+            raise NotAllowed(
+                f"The workspace {workspace.name!r} uses the node's own database and cannot be "
+                "deleted",
+                hint="Remove it from [hub.workspaces] in the config instead.",
+            )
+        if await self._shares_the_hubs_database(workspace):
+            raise NotAllowed(
+                f"The workspace {workspace.name!r} uses the hub's own database and cannot be "
+                "deleted",
+                hint="Remove it from [hub.workspaces] in the config instead.",
+            )
+        # (Mark it first: every udl sees it is deleting and refuses to start it.)
+        await self.hub.upsert_record(
+            workspace.model_copy(update={"status": WorkspaceStatus.DELETING})
+        )
+        try:
+            if self.runtimes is not None:
+                await self.runtimes.stop(workspace.name)
+            await self.services.close(workspace.name)
+            await self._drop_secrets(workspace.name)
+            await self._drop_databases(workspace)
+            await self.hub.delete_record(Workspace, workspace.id)
+        except Exception:
+            # (Leave it marked deleting: it is not active, and can be looked at.)
+            raise
+        return workspace.model_copy(update={"status": WorkspaceStatus.DELETING})
+
+    async def export_workspace(self, request: ExportWorkspaceRequest) -> ExportWorkspaceResponse:
+        await self._authorize("export_workspace")
+        workspace = await self._workspace(request.name)
+        if workspace.status is WorkspaceStatus.DELETING:
+            raise NotAllowed(
+                f"The workspace {request.name!r} is being deleted",
+                hint="Wait for the deletion to finish.",
+            )
+        path = request.file
+        if path.exists():
+            raise AlreadyExists(
+                f"{path} already exists",
+                hint="Choose a file that does not exist yet.",
+            )
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        service = await self.services.get(request.name)
+        source = service.db.database(service.db.primary)
+        secrets = list(await service.secrets.list())
+        exported_at = self.services.clock.now()
+        target = _sqlite(self.services, "export", path)
+        try:
+            try:
+                await target.connect()
+                counts = await _copy_workspace(source, target)
+            finally:
+                await target.close()
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+        manifest = WorkspaceExportManifest(
+            workspace=workspace.name,
+            title=workspace.title,
+            exported_at=exported_at,
+            sites=counts.sites,
+            strategies=counts.strategies,
+            downloads=counts.downloads,
+            records=counts.records,
+            secrets=secrets,
+        )
+        _manifest_path(path).write_text(manifest.model_dump_json(indent=2))
+        return ExportWorkspaceResponse(file=path, manifest=manifest)
+
+    async def import_workspace(self, request: ImportWorkspaceRequest) -> Workspace:
+        await self._authorize("import_workspace")
+        _check_name(request.name)
+        path = request.file
+        if not path.is_file():
+            raise DoesNotExist(
+                f"The export file {path} does not exist",
+                hint="Give the SQLite file an export wrote.",
+            )
+        manifest = _read_manifest(path)
+        try:
+            await self.hub.upsert_record(
+                Workspace(
+                    name=request.name,
+                    title=manifest.title if manifest is not None else "",
+                )
+            )
+        except DuplicateKey as e:
+            raise AlreadyExists(
+                f"There already is a workspace called {request.name!r}",
+                hint="Choose another name for the imported workspace.",
+            ) from e
+        service: UDLService | None = None
+        source = _sqlite(self.services, "import", path)
+        try:
+            service = await self.services.get(request.name)
+            target = service.db.database(service.db.primary)
+            try:
+                await source.connect()
+                await _copy_workspace(source, target)
+            finally:
+                await source.close()
+        except Exception:
+            if service is not None:
+                await self.services.close(request.name)
+            workspace = await self.hub.list_records(
+                Workspace, RecordQuery(where={"name": request.name}, limit=1)
+            )
+            if workspace:
+                try:
+                    await self._drop_secrets(request.name)
+                    await self._drop_databases(workspace[0])
+                except Exception:
+                    log.warning("Could not clean up after a failed import", exc_info=True)
+                await self.hub.delete_record(Workspace, workspace[0].id)
+            raise
+        return await self._workspace(request.name)
+
+    async def _shares_the_hubs_database(self, workspace: Workspace) -> bool:
+        try:
+            ours = {_storage_key(c.url) for c in self.services.hub.connections}
+        except DatabaseError:
+            return False
+        for connection in connections_for(self.settings, workspace):
+            if _storage_key(connection.url) in ours:
+                return True
+        return False
+
+    async def _drop_secrets(self, name: str) -> None:
+        """Empty the workspace's own secrets (the store removes its `ws/<name>/` prefix)."""
+        await self.services.delete_workspace_secrets(name)
+
+    async def _drop_databases(self, workspace: Workspace) -> None:
+        """Drop the workspace's databases when their plugin can (SQLite files, PostgreSQL
+        schemas/databases, MongoDB databases). A database that cannot be dropped is left as it
+        is and a warning names it."""
+        for connection in connections_for(self.settings, workspace):
+            try:
+                plugin = _plugin(self.services, connection)
+            except ConfigError as error:
+                log.warning(
+                    "Cannot drop %r's database %r: %s",
+                    workspace.name,
+                    connection.name,
+                    error.message,
+                )
+                continue
+            try:
+                await plugin.connect()
+                await plugin.drop_storage()
+            except UDLError as error:
+                log.warning(
+                    "Could not drop %r's database %r: %s",
+                    workspace.name,
+                    connection.name,
+                    error.message,
+                )
+            finally:
+                await plugin.close()
+
+
+def _check_name(name: str) -> None:
+    if not valid_name(name):
+        raise ConfigError(
+            f"{name!r} is not a valid workspace name",
+            hint="Use lowercase letters, digits and hyphens, starting with a letter or digit.",
+        )
+
+
+def _sqlite(services: WorkspaceServices, name: str, path: Path) -> DatabasePlugin:
+    plugin = services.registry.get(DATABASES, "sqlite")
+    return plugin(
+        DBConnectionConfig(name=name, plugin="sqlite", url=f"sqlite:///{path}", primary=True)
+    )
+
+
+def _plugin(services: WorkspaceServices, connection: DBConnectionConfig) -> DatabasePlugin:
+    plugin = services.registry.get(DATABASES, connection.plugin)
+    return plugin(connection)
+
+
+def _manifest_path(file: Path) -> Path:
+    return file.with_name(file.name + ".manifest.json")
+
+
+def _read_manifest(file: Path) -> WorkspaceExportManifest | None:
+    sidecar = _manifest_path(file)
+    if not sidecar.is_file():
+        return None
+    try:
+        return WorkspaceExportManifest.model_validate_json(sidecar.read_text())
+    except Exception:  # noqa: BLE001 - (a missing or bad manifest is not a reason to refuse)
+        return None
+
+
+def _storage_key(url: str) -> tuple[Any, ...]:
+    """What identifies the storage a URL names, for refusing to delete the hub's own database."""
+    try:
+        parsed = make_url(url)
+    except ArgumentError:
+        return ("url", url)
+    backend = parsed.get_backend_name()
+    database = parsed.database
+    if backend == "sqlite":
+        if database in (None, "", ":memory:"):
+            database = ":memory:"
+        else:
+            database = str(expand_path(Path(database)).resolve())
+    elif backend == "mongodb":
+        database = database or "udl"
+    schema = parsed.query.get("udl_schema") if backend in ("postgresql", "postgres") else None
+    if isinstance(schema, tuple):
+        schema = schema[0] if schema else None
+    host = parsed.host.lower() if isinstance(parsed.host, str) else parsed.host
+    return (backend, host, parsed.port, database, schema)
+
+
+async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Counts:
+    counts = _Counts()
+    for site in await source.list_sites(SiteQuery()):
+        await target.upsert_site(site)
+        counts.sites += 1
+        for strategy in await source.strategies_for(site.key):
+            await target.upsert_strategy(strategy)
+            counts.strategies += 1
+    offset = 0
+    while page := await source.list_downloads(DownloadQuery(limit=500, offset=offset)):
+        offset += len(page)
+        for download in page:
+            if await target.get_download(download.id) is None:
+                await target.add_download(download)
+            else:
+                await target.update_download(download)
+            counts.downloads += 1
+    for kind in record_kinds():
+        if kind.scope is RecordScope.HUB:
+            continue
+        total = 0
+        offset = 0
+        while page := await source.list_records(kind, RecordQuery(limit=500, offset=offset)):
+            offset += len(page)
+            for record in page:
+                await _store_record(target, record)
+                total += 1
+        if total:
+            counts.records[kind.kind] = total
+    return counts
+
+
+async def _store_record(target: DatabasePlugin, record: Record) -> None:
+    """Store `record` in `target`, replacing any record with one of its unique keys."""
+    try:
+        await target.upsert_record(record)
+    except DuplicateKey:
+        kind = type(record)
+        for together in kind.unique:
+            key = {name: getattr(record, name) for name in together}
+            if None in key.values():
+                continue
+            for clash in await target.list_records(kind, RecordQuery(where=key)):
+                if clash.id != record.id:
+                    await target.delete_record(kind, clash.id)
+        await target.upsert_record(record)
+
+
+# ---------------------------------------------------------------------------------------------
+# The registry
+# ---------------------------------------------------------------------------------------------
+
+
+def hub_operations() -> dict[str, Operation]:
+    """The hub's own operations, by name."""
+    global _hub_operations
+    found = _hub_operations
+    if found is None:
+        found = _make_hub_operations()
+        _hub_operations = found
+    return found
+
+
+_hub_operations: dict[str, Operation] | None = None
+
+
+def _make_hub_operations() -> dict[str, Operation]:
+    built = [
+        Operation(
+            name="list_workspaces",
+            title="List the hub's workspaces",
+            request=ListWorkspacesRequest,
+            response=WorkspaceList,
+            summary="List the hub's workspaces",
+            description="Every workspace on this hub, with its status, title and database.",
+            method=HubOperations.list_workspaces,
+            api=APISpec("GET", "/hub/workspaces", status=200),
+            hints=OperationHints(read_only=True, idempotent=True, admin=True),
+        ),
+        Operation(
+            name="get_workspace",
+            title="Show one of the hub's workspaces",
+            request=WorkspaceRequest,
+            response=Workspace,
+            summary="Show one of the hub's workspaces",
+            description="A workspace's details, by name.",
+            method=HubOperations.get_workspace,
+            api=APISpec("GET", "/hub/workspaces/{name}", status=200),
+            hints=OperationHints(read_only=True, idempotent=True, admin=True),
+        ),
+        Operation(
+            name="create_workspace",
+            title="Create a workspace",
+            request=CreateWorkspaceRequest,
+            response=Workspace,
+            summary="Create a workspace",
+            description="Create a new workspace on the hub, with its own database.",
+            method=HubOperations.create_workspace,
+            api=APISpec("POST", "/hub/workspaces", status=201),
+            hints=OperationHints(admin=True),
+        ),
+        Operation(
+            name="suspend_workspace",
+            title="Suspend a workspace",
+            request=WorkspaceRequest,
+            response=Workspace,
+            summary="Suspend a workspace",
+            description=(
+                "Suspend a workspace: stop its service and refuse new work until it is resumed."
+            ),
+            method=HubOperations.suspend_workspace,
+            api=APISpec("POST", "/hub/workspaces/{name}/suspend", status=200),
+            hints=OperationHints(idempotent=True, admin=True),
+        ),
+        Operation(
+            name="resume_workspace",
+            title="Resume a workspace",
+            request=WorkspaceRequest,
+            response=Workspace,
+            summary="Resume a workspace",
+            description="Resume a suspended workspace, starting its service again.",
+            method=HubOperations.resume_workspace,
+            api=APISpec("POST", "/hub/workspaces/{name}/resume", status=200),
+            hints=OperationHints(idempotent=True, admin=True),
+        ),
+        Operation(
+            name="delete_workspace",
+            title="Delete a workspace",
+            request=DeleteWorkspaceRequest,
+            response=Workspace,
+            summary="Delete a workspace",
+            description="Delete a workspace and its data, after confirming its name.",
+            method=HubOperations.delete_workspace,
+            api=APISpec("DELETE", "/hub/workspaces/{name}", status=200),
+            hints=OperationHints(destructive=True, admin=True),
+        ),
+        Operation(
+            name="export_workspace",
+            title="Export a workspace",
+            request=ExportWorkspaceRequest,
+            response=ExportWorkspaceResponse,
+            summary="Export a workspace",
+            description=(
+                "Export a workspace's records to a SQLite file, with a manifest of what it holds."
+            ),
+            method=HubOperations.export_workspace,
+            api=APISpec("POST", "/hub/workspaces/{name}/export", status=200),
+            hints=OperationHints(read_only=True, idempotent=True, admin=True),
+        ),
+        Operation(
+            name="import_workspace",
+            title="Import a workspace",
+            request=ImportWorkspaceRequest,
+            response=Workspace,
+            summary="Import a workspace",
+            description="Import a workspace from an export file, as a new workspace.",
+            method=HubOperations.import_workspace,
+            api=APISpec("POST", "/hub/workspaces/import", status=201),
+            hints=OperationHints(admin=True),
+        ),
+    ]
+    return {op.name: op for op in built}

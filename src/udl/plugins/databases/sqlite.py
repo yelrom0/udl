@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 # Local Imports
 from udl.config import DBConnectionConfig, expand_path
-from udl.errors import ConfigError
+from udl.errors import ConfigError, NotAllowed
 from udl.plugins.requirements import Requirement
 
 from .sqlalchemy import SQLAlchemyDatabase
@@ -77,6 +77,16 @@ class SQLitePlugin(SQLAlchemyDatabase):
         if self._file is not None:
             await asyncio.to_thread(_create, self._file)
         await super().connect()
+
+    async def drop_storage(self) -> None:
+        if self._file is None:
+            raise NotAllowed(
+                f"The in-memory database {self.connection.name!r} cannot be dropped",
+                hint="It disappears with the process.",
+            )
+        await self.close()
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            await asyncio.to_thread(Path(f"{self._file}{suffix}").unlink, missing_ok=True)
 
 
 def _create(path: Path) -> None:

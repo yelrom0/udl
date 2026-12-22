@@ -318,6 +318,42 @@ class WorkspaceServices:
                 service.use_workspace_lock(workspace.name)
         return service
 
+    async def suspend(self, name: str) -> Workspace:
+        """Mark a workspace suspended, closing its service. Raises DoesNotExist when it is
+        unknown and NotAllowed when it is being deleted."""
+        workspace = await self._workspace(name)
+        if workspace.status is WorkspaceStatus.SUSPENDED:
+            return workspace
+        if workspace.status is WorkspaceStatus.DELETING:
+            raise NotAllowed(
+                f"The workspace {name!r} is being deleted",
+                hint="It cannot be suspended while it is being deleted.",
+            )
+        updated = await self.hub.upsert_record(
+            workspace.model_copy(update={"status": WorkspaceStatus.SUSPENDED})
+        )
+        await self.close(name)
+        return updated
+
+    async def resume(self, name: str) -> Workspace:
+        """Mark a suspended workspace active again. Raises DoesNotExist when it is unknown and
+        NotAllowed when it is being deleted."""
+        workspace = await self._workspace(name)
+        if workspace.status is WorkspaceStatus.ACTIVE:
+            return workspace
+        if workspace.status is WorkspaceStatus.DELETING:
+            raise NotAllowed(
+                f"The workspace {name!r} is being deleted",
+                hint="It cannot be resumed while it is being deleted.",
+            )
+        return await self.hub.upsert_record(
+            workspace.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+        )
+
+    async def delete_workspace_secrets(self, name: str) -> int:
+        """Forget every secret under the workspace's `ws/<name>/` namespace."""
+        return await self._base_store().delete_prefix(SecretRef.of("ws", name))
+
     async def close(self, name: str) -> None:
         """Close one workspace's service (if it is open) and forget it."""
         async with self._lock_for(name):
@@ -756,6 +792,10 @@ class WorkspaceRuntimes:
             self._runtimes.pop(name, None)
             self._stops.pop(name, None)
             self._tasks.pop(name, None)
+
+    async def stop(self, name: str) -> None:
+        """Stop the workspace's runtime, if it has one."""
+        await self._try_stop(name)
 
     async def _stop_all(self) -> None:
         await asyncio.gather(*(self._try_stop(name) for name in list(self._tasks)))

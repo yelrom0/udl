@@ -241,6 +241,17 @@ class MongoDBPlugin(DatabasePlugin):
             client, self._client = self._client, None
             await client.close()
 
+    async def drop_storage(self) -> None:
+        """Drop the database this connection names."""
+        if self._client is None:
+            return
+        database = self._client.get_default_database(_DEFAULT_DATABASE).name
+        try:
+            with self._errors():
+                await self._client.drop_database(database)
+        finally:
+            await self.close()
+
     async def migrate(self) -> None:
         with self._errors():
             # Stamp a new database; every udl that connects to it at once stamps the same.

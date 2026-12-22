@@ -13,12 +13,13 @@ from typing import ClassVar
 # Package Imports
 from sqlalchemy import Connection, event, func, select
 from sqlalchemy.engine.interfaces import DBAPIConnection
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import ConnectionPoolEntry
 
 # Local Imports
 from udl.config import DBConnectionConfig
-from udl.errors import ConfigError
+from udl.errors import ConfigError, NotAllowed
 from udl.plugins.requirements import Requirement
 
 from .sqlalchemy import SQLAlchemyDatabase
@@ -101,6 +102,46 @@ class PostgresPlugin(SQLAlchemyDatabase):
 
     def _lock_schema(self, conn: Connection) -> None:
         conn.execute(select(func.pg_advisory_xact_lock(_SCHEMA_LOCK)))
+
+    async def drop_storage(self) -> None:
+        """Drop the workspace's schema (when `udl_schema` names one) or its database."""
+        from psycopg import sql
+
+        if self._schema is not None:
+            schema = self._schema
+            try:
+                async with self.engine.begin() as conn:
+                    await conn.exec_driver_sql(
+                        sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE")
+                        .format(sql.Identifier(schema))
+                        .as_string()
+                    )
+            except SQLAlchemyError as e:
+                raise self._error(e) from e
+            finally:
+                await self.close()
+            return
+        database = self.url.database
+        if not database:
+            raise NotAllowed(
+                f"The PostgreSQL connection {self.connection.name!r} names no database",
+                hint="Name the database in its URL.",
+            )
+        maintenance = "postgres" if database != "postgres" else "template1"
+        engine = create_async_engine(self.url.set(database=maintenance))
+        try:
+            async with engine.connect() as conn:
+                await conn.execution_options(isolation_level="AUTOCOMMIT")
+                await conn.exec_driver_sql(
+                    sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)")
+                    .format(sql.Identifier(database))
+                    .as_string()
+                )
+        except SQLAlchemyError as e:
+            raise self._error(e) from e
+        finally:
+            await engine.dispose()
+            await self.close()
 
     def _before_migrate(self, conn: Connection) -> None:
         if self._schema is None:
