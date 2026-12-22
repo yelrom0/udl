@@ -175,12 +175,14 @@ async def test_every_secret_is_in_no_record_event_transcript_log_or_argv(
             "workspace_db": (
                 f"postgresql://udl:{VALUES['hub_workspace']}@db/udl?udl_schema=ws_{{workspace}}"
             ),
+            "workspaces": {"default": {"local": True}},
         }
     )
     async with UDLService(
         settings(tmp_path, api=APISettings(api_key=SecretStr("test-key")), hub=hub),
         registry=sweep_registry(),
     ) as service:
+        service.workspace = "default"
         SECRETS.append(service.secrets)
         await service.secrets.set(SecretRef.of("op", "vault", "item"), SecretStr("op://vault/item"))
         real_run = LocalShell.run

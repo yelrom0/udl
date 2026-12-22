@@ -20,6 +20,9 @@ from pathlib import Path
 # Package Imports
 import asyncssh
 
+# Local Imports
+from udl.process import close_pipes
+
 # The user the test server lets in, and the `~/.ssh/config` host name it is reached by.
 USER = "udl-test"
 NAME = "udl-test-host"
@@ -60,6 +63,7 @@ async def _serve(process: asyncssh.SSHServerProcess[str]) -> None:
         process.exit(1)
         return
     feeding_stdin = shell.stdin  # (pyright does not keep a check into a nested function)
+    reading = shell.stdout
 
     async def pump_in() -> None:
         """Feed the command whatever the client sends (a secret's lines, or a prompt)."""
@@ -74,12 +78,19 @@ async def _serve(process: asyncssh.SSHServerProcess[str]) -> None:
                 feeding_stdin.close()
 
     feeding = asyncio.create_task(pump_in())
+
+    async def pump_out() -> None:
+        try:
+            while chunk := await reading.read(4096):
+                writer.write(chunk.decode(errors="replace"))
+                await writer.drain()
+        except OSError, asyncssh.Error:  # (the channel went away)
+            pass
+
+    pumping = asyncio.create_task(pump_out())
+    waiting = asyncio.create_task(shell.wait())
     try:
-        while chunk := await shell.stdout.read(4096):
-            writer.write(chunk.decode(errors="replace"))
-            await writer.drain()
-    except OSError, asyncssh.Error:  # (the channel went away)
-        pass
+        await asyncio.wait({pumping, waiting}, return_when=asyncio.FIRST_COMPLETED)
     finally:
         feeding.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -93,6 +104,18 @@ async def _serve(process: asyncssh.SSHServerProcess[str]) -> None:
                 with contextlib.suppress(ProcessLookupError):
                     shell.kill()
                 await shell.wait()
+        # (A child the command started can still hold the write end of its output: give the
+        # pump up to a second to reach the end, then close our side of the pipes once the
+        # command has ended, as udl does for a stopped program.)
+        await asyncio.wait({pumping}, timeout=1.0)
+        close_pipes(shell)
+        if not pumping.done():
+            pumping.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await pumping
+        waiting.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await waiting
         with contextlib.suppress(Exception):  # (the channel may already be gone)
             process.exit(shell.returncode or 0)
 
