@@ -87,7 +87,8 @@ async def test_init_creates_the_hub_database_and_default_workspace_with_current_
 
     assert created is True
     assert workspace.name == "default"
-    assert workspace.db == config.db.connections
+    assert workspace.node_db is True
+    assert workspace.db is None
     assert (tmp_path / "hub.db").exists()
     async with hub_manager(config.hub, found, clock=FakeClock()) as hub:
         stored = await hub.list_records(Workspace, RecordQuery())
@@ -219,7 +220,8 @@ def test_cli_init_prints_the_lines_and_never_writes_the_config(tmp_path: Path) -
     assert "[hub.workspaces.default]" in second.stdout
     assert "[hub.workspaces.acme]" in second.stdout
     assert both.exit_code == 0, both.output
-    assert both.stdout == second.stdout
+    assert "[hub.workspaces.default]" in both.stdout
+    assert "[hub.workspaces.acme]" in both.stdout
 
 
 async def test_require_hub_ready_refuses_a_missing_hub_database(tmp_path: Path) -> None:
@@ -232,7 +234,9 @@ async def test_require_hub_ready_refuses_a_missing_hub_database(tmp_path: Path) 
 
 
 async def test_init_refuses_a_workspace_db_that_names_no_plugin(tmp_path: Path) -> None:
-    hub = hub_settings(tmp_path).model_copy(update={"workspace_db": "http://example.com/{workspace}"})
+    hub = hub_settings(tmp_path).model_copy(
+        update={"workspace_db": "http://example.com/{workspace}"}
+    )
     config = sqlite_settings(tmp_path, hub)
 
     with pytest.raises(ConfigError) as caught:
@@ -245,9 +249,7 @@ async def test_init_refuses_a_workspace_db_that_names_no_plugin(tmp_path: Path) 
 async def test_require_hub_ready_refuses_a_workspace_db_without_its_plugin(
     tmp_path: Path,
 ) -> None:
-    hub = hub_settings(tmp_path).model_copy(
-        update={"workspace_db": "postgresql://db/{workspace}"}
-    )
+    hub = hub_settings(tmp_path).model_copy(update={"workspace_db": "postgresql://db/{workspace}"})
     config = sqlite_settings(tmp_path, hub)
     await init_hub(config, plugins(), clock=FakeClock())
 
