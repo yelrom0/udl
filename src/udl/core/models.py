@@ -267,6 +267,42 @@ class Deleted(_Frozen):
     """False when there was nothing to delete."""
 
 
+class PairBrowserRequest(_Frozen):
+    """Ask for a link that pairs a new browser with this udl."""
+
+
+class PairBrowserInfo(_Frozen):
+    links: list[str]
+    """The pairing link or links (the code is in the fragment, never sent to a server)."""
+    expires_at: AwareDatetime | None = None
+    """When the code expires, or None when the server has no API key and is open."""
+
+
+class ListBrowsersRequest(_Frozen):
+    """List the browsers paired with this udl."""
+
+
+class BrowserInfo(_Frozen):
+    id: UUID
+    """The session's id (for `forget_browser`)."""
+    label: str
+    """The browser and system, from its User-Agent."""
+    last_seen_at: AwareDatetime
+    """When it was last used."""
+    expires_at: AwareDatetime
+    """When its session expires (unless a use slides it)."""
+
+
+class BrowserList(_Frozen):
+    browsers: list[BrowserInfo]
+    """The paired browsers, newest first."""
+
+
+class ForgetBrowserRequest(_Frozen):
+    id: UUID
+    """The browser session to end."""
+
+
 # ---------------------------------------------------------------------------------------------
 # Tag chains
 # ---------------------------------------------------------------------------------------------

@@ -356,7 +356,8 @@ class WebSettings(_Frozen):
     """The [web] table: the web UI, which `udl serve` serves at /ui."""
 
     enabled: bool = True
-    session_hours: PositiveInt = 12
+    session_hours: PositiveInt = 720
+    pairing_minutes: PositiveInt = 5
     # Folders of UI plugins (each a folder with a manifest.json).
     ui_plugin_dirs: list[ExpandedPath] = Field(
         default_factory=lambda: [config_dir() / "ui-plugins"]

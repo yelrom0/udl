@@ -98,6 +98,9 @@ MATRIX: dict[str, tuple[str, str]] = {
     "list_ai_models": ("ai models", "GET /ai/models"),
     "get_secrets_status": ("secrets status", "GET /secrets"),
     "set_onepassword_token": ("secrets onepassword login", "PUT /secrets/onepassword"),
+    "pair_browser": ("web pair", "POST /web/pairing"),
+    "list_browsers": ("web browsers", "GET /web/browsers"),
+    "forget_browser": ("web forget", "DELETE /web/browsers/{id}"),
     "list_workspaces": ("workspaces", "GET /hub/workspaces"),
     "get_workspace": ("workspaces show", "GET /hub/workspaces/{name}"),
     "create_workspace": ("workspaces create", "POST /hub/workspaces"),
@@ -118,6 +121,7 @@ CLI_ONLY = {
     "service uninstall",
     "browser login",
     "chain wizard",
+    "web open",
     "hub init",
 }
 # A job's events, and the events and runs, as they happen (SSE): streams, not operations.
