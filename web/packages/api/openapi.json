@@ -16747,6 +16747,18 @@
             "$ref": "#/components/schemas/AutomationState",
             "description": "Who runs this workspace's automations."
           },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why this workspace's status could not be read, when it could not (no passwords).",
+            "title": "Error"
+          },
           "here": {
             "anyOf": [
               {

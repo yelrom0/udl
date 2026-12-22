@@ -116,6 +116,8 @@ class WorkspaceRuntimeStatus(BaseModel):
     """When this workspace's lease expires unless its holder renews it."""
     here: str | None = None
     """This udl's own name, when it runs this workspace's runtime."""
+    error: str | None = None
+    """Why this workspace's status could not be read, when it could not (no passwords)."""
 
 
 class RuntimeStatus(BaseModel):
@@ -257,7 +259,8 @@ class AutomationRuntime:
             log.warning("Could not claim the automations' lease: %s", e)
             return False
 
-    async def _begin(self) -> _Work:
+    async def _begin(self) -> _Work | None:
+        self._scheduler_ready.clear()
         log.info("This udl runs the automations (as %s)", self.holder)
         try:
             await self.service.runner.recover()
@@ -265,7 +268,19 @@ class AutomationRuntime:
             log.warning("Could not read the runs to clean them up: %s", e)
         stop = asyncio.Event()
         work = _Work(asyncio.create_task(self._serve(stop), name="udl automations' work"), stop)
-        await self._scheduler_ready.wait()
+        ready = asyncio.create_task(self._scheduler_ready.wait())
+        stopping = asyncio.create_task(self._stopping.wait())
+        try:
+            await asyncio.wait({ready, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in (ready, stopping):
+                waiter.cancel()
+        if self._stopping.is_set():
+            stop.set()
+            work.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await work.task
+            return None
         self.active = True
         return work
 

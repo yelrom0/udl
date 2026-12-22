@@ -887,12 +887,15 @@ def status(console: Console, shown: RuntimeStatus) -> None:
 
 
 def _workspace_runtime(found: WorkspaceRuntimeStatus) -> str:
-    said = {
-        AutomationState.RUNNING: "[green]running here[/]",
-        AutomationState.ELSEWHERE: f"running in [bold]{escape(found.holder or '')}[/]",
-        AutomationState.STOPPED: "[yellow]stopped[/]",
-        AutomationState.DISABLED: "disabled",
-    }[found.automations]
+    if found.error is not None:
+        said = f"[red]failing[/]: {escape(found.error)}"
+    else:
+        said = {
+            AutomationState.RUNNING: "[green]running here[/]",
+            AutomationState.ELSEWHERE: f"running in [bold]{escape(found.holder or '')}[/]",
+            AutomationState.STOPPED: "[yellow]stopped[/]",
+            AutomationState.DISABLED: "disabled",
+        }[found.automations]
     label = escape(found.name)
     if found.status is not WorkspaceStatus.ACTIVE:
         label += f" ({found.status.value})"

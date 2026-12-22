@@ -353,11 +353,21 @@ class UDLService:
             progress_interval=progress_interval,
             on_end=self._download_ended,
         )
-        self._lock = lock if lock is not None else InstanceLock(data_dir() / "udl.lock")
+        if lock is not None:
+            self._lock = lock
+        elif workspace is not None:
+            self._lock = InstanceLock(data_dir() / "workspaces" / f"{workspace}.lock")
+        else:
+            self._lock = InstanceLock(data_dir() / "udl.lock")
         self._secrets = secrets
         self._plugin_settings = PluginSettingsManager(
             settings, registry, self.db, lambda: self.secrets
         )
+
+    def use_workspace_lock(self, workspace: str) -> None:
+        """Hold this workspace's own instance lock (a service a hub made for it)."""
+        self._lock.release()
+        self._lock = InstanceLock(data_dir() / "workspaces" / f"{workspace}.lock")
 
     @property
     def secrets(self) -> SecretStore:

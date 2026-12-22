@@ -18,9 +18,10 @@ runtime separately.
 import asyncio
 import contextlib
 import logging
+import re
 from datetime import timedelta
 from types import TracebackType
-from typing import TYPE_CHECKING, Final, Self
+from typing import Final, Self
 
 # Local Imports
 from udl.automations.runtime import (
@@ -43,13 +44,18 @@ from udl.hub.records import Workspace, WorkspaceStatus
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.secrets.base import SecretStore
 
-if TYPE_CHECKING:
-    pass
-
 log = logging.getLogger(__name__)
 
 RECHECK: Final = timedelta(seconds=5)
 """How often the hub's runtime supervisor looks at its workspaces again."""
+
+_PASSWORD_IN_URL: Final = re.compile(r"(://[^:/@\s]+:)([^@\s]+)(@)")
+"""The password part of a URL in an error message."""
+
+
+def _without_passwords(text: str) -> str:
+    """`text` with the passwords in any URLs in it hidden."""
+    return _PASSWORD_IN_URL.sub(r"\1***\3", text)
 
 
 class WorkspaceServices:
@@ -77,8 +83,14 @@ class WorkspaceServices:
             hub if hub is not None else hub_manager(settings.hub, registry, clock=self.clock)
         )
         self._services: dict[str, UDLService] = {}
-        self._lock = asyncio.Lock()
+        self._locks: dict[str, asyncio.Lock] = {}
         self._connected = False
+
+    def _lock_for(self, name: str) -> asyncio.Lock:
+        lock = self._locks.get(name)
+        if lock is None:
+            lock = self._locks[name] = asyncio.Lock()
+        return lock
 
     @property
     def hub(self) -> DBManager:
@@ -114,17 +126,14 @@ class WorkspaceServices:
     async def _workspace(self, name: str) -> Workspace:
         found = await self._hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
         if not found:
-            raise DoesNotExist(
-                f"No workspace called {name!r}",
-                hint="`udl workspaces` lists them.",
-            )
+            raise DoesNotExist(f"No workspace called {name!r}")
         return found[0]
 
     async def get(self, name: str) -> UDLService:
         """The workspace's service, started on first use and cached. Raises DoesNotExist for an
         unknown workspace and NotAllowed when it is suspended or being deleted."""
         await self._connect()
-        async with self._lock:
+        async with self._lock_for(name):
             workspace = await self._workspace(name)
             if workspace.status is WorkspaceStatus.SUSPENDED:
                 raise NotAllowed(
@@ -140,7 +149,12 @@ class WorkspaceServices:
             if cached is not None:
                 return cached
             service = self._build(workspace)
-            await service.start()
+            try:
+                await service.start()
+            except Exception:
+                with contextlib.suppress(Exception):
+                    await service.close()
+                raise
             self._services[name] = service
             return service
 
@@ -162,23 +176,27 @@ class WorkspaceServices:
         else:
             service = self._make_service(config)
             service.workspace = workspace.name
+            service.use_workspace_lock(workspace.name)
         return service
 
     async def close(self, name: str) -> None:
         """Close one workspace's service (if it is open) and forget it."""
-        async with self._lock:
+        async with self._lock_for(name):
             service = self._services.pop(name, None)
-        if service is not None:
-            await service.close()
+            if service is not None:
+                await service.close()
 
     async def close_all(self) -> None:
         """Close every workspace's service."""
-        async with self._lock:
-            services = list(self._services.values())
-            self._services.clear()
-        for service in services:
-            with contextlib.suppress(Exception):
-                await service.close()
+        for name in sorted(set(self._services) | set(self._locks)):
+            async with self._lock_for(name):
+                service = self._services.pop(name, None)
+                if service is None:
+                    continue
+                try:
+                    await service.close()
+                except Exception:
+                    log.exception("Closing workspace %r failed", name)
 
     # -- the supervisor's questions -----------------------------------------------------------
 
@@ -189,12 +207,9 @@ class WorkspaceServices:
         if cached is not None:
             return await _has_work(cached.db, self.settings, self.registry)
         db = self._manager_for(workspace)
-        await db.connect()
         try:
+            await db.connect()
             return await _has_work(db, self.settings, self.registry)
-        except Exception as e:  # noqa: BLE001 - a broken workspace is reported, not fatal
-            log.warning("Could not read workspace %r: %s", workspace.name, e)
-            return False
         finally:
             await db.close()
 
@@ -230,45 +245,53 @@ class WorkspaceServices:
                 status=workspace.status,
                 automations=AutomationState.STOPPED,
             )
-        service = self._services.get(workspace.name)
-        if service is not None:
-            state, lease = await automations_state(service)
-            runtime = service.runtime
+        try:
+            service = self._services.get(workspace.name)
+            if service is not None:
+                state, lease = await automations_state(service)
+                runtime = service.runtime
+                return WorkspaceRuntimeStatus(
+                    name=workspace.name,
+                    status=workspace.status,
+                    automations=state,
+                    holder=lease.holder if lease is not None else None,
+                    lease_expires_at=lease.expires_at if lease is not None else None,
+                    here=runtime.holder if runtime is not None else None,
+                )
+            db = self._manager_for(workspace)
+            try:
+                await db.connect()
+                found = await db.list_records(Lease, RecordQuery(where={"name": LEASE}, limit=1))
+            finally:
+                await db.close()
+            lease = found[0] if found else None
+            now = self.clock.now()
+            state = (
+                AutomationState.ELSEWHERE
+                if lease is not None and lease.expires_at > now
+                else AutomationState.STOPPED
+            )
             return WorkspaceRuntimeStatus(
                 name=workspace.name,
                 status=workspace.status,
                 automations=state,
                 holder=lease.holder if lease is not None else None,
                 lease_expires_at=lease.expires_at if lease is not None else None,
-                here=runtime.holder if runtime is not None else None,
             )
-        db = self._manager_for(workspace)
-        await db.connect()
-        try:
-            found = await db.list_records(Lease, RecordQuery(where={"name": LEASE}, limit=1))
-        finally:
-            await db.close()
-        lease = found[0] if found else None
-        now = self.clock.now()
-        state = (
-            AutomationState.ELSEWHERE
-            if lease is not None and lease.expires_at > now
-            else AutomationState.STOPPED
-        )
-        return WorkspaceRuntimeStatus(
-            name=workspace.name,
-            status=workspace.status,
-            automations=state,
-            holder=lease.holder if lease is not None else None,
-            lease_expires_at=lease.expires_at if lease is not None else None,
-        )
+        except Exception as e:  # noqa: BLE001 - one workspace's failure must not hide the rest
+            return WorkspaceRuntimeStatus(
+                name=workspace.name,
+                status=workspace.status,
+                automations=AutomationState.STOPPED,
+                error=_without_passwords(str(e)),
+            )
 
 
 async def _has_work(db: DBManager, settings: Settings, registry: PluginRegistry) -> bool:
     """Whether `db` holds a subscription, schedule or app setting."""
-    if await db.list_records(Subscription, RecordQuery(limit=1)):
+    if await db.list_records(Subscription, RecordQuery(where={"enabled": True}, limit=1)):
         return True
-    if await db.list_records(Schedule, RecordQuery(limit=1)):
+    if await db.list_records(Schedule, RecordQuery(where={"enabled": True}, limit=1)):
         return True
     if settings.apps:
         return True
@@ -314,6 +337,7 @@ class WorkspaceRuntimes:
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._ready = asyncio.Event()
+        self._failing: set[str] = set()
 
     @property
     def runtimes(self) -> dict[str, AutomationRuntime]:
@@ -361,54 +385,104 @@ class WorkspaceRuntimes:
             self._ready.set()
             await self._stop_all()
 
+    def _failed(self, name: str, error: BaseException) -> None:
+        if name not in self._failing:
+            self._failing.add(name)
+            log.error("Workspace %r failed: %s", name, error, exc_info=error)
+
+    def _recovered(self, name: str) -> None:
+        if name in self._failing:
+            self._failing.discard(name)
+            log.info("Workspace %r works again", name)
+
     async def reconcile(self) -> None:
-        """Start the runtimes that should run, and stop those that should not."""
+        """Start the runtimes that should run, and stop those that should not. Each workspace is
+        handled on its own: a broken one is logged once, retried later, and never stops the
+        others."""
         if not self.services.settings.automations.enabled:
             for name in list(self._runtimes):
-                await self._stop_runtime(name)
+                await self._try_stop(name)
             return
         workspaces = await self.services.workspaces()
         active = [
             workspace for workspace in workspaces if workspace.status is WorkspaceStatus.ACTIVE
         ]
         active_names = {workspace.name for workspace in active}
-        for name in list(self._runtimes):
-            if name not in active_names:
-                await self._stop_runtime(name)
-        work: set[str] = set()
-        for workspace in active:
-            if workspace.name in self._runtimes:
+        for workspace in workspaces:
+            if workspace.name in active_names:
                 continue
-            if await self.services.has_work(workspace):
-                work.add(workspace.name)
-        desired: set[str] = set(work) | (set(self._runtimes) & active_names)
-        for workspace in sorted(active, key=lambda found: found.name):
-            if len(desired) >= self.max_active:
+            try:
+                if workspace.name in self._runtimes or workspace.name in self._tasks:
+                    await self._stop_runtime(workspace.name)
+                await self.services.close(workspace.name)
+            except Exception as e:  # noqa: BLE001 - a broken workspace must not stop the rest
+                self._failed(workspace.name, e)
+            else:
+                self._recovered(workspace.name)
+
+        with_work: list[Workspace] = []
+        idle: list[Workspace] = []
+        for workspace in active:
+            name = workspace.name
+            if name in self._runtimes:
+                self._recovered(name)
+                continue
+            try:
+                has = await self.services.has_work(workspace)
+            except Exception as e:  # noqa: BLE001 - a broken workspace must not stop the rest
+                self._failed(name, e)
+                idle.append(workspace)
+                continue
+            if has:
+                with_work.append(workspace)
+            else:
+                idle.append(workspace)
+
+        attempted: set[str] = set()
+        for workspace in sorted(with_work, key=lambda found: found.name):
+            attempted.add(workspace.name)
+            await self._try_start(workspace.name)
+        for workspace in sorted(idle, key=lambda found: found.name):
+            if workspace.name in attempted:
+                continue
+            if len(self._runtimes) >= self.max_active:
                 break
-            desired.add(workspace.name)
-        for name in sorted(desired):
-            if name not in self._runtimes:
-                await self._start_runtime(name)
+            await self._try_start(workspace.name)
+
+    async def _try_start(self, name: str) -> None:
+        try:
+            await self._start_runtime(name)
+        except Exception as e:  # noqa: BLE001 - a broken workspace must not stop the rest
+            self._failed(name, e)
+        else:
+            self._recovered(name)
+
+    async def _try_stop(self, name: str) -> None:
+        try:
+            await self._stop_runtime(name)
+        except Exception as e:  # noqa: BLE001 - a broken workspace must not stop the rest
+            self._failed(name, e)
+        else:
+            self._recovered(name)
 
     async def _start_runtime(self, name: str) -> None:
         service = await self.services.get(name)
         runtime = AutomationRuntime(service)
         stop = asyncio.Event()
-        started = asyncio.Event()
+        failure: BaseException | None = None
         self._runtimes[name] = runtime
         self._stops[name] = stop
 
         async def run() -> None:
+            nonlocal failure
             try:
                 async with runtime:
-                    started.set()
                     await stop.wait()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                log.exception("The runtime of workspace %r failed", name)
+            except Exception as e:  # noqa: BLE001 - reported once by reconcile
+                failure = e
                 runtime.ready.set()
-                started.set()
             finally:
                 self._runtimes.pop(name, None)
                 self._stops.pop(name, None)
@@ -416,23 +490,23 @@ class WorkspaceRuntimes:
 
         self._tasks[name] = asyncio.create_task(run(), name=f"udl workspace {name} runtime")
         await runtime.ready.wait()
+        if failure is not None:
+            raise failure
 
     async def _stop_runtime(self, name: str) -> None:
         stop = self._stops.get(name)
         task = self._tasks.get(name)
-        if stop is not None:
-            stop.set()
-        if task is not None:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        self._runtimes.pop(name, None)
-        self._stops.pop(name, None)
-        self._tasks.pop(name, None)
+        try:
+            if stop is not None:
+                stop.set()
+            if task is not None:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        finally:
+            self._runtimes.pop(name, None)
+            self._stops.pop(name, None)
+            self._tasks.pop(name, None)
 
     async def _stop_all(self) -> None:
         for name in list(self._tasks):
-            await self._stop_runtime(name)
-
-
-# (A descriptive alias for callers that name the supervisor by what it does.)
-WorkspaceRuntimeSupervisor = WorkspaceRuntimes
+            await self._try_stop(name)
