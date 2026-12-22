@@ -1,7 +1,7 @@
 /**
  * Signing in: this browser is paired with udl once, by a one-time link (`udl web open` on
- * udl's machine, or `udl web pair` for another device), and the API key is still there behind
- * "Use the API key instead" for a script or a browser that cannot pair.
+ * udl's machine, or `udl web pair` there for another device), and the API key is still there
+ * behind "Use the API key instead" for a script or a browser that cannot pair.
  */
 
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
@@ -35,7 +35,8 @@ function LoginPage() {
 						On udl's machine, run <code>udl web open</code>.
 					</p>
 					<p>
-						On another device, run <code>udl web pair</code> and open the link it prints.
+						For another device, run <code>udl web pair</code> on udl's machine and open the link it
+						prints on that device.
 					</p>
 				</div>
 				{showKey ? (

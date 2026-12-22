@@ -31,7 +31,8 @@ from uuid import UUID
 
 # Package Imports
 from fastapi import FastAPI
-from pydantic import BaseModel, ConfigDict, SecretStr, model_validator
+from fastapi.sse import EventSourceResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -87,7 +88,7 @@ class SignInRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     api_key: SecretStr | None = None
-    pairing: str | None = None
+    pairing: str | None = Field(default=None, max_length=43)  # (a real code is 43 chars)
 
     @model_validator(mode="after")
     def exactly_one(self) -> SignInRequest:
@@ -224,7 +225,6 @@ class SessionStore:
 
     async def live(self) -> int:
         """How many sessions have not expired (the expired ones are dropped first)."""
-        await self._sweep_sessions()
         return await self.count()
 
     async def count(self) -> int:
@@ -387,21 +387,30 @@ def local_host(host: str) -> str:
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
-def pairing_links(settings: Settings, code: str) -> list[str]:
-    """The URLs a pairing code may be opened at: the public URL if set; else the one address
-    the API listens on when api.host names one, or loopback and this machine's host name when
-    it listens beyond loopback."""
+def _web_bases(settings: Settings) -> list[str]:
+    """The base URLs this udl's web UI may be reached at: the public URL if set; else the one
+    address the API listens on when api.host names one, or loopback and this machine's host name
+    when it listens beyond loopback."""
     if settings.web.public_url:
-        base = settings.web.public_url.rstrip("/")
-        return [f"{base}/ui/pair#{code}"]
+        return [settings.web.public_url.rstrip("/")]
     port = settings.api.port
     host = settings.api.host
     if host and not _is_loopback(host) and not _is_wildcard(host):
-        return [f"http://{local_host(host)}:{port}/ui/pair#{code}"]
-    links = [f"http://127.0.0.1:{port}/ui/pair#{code}"]
+        return [f"http://{local_host(host)}:{port}"]
+    bases = [f"http://127.0.0.1:{port}"]
     if not _is_loopback(host):
-        links.append(f"http://{socket.gethostname()}:{port}/ui/pair#{code}")
-    return links
+        bases.append(f"http://{socket.gethostname()}:{port}")
+    return bases
+
+
+def web_links(settings: Settings) -> list[str]:
+    """The URLs the web UI is reached at (without a pairing code: the server is open)."""
+    return [f"{base}/ui/" for base in _web_bases(settings)]
+
+
+def pairing_links(settings: Settings, code: str) -> list[str]:
+    """The URLs a pairing code may be opened at (see _web_bases)."""
+    return [f"{base}/ui/pair#{code}" for base in _web_bases(settings)]
 
 
 def add_session_routes(app: FastAPI, settings: Settings) -> None:
@@ -452,6 +461,7 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
         return answer
 
     async def sign_out(request: Request) -> Response:
+        check_write_origin(settings, request.method, request.headers)
         await store.sign_out(request.cookies.get(SESSION_COOKIE))
         answer = Response(status_code=204)
         answer.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
@@ -462,6 +472,13 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
         Route("/session", sign_out, methods=["DELETE"]),
     ):
         app.router.routes.insert(0, route)
+
+
+def _is_stream(request: Request) -> bool:
+    """Whether the matched route is a server-sent-events stream (its own Response, which would
+    lose a renewed cookie): decided by the route's kind, not its path."""
+    route = request.scope.get("route")
+    return getattr(route, "response_class", None) is EventSourceResponse
 
 
 async def authenticate(
@@ -485,7 +502,7 @@ async def authenticate(
         return OWNER
     store: SessionStore = request.app.state.sessions
     token = request.cookies.get(SESSION_COOKIE)
-    checked = await store.check(token, slide=request.url.path.rstrip("/") != "/events/stream")
+    checked = await store.check(token, slide=not _is_stream(request))
     if not checked.live:
         raise Unauthorized(
             f"This udl server needs its API key, in the {API_KEY_HEADER} header, or a session",

@@ -202,7 +202,7 @@ from udl.integrations.models import (
 )
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.security import Principal, current_principal
-from udl.interfaces.web.sessions import SessionStore, pairing_links
+from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -1916,9 +1916,9 @@ class UDLService:
     async def pair_browser(self, request: PairBrowserRequest) -> PairBrowserInfo:
         """Make a one-time code that pairs a new browser with this udl, and give its link (or
         links). The code is in the link's fragment, never sent in a request or a log. Without an
-        api.api_key the server is open: the link is plain /ui/."""
+        api.api_key the server is open: the link is the plain web UI URL."""
         if self.settings.api.api_key is None:
-            return PairBrowserInfo(links=["/ui/"], expires_at=None)
+            return PairBrowserInfo(links=web_links(self.settings), expires_at=None)
         code, expires = await self.sessions.new_pairing()
         return PairBrowserInfo(links=pairing_links(self.settings, code), expires_at=expires)
 
