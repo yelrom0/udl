@@ -581,7 +581,7 @@ def _manifest_path(file: Path) -> Path:
 
 
 def _remove(path: Path) -> None:
-    _remove(path)
+    path.unlink(missing_ok=True)
 
 
 def _read_manifest(file: Path) -> WorkspaceExportManifest | None:
