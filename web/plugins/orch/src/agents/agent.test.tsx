@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { fakeCtx, settle } from "../testing/fake";
 import { AgentPage } from "./agent";
@@ -398,11 +398,13 @@ describe("an agent's page (29.6)", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Send" }));
 		await settle();
 
-		expect(fake.calls.find((one) => one.name === "orch_send")?.request).toEqual({
-			agent: "deepseek-a",
-			text: "How is it going?",
+		await waitFor(() => {
+			expect(fake.calls.find((one) => one.name === "orch_send")?.request).toEqual({
+				agent: "deepseek-a",
+				text: "How is it going?",
+			});
+			expect((screen.getByLabelText("Say something to it") as HTMLTextAreaElement).value).toBe("");
 		});
-		expect((screen.getByLabelText("Say something to it") as HTMLTextAreaElement).value).toBe("");
 	});
 
 	it("says why when udl refuses what it was told", async () => {
@@ -421,7 +423,9 @@ describe("an agent's page (29.6)", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Send" }));
 		await settle();
 
-		expect(fake.toasts).toEqual([{ message: "it is not in a session", kind: "error" }]);
+		await waitFor(() => {
+			expect(fake.toasts).toEqual([{ message: "it is not in a session", kind: "error" }]);
+		});
 	});
 
 	it("pauses it, and resumes it when it is paused", async () => {
