@@ -27,7 +27,8 @@ from udl.hub.config import HubSettings, WorkspaceOnePasswordSettings, WorkspaceS
 from udl.hub.records import Workspace
 from udl.hub.secrets import NamespacedStore
 from udl.hub.services import WorkspaceServices
-from udl.plugins.registry import SECRET_RESOLVERS, PluginRegistry
+from udl.plugins.databases.sqlite import SQLitePlugin
+from udl.plugins.registry import DATABASES, SECRET_RESOLVERS, PluginRegistry
 from udl.plugins.secrets.base import SecretRef
 from udl.plugins.secrets.memory import MemorySecretStore
 from udl.plugins.secrets.models import GetSecretsStatusRequest
@@ -59,8 +60,12 @@ async def test_a_cannot_read_b_secrets_by_any_reference() -> None:
     await a.set(SecretRef("token"), SecretStr("a-secret"))
     await b.set(SecretRef("token"), SecretStr("b-secret"))
 
-    assert (await b.get(SecretRef("token"))).get_secret_value() == "b-secret"
-    assert (await a.get(SecretRef("token"))).get_secret_value() == "a-secret"
+    found_b = await b.get(SecretRef("token"))
+    found_a = await a.get(SecretRef("token"))
+    assert found_b is not None
+    assert found_b.get_secret_value() == "b-secret"
+    assert found_a is not None
+    assert found_a.get_secret_value() == "a-secret"
     for ref in (
         SecretRef("ws/a/token"),
         SecretRef("ws/b/token"),
@@ -86,8 +91,8 @@ async def test_listing_answers_only_the_workspace_own_with_the_prefix_taken_off(
     await b.set(SecretRef("two"), SecretStr("2"))
     await a.set(SecretRef("nested/three"), SecretStr("3"))
 
-    assert set(await a.list()) == {SecretRef("one"), SecretRef("nested/three")}
-    assert set(await b.list()) == {SecretRef("two")}
+    assert {str(ref) for ref in await a.list()} == {"one", "nested/three"}
+    assert {str(ref) for ref in await b.list()} == {"two"}
 
 
 async def test_deleting_a_prefix_stays_in_the_namespace() -> None:
@@ -152,7 +157,13 @@ def settings_for(tmp_path: Path, hub: HubSettings) -> Settings:
     )
 
 
+def with_sqlite(found: PluginRegistry) -> PluginRegistry:
+    found.register(DATABASES, SQLitePlugin)
+    return found
+
+
 def with_resolver(found: PluginRegistry) -> PluginRegistry:
+    with_sqlite(found)
     found.register(SECRET_RESOLVERS, OnePasswordResolver)
     return found
 
@@ -160,7 +171,7 @@ def with_resolver(found: PluginRegistry) -> PluginRegistry:
 async def test_one_workspace_status_shows_nothing_of_another(tmp_path: Path) -> None:
     clock = FakeClock()
     base, _ = memory()
-    found = registry()
+    found = with_sqlite(registry())
     services = WorkspaceServices(
         settings_for(tmp_path, hub_settings(tmp_path, {"a": {}, "b": {}})),
         found,
