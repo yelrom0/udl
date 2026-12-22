@@ -685,36 +685,6 @@ def test_the_status_lists_each_workspace_and_a_failing_workspaces_error() -> Non
     assert "the hub database is gone" in text
 
 
-def test_the_status_lists_each_workspace_and_a_failing_workspaces_error() -> None:
-    status = RuntimeStatus(
-        automations=AutomationState.RUNNING,
-        workspaces=[
-            WorkspaceRuntimeStatus(
-                name="a",
-                status=WorkspaceStatus.ACTIVE,
-                automations=AutomationState.RUNNING,
-            ),
-            WorkspaceRuntimeStatus(
-                name="b",
-                status=WorkspaceStatus.SUSPENDED,
-                automations=AutomationState.STOPPED,
-            ),
-            WorkspaceRuntimeStatus(
-                name="c",
-                status=WorkspaceStatus.ACTIVE,
-                automations=AutomationState.STOPPED,
-                error="the database is gone",
-            ),
-        ],
-    )
-
-    text = shown(render.status, status)
-
-    assert "a  running here" in text
-    assert "b (suspended)  stopped" in text
-    assert "c  failing: the database is gone" in text
-
-
 def test_the_status_says_how_each_watcher_is() -> None:
     failing = WatcherStatus(
         account="gmail:work",
