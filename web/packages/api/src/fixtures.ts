@@ -51,6 +51,16 @@ export const fixtures = {
 	} satisfies components["schemas"]["ActionList"],
 	list_ai_models: {} satisfies components["schemas"]["AIModelList"],
 	list_ai_providers: {} satisfies components["schemas"]["AIProviderList"],
+	list_browsers: {
+		"browsers": [
+			{
+				"expires_at": "2026-01-01T00:00:00Z",
+				"id": "text",
+				"label": "text",
+				"last_seen_at": "2026-01-01T00:00:00Z"
+			}
+		]
+	} satisfies components["schemas"]["BrowserList"],
 	list_challenges: {
 		"challenges": [
 			{

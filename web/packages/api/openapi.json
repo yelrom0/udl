@@ -1911,6 +1911,60 @@
         "title": "BlockRequest",
         "type": "object"
       },
+      "BrowserInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "description": "When its session expires (unless a use slides it).",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "description": "The session's id (for `forget_browser`).",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "description": "The browser and system, from its User-Agent.",
+            "title": "Label",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "description": "When it was last used.",
+            "format": "date-time",
+            "title": "Last Seen At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "last_seen_at",
+          "expires_at"
+        ],
+        "title": "BrowserInfo",
+        "type": "object"
+      },
+      "BrowserList": {
+        "additionalProperties": false,
+        "properties": {
+          "browsers": {
+            "description": "The paired browsers, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/BrowserInfo"
+            },
+            "title": "Browsers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "browsers"
+        ],
+        "title": "BrowserList",
+        "type": "object"
+      },
       "BrowserSettings": {
         "additionalProperties": false,
         "description": "The [browser] table, used by the browser downloader.",
@@ -8859,6 +8913,37 @@
         ],
         "title": "PageFormat",
         "type": "string"
+      },
+      "PairBrowserInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the code expires, or None when the server has no API key and is open.",
+            "title": "Expires At"
+          },
+          "links": {
+            "description": "The pairing link or links (the code is in the fragment, never sent to a server).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "links"
+        ],
+        "title": "PairBrowserInfo",
+        "type": "object"
       },
       "PauseAgentRequest": {
         "additionalProperties": false,
@@ -16696,6 +16781,12 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "pairing_minutes": {
+            "default": 5,
+            "exclusiveMinimum": 0.0,
+            "title": "Pairing Minutes",
+            "type": "integer"
+          },
           "public_url": {
             "anyOf": [
               {
@@ -16708,7 +16799,7 @@
             "title": "Public Url"
           },
           "session_hours": {
-            "default": 12,
+            "default": 720,
             "exclusiveMinimum": 0.0,
             "title": "Session Hours",
             "type": "integer"
@@ -32050,6 +32141,261 @@
           }
         ],
         "summary": "Save a subscription: when an event of these types (or globs, e.g. gmail.*) happens,",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/web/browsers": {
+      "get": {
+        "description": "List the browsers paired with this udl: each one's label, when it was last seen and\nwhen its session expires (never its token or hash).",
+        "operationId": "list_browsers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List the browsers paired with this udl: each one's label, when it was last seen and",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/web/browsers/{id}": {
+      "delete": {
+        "description": "End a browser's session at once: it must pair again to use the web UI.",
+        "operationId": "forget_browser",
+        "parameters": [
+          {
+            "description": "The browser session to end.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The browser session to end.",
+              "format": "uuid",
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "End a browser's session at once: it must pair again to use the web UI.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/web/pairing": {
+      "post": {
+        "description": "Make a one-time code that pairs a new browser with this udl, and give its link (or\nlinks). The code is in the link's fragment, never sent in a request or a log. Without an\napi.api_key the server is open: the link is plain /ui/.",
+        "operationId": "pair_browser",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairBrowserInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Make a one-time code that pairs a new browser with this udl, and give its link (or",
         "tags": [
           "udl"
         ]
