@@ -144,3 +144,60 @@ async def test_a_workspace_named_acme_corp_uses_a_quoted_schema_name(postgres_ur
     assert "ws_acme_corp" in schemas
     assert "ws_acme-corp" not in schemas
     assert stored == [(record.name,)]
+
+
+async def test_drop_storage_removes_udl_tables_and_the_empty_schema(
+    postgres_url: str,
+) -> None:
+    from udl.plugins.databases.postgres import PostgresPlugin
+
+    db = PostgresPlugin(connection(with_schema(postgres_url, "ws_drop")))
+    async with db:
+        await db.upsert_record(HubNote(name="gone"))
+        await db.drop_storage()
+    with psycopg.connect(plain(postgres_url), autocommit=True) as raw:
+        schema = raw.execute(
+            "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'ws_drop'"
+        ).fetchone()
+    assert schema is None
+
+
+async def test_drop_storage_keeps_a_schema_holding_another_application_s_tables(
+    postgres_url: str,
+) -> None:
+    from udl.errors import DatabaseError
+    from udl.plugins.databases.postgres import PostgresPlugin
+
+    with psycopg.connect(plain(postgres_url), autocommit=True) as raw:
+        raw.execute("CREATE SCHEMA ws_shared")
+        raw.execute("CREATE TABLE ws_shared.other_app (id int)")
+    db = PostgresPlugin(connection(with_schema(postgres_url, "ws_shared")))
+    async with db:
+        await db.upsert_record(HubNote(name="gone"))
+        with pytest.raises(DatabaseError):
+            await db.drop_storage()
+    with psycopg.connect(plain(postgres_url), autocommit=True) as raw:
+        schema = raw.execute(
+            "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'ws_shared'"
+        ).fetchone()
+        other = raw.execute("SELECT count(*) FROM ws_shared.other_app").fetchone()
+        ours = raw.execute("SELECT to_regclass('ws_shared.record_test_hub_note')").fetchone()
+    assert schema == (1,)
+    assert other == (0,)
+    assert ours == (None,)
+
+
+async def test_drop_storage_leaves_a_postgres_database_without_a_schema_alone(
+    postgres_url: str,
+) -> None:
+    from udl.errors import NotAllowed
+    from udl.plugins.databases.postgres import PostgresPlugin
+
+    db = PostgresPlugin(connection(postgres_url))
+    async with db:
+        await db.upsert_record(HubNote(name="kept"))
+        with pytest.raises(NotAllowed):
+            await db.drop_storage()
+    with psycopg.connect(plain(postgres_url), autocommit=True) as raw:
+        kept = raw.execute("SELECT name FROM record_test_hub_note").fetchall()
+    assert kept == [("kept",)]

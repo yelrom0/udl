@@ -14,7 +14,7 @@ from typing import ClassVar
 from sqlalchemy import Connection, event, func, select
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import ConnectionPoolEntry
 
 # Local Imports
@@ -22,7 +22,7 @@ from udl.config import DBConnectionConfig
 from udl.errors import ConfigError, NotAllowed
 from udl.plugins.requirements import Requirement
 
-from .sqlalchemy import SQLAlchemyDatabase
+from .sqlalchemy import SQLAlchemyDatabase, udl_table_names
 
 _DRIVER = "postgresql+psycopg"
 # The backend names of PostgreSQL URLs ("postgres://" is libpq's spelling, which SQLAlchemy no
@@ -104,43 +104,45 @@ class PostgresPlugin(SQLAlchemyDatabase):
         conn.execute(select(func.pg_advisory_xact_lock(_SCHEMA_LOCK)))
 
     async def drop_storage(self) -> None:
-        """Drop the workspace's schema (when `udl_schema` names one) or its database."""
+        """Drop udl's tables in the workspace's `udl_schema`, then the schema itself with
+        RESTRICT (so another application's tables keep it), or leave a database with no
+        `udl_schema` alone since it may be shared."""
         from psycopg import sql
 
-        if self._schema is not None:
-            schema = self._schema
-            try:
-                async with self.engine.begin() as conn:
+        if self._schema is None:
+            await self.close()
+            raise NotAllowed(
+                f"The PostgreSQL connection {self.connection.name!r} names no udl_schema, so "
+                "its database may be shared and is left alone",
+                hint="Name a udl_schema in its URL, or remove its data by hand.",
+            )
+        schema = self._schema
+        try:
+            async with self.engine.begin() as conn:
+                exists = (
                     await conn.exec_driver_sql(
-                        sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE")
-                        .format(sql.Identifier(schema))
+                        sql.SQL("SELECT 1 FROM information_schema.schemata WHERE schema_name = {}")
+                        .format(sql.Literal(schema))
                         .as_string()
                     )
-            except SQLAlchemyError as e:
-                raise self._error(e) from e
-            finally:
-                await self.close()
-            return
-        database = self.url.database
-        if not database:
-            raise NotAllowed(
-                f"The PostgreSQL connection {self.connection.name!r} names no database",
-                hint="Name the database in its URL.",
-            )
-        maintenance = "postgres" if database != "postgres" else "template1"
-        engine = create_async_engine(self.url.set(database=maintenance))
-        try:
-            async with engine.connect() as conn:
-                await conn.execution_options(isolation_level="AUTOCOMMIT")
+                ).scalar()
+                if exists is None:
+                    return
+                for table in udl_table_names():
+                    await conn.exec_driver_sql(
+                        sql.SQL("DROP TABLE IF EXISTS {}.{}")
+                        .format(sql.Identifier(schema), sql.Identifier(table))
+                        .as_string()
+                    )
+            # (A separate transaction: udl's tables are gone even when the schema is kept by
+            # another application's objects and DROP SCHEMA RESTRICT refuses.)
+            async with self.engine.begin() as conn:
                 await conn.exec_driver_sql(
-                    sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)")
-                    .format(sql.Identifier(database))
-                    .as_string()
+                    sql.SQL("DROP SCHEMA {} RESTRICT").format(sql.Identifier(schema)).as_string()
                 )
         except SQLAlchemyError as e:
             raise self._error(e) from e
         finally:
-            await engine.dispose()
             await self.close()
 
     def _before_migrate(self, conn: Connection) -> None:
