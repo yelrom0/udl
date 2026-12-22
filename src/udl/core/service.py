@@ -1970,15 +1970,25 @@ def _hidden(table: dict[str, JsonValue]) -> dict[str, JsonValue]:
 
 def _without_secrets(settings: Settings) -> Settings:
     """The settings to show: the API key is a SecretStr (hidden when shown already), database
-    URLs lose their passwords and the [tools.<name>], [integrations.<name>] and [apps.<name>]
-    tables their secrets."""
+    URLs (including the hub's) lose their passwords and the [tools.<name>],
+    [integrations.<name>] and [apps.<name>] tables their secrets."""
     connections = [
         connection.model_copy(update={"url": hide_password(connection.url)})
         for connection in settings.db.connections
     ]
+    hub = settings.hub.model_copy(
+        update={
+            "db": [
+                connection.model_copy(update={"url": hide_password(connection.url)})
+                for connection in settings.hub.db
+            ],
+            "workspace_db": hide_password(settings.hub.workspace_db),
+        }
+    )
     return settings.model_copy(
         update={
             "db": settings.db.model_copy(update={"connections": connections}),
+            "hub": hub,
             "tools": {name: _hidden(table) for name, table in settings.tools.items()},
             "integrations": {name: _hidden(table) for name, table in settings.integrations.items()},
             "apps": {name: _hidden(table) for name, table in settings.apps.items()},
