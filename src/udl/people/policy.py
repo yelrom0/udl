@@ -20,6 +20,10 @@ WORKSPACE: Final = "workspace"
 """The workspace itself, and the resource for operations that touch no single project."""
 EVERY: Final = "*"
 """The wildcard permission or resource."""
+_NAMED_AREAS: Final = frozenset(
+    {"decide", "audit", "analytics", "pages", "sessions", "workspace", "hub"}
+)
+"""Permission namespaces that are named permissions rather than operation areas."""
 
 
 class Statement(BaseModel):
@@ -47,8 +51,15 @@ class Decision(BaseModel):
 
 
 def _matches_permission(pattern: str, permission: str) -> bool:
-    """Whether `pattern` matches the whole permission name `permission`."""
-    return fnmatchcase(permission, pattern)
+    """Whether `pattern` matches the whole permission name `permission`.
+
+    A wildcard over the area part (`*.read`, `*.write`, `*.admin`) matches the operation areas'
+    permissions only, never a named permission. A glob with an explicit named prefix
+    (`decide.*`) matches that named area.
+    """
+    if not fnmatchcase(permission, pattern):
+        return False
+    return not (pattern.startswith("*.") and permission.split(".", 1)[0] in _NAMED_AREAS)
 
 
 def _matches_resource(pattern: str, resource: str) -> bool:
@@ -68,8 +79,8 @@ def _matches_resource(pattern: str, resource: str) -> bool:
 
 def _matches(statement: Statement, permission: str, resource: str) -> bool:
     """Whether `statement` speaks about this permission and resource."""
-    # `hub.admin` is never a workspace role's permission: a workspace statement cannot grant it.
-    if permission == "hub.admin" and resource != "hub":
+    # `hub.*` permissions count only on the hub itself: a workspace statement cannot grant them.
+    if permission.startswith("hub.") and resource != "hub":
         return False
     return any(
         _matches_permission(pattern, permission) for pattern in statement.permissions

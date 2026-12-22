@@ -26,7 +26,6 @@ __all__ = [
     "AREAS",
     "BUILT_IN_ROLES",
     "NAMED_PERMISSIONS",
-    "PROJECT_ROLES",
     "Decision",
     "PermissionInfo",
     "Statement",
@@ -35,6 +34,7 @@ __all__ = [
     "evaluate",
     "permission_catalogue",
     "project_resource",
+    "project_roles",
     "required_permission",
 ]
 
@@ -136,11 +136,15 @@ def area_of(op: Operation) -> str:
         return "settings"
     if module in _CORE_MODULE_AREAS:
         return _CORE_MODULE_AREAS[module]
-    if "people" in module or "people" in op.method.__module__:
+    method_module = op.method.__module__
+    if module.startswith("udl.people") or method_module.startswith("udl.people"):
         return "people"
-    if "hub" in module or "hub" in op.method.__module__:
+    if module.startswith("udl.hub") or method_module.startswith("udl.hub"):
         return "hub"
-    return "settings"
+    raise PluginError(
+        f"The operation {op.name} is in an unknown area ({module})",
+        hint="Put it in a plugin namespace, or add its module to the permission catalogue.",
+    )
 
 
 def required_permission(op: Operation) -> str:
@@ -253,27 +257,34 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
         ),
     ),
     "member": (_allow(("*.read", "*.write")),),
-    "guest": (_allow(("orch.read",), ("project:*",)),),
-    "maintainer": (
-        _allow(
-            (
-                "orch.*",
-                "decide.answer",
-                "decide.assign",
-                "decide.merge",
-                "decide.done",
-                "decide.accept_proposal",
-                "sessions.read",
-            ),
-            ("project:*",),
-        ),
-    ),
-    "contributor": (_allow(("orch.read", "orch.write"), ("project:*",)),),
-    "viewer": (_allow(("orch.read",), ("project:*",)),),
+    # A guest's access is what its project roles give it; the workspace role alone gives nothing.
+    "guest": (),
 }
-"""The built-in roles' statements: only allows (a deny would hold for a stronger role too)."""
+"""The built-in workspace roles' statements: only allows (a deny would hold for a stronger
+role too)."""
 
-PROJECT_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
-    name: BUILT_IN_ROLES[name] for name in ("maintainer", "contributor", "viewer")
-}
-"""The project roles, which only apply on `project:<name>` resources."""
+
+def project_roles(project: str) -> Mapping[str, tuple[Statement, ...]]:
+    """The project-bound roles for `project`, on `project:<name>` only.
+
+    A project role is a function of one project: its statements never cover another project.
+    """
+    resource = f"project:{project}"
+    return {
+        "maintainer": (
+            _allow(
+                (
+                    "orch.*",
+                    "decide.answer",
+                    "decide.assign",
+                    "decide.merge",
+                    "decide.done",
+                    "decide.accept_proposal",
+                    "sessions.read",
+                ),
+                (resource,),
+            ),
+        ),
+        "contributor": (_allow(("orch.read", "orch.write"), (resource,)),),
+        "viewer": (_allow(("orch.read",), (resource,)),),
+    }

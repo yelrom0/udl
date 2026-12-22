@@ -9,7 +9,7 @@ from pathlib import Path
 
 # Local Imports
 from udl.core.operations import OperationRegistry
-from udl.people.permissions import BUILT_IN_ROLES, required_permission
+from udl.people.permissions import BUILT_IN_ROLES, project_roles, required_permission
 from udl.people.policy import evaluate
 from udl.plugins.registry import PluginRegistry
 
@@ -17,7 +17,8 @@ from udl.plugins.registry import PluginRegistry
 def table_lines() -> list[str]:
     registry = OperationRegistry.discover(PluginRegistry.discover(builtin_only=True))
     lines: list[str] = []
-    for role, statements in BUILT_IN_ROLES.items():
+    roles = {**BUILT_IN_ROLES, **project_roles("demo")}
+    for role, statements in roles.items():
         for op in sorted(registry, key=lambda one: one.name):
             permission = required_permission(op)
             resource = "project:demo" if op.hints.resource is not None else "workspace"

@@ -112,6 +112,32 @@ def test_a_glob_matches_whole_names_only() -> None:
     assert not evaluate([allow], "orchestra.read", "workspace").allowed
 
 
+def test_a_wildcard_area_glob_matches_area_permissions_only() -> None:
+    allow = Statement(effect="allow", permissions=("*.read", "*.write", "*.admin"))
+
+    assert evaluate([allow], "orch.read", "workspace").allowed
+    assert evaluate([allow], "downloads.write", "workspace").allowed
+    for named in (
+        "audit.read",
+        "analytics.read",
+        "sessions.read",
+        "decide.answer",
+        "pages.publish",
+        "workspace.delete",
+        "workspace.owners",
+        "hub.admin",
+    ):
+        assert not evaluate([allow], named, "hub").allowed, named
+
+
+def test_a_named_prefix_glob_matches_that_named_area() -> None:
+    allow = Statement(effect="allow", permissions=("decide.*",))
+
+    assert evaluate([allow], "decide.answer", "project:alpha").allowed
+    assert not evaluate([allow], "decidex.answer", "project:alpha").allowed
+    assert not evaluate([allow], "orch.read", "project:alpha").allowed
+
+
 def test_a_name_with_glob_characters_cannot_widen_what_is_asked() -> None:
     allow = Statement(effect="allow", permissions=("orch.read",))
 
@@ -149,6 +175,15 @@ def test_hub_admin_is_never_granted_on_a_workspace() -> None:
     assert evaluate(
         [Statement(effect="allow", permissions=("*",), resources=("*",))], "hub.admin", "hub"
     ).allowed
+
+
+def test_hub_permissions_count_only_on_the_hub_resource() -> None:
+    allow = Statement(effect="allow", permissions=("hub.*",), resources=("*",))
+
+    assert evaluate([allow], "hub.admin", "hub").allowed
+    assert evaluate([allow], "hub.read", "hub").allowed
+    assert not evaluate([allow], "hub.admin", "workspace").allowed
+    assert not evaluate([allow], "hub.read", "project:alpha").allowed
 
 
 def test_a_statement_is_frozen_and_extra_fields_are_refused() -> None:

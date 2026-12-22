@@ -913,7 +913,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "move_task",
                 title="Move a task",
-                hints=OperationHints(permission="decide.done"),
+                hints=OperationHints(permission="orch.write"),
                 cli=CLISpec(path=(*_TASKS, "move"), arguments=("key", "to")),
             ),
             cls.operation(
@@ -1066,7 +1066,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "chat_permission",
                 title="Answer what a chat's harness asked",
-                hints=OperationHints(local=True),
+                hints=OperationHints(local=True, permission="decide.answer"),
                 cli=CLISpec(path=(*_CHATS, "allow"), arguments=("chat", "request")),
             ),
         ]

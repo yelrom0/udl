@@ -20,10 +20,10 @@ from udl.core.operations import Operation, OperationHints, OperationRegistry, pr
 from udl.errors import PluginError
 from udl.people.permissions import (
     BUILT_IN_ROLES,
-    PROJECT_ROLES,
     PermissionInfo,
     area_of,
     catalogue,
+    project_roles,
     required_permission,
 )
 from udl.people.policy import evaluate
@@ -39,7 +39,8 @@ def registry() -> OperationRegistry:
 
 def table_lines(registry: OperationRegistry) -> list[str]:
     lines: list[str] = []
-    for role, statements in BUILT_IN_ROLES.items():
+    roles = {**BUILT_IN_ROLES, **project_roles("demo")}
+    for role, statements in roles.items():
         for op in sorted(registry, key=lambda one: one.name):
             permission = required_permission(op)
             resource = "project:demo" if op.hints.resource is not None else "workspace"
@@ -125,7 +126,7 @@ def test_an_unknown_permission_fails_at_start_up_with_the_operation_name() -> No
         name="broken",
         title="Broken",
         hints=OperationHints(permission="bogus.permission"),
-    )
+    ).in_namespace("gizmo", kind="udl.apps")
 
     with pytest.raises(PluginError, match="broken") as raised:
         catalogue(OperationRegistry([op]))
@@ -174,7 +175,8 @@ def test_required_permission_follows_the_area_and_hints(registry: OperationRegis
     assert required_permission(registry.get("orch_answer")) == "decide.answer"
     assert required_permission(registry.get("orch_assign")) == "decide.assign"
     assert required_permission(registry.get("orch_merge")) == "decide.merge"
-    assert required_permission(registry.get("orch_move_task")) == "decide.done"
+    assert required_permission(registry.get("orch_move_task")) == "orch.write"
+    assert required_permission(registry.get("orch_chat_permission")) == "decide.answer"
     assert required_permission(registry.get("github_open_pull")) == "github.write"
     assert required_permission(registry.get("github_merge_pull")) == "github.admin"
     assert area_of(registry.get("fetch_pages")) == "downloads"
@@ -202,8 +204,9 @@ def test_required_permission_without_an_explicit_one_uses_admin_read_or_write() 
 
 def test_built_in_roles_only_allow_never_deny() -> None:
     for role, statements in BUILT_IN_ROLES.items():
-        assert statements, role
         assert all(statement.effect == "allow" for statement in statements), role
+        assert role in {"owner", "admin", "member", "guest"}
+    assert BUILT_IN_ROLES["guest"] == ()
 
 
 def test_owner_may_do_everything_in_the_workspace_but_is_not_hub_admin() -> None:
@@ -236,42 +239,57 @@ def test_member_has_read_write_and_only_what_projects_give() -> None:
     assert not evaluate(member, "downloads.admin", "workspace").allowed
     assert not evaluate(member, "orch.admin", "workspace").allowed
     assert not evaluate(member, "decide.answer", "project:alpha").allowed
-    # (`*.read` matches every `.read` name, the named ones included: a member may read a
-    # session's transcript. It is in the PR's surprise list.)
-    assert evaluate(member, "sessions.read", "project:alpha").allowed
+    assert not evaluate(member, "sessions.read", "project:alpha").allowed
+    assert not evaluate(member, "audit.read", "project:alpha").allowed
+    assert not evaluate(member, "analytics.read", "project:alpha").allowed
 
 
-def test_guest_reads_only_the_projects_it_is_a_member_of() -> None:
+def test_guest_alone_gets_nothing() -> None:
     guest = BUILT_IN_ROLES["guest"]
 
-    assert evaluate(guest, "orch.read", "project:alpha").allowed
+    assert not evaluate(guest, "orch.read", "project:alpha").allowed
     assert not evaluate(guest, "orch.read", "workspace").allowed
-    assert not evaluate(guest, "orch.write", "project:alpha").allowed
     assert not evaluate(guest, "downloads.read", "workspace").allowed
 
 
-def test_project_roles_apply_on_projects_only() -> None:
-    maintainer = BUILT_IN_ROLES["maintainer"]
-    contributor = BUILT_IN_ROLES["contributor"]
-    viewer = BUILT_IN_ROLES["viewer"]
+def test_project_roles_are_a_function_of_one_project() -> None:
+    alpha = project_roles("alpha")
+    maintainer = alpha["maintainer"]
+    contributor = alpha["contributor"]
+    viewer = alpha["viewer"]
 
     assert evaluate(maintainer, "orch.write", "project:alpha").allowed
     assert evaluate(maintainer, "decide.answer", "project:alpha").allowed
     assert evaluate(maintainer, "sessions.read", "project:alpha").allowed
     assert not evaluate(maintainer, "decide.grant", "project:alpha").allowed
     assert not evaluate(maintainer, "orch.write", "workspace").allowed
+    assert not evaluate(maintainer, "orch.write", "project:beta").allowed
 
     assert evaluate(contributor, "orch.read", "project:alpha").allowed
     assert evaluate(contributor, "orch.write", "project:alpha").allowed
     assert not evaluate(contributor, "sessions.read", "project:alpha").allowed
     assert not evaluate(contributor, "decide.answer", "project:alpha").allowed
+    assert not evaluate(contributor, "orch.read", "project:beta").allowed
 
     assert evaluate(viewer, "orch.read", "project:alpha").allowed
     assert not evaluate(viewer, "orch.write", "project:alpha").allowed
     assert not evaluate(viewer, "orch.read", "workspace").allowed
+    assert not evaluate(viewer, "orch.read", "project:beta").allowed
 
 
 def test_project_roles_are_the_three_project_roles() -> None:
-    assert set(PROJECT_ROLES) == {"maintainer", "contributor", "viewer"}
-    for role in PROJECT_ROLES:
-        assert PROJECT_ROLES[role] == BUILT_IN_ROLES[role]
+    assert set(project_roles("alpha")) == {"maintainer", "contributor", "viewer"}
+
+
+def test_an_operation_without_a_known_area_fails_at_start_up() -> None:
+    class Request(BaseModel):
+        pass
+
+    async def stray(service: object, request: Request) -> Request:
+        """Stray."""
+        return request
+
+    op = Operation.of(stray, name="stray", title="Stray")
+    with pytest.raises(PluginError, match="stray") as raised:
+        area_of(op)
+    assert "area" in str(raised.value).lower()

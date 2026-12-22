@@ -58,7 +58,7 @@ def test_orch_offers_the_tasks_operations() -> None:
     assert offered["get_task"].hints == OperationHints(read_only=True, resource=project_resource)
     assert offered["set_task"].hints == OperationHints(idempotent=True, resource=project_resource)
     assert offered["move_task"].hints == OperationHints(
-        permission="decide.done", resource=project_resource
+        permission="orch.write", resource=project_resource
     )
     assert offered["split_task"].hints == OperationHints(resource=project_resource)
     assert offered["list_tasks"].request is ListTasksRequest
