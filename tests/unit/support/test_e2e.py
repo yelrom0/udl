@@ -10,6 +10,7 @@ delivers a mail, posts a Slack message or scripts the AI through it), and the pr
 # System Imports
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -28,6 +29,7 @@ import pytest
 # Local Imports
 from support.e2e import (
     E2E_UI_PLUGINS,
+    SELF_STOP,
     Control,
     environment,
     free_port,
@@ -479,13 +481,48 @@ def nothing() -> Generator[None]:
 
 
 def test_main_stops_itself_when_nothing_else_stops_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # (Whether this checkout's web tree happens to be built is not this test's subject: a
     # half-built one is refused, so the harness is told nothing is built.)
     monkeypatch.setattr("support.e2e.SHELL_DIST", tmp_path / "no-shell")
 
     assert main(port=free_port(), self_stop=0.3, make_site=nothing) == 0
+    # (A server that stopped itself says so: otherwise the log only shows "connection refused".)
+    assert "stopped itself after 0.3s" in capsys.readouterr().err
+
+
+def _ci_e2e_text() -> str:
+    """The e2e job of `.github/workflows/ci.yml`, as its own lines of YAML."""
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    _, found = text.split("  e2e:\n", 1)
+    block: list[str] = []
+    for line in found.splitlines():
+        if line.startswith("  ") and not line.startswith("    ") and line.strip():
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def test_the_e2e_server_outlives_the_ci_job_that_runs_it() -> None:
+    """(The job is killed at its timeout; the server must not stop first and fail the rest of
+    the tests with connection refused.)"""
+    found = re.search(r"timeout-minutes:\s*(\d+)", _ci_e2e_text())
+    assert found is not None
+    timeout = int(found.group(1))
+
+    assert timeout * 60 < SELF_STOP
+
+
+def test_ci_keeps_the_e2e_server_log_when_a_browser_test_fails() -> None:
+    """(UDL_E2E_LOG is how the harness writes udl's own log; on a failed job it is uploaded
+    beside the Playwright results, so a failure explains itself.)"""
+    block = _ci_e2e_text()
+    assert "UDL_E2E_LOG: e2e-server.log" in block
+    assert "if: failure()" in block
+    assert "actions/upload-artifact@v7" in block
+    assert "web/test-results" in block
+    assert "e2e-server.log" in block
 
 
 def test_a_request_that_is_not_json_is_refused() -> None:
