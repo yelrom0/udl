@@ -25,7 +25,7 @@ import respx
 
 # Local Imports
 from udl.errors import NetworkError
-from udl.http import _Settling, api_client, settled  # pyright: ignore[reportPrivateUsage]
+from udl.http import _Settling, api_client, http_client, settled  # pyright: ignore[reportPrivateUsage]
 
 API = "https://api.example.com/v1/things"
 
@@ -189,23 +189,56 @@ async def test_a_connect_that_finishes_after_the_cancel_closes_its_stream() -> N
     assert stream.closed.is_set()
 
 
-async def test_closing_the_client_cancels_a_connect_a_cancelled_request_left_running() -> None:
+@pytest.mark.parametrize("way", ["aclose", "async with"])
+async def test_closing_the_client_cancels_a_connect_a_cancelled_request_left_running(
+    way: str,
+) -> None:
     """(A cancelled request returns at once and leaves its connect running in the background;
-    closing the client cancels that connect and waits for it to end, so it never outlives the
-    client.)"""
+    closing the client — by aclose() or by leaving its async with — cancels that connect and
+    waits for it to end, so it never outlives the client.)"""
     inner = _Stuck(stream=_Stream())
     transport = httpx.AsyncHTTPTransport()
     transport._pool._network_backend = inner  # pyright: ignore[reportPrivateUsage]
     client = settled(httpx.AsyncClient(transport=transport))
-    request = asyncio.create_task(client.get("http://host/"))
-    await inner.started.wait()
 
-    request.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await request
-    assert not inner.cancelled.is_set()  # (the request did not wait for the connect)
+    async def cancelled_request() -> None:
+        request = asyncio.create_task(client.get("http://host/"))
+        await inner.started.wait()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert not inner.cancelled.is_set()  # (the request did not wait for the connect)
 
-    await asyncio.wait_for(client.aclose(), timeout=1)
+    if way == "aclose":
+        await cancelled_request()
+        await asyncio.wait_for(client.aclose(), timeout=1)
+    else:
+        async with client:
+            await cancelled_request()
+
+    assert inner.cancelled.is_set()
+
+
+async def test_http_client_closing_cancels_a_connect_a_cancelled_request_left_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(The same, through http_client(): what udl's own requests use, and the way they close it
+    is `async with`.)"""
+    inner = _Stuck(stream=_Stream())
+
+    class _StuckTransport(httpx.AsyncHTTPTransport):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)  # pyright: ignore[reportArgumentType]
+            self._pool._network_backend = inner  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", _StuckTransport)
+    async with http_client(headers={}, seconds=30, retries=0, tool="things") as client:
+        request = asyncio.create_task(client.get("http://host/"))
+        await inner.started.wait()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert not inner.cancelled.is_set()
 
     assert inner.cancelled.is_set()
 

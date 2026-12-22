@@ -21,12 +21,8 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Final, Protocol
 
 # Package Imports
-import anyio
 import httpcore
 import httpx
-from anyio._backends._asyncio import AsyncIOBackend, SocketStream, StreamProtocol
-from httpcore._backends.anyio import AnyIOStream
-from httpcore._backends.auto import AutoBackend
 
 # Local Imports
 from udl.plugins.downloaders.base import Cookie
@@ -45,65 +41,6 @@ def with_user_agent(headers: Mapping[str, str], user_agent: str) -> dict[str, st
     if any(name.lower() == "user-agent" for name in headers):
         return dict(headers)
     return {"User-Agent": user_agent, **headers}
-
-
-class _DirectBackend(httpcore.AsyncNetworkBackend):
-    """httpcore's anyio TCP backend without anyio's happy-eyeballs task group: asyncio's
-    loop.create_connection (happy eyeballs, in the event loop) opens the stream in this task, so
-    cancelling it leaves no child coroutine unstarted. anyio's task group spawned its
-    `try_connect` with start_soon; when a loop closed while an abandoned connect was still
-    waiting there, the unstarted coroutine warned "coroutine ... was never awaited"."""
-
-    async def connect_tcp(
-        self,
-        host: str,
-        port: int,
-        timeout: float | None = None,  # noqa: ASYNC109 - (httpcore's backend interface)
-        local_address: str | None = None,
-        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
-    ) -> httpcore.AsyncNetworkStream:
-        try:
-            with anyio.fail_after(timeout):
-                transport, protocol = await asyncio.get_running_loop().create_connection(
-                    StreamProtocol,
-                    host,
-                    port,
-                    local_addr=(local_address, 0) if local_address is not None else None,
-                    happy_eyeballs_delay=0.25,
-                )
-                transport.pause_reading()
-                stream = SocketStream(transport, protocol)
-                for option in socket_options or ():
-                    stream._raw_socket.setsockopt(*option)  # pyright: ignore[reportCallIssue, reportArgumentType, reportPrivateUsage] - (httpcore's SOCKET_OPTION)
-        except TimeoutError as exc:
-            raise httpcore.ConnectTimeout(str(exc)) from exc
-        except anyio.BrokenResourceError as exc:
-            raise httpcore.ConnectError(str(exc)) from exc
-        except OSError as exc:
-            raise httpcore.ConnectError(str(exc)) from exc
-        return AnyIOStream(stream)
-
-    async def connect_unix_socket(
-        self,
-        path: str,
-        timeout: float | None = None,  # noqa: ASYNC109 - (httpcore's backend interface)
-        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
-    ) -> httpcore.AsyncNetworkStream:
-        try:
-            with anyio.fail_after(timeout):
-                stream = await AsyncIOBackend.connect_unix(path)
-                for option in socket_options or ():
-                    stream._raw_socket.setsockopt(*option)  # pyright: ignore[reportCallIssue, reportArgumentType, reportPrivateUsage] - (httpcore's SOCKET_OPTION)
-        except TimeoutError as exc:
-            raise httpcore.ConnectTimeout(str(exc)) from exc
-        except anyio.BrokenResourceError as exc:
-            raise httpcore.ConnectError(str(exc)) from exc
-        except OSError as exc:
-            raise httpcore.ConnectError(str(exc)) from exc
-        return AnyIOStream(stream)
-
-    async def sleep(self, seconds: float) -> None:
-        await asyncio.sleep(seconds)
 
 
 class _Settling(httpcore.AsyncNetworkBackend):
@@ -195,32 +132,34 @@ class _Settling(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
+def _hook_close(pool: httpcore.AsyncConnectionPool, one: _Settling) -> None:
+    """Make `pool.aclose()` wait for `one`'s connects to end (after closing the pool's own
+    connections). The transport closes through `pool.aclose()` — whether the client is closed
+    by `aclose()` or by leaving its `async with` — and the pool's `__aexit__` calls it too."""
+    close = pool.aclose
+
+    async def aclose() -> None:
+        try:
+            await close()
+        finally:
+            await one.aclose()
+
+    pool.aclose = aclose
+
+
 def settled(client: httpx.AsyncClient) -> httpx.AsyncClient:
     """`client`, with each of its HTTP transports' connects settling (see _Settling): its own
     and every proxy mount httpx made from the environment (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY,
     NO_PROXY). httpx reads those variables only when it makes its transports itself (given no
     `transport=`), so a client that is to honour them is made without one and settled here.
-    Closing the client also cancels and waits for any connect still running in the background."""
-    settling: list[_Settling] = []
+    Closing a transport (by `aclose()` or by leaving `async with`) also cancels and waits for
+    any connect still running in the background."""
     for transport in (client._transport, *client._mounts.values()):  # pyright: ignore[reportPrivateUsage] - (httpx has no public way to give its transports a backend)
         if isinstance(transport, httpx.AsyncHTTPTransport):
-            backend = transport._pool._network_backend  # pyright: ignore[reportPrivateUsage]
-            if isinstance(backend, (httpcore.AnyIOBackend, AutoBackend)):
-                backend = _DirectBackend()
-            one = _Settling(backend)
-            transport._pool._network_backend = one  # pyright: ignore[reportPrivateUsage]
-            settling.append(one)
-    if settling:
-        close = client.aclose
-
-        async def aclose() -> None:
-            try:
-                await close()
-            finally:
-                for one in settling:
-                    await one.aclose()
-
-        client.aclose = aclose  # (a close hook for this client)
+            pool = transport._pool  # pyright: ignore[reportPrivateUsage]
+            one = _Settling(pool._network_backend)  # pyright: ignore[reportPrivateUsage]
+            pool._network_backend = one  # pyright: ignore[reportPrivateUsage]
+            _hook_close(pool, one)
     return client
 
 
