@@ -366,7 +366,10 @@ class AccountManager:
             if current.status is AccountStatus.PENDING:
                 raise ReauthRequired(
                     f"{current.ref} is still being connected",
-                    hint=f"Finish connecting it, or start `udl accounts add {current.ref}` again.",
+                    hint=(
+                        f"Finish connecting it, or start "
+                        f"`udl accounts add {current.integration} {current.name}` again."
+                    ),
                 )
             store = self._service.secrets
             kept = None if current.secret_ref is None else await store.get(current.secret_ref)

@@ -788,8 +788,11 @@ async def test_credentials_in_the_middle_of_a_connection_never_mark_it(
     )
     handle = await service.accounts.handle(account)
 
-    with pytest.raises(ReauthRequired, match="still being connected"):
+    with pytest.raises(ReauthRequired, match="still being connected") as raised:
         await handle.credentials()
+    assert raised.value.hint == (
+        "Finish connecting it, or start `udl accounts add fake work` again."
+    )
 
     found = await service.accounts.get("fake:work")
     assert found.status is AccountStatus.PENDING
