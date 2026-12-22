@@ -24,6 +24,8 @@ import { HeaderPoint } from "../components/HeaderPoint";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { startLive } from "../live/connection";
+import { ACCOUNT_PAGE } from "../people/nav";
+import { usePeople } from "../people/store";
 import { useLive } from "../stores/live";
 import { useNav } from "../stores/plugins";
 import { check, session, signOut, useSession } from "../stores/session";
@@ -34,8 +36,19 @@ export const Route = createRootRoute({
 		// (Asked once a visit: the store keeps the answer, and signing in or out sets it.)
 		const known = session.getState().state;
 		const state = known === "unknown" ? await check() : known;
+		if (state === "signed-in") {
+			await usePeople.getState().identify();
+		} else {
+			usePeople.getState().resetViewer();
+			await usePeople.getState().loadMethods();
+		}
 		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
-		if (state === "signed-out" && path !== "/login" && path !== "/pair") {
+		if (
+			state === "signed-out" &&
+			path !== "/login" &&
+			path !== "/pair" &&
+			path !== "/invite"
+		) {
 			throw redirect({ to: "/login" });
 		}
 	},
@@ -48,30 +61,36 @@ function Layout() {
 	const state = useSession();
 	const theme = useTheme();
 	const connection = useLive((live) => live.connection);
+	const viewer = usePeople((people) => people.viewer);
+	const hubAdmin = usePeople((people) => people.hubAdmin);
 	const nav = useRef<HTMLInputElement>(null);
 	const at = useLocation({ select: (location) => location.pathname });
 	const path = at.replace(/^\/ui(?=\/)/, "") || "/";
 	// (The shell's own pages and each plugin's: one list, from 18.9's registry.)
 	const pages = useNav();
+	// (32.4: a plain person's nav is their own account until the rest is opened to them.)
+	const isPerson = viewer === "person";
+	const restricted = isPerson && !hubAdmin;
+	const shownPages = isPerson ? (restricted ? [ACCOUNT_PAGE] : [...pages, ACCOUNT_PAGE]) : pages;
 
 	useEffect(() => {
 		applyTheme(theme);
 	}, [theme]);
 
 	useEffect(() => {
-		if (state === "signed-out" && path !== "/pair") {
+		if (state === "signed-out" && path !== "/pair" && path !== "/login" && path !== "/invite") {
 			void navigate({ to: "/login" });
 		}
 	}, [state, path, navigate]);
 
 	// (Live data only while the page may read it: udl's streams are the API's, behind the session.)
 	useEffect(() => {
-		if (state !== "signed-in") {
+		if (state !== "signed-in" || restricted) {
 			return;
 		}
 		const live = startLive({ reload: () => void router.invalidate() });
 		return live.stop;
-	}, [state, router]);
+	}, [state, restricted, router]);
 
 	// (The login page, or the page udl said to show before signing in: `beforeLoad` asked.)
 	if (state !== "signed-in") {
@@ -117,8 +136,12 @@ function Layout() {
 							{connection}
 						</span>
 						<ThemeSwitcher />
-						<HeaderPoint />
-						<PanelButtons />
+						{restricted ? null : (
+							<>
+								<HeaderPoint />
+								<PanelButtons />
+							</>
+						)}
 						<button
 							type="button"
 							className="btn btn-sm"
@@ -132,7 +155,26 @@ function Layout() {
 				</header>
 				<div className="flex min-h-0 flex-1">
 					<main className="min-w-0 flex-1 p-4 lg:p-8">
-						<Outlet />
+						{restricted && path !== "/account" && path !== "/invite" ? (
+							<div className="card max-w-2xl border border-base-300 bg-base-100" role="alert">
+								<div className="card-body gap-3">
+									<h1 className="card-title text-xl">
+										This page isn't available for your account yet.
+									</h1>
+									<p>
+										You can manage your own account while the rest of this udl is prepared for
+										you.
+									</p>
+									<div className="card-actions justify-end">
+										<Link to="/account" className="btn btn-primary">
+											Go to your account
+										</Link>
+									</div>
+								</div>
+							</div>
+						) : (
+							<Outlet />
+						)}
 					</main>
 					<PanelHost />
 				</div>
@@ -141,7 +183,7 @@ function Layout() {
 			<div className="drawer-side z-10">
 				<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
 				<ul className="menu min-h-full w-56 bg-base-200 p-2">
-					{pages.map((page) => (
+					{shownPages.map((page) => (
 						<li key={`${page.plugin.name}:${page.to}`}>
 							<Link
 								to={page.to}

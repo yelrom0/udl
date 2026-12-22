@@ -1,0 +1,107 @@
+/**
+ * The browser's passkey calls (32.4): turn udl's JSON options into WebAuthn options, ask the
+ * authenticator, and send back the credential's JSON. A person cancelling the browser prompt is
+ * a normal outcome, not an error.
+ */
+
+export type PasskeyResult =
+	| { readonly kind: "ok"; readonly credential: unknown }
+	| { readonly kind: "cancelled" }
+	| { readonly kind: "unsupported" };
+
+export function passkeysSupported(): boolean {
+	return (
+		typeof window !== "undefined" &&
+		typeof window.PublicKeyCredential !== "undefined" &&
+		typeof navigator !== "undefined" &&
+		typeof navigator.credentials !== "undefined" &&
+		typeof navigator.credentials.create === "function" &&
+		typeof navigator.credentials.get === "function"
+	);
+}
+
+function errorName(error: unknown): string {
+	if (typeof error === "object" && error !== null && "name" in error) {
+		const name = (error as { name?: unknown }).name;
+		if (typeof name === "string") {
+			return name;
+		}
+	}
+	return "";
+}
+
+function credentialJson(credential: Credential): unknown {
+	const candidate = credential as unknown as { toJSON?: () => unknown };
+	if (typeof candidate.toJSON === "function") {
+		return candidate.toJSON();
+	}
+	return credential;
+}
+
+export async function createPasskey(options: unknown): Promise<PasskeyResult> {
+	if (!passkeysSupported()) {
+		return { kind: "unsupported" };
+	}
+	const statics = window.PublicKeyCredential;
+	if (typeof statics.parseCreationOptionsFromJSON !== "function") {
+		return { kind: "unsupported" };
+	}
+	let parsed: PublicKeyCredentialCreationOptions;
+	try {
+		parsed = statics.parseCreationOptionsFromJSON(
+			options as PublicKeyCredentialCreationOptionsJSON,
+		);
+	} catch {
+		throw new Error("udl sent passkey options this browser could not read.");
+	}
+	try {
+		const credential = await navigator.credentials.create({ publicKey: parsed });
+		if (credential === null) {
+			return { kind: "cancelled" };
+		}
+		return { kind: "ok", credential: credentialJson(credential) };
+	} catch (error) {
+		const name = errorName(error);
+		if (name === "NotAllowedError" || name === "AbortError") {
+			return { kind: "cancelled" };
+		}
+		if (name === "NotSupportedError") {
+			return { kind: "unsupported" };
+		}
+		throw error;
+	}
+}
+
+export async function getPasskey(options: unknown): Promise<PasskeyResult> {
+	if (!passkeysSupported()) {
+		return { kind: "unsupported" };
+	}
+	const statics = window.PublicKeyCredential;
+	if (typeof statics.parseRequestOptionsFromJSON !== "function") {
+		return { kind: "unsupported" };
+	}
+	let parsed: PublicKeyCredentialRequestOptions;
+	try {
+		parsed = statics.parseRequestOptionsFromJSON(
+			options as PublicKeyCredentialRequestOptionsJSON,
+		);
+	} catch {
+		throw new Error("udl sent passkey options this browser could not read.");
+	}
+	try {
+		const credential = await navigator.credentials.get({ publicKey: parsed });
+		if (credential === null) {
+			return { kind: "cancelled" };
+		}
+		return { kind: "ok", credential: credentialJson(credential) };
+	} catch (error) {
+		const name = errorName(error);
+		if (name === "NotAllowedError" || name === "AbortError") {
+			return { kind: "cancelled" };
+		}
+		if (name === "NotSupportedError") {
+			return { kind: "unsupported" };
+		}
+		throw error;
+	}
+}
