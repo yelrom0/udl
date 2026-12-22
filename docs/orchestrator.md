@@ -82,7 +82,9 @@ harness says into the session's **transcript** (`orch.session.event`, and `udl o
 A session is told udl's rules, then the project's, then the agent's brief, and then which task it is
 on; it reads the task itself with `orch_my_task`. A turn still on its task is **nudged** — "say where
 it is, and carry on" — and a task still going after `max_nudges` nudges is `blocked` ("agent
-stalled"). A task that moved on (`ready`, `blocked`, `merged`, `moved`) ends that session's business.
+stalled"). One nudge is sent per tick or event, so a stalled agent is blocked after about
+`max_nudges` ticks. A task that moved on (`ready`, `blocked`, `merged`, `moved`) ends that session's
+business.
 
 Agents are read as they change: one made, enabled or resumed while udl runs is dispatched without a
 restart. One agent waiting on its harness never holds up another.

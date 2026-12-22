@@ -9,18 +9,18 @@ invitations that bring them in (32.1). They live in the hub's database, never in
 
 # System Imports
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Final, Literal, Self
 
 # Package Imports
-from pydantic import AwareDatetime, Field, StringConstraints, field_validator
+from pydantic import AwareDatetime, Field, StringConstraints, field_validator, model_validator
 
 # Local Imports
 from udl.auth.passwords import hash_password
 from udl.auth.recovery import generate_recovery_codes, hash_recovery_code
 from udl.db.models import utcnow
-from udl.db.records import Record, RecordScope
+from udl.db.records import Name, Record, RecordScope
 from udl.hub.records import WorkspaceName
 from udl.plugins.secrets.base import SecretRef
 
@@ -32,6 +32,33 @@ type UserHandle = Annotated[str, StringConstraints(pattern=USER_HANDLE_PATTERN)]
 
 INVITE_LIFETIME = timedelta(days=7)
 """How long an invitation works."""
+
+TOKEN_PREFIX: Final = "udl_pat_"  # noqa: S105 - (a prefix, not a key)
+"""What every personal access token starts with."""
+
+TOKEN_PREFIX_PATTERN: Final = r"^udl_pat_[A-Za-z0-9_-]{8}$"  # noqa: S105
+"""A token's shown prefix: `udl_pat_` and eight characters."""
+
+TOKEN_HASH_PATTERN: Final = r"^[0-9a-f]{64}$"  # noqa: S105
+"""A token's stored hash: its SHA-256 in hex."""
+
+DEFAULT_TOKEN_LIFETIME = timedelta(days=90)
+"""How long a personal token lasts when its expiry is not given."""
+
+MAX_TOKEN_LIFETIME = timedelta(days=365)
+"""The longest a personal token may last unless a hub admin makes it longer."""
+
+type TokenScope = Literal["read", "write", "admin"]
+"""What a personal token may do: read, write, or administer."""
+
+_SCOPE_LEVEL: Final[dict[TokenScope, int]] = {"read": 0, "write": 1, "admin": 2}
+"""The scope ladder: a wider scope includes the narrower ones."""
+
+type TokenPrefix = Annotated[str, StringConstraints(pattern=TOKEN_PREFIX_PATTERN)]
+"""The shown prefix of a personal token (`udl_pat_` and eight characters)."""
+
+type TokenHash = Annotated[str, StringConstraints(pattern=TOKEN_HASH_PATTERN)]
+"""The SHA-256 (hex) of a personal token's whole value."""
 
 
 def _lower_email(value: str | None) -> str | None:
@@ -140,6 +167,74 @@ class Invite(Record):
             email="bob@example.com",
             token_hash=hashlib.sha256(b"example-invite-token").hexdigest(),
             created_by="admin",
+        )
+
+
+class AccessToken(Record):
+    """A personal access token (32.5), stored hashed: only its prefix and SHA-256 are kept, so
+    the token itself is shown once, when it is issued. A token may be limited to some of its
+    user's workspaces, to some scopes, and expires at `expires_at`; revoking deletes it and it
+    stops working at once."""
+
+    kind = "access_token"
+    indexed = ("user", "prefix", "hash")
+    unique = (("hash",),)
+    scope = RecordScope.HUB
+
+    user: UserHandle
+    name: Name
+    prefix: TokenPrefix
+    hash: TokenHash
+    workspaces: list[WorkspaceName] | None = None
+    """The workspaces it may be used in (None: all of its user's)."""
+    scopes: list[TokenScope] = Field(min_length=1)
+    """What it may do: read, write or admin (a wider scope includes the narrower ones)."""
+    expires_at: AwareDatetime = Field(default_factory=lambda: utcnow() + DEFAULT_TOKEN_LIFETIME)
+    """When it stops working (90 days after creation by default)."""
+    last_used_at: AwareDatetime | None = None
+    """When it was last used successfully, if it has been."""
+
+    @model_validator(mode="after")
+    def _default_expiry(self) -> Self:
+        if "expires_at" not in self.model_fields_set:
+            self.expires_at = self.created_at + DEFAULT_TOKEN_LIFETIME
+        return self
+
+    def allows(
+        self,
+        *,
+        workspace: WorkspaceName | None = None,
+        scope: TokenScope | None = None,
+        now: datetime | None = None,
+    ) -> bool:
+        """Whether this token may be used for `workspace` and `scope` at `now` (default: now).
+
+        A workspace or scope of None asks no question about that limit."""
+        current = now or utcnow()
+        if current >= self.expires_at:
+            return False
+        if (
+            workspace is not None
+            and self.workspaces is not None
+            and workspace not in self.workspaces
+        ):
+            return False
+        if scope is not None:
+            widest = max((_SCOPE_LEVEL[one] for one in self.scopes), default=-1)
+            if widest < _SCOPE_LEVEL[scope]:
+                return False
+        return True
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            user="alice",
+            name="laptop",
+            prefix="udl_pat_AbCdEfGh",
+            hash=hashlib.sha256(b"udl_pat_example").hexdigest(),
+            workspaces=["acme"],
+            scopes=["read"],
+            expires_at=utcnow() + DEFAULT_TOKEN_LIFETIME,
         )
 
 

@@ -21,6 +21,7 @@ from support.records import Detail, HubNote, Note, NoteStatus, Tally
 from udl.db.records import Lease, Record, RecordQuery, record_kinds
 from udl.errors import DuplicateKey
 from udl.people.records import (
+    AccessToken,
     Invite,
     Membership,
     PasskeyCredential,
@@ -545,6 +546,7 @@ async def test_people_records_round_trip_their_examples(db: DatabasePlugin) -> N
         User,
         Membership,
         Invite,
+        AccessToken,
         PasswordCredential,
         TotpCredential,
         PasskeyCredential,
@@ -578,3 +580,10 @@ async def test_an_invite_s_token_hash_is_unique(db: DatabasePlugin) -> None:
 
     with pytest.raises(DuplicateKey):
         await db.upsert_record(Invite.example())
+
+
+async def test_an_access_token_s_hash_is_unique(db: DatabasePlugin) -> None:
+    await db.upsert_record(AccessToken.example())
+
+    with pytest.raises(DuplicateKey):
+        await db.upsert_record(AccessToken.example())
