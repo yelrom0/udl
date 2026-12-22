@@ -9,10 +9,19 @@ each workspace keeps its database
 
 from __future__ import annotations
 
+import ipaddress
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, PositiveInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 
 if TYPE_CHECKING:
     from udl.config import DBConnectionConfig
@@ -66,6 +75,21 @@ def workspace_url(template: str, workspace: str) -> str:
     return f"{rendered}?{'&'.join(pairs)}"
 
 
+class WorkspaceSettings(BaseModel):
+    """A workspace's own settings: `[hub.workspaces.<name>]`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+    local: Annotated[bool, FileOnly()] = False
+    """Whether operations that run on this machine are allowed in the workspace (the config file
+    only sets it)."""
+
+    onepassword: WorkspaceOnePasswordSettings = Field(
+        default_factory=lambda: WorkspaceOnePasswordSettings()
+    )
+    """The workspace's 1Password resolver: its own vault allow-list and service account token."""
+
+
 class HubSettings(BaseModel):
     """The [hub] table: whether this node is a hub, its own database, and workspace URLs."""
 
@@ -81,6 +105,25 @@ class HubSettings(BaseModel):
 
     public_url: Annotated[HttpUrl | None, FileOnly()] = None
     """The URL other machines reach this hub at (devices, OAuth and passkeys)."""
+
+    trusted_proxies: Annotated[list[str], FileOnly()] = Field(default_factory=list)
+    """The CIDRs of the reverse proxies whose X-Forwarded-For and X-Forwarded-Proto are
+    believed. Empty trusts nobody, loopback included."""
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _check_trusted_proxies(cls, values: list[str]) -> list[str]:
+        for value in values:
+            try:
+                network = ipaddress.ip_network(value, strict=False)
+            except ValueError as error:
+                raise ValueError(f"trusted_proxies entry {value!r} is not a CIDR") from error
+            if network.prefixlen == 0:
+                raise ValueError(
+                    f"trusted_proxies entry {value!r} trusts every address; name the proxy's "
+                    "network instead"
+                )
+        return values
 
     workspace_db: str = Field(default_factory=_default_workspace_db)
     """The URL template of each workspace's database, with `{workspace}` in it."""
@@ -121,18 +164,12 @@ class WorkspaceOnePasswordSettings(OnePasswordSettings):
     vaults: Annotated[list[str], FileOnly()] = Field(default_factory=list[str])
 
 
-class WorkspaceSettings(BaseModel):
-    """A workspace's own settings: `[hub.workspaces.<name>]`."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
-
-    onepassword: WorkspaceOnePasswordSettings = Field(default_factory=WorkspaceOnePasswordSettings)
-    """The workspace's 1Password resolver: its own vault allow-list and service account token."""
-
-
 WorkspaceOnePasswordSettings.model_rebuild(_types_namespace={"FileOnly": FileOnly})
 WorkspaceSettings.model_rebuild(
-    _types_namespace={"WorkspaceOnePasswordSettings": WorkspaceOnePasswordSettings}
+    _types_namespace={
+        "FileOnly": FileOnly,
+        "WorkspaceOnePasswordSettings": WorkspaceOnePasswordSettings,
+    }
 )
 HubSettings.model_rebuild(
     _types_namespace={

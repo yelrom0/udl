@@ -474,6 +474,8 @@ class AppPlugin[S: AppSettings](ABC):
         wants_service = "service" in parameters
 
         async def call(service: UDLService, request: BaseModel) -> BaseModel:
+            if hints is not None and hints.local:
+                service.require_local()
             app = await service.apps.get(cls.name)
             if wants_service:
                 return await method(app, request, service=service)

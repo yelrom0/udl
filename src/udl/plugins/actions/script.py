@@ -57,6 +57,8 @@ class ScriptOptions(ActionOptions):
 class ScriptAction(ActionPlugin[ScriptOptions]):
     """Runs a program from scripts_dir."""
 
+    local = True
+
     name = "script"
     options_model = ScriptOptions
     summary = (

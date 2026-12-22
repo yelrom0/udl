@@ -345,6 +345,8 @@ class ActionRunner:
         """One try of a run: its options rendered and validated, then its action."""
         service = self.service
         plugin = self._plugin(action.plugin)
+        if plugin.local:
+            service.require_local()
         context = template_context(
             event.event() if event is not None else None,
             run={

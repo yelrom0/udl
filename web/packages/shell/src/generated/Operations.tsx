@@ -104,6 +104,7 @@ export function OperationCard({
 	const [answer, setAnswer] = useState<Answer | null>(null);
 	const [busy, setBusy] = useState(false);
 	const live = useRef(true);
+	const sequence = useRef(0);
 
 	useEffect(() => {
 		live.current = true;
@@ -119,19 +120,20 @@ export function OperationCard({
 	);
 
 	const run = useCallback(async () => {
+		const mine = ++sequence.current;
 		setBusy(true);
 		setAnswer(null);
 		try {
 			const value = await call(values);
-			if (live.current) {
+			if (live.current && mine === sequence.current) {
 				setAnswer({ value });
 			}
 		} catch (error) {
-			if (live.current) {
+			if (live.current && mine === sequence.current) {
 				setAnswer({ problem: saidBy(error) });
 			}
 		} finally {
-			if (live.current) {
+			if (live.current && mine === sequence.current) {
 				setBusy(false);
 			}
 		}
@@ -214,7 +216,7 @@ export function OperationCard({
 					<button
 						type="button"
 						className="btn btn-primary btn-sm"
-						disabled={busy || (confirm !== null && !confirm.ok)}
+						disabled={(busy && !isList) || (confirm !== null && !confirm.ok)}
 						onClick={() => void go()}
 					>
 						{isList ? "Refresh" : "Run"}

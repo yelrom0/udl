@@ -6993,6 +6993,12 @@ export interface components {
              */
             public_url?: string | null;
             /**
+             * Trusted Proxies
+             * @description The CIDRs of the reverse proxies whose X-Forwarded-For and X-Forwarded-Proto are
+             *     believed. Empty trusts nobody, loopback included.
+             */
+            trusted_proxies?: string[];
+            /**
              * Workspace Db
              * @description The URL template of each workspace's database, with `{workspace}` in it.
              */
@@ -10147,6 +10153,11 @@ export interface components {
              */
             holder?: string | null;
             /**
+             * Hub Error
+             * @description What is wrong with the hub's own database, when it cannot be read (no passwords).
+             */
+            hub_error?: string | null;
+            /**
              * Last Dispatch
              * @description When an event was last dispatched.
              */
@@ -12650,6 +12661,13 @@ export interface components {
          * @description A workspace's own settings: `[hub.workspaces.<name>]`.
          */
         WorkspaceSettings: {
+            /**
+             * Local
+             * @description Whether operations that run on this machine are allowed in the workspace (the config file
+             *     only sets it).
+             * @default false
+             */
+            local: boolean;
             /** @description The workspace's 1Password resolver: its own vault allow-list and service account token. */
             onepassword?: components["schemas"]["WorkspaceOnePasswordSettings"];
         };

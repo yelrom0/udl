@@ -649,6 +649,40 @@ def test_the_status_says_who_holds_the_lease_and_the_last_dispatch() -> None:
     assert "Last dispatch" in text
     assert "Lease until" in text
     assert "disabled" in shown(render.status, off)
+    assert "disabled ([automations] enabled = false)" in shown(render.status, off)
+
+
+def test_the_status_lists_each_workspace_and_a_failing_workspaces_error() -> None:
+    status = RuntimeStatus(
+        automations=AutomationState.RUNNING,
+        workspaces=[
+            WorkspaceRuntimeStatus(
+                name="a",
+                status=WorkspaceStatus.ACTIVE,
+                automations=AutomationState.RUNNING,
+            ),
+            WorkspaceRuntimeStatus(
+                name="b",
+                status=WorkspaceStatus.SUSPENDED,
+                automations=AutomationState.STOPPED,
+            ),
+            WorkspaceRuntimeStatus(
+                name="c",
+                status=WorkspaceStatus.ACTIVE,
+                automations=AutomationState.STOPPED,
+                error="the database is gone",
+            ),
+        ],
+        hub_error="the hub database is gone",
+    )
+
+    text = shown(render.status, status)
+
+    assert "a  running here" in text
+    assert "b (suspended)  stopped" in text
+    assert "c  failing: the database is gone" in text
+    assert "Hub" in text
+    assert "the hub database is gone" in text
 
 
 def test_the_status_lists_each_workspace_and_a_failing_workspaces_error() -> None:
