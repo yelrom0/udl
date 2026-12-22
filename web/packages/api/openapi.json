@@ -12198,6 +12198,18 @@
             "description": "The udl that holds (or last held) the automations' lease: its host:process:random.",
             "title": "Holder"
           },
+          "hub_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is wrong with the hub's own database, when it cannot be read (no passwords).",
+            "title": "Hub Error"
+          },
           "last_dispatch": {
             "anyOf": [
               {
