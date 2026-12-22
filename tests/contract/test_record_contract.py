@@ -20,7 +20,14 @@ import pytest
 from support.records import Detail, HubNote, Note, NoteStatus, Tally
 from udl.db.records import Lease, Record, RecordQuery, record_kinds
 from udl.errors import DuplicateKey
-from udl.people.records import Invite, Membership, Role, User
+from udl.people.records import (
+    Invite,
+    Membership,
+    PasswordCredential,
+    Role,
+    TotpCredential,
+    User,
+)
 from udl.plugins.databases.base import DatabasePlugin
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
@@ -466,7 +473,7 @@ async def test_hub_records_are_stored_in_batches_and_pruned(db: DatabasePlugin) 
 
 
 async def test_people_records_round_trip_their_examples(db: DatabasePlugin) -> None:
-    for kind in (User, Membership, Invite):
+    for kind in (User, Membership, Invite, PasswordCredential, TotpCredential):
         example = kind.example()
         assert await db.upsert_record(example) == example
         assert await db.get_record(kind, example.id) == example

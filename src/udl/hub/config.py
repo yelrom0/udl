@@ -44,6 +44,10 @@ def _default_workspace_db() -> str:
     return f"sqlite:///{data_dir() / 'workspaces' / '{workspace}.db'}"
 
 
+def _default_auth_settings() -> AuthSettings:
+    return AuthSettings()
+
+
 def schema_name(workspace: str) -> str:
     """A workspace's name as a PostgreSQL schema name: `-` becomes `_`. A workspace's name has
     no `_` of its own, so two names never meet."""
@@ -89,6 +93,9 @@ class HubSettings(BaseModel):
     """How many workspaces' runtimes `udl serve` runs at once. Past it, a workspace with no
     subscriptions, schedules or apps has its runtime started only when one appears."""
 
+    auth: AuthSettings = Field(default_factory=_default_auth_settings)
+    """Failed sign-in lockout settings."""
+
     @model_validator(mode="after")
     def _check(self) -> Self:
         from udl.config import DBSettings
@@ -106,11 +113,12 @@ class HubSettings(BaseModel):
 
 # (Imported here, after HubSettings is defined: udl.config imports HubSettings at the bottom of
 # its module, so either module may be imported first.)
-from udl.config import DBConnectionConfig, DBSettings, Settings  # noqa: E402
+from udl.config import AuthSettings, DBConnectionConfig, DBSettings, Settings  # noqa: E402
 from udl.plugins.settings import FileOnly  # noqa: E402
 
 HubSettings.model_rebuild(
     _types_namespace={
+        "AuthSettings": AuthSettings,
         "DBConnectionConfig": DBConnectionConfig,
         "DBSettings": DBSettings,
         "FileOnly": FileOnly,
