@@ -549,6 +549,8 @@ udl serve --host 0.0.0.0 --port 8765
 Behind a reverse proxy (Caddy, Pangolin, Cloudflare Tunnel, a Kubernetes ingress), see
 **[docs/proxy.md](docs/proxy.md)** for `public_url`, `trusted_proxies` and `/healthz`/`/readyz`.
 
+To run udl as a hub for a team, with its own PostgreSQL, see **[docs/hub.md](docs/hub.md)**.
+
 Every command has a route, named after its operation, and every operation is an MCP tool of the same
 name:
 

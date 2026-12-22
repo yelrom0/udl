@@ -46,3 +46,8 @@ src/udl/plugins/apps/*/ui/
 web/packages/*/coverage/
 web/examples/*/coverage/
 web/plugins/*/coverage/
+
+# 39.1: the compose files' filled-in secrets and config (the examples are committed)
+/deploy/env
+/deploy/postgres.env
+/deploy/config.toml
