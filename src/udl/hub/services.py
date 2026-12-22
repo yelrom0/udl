@@ -40,7 +40,7 @@ from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, UDLError
-from udl.hub.manager import hub_manager, workspace_connections, workspace_manager
+from udl.hub.manager import connections_for, hub_manager, workspace_manager
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.secrets.base import SecretStore
@@ -200,11 +200,7 @@ class WorkspaceServices:
         if workspace.node_db:
             config = self.settings
         else:
-            connections = (
-                workspace.db
-                if workspace.db is not None
-                else workspace_connections(self.settings.hub, workspace.name)
-            )
+            connections = connections_for(self.settings, workspace)
             config = self.settings.model_copy(update={"db": DBSettings(connections=connections)})
         if self._make_service is UDLService:
             service = UDLService(
