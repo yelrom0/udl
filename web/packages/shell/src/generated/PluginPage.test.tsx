@@ -238,7 +238,7 @@ describe("a plugin's generated page", () => {
 		expect(asked[0]).toEqual({ method: "POST", path: "/integrations/fake/list_things" });
 	});
 
-	it("draws a list's fields disabled from the first frame, while its run on open is pending", () => {
+	it("draws a list's fields disabled on its first frame, before its run on open starts", () => {
 		const fake = new FakeUdl();
 		const one = plugin({
 			name: "fake",

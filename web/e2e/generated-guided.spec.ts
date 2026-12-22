@@ -63,3 +63,59 @@ test("a UI plugin draws one result, and the rest of the page stays generated", a
 	await countCard.getByRole("button", { name: "Refresh" }).click();
 	await expect(countCard.getByText("Count the things, drawn by this plugin")).toBeVisible();
 });
+
+test("a list's fields keep what is typed on their first frame", async ({ page }, info) => {
+	const name = `frame-${info.project.name}`;
+	await page.goto("/ui/p/fake/");
+	await expect(page.getByRole("heading", { level: 2, name: "Fake" })).toBeVisible();
+	await page.getByRole("tab", { name: "accounts" }).click();
+	await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+	await page.getByRole("checkbox", { name: "write", exact: true }).check();
+	await page.getByLabel(/Api Key/).fill("e2e-fake-key");
+	await page.getByRole("button", { name: "Connect", exact: true }).click();
+	await expect(page.getByText(`fake:${name}`)).toBeVisible();
+
+	// (Open the operations tab and do fill's focus/select in the same task, on the first frame
+	// before the list's run-on-open effect has run. On the old code the box was enabled then,
+	// so this selects it; the effect then disables it and insertText goes nowhere.)
+	const started = await page.evaluate(() => {
+		const tab = [...document.querySelectorAll('[role="tab"]')].find(
+			(one) => one.textContent?.trim() === "operations",
+		);
+		if (!(tab instanceof HTMLElement)) throw new Error("no operations tab");
+		tab.click();
+		const article = [...document.querySelectorAll("article")].find((one) =>
+			one.textContent?.includes("List the things"),
+		);
+		const box = article?.querySelector("textarea");
+		if (!(box instanceof HTMLTextAreaElement)) throw new Error("no account box");
+		if (box.disabled) return false;
+		box.focus();
+		box.select();
+		return true;
+	});
+	const list = page.locator("article", { hasText: "List the things" });
+	const box = list.getByRole("textbox", { name: /^Account/ });
+	if (!started) {
+		await expect(box).toBeEnabled();
+		await box.evaluate((one) => {
+			const box = one as HTMLTextAreaElement;
+			box.focus();
+			box.select();
+		});
+	} else {
+		await expect(box).toBeDisabled();
+	}
+	await page.keyboard.insertText(JSON.stringify(`fake:${name}`));
+	await expect(box).toBeEnabled();
+	await expect(box).toHaveValue(JSON.stringify(`fake:${name}`));
+
+	const listed = page.waitForResponse(
+		(answer) =>
+			answer.url().includes("list_things") &&
+			(answer.request().postData() ?? "").includes(`fake:${name}`),
+	);
+	await list.getByRole("button", { name: "Refresh" }).click();
+	const answer = await listed;
+	expect(answer.ok(), `list_things: ${answer.status()} ${await answer.text()}`).toBe(true);
+});
