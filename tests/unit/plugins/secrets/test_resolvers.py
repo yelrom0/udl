@@ -268,11 +268,43 @@ async def test_resolved_keeps_what_it_read_for_the_cache_ttl() -> None:
     assert resolver.asked == ["allowed/item", "allowed/item"]
 
 
+async def test_resolved_with_fresh_asks_the_resolver_again_within_the_cache() -> None:
+    clock = FakeClock()
+    resolver = FakeResolver(settings())
+    store = resolving(resolver, clock=clock)
+    value = SecretStr("fake://allowed/item")
+
+    await store.resolved(value)
+    await store.resolved(value, fresh=True)
+
+    assert resolver.asked == ["allowed/item", "allowed/item"]
+
+
+async def test_changing_the_store_clears_what_resolved_kept() -> None:
+    clock = FakeClock()
+    resolver = FakeResolver(settings())
+    store = resolving(resolver, clock=clock)
+    value = SecretStr("fake://allowed/item")
+
+    await store.resolved(value)
+    await store.set(SecretRef("key"), SecretStr(VALUE))
+    await store.resolved(value)
+    await store.delete(SecretRef("key"))
+    await store.resolved(value)
+    await store.delete_prefix(SecretRef("key"))
+    await store.resolved(value)
+
+    assert resolver.asked == ["allowed/item"] * 4
+
+
 async def test_a_store_with_no_resolver_returns_the_value() -> None:
     store = open_secret_store(settings(), resolvers(), clock=FakeClock())
 
     assert not isinstance(store, ResolvingStore)
     assert await store.resolved(SecretStr("fake://allowed/item")) == SecretStr(
+        "fake://allowed/item"
+    )
+    assert await store.resolved(SecretStr("fake://allowed/item"), fresh=True) == SecretStr(
         "fake://allowed/item"
     )
 

@@ -393,6 +393,58 @@ async def test_credentials_of_an_account_connected_with_a_reference_are_resolved
     )
 
 
+async def test_a_reconnect_reads_a_changed_reference_afresh_and_identifies_with_the_new_value(
+    resolving_service: UDLService, resolver: _Resolver
+) -> None:
+    """(30.4: a reconnect reads the reference afresh, so a token rotated in 1Password is
+    identified with its new value even while the old one is still cached.)"""
+    service = resolving_service
+    request = ConnectAccountRequest.model_validate(
+        {
+            "integration": "fake",
+            "name": "bot",
+            "tokens": {"api_key": "op://vault-a/fake/api-key"},
+        }
+    )
+    await service.connect_account(request)
+    stored = await service.accounts.get("fake:bot")
+    assert await (await service.accounts.handle(stored)).credentials() == FakeTokens(
+        api_key=SecretStr("the-real-token-42")
+    )
+    resolver.value = SecretStr("the-new-token-99")
+
+    connection = await service.connect_account(request.model_copy(update={"reconnect": True}))
+
+    assert connection.account.identity is not None
+    assert connection.account.identity.display == "API key ...n-99"
+
+
+async def test_credentials_after_a_reconnect_give_the_new_value_and_are_cached_after(
+    resolving_service: UDLService, resolver: _Resolver
+) -> None:
+    """(30.4: after a reconnect the credentials are the new value; then they are kept for the
+    cache TTL, so the watcher's asks do not read 1Password every minute.)"""
+    service = resolving_service
+    request = ConnectAccountRequest.model_validate(
+        {
+            "integration": "fake",
+            "name": "bot",
+            "tokens": {"api_key": "op://vault-a/fake/api-key"},
+        }
+    )
+    await service.connect_account(request)
+    resolver.value = SecretStr("the-new-token-99")
+    await service.connect_account(request.model_copy(update={"reconnect": True}))
+    stored = await service.accounts.get("fake:bot")
+
+    first = await (await service.accounts.handle(stored)).credentials()
+    resolver.value = SecretStr("rotated-again")
+    second = await (await service.accounts.handle(stored)).credentials()
+
+    assert first == second == FakeTokens(api_key=SecretStr("the-new-token-99"))
+    assert resolver.asked == ["vault-a/fake/api-key"] * 3
+
+
 async def test_a_resolver_that_fails_leaves_the_account_connected(
     resolving_service: UDLService, resolver: _Resolver, clock: FakeClock
 ) -> None:

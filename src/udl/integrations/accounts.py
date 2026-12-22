@@ -487,7 +487,9 @@ class AccountManager:
             return await self._authorize(integration, account, access, options, request.return_to)
         credentials = _tokens(plugin, request.tokens) if method is ConnectMethod.TOKENS else None
         identity = await integration.identify(
-            None if credentials is None else await _resolved(credentials, self._service.secrets),
+            None
+            if credentials is None
+            else await _resolved(credentials, self._service.secrets, fresh=True),
             plugin.account_model.model_validate(options),
         )
         connected = await self._connected(
@@ -784,13 +786,17 @@ def _options(plugin: type[Integration[Any, Any]], name: str, given: JsonObject) 
     return options.model_dump(mode="json", exclude_unset=True)
 
 
-async def _resolved[M: BaseModel](credentials: M, secrets: SecretStore) -> M:
+async def _resolved[M: BaseModel](
+    credentials: M, secrets: SecretStore, *, fresh: bool = False
+) -> M:
     """`credentials`, with each SecretStr field resolved through `secrets`: a token given as a
-    reference (`op://…`) is read when it is used, and anything else is kept as it is."""
+    reference (`op://…`) is read when it is used, and anything else is kept as it is. `fresh`
+    reads each reference again rather than answering from the cache (a connect does, so a token
+    rotated in its vault is read)."""
     changes: dict[str, Any] = {}
     for name, value in credentials:
         if isinstance(value, SecretStr):
-            changes[name] = await secrets.resolved(value)
+            changes[name] = await secrets.resolved(value, fresh=fresh)
     return credentials.model_copy(update=changes)
 
 
