@@ -148,12 +148,12 @@ class LazyBrowser:
         self._guard()
         if self._closing:
             raise ToolUnavailable("The browser lane is closed", tool="browser")
-        if self._lane is not None:
-            return self._lane
         key = self.profile_dir.resolve()
         while True:
             if self._closing:
                 raise ToolUnavailable("The browser lane is closed", tool="browser")
+            if self._lane is not None:
+                return self._lane
             shared = _SHARED_LANES.get(key)
             task = shared.closing_task if shared is not None else None
             if task is not None and not task.done():
