@@ -67,8 +67,8 @@ class Workspace(Record):
                     continue
                 if url.password is not None:
                     raise ValueError(
-                        "A workspace's db cannot hold a URL with a password; use node_db = "
-                        "true to use the node's own [db] connections instead"
+                        "A workspace's db cannot hold a URL with a password; use the "
+                        "workspace_db template or an environment variable (UDL_*) to supply it"
                     )
         return self
 
