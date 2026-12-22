@@ -4,7 +4,8 @@
 ----------
 
 udl hub init: create the hub database and the default workspace, and print the config lines to
-add (udl never writes the config file).
+add (udl never writes the config file); udl hub status: each workspace's runtime and any hub
+database error.
 """
 
 # System Imports
@@ -16,8 +17,10 @@ import typer
 # Local Imports
 from udl.core.service import UDLService
 from udl.hub.init import config_lines, init_hub
+from udl.hub.operations import HubOperations, HubStatusRequest
 from udl.hub.records import Workspace
-from udl.interfaces.cli.common import Runtime, run
+from udl.interfaces.cli import render
+from udl.interfaces.cli.common import JsonOption, Runtime, mark, run, run_hub, show
 
 app = typer.Typer(
     help="The hub: serving many workspaces from one udl.",
@@ -55,3 +58,17 @@ def init(
 
     found, names = run(ctx, work, node=True)
     typer.echo(config_lines(runtime.settings.hub, names, local=found.name))
+
+
+@app.command("status")
+def status(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Show the hub's own status: each workspace's runtime and any hub database error."""
+
+    async def work(ops: HubOperations) -> None:
+        response = await ops.get_hub_status(HubStatusRequest())
+        show(response, as_json, render.hub_status)
+
+    run_hub(ctx, work)
+
+
+mark(status, "get_hub_status")

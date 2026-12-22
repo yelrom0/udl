@@ -200,7 +200,6 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
             callback_url=callback_url,
         )
         workspace_runtimes = WorkspaceRuntimes(workspace_services)
-        service.workspace_runtimes = workspace_runtimes
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
