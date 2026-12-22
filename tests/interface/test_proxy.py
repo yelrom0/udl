@@ -60,6 +60,7 @@ def hub(*, public_url: str | None = None, trusted: list[str] | None = None) -> H
     return HubSettings.model_validate(
         {
             "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
             "public_url": public_url,
             "trusted_proxies": trusted or [],
         }
@@ -391,6 +392,38 @@ async def test_readyz_is_unavailable_when_the_health_check_takes_over_two_second
 
     assert response.status_code == 503
     assert response.json() == {"status": "unavailable"}
+
+
+async def test_readyz_checks_the_hubs_database_and_shows_no_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = Settings(
+        hub=HubSettings.model_validate(
+            {
+                "enabled": True,
+                "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            }
+        )
+    )
+    harness = Harness(tmp_path, hub=settings.hub)
+    app = create_app(harness.settings, make_service=harness.service)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=BASE_URL) as client,
+    ):
+        assert (await client.get("/readyz")).status_code == 200
+        hub_db = app.state.workspace_services.hub
+
+        async def broken() -> bool:
+            raise RuntimeError("postgresql://udl:s3cret@db/udl is down")
+
+        monkeypatch.setattr(hub_db.database(hub_db.primary), "health", broken)
+        response = await client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+    assert "s3cret" not in response.text
+    assert "s3cret" not in caplog.text
 
 
 async def test_healthz_never_touches_the_database(
