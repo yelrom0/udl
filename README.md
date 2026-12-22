@@ -546,6 +546,9 @@ udl serve                       # http://127.0.0.1:8765, docs at /docs
 udl serve --host 0.0.0.0 --port 8765
 ```
 
+Behind a reverse proxy (Caddy, Pangolin, Cloudflare Tunnel, a Kubernetes ingress), see
+**[docs/proxy.md](docs/proxy.md)** for `public_url`, `trusted_proxies` and `/healthz`/`/readyz`.
+
 Every command has a route, named after its operation, and every operation is an MCP tool of the same
 name:
 

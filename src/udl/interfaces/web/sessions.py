@@ -21,6 +21,7 @@ import secrets
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Final
+from urllib.parse import urlsplit
 
 # Package Imports
 from fastapi import FastAPI
@@ -30,7 +31,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 # Local Imports
-from udl.config import Settings
+from udl.config import Settings, normalise_public_url
 from udl.errors import NotAllowed, RateLimited, Unauthorized
 from udl.interfaces.security import (
     API_KEY_HEADER,
@@ -273,17 +274,39 @@ def check_write_origin(
                 hint="A browser sends it: a request without one is not udl's own page.",
             )
         return
-    host = origin.split("://", 1)[-1].split("/", 1)[0]
-    ours = {headers.get("host")}
-    if settings.web.public_url:
-        ours.add(settings.web.public_url.split("://", 1)[-1].split("/", 1)[0])
-    if host not in ours:
+    origin_host = origin_netloc(origin)
+    ours: set[str] = set()
+    if origin_host is not None:
+        scheme = urlsplit(origin.strip()).scheme.lower()
+        host = headers.get("host")
+        if host:
+            host_host = origin_netloc(f"{scheme}://{host}")
+            if host_host is not None:
+                ours.add(host_host)
+        public = settings.public_url
+        if public:
+            public_host = origin_netloc(public)
+            if public_host is not None:
+                ours.add(public_host)
+    if origin_host is None or origin_host not in ours:
         raise NotAllowed(
             f"A write from {origin} is refused: only udl's own pages may change it",
             hint="Sign in at /ui/login on this server's own address.",
         )
 
 
+def origin_netloc(origin: str) -> str | None:
+    """The normalised host and port of an http(s) origin, or None for anything else."""
+    try:
+        parts = urlsplit(origin.strip())
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            return None
+        return urlsplit(normalise_public_url(origin.strip())).netloc
+    except ValueError:
+        return None
+
+
 def _is_https(settings: Settings) -> bool:
     """Whether the UI is reached over HTTPS (then the cookie may not travel over plain HTTP)."""
-    return bool(settings.web.public_url and settings.web.public_url.startswith("https://"))
+    public = settings.public_url
+    return bool(public and public.startswith("https://"))
