@@ -1,7 +1,7 @@
 """
----------------------
+-----------------------
 - test_memberships.py -
----------------------
+-----------------------
 
 Memberships of a hub's workspaces (32.1): the last owner of a workspace cannot be removed or
 demoted, and the people records validate and default as their card says.
@@ -253,6 +253,9 @@ def test_an_invite_lasts_seven_days_and_lowercases_its_email() -> None:
     assert invite.email == "bob@example.com"
     assert invite.used_by is None
     assert before + timedelta(days=7) <= invite.expires_at <= utcnow() + timedelta(days=7)
+
+
+def test_the_people_examples_are_valid() -> None:
     example = Invite.example()
     assert example.used_by is None
     assert User.example().status is UserStatus.ACTIVE

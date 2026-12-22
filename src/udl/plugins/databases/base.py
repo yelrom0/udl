@@ -23,6 +23,7 @@ from uuid import UUID
 from udl.config import DBConnectionConfig
 from udl.db.models import DownloadQuery, DownloadRecord, Outcome, Site, SiteQuery, Strategy
 from udl.db.records import Lease, Record, RecordQuery
+from udl.errors import NotAllowed
 from udl.plugins.requirements import Requirement
 from udl.plugins.ui.base import UIBundle
 
@@ -60,6 +61,14 @@ class DatabasePlugin(ABC):
 
     @abstractmethod
     async def close(self) -> None: ...
+
+    async def drop_storage(self) -> None:
+        """Delete the storage this connection names (a workspace being deleted). Plugins that
+        can drop it override this; others raise NotAllowed."""
+        raise NotAllowed(
+            f"The {self.name!r} database {self.connection.name!r} cannot be dropped",
+            hint="Remove its data by hand.",
+        )
 
     @abstractmethod
     async def migrate(self) -> None:
@@ -146,6 +155,13 @@ class DatabasePlugin(ABC):
         What a queue needs (27.3a): its positions are written together, and half of one is a
         queue with two tasks in one place. Returns the stored records, in the order given. A
         database that cannot make a batch atomic says so with `transactions`."""
+
+    @abstractmethod
+    async def swap_record[R: Record](self, old: R, new: R) -> bool:
+        """Replace `old` with `new` only when the stored record still has `old`'s id,
+        created_at and updated_at, as one write. Returns whether it did. `new` must have the same
+        id and a later `updated_at` than `old`, so two writers that read the same record cannot
+        both replace it."""
 
     @property
     def transactions(self) -> bool:

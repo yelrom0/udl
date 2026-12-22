@@ -15,6 +15,7 @@ current_caller, and udl.core.service holds an agent to its role's operations.
 
 # System Imports
 import hmac
+import re
 from collections.abc import Mapping
 from contextvars import ContextVar
 from enum import StrEnum
@@ -29,6 +30,22 @@ from udl.errors import Unauthorized
 
 API_KEY_HEADER = "X-API-Key"
 """The header a request sends udl's key in (an agent's token goes in it too, or in a bearer)."""
+
+WORKSPACE_HEADER = "X-UDL-Workspace"
+"""The header a request sends the workspace it asks for in, on a hub."""
+
+_WORKSPACE_PATH: Final = re.compile(r"^/w/([^/]+)/mcp/?$")
+
+
+def workspace_in_path(path: str) -> str | None:
+    """The workspace an MCP request path names: `/w/<name>/mcp` names one, `/mcp` is the
+    default workspace, and another path names none."""
+    found = _WORKSPACE_PATH.match(path)
+    if found is not None:
+        return found.group(1)
+    if path.rstrip("/") == "/mcp":
+        return "default"
+    return None
 
 
 def api_key_of(headers: Mapping[str, str]) -> str | None:

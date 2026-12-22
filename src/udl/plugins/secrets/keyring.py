@@ -89,6 +89,9 @@ class KeyringSecretStore(SecretStore):
         await self._list(remove=under)
         return len(deleted)
 
+    async def list(self) -> list[SecretRef]:
+        return [SecretRef(ref) for ref in await self._refs()]
+
     async def _delete(self, ref: str) -> bool:
         import keyring
         from keyring.errors import PasswordDeleteError

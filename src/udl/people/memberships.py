@@ -20,6 +20,8 @@ from udl.people.records import Membership, Role, UserHandle
 
 LAST_OWNER = "A workspace must keep at least one owner"
 """What removing or demoting a workspace's only owner says."""
+LAST_OWNER_HINT = "Make another member an owner before removing or demoting this one."
+"""What to do about a refused removal or demotion."""
 
 # One lock per (hub database, workspace), shared by every Memberships in this process. Weak
 # values: a lock is kept only while a change is holding or waiting for it.
@@ -71,7 +73,7 @@ class Memberships:
         """Give `user` `role` in `workspace`, creating or updating their membership.
 
         Raises NotAllowed when that would demote the workspace's only owner."""
-        wanted = Role(role)
+        wanted = role
         async with self._lock_for(workspace):
             existing = await self.get(user, workspace)
             if existing is None:
@@ -110,17 +112,19 @@ class Memberships:
     async def _keep_owner(self, workspace: WorkspaceName) -> None:
         """Refuse when `workspace` has no other owner to keep it."""
         if len(await self._owners(workspace)) <= 1:
-            raise NotAllowed(
-                LAST_OWNER,
-                hint="Make another member an owner before removing or demoting this one.",
-            )
+            raise NotAllowed(LAST_OWNER, hint=LAST_OWNER_HINT)
 
     async def _ensure_owner(self, workspace: WorkspaceName, previous: Membership) -> None:
-        """Undo a change when another writer left `workspace` with no owner."""
+        """Undo a change when another writer left `workspace` with no owner.
+
+        The hub's database refuses Lease records (they are runtime-scoped, RecordScope.RUNTIME,
+        and not HUB-scoped), so membership changes cannot take a lease there. Within one process
+        the lock above serializes them;
+        across processes a change is written and immediately checked and undone here, which is
+        acceptable for these rare admin operations: the gap is only the time of one write and
+        one read, and a crash in it is a rare operator event (never a normal request path).
+        """
         if await self._owners(workspace):
             return
         await self._hub.upsert_record(previous)
-        raise NotAllowed(
-            LAST_OWNER,
-            hint="Make another member an owner before removing or demoting this one.",
-        )
+        raise NotAllowed(LAST_OWNER, hint=LAST_OWNER_HINT)

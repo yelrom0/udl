@@ -7,6 +7,7 @@ DBManager: the configured database connections ([db] in the config), used as one
 """
 
 # System Imports
+import contextlib
 import copy
 import logging
 from collections.abc import Awaitable, Callable, Collection, Hashable, Iterable, Sequence
@@ -168,13 +169,22 @@ class DBManager:
         await self.close()
 
     async def connect(self) -> None:
-        for connection in self._connections:
-            try:
-                await self._databases[connection.name].connect()
-            except Exception as e:  # noqa: BLE001 - only the primary's failure is fatal
-                self._failed(connection.name, e, fatal=connection.name == self._primary)
-            else:
-                self._live.add(connection.name)
+        opened: list[str] = []
+        try:
+            for connection in self._connections:
+                try:
+                    await self._databases[connection.name].connect()
+                except Exception as e:  # noqa: BLE001 - only the primary's failure is fatal
+                    self._failed(connection.name, e, fatal=connection.name == self._primary)
+                else:
+                    self._live.add(connection.name)
+                    opened.append(connection.name)
+        except BaseException:
+            for name in opened:
+                self._live.discard(name)
+                with contextlib.suppress(Exception):
+                    await self._databases[name].close()
+            raise
 
     async def close(self) -> None:
         self._live.clear()
@@ -387,6 +397,19 @@ class DBManager:
             record.model_copy(update={"created_at": now, "updated_at": now}) for record in records
         ]
         return await self._record_write(type(records[0]), lambda db: db.upsert_records(stamped))
+
+    async def swap_record[R: Record](self, old: R, new: R) -> bool:
+        """Replace `old` with `new` only if the stored record still has `old`'s id, created_at
+        and updated_at, stamped with the clock's time (a later time than `old.updated_at`).
+        Returns whether it did."""
+        if type(new) is not type(old):
+            raise TypeError("swap_record needs records of the same kind")
+        if new.id != old.id:
+            raise ValueError("swap_record needs records with the same id")
+        now = self._clock.now()
+        updated_at = now if now > old.updated_at else old.updated_at + timedelta(microseconds=1)
+        stamped = new.model_copy(update={"created_at": old.created_at, "updated_at": updated_at})
+        return await self._record_write(type(old), lambda db: db.swap_record(old, stamped))
 
     async def delete_record(self, kind: type[Record], record_id: UUID) -> bool:
         return await self._record_write(kind, lambda db: db.delete_record(kind, record_id))

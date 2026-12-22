@@ -241,6 +241,25 @@ class MongoDBPlugin(DatabasePlugin):
             client, self._client = self._client, None
             await client.close()
 
+    async def drop_storage(self) -> None:
+        """Drop udl's own collections in the database, leaving the database and any other
+        application's collections alone."""
+        if self._client is None:
+            return
+        names = [
+            "sites",
+            "strategies",
+            "downloads",
+            "schema_version",
+            *(_collection(kind) for kind in record_kinds()),
+        ]
+        try:
+            with self._errors():
+                for name in names:
+                    await self._database[name].drop()
+        finally:
+            await self.close()
+
     async def migrate(self) -> None:
         with self._errors():
             # Stamp a new database; every udl that connects to it at once stamps the same.
@@ -513,6 +532,29 @@ class MongoDBPlugin(DatabasePlugin):
         except _Duplicate as e:
             raise _duplicate(record, e) from e
         return _model(kind, stored)
+
+    async def swap_record[R: Record](self, old: R, new: R) -> bool:
+        if new.id != old.id:
+            raise ValueError("swap_record needs records with the same id")
+        if new.updated_at <= old.updated_at:
+            raise ValueError("swap_record needs new.updated_at later than old.updated_at")
+        kind = type(old)
+        collection = await self._records_of(kind)
+        document = _document(new)
+        changes = {
+            name: value for name, value in document.items() if name not in ("_id", "created_at")
+        }
+        found = {
+            "_id": document["_id"],
+            "created_at": _time(old.created_at),
+            "updated_at": _time(old.updated_at),
+        }
+        try:
+            with self._errors(duplicates=True):
+                replaced = await collection.update_one(found, {"$set": changes})
+        except _Duplicate as e:
+            raise _duplicate(new, e) from e
+        return replaced.matched_count > 0
 
     async def delete_record(self, kind: type[Record], record_id: UUID) -> bool:
         collection = await self._records_of(kind)

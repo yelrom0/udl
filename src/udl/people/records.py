@@ -18,6 +18,7 @@ from pydantic import AwareDatetime, Field, StringConstraints, field_validator
 
 # Local Imports
 from udl.auth.passwords import hash_password
+from udl.auth.recovery import generate_recovery_codes, hash_recovery_code
 from udl.db.models import utcnow
 from udl.db.records import Record, RecordScope
 from udl.hub.records import WorkspaceName
@@ -191,7 +192,8 @@ class PasskeyCredential(Record):
 
 class TotpCredential(Record):
     """A user's TOTP second factor: its secret lives in the hub's secret store, and `confirmed`
-    becomes true on the first good code; `last_step` refuses a code used again."""
+    becomes true on the first good code; `last_step` refuses a code used again. The hashes of
+    the user's ten recovery codes are kept here too, each removed when it is used."""
 
     kind = "totp_credential"
     indexed = ("user", "confirmed")
@@ -202,6 +204,7 @@ class TotpCredential(Record):
     secret: SecretRef
     confirmed: bool = False
     last_step: int | None = None
+    recovery_hashes: list[str] = Field(default_factory=list)
 
     @classmethod
     def example(cls) -> Self:
@@ -210,4 +213,5 @@ class TotpCredential(Record):
             secret=SecretRef.of("hub", "auth", "alice", "totp"),
             confirmed=True,
             last_step=1,
+            recovery_hashes=[hash_recovery_code(code) for code in generate_recovery_codes()],
         )

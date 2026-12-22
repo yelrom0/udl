@@ -43,10 +43,17 @@ from starlette.requests import Request
 
 # Local Imports
 from udl.core.models import DownloadRequest, JobEvent
-from udl.core.operations import Caller, Operation, OperationRegistry, current_caller
+from udl.core.operations import (
+    Caller,
+    Operation,
+    OperationRegistry,
+    current_caller,
+    current_workspace,
+)
 from udl.core.service import UDLService
 from udl.db.models import JsonObject
 from udl.errors import UDLError
+from udl.hub.operations import HubOperations
 from udl.plugins.apps.orch.chat import PermissionAnswer
 
 DEFAULT_WAIT: Final = 120.0
@@ -93,23 +100,66 @@ open; `get_account` then shows the account connected.
 # The tools' own defaults, where an agent should not get the operation's.
 _DEFAULTS: Final[dict[str, dict[str, object]]] = {"download": {"timeout": DEFAULT_WAIT}}
 
+type ServiceProvider = Callable[[], UDLService | Awaitable[UDLService]]
+"""What gives the tool its service: a started service, or an awaitable of one (on a hub)."""
+
+
+async def _resolved(service: ServiceProvider) -> UDLService:
+    found = service()
+    if isinstance(found, UDLService):
+        return found
+    return await found
+
+
+def _request_workspace(ctx: Context) -> str | None:
+    """The workspace this MCP message asks for, from its own request's path: `/w/<name>/mcp`
+    names one, `/mcp` is the default workspace, and a transport with no request leaves whatever
+    the caller of the server set."""
+    try:
+        request = ctx.request_context.request
+    except ValueError:
+        return None
+    if not isinstance(request, Request):
+        return None
+    from udl.interfaces.security import workspace_in_path
+
+    return workspace_in_path(request.url.path)
+
 
 def create_server(
-    service: Callable[[], UDLService], operations: OperationRegistry | None = None
+    service: ServiceProvider,
+    operations: OperationRegistry | None = None,
+    hub_operations: Callable[[], HubOperations | None] | None = None,
+    *,
+    auth_service: ServiceProvider | None = None,
 ) -> MCPServer:
-    """The MCP server, whose tools are `operations` (by default, udl's own) and run on
-    `service()` (a started service)."""
+    """The MCP server, whose tools are `operations` (by default, udl's own) and the hub's
+    workspace operations, and run on `service()` (a started service). `auth_service` is the
+    hub's own service for hub tools (so they never open a workspace's service)."""
+    from udl.hub.operations import hub_operations as hub_operation_table
+
     server = MCPServer(
         name="udl",
         title="udl",
         version=importlib.metadata.version("udl"),
         instructions=INSTRUCTIONS,
     )
-    for op in operations if operations is not None else OperationRegistry.core():
+    core = list(operations if operations is not None else OperationRegistry.core())
+    hub = list(hub_operation_table().values()) if hub_operations is not None else []
+    for op in [*core, *hub]:
         if not op.hints.mcp:
             continue  # (a merge, a power command: the person's own, never a tool)
         if op.name == "download" and op.namespace is None:
             tool = _tool(op, DownloadRequest, _download, service)
+        elif op in hub:
+            tool = _tool(
+                op,
+                op.request,
+                functools.partial(_call_hub, op, hub_operations),
+                service,
+                workspace_service=False,
+                auth_service=auth_service,
+            )
         else:
             tool = _tool(op, op.request, functools.partial(_call, op), service)
         # (The SDK publishes a response's *validation* schema, which leaves computed fields out —
@@ -208,22 +258,30 @@ def _tool[Q: BaseModel](
     op: Operation,
     request: type[Q],
     run: Callable[[UDLService, Q, Context], Awaitable[BaseModel]],
-    service: Callable[[], UDLService],
+    service: ServiceProvider,
+    *,
+    workspace_service: bool = True,
+    auth_service: ServiceProvider | None = None,
 ) -> Callable[..., Awaitable[BaseModel | str]]:
     """The tool function for `op`: its parameters are the request's fields (described), so they
     are the tool's arguments, and it returns the response."""
 
     async def tool(ctx: Context, **arguments: Any) -> BaseModel | str:
         called = current_caller.set(Caller.MCP)
+        workspace = _request_workspace(ctx)
+        chosen = current_workspace.set(workspace) if workspace is not None else None
         try:
-            await _as_caller(ctx, service())
-            answer = await run(service(), request.model_validate(arguments), ctx)
+            found = await _resolved(service if workspace_service else (auth_service or service))
+            await _as_caller(ctx, found)
+            answer = await run(found, request.model_validate(arguments), ctx)
             return _as_prompt_answer(op, answer)
         except UDLError as e:
             raise ToolError(_described(e)) from e
         except ValidationError as e:  # (what the request's own checks refuse)
             raise ToolError(f"invalid arguments: {_problems(e)}") from e
         finally:
+            if chosen is not None:
+                current_workspace.reset(chosen)
             current_caller.reset(called)
 
     defaults = _DEFAULTS.get(op.name, {})
@@ -293,6 +351,24 @@ def _described(error: UDLError) -> str:
 
 async def _call(op: Operation, service: UDLService, request: BaseModel, ctx: Context) -> BaseModel:
     return await op.method(service, request)
+
+
+async def _call_hub(
+    op: Operation,
+    provider: Callable[[], HubOperations | None] | None,
+    service: UDLService,
+    request: BaseModel,
+    ctx: Context,
+) -> BaseModel:
+    from udl.errors import ConfigError
+
+    found = provider() if provider is not None else None
+    if found is None:
+        raise ConfigError(
+            "This udl isn't a hub",
+            hint="Add [hub] enabled = true and its database to the config to use workspaces.",
+        )
+    return await found.call(op.name, request)
 
 
 async def _download(service: UDLService, request: DownloadRequest, ctx: Context) -> BaseModel:
