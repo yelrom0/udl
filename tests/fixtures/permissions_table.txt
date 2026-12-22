@@ -26,6 +26,7 @@ owner	get_download	downloads.read	workspace	True
 owner	get_event	events.read	workspace	True
 owner	get_fetch	downloads.read	workspace	True
 owner	get_fetched_page	downloads.read	workspace	True
+owner	get_hub_status	hub.admin	hub	False
 owner	get_plugin_settings	settings.read	workspace	True
 owner	get_run	automations.read	workspace	True
 owner	get_schedule	automations.read	workspace	True
@@ -238,6 +239,7 @@ admin	get_download	downloads.read	workspace	True
 admin	get_event	events.read	workspace	True
 admin	get_fetch	downloads.read	workspace	True
 admin	get_fetched_page	downloads.read	workspace	True
+admin	get_hub_status	hub.admin	hub	False
 admin	get_plugin_settings	settings.read	workspace	True
 admin	get_run	automations.read	workspace	True
 admin	get_schedule	automations.read	workspace	True
@@ -450,6 +452,7 @@ member	get_download	downloads.read	workspace	True
 member	get_event	events.read	workspace	True
 member	get_fetch	downloads.read	workspace	True
 member	get_fetched_page	downloads.read	workspace	True
+member	get_hub_status	hub.admin	hub	False
 member	get_plugin_settings	settings.read	workspace	True
 member	get_run	automations.read	workspace	True
 member	get_schedule	automations.read	workspace	True
@@ -662,6 +665,7 @@ guest	get_download	downloads.read	workspace	False
 guest	get_event	events.read	workspace	False
 guest	get_fetch	downloads.read	workspace	False
 guest	get_fetched_page	downloads.read	workspace	False
+guest	get_hub_status	hub.admin	hub	False
 guest	get_plugin_settings	settings.read	workspace	False
 guest	get_run	automations.read	workspace	False
 guest	get_schedule	automations.read	workspace	False
@@ -874,6 +878,7 @@ guest (project demo)	get_download	downloads.read	workspace	False
 guest (project demo)	get_event	events.read	workspace	False
 guest (project demo)	get_fetch	downloads.read	workspace	False
 guest (project demo)	get_fetched_page	downloads.read	workspace	False
+guest (project demo)	get_hub_status	hub.admin	hub	False
 guest (project demo)	get_plugin_settings	settings.read	workspace	False
 guest (project demo)	get_run	automations.read	workspace	False
 guest (project demo)	get_schedule	automations.read	workspace	False
@@ -1086,6 +1091,7 @@ maintainer (project demo)	get_download	downloads.read	workspace	False
 maintainer (project demo)	get_event	events.read	workspace	False
 maintainer (project demo)	get_fetch	downloads.read	workspace	False
 maintainer (project demo)	get_fetched_page	downloads.read	workspace	False
+maintainer (project demo)	get_hub_status	hub.admin	hub	False
 maintainer (project demo)	get_plugin_settings	settings.read	workspace	False
 maintainer (project demo)	get_run	automations.read	workspace	False
 maintainer (project demo)	get_schedule	automations.read	workspace	False
@@ -1298,6 +1304,7 @@ contributor (project demo)	get_download	downloads.read	workspace	False
 contributor (project demo)	get_event	events.read	workspace	False
 contributor (project demo)	get_fetch	downloads.read	workspace	False
 contributor (project demo)	get_fetched_page	downloads.read	workspace	False
+contributor (project demo)	get_hub_status	hub.admin	hub	False
 contributor (project demo)	get_plugin_settings	settings.read	workspace	False
 contributor (project demo)	get_run	automations.read	workspace	False
 contributor (project demo)	get_schedule	automations.read	workspace	False
@@ -1510,6 +1517,7 @@ viewer (project demo)	get_download	downloads.read	workspace	False
 viewer (project demo)	get_event	events.read	workspace	False
 viewer (project demo)	get_fetch	downloads.read	workspace	False
 viewer (project demo)	get_fetched_page	downloads.read	workspace	False
+viewer (project demo)	get_hub_status	hub.admin	hub	False
 viewer (project demo)	get_plugin_settings	settings.read	workspace	False
 viewer (project demo)	get_run	automations.read	workspace	False
 viewer (project demo)	get_schedule	automations.read	workspace	False
