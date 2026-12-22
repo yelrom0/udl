@@ -26,7 +26,7 @@ from pydantic import SecretStr
 from support.accounts import Fakes, connected, issued, with_fake_integration
 from support.actions import FakeAction, FakeActionOptions
 from support.clock import FakeClock
-from support.integrations import FakeAccountOptions, FakeSettings, FakeTokens
+from support.integrations import FakeAccountOptions, FakeIntegration, FakeSettings, FakeTokens
 from support.interfaces import Harness
 from support.secrets import FakeResolver
 from udl.automations.bus import NewEvent
@@ -49,7 +49,13 @@ from udl.integrations.accounts import AccountRef
 from udl.integrations.models import ConnectAccountRequest
 from udl.integrations.oauth import OAuthClient, Tokens
 from udl.plugins.actions.base import Action
-from udl.plugins.integrations.base import Account, AccountStatus, ConnectMethod
+from udl.plugins.integrations.base import (
+    Account,
+    AccountIdentity,
+    AccountStatus,
+    ConnectMethod,
+    Credentials,
+)
 from udl.plugins.registry import ACTIONS
 from udl.plugins.secrets.base import SecretRef
 from udl.plugins.secrets.memory import MemorySecretStore
@@ -687,7 +693,18 @@ async def test_a_refresh_failure_does_not_mark_a_reconnect_needs_reauth(
         await release.wait()
         raise ReauthRequired("Refused")
 
+    identifying, proceed = asyncio.Event(), asyncio.Event()
+    orig_identify = fakes.plugin.identify
+
+    async def identify(
+        self: FakeIntegration, credentials: Credentials, options: FakeAccountOptions
+    ) -> AccountIdentity:
+        identifying.set()
+        await proceed.wait()
+        return await orig_identify(self, credentials, options)
+
     monkeypatch.setattr(OAuthClient, "refresh", slow_refresh)
+    monkeypatch.setattr(fakes.plugin, "identify", identify)
     refreshing = asyncio.create_task(handle.credentials())
     await started.wait()
     fresh = issued(fakes.server, clock)
@@ -708,10 +725,11 @@ async def test_a_refresh_failure_does_not_mark_a_reconnect_needs_reauth(
         )
 
     reconnecting = asyncio.create_task(reconnect())
-    await asyncio.sleep(0.01)
+    await identifying.wait()
     release.set()
     with pytest.raises(ReauthRequired):
         await refreshing
+    proceed.set()
     await reconnecting
 
     found = await service.accounts.get("fake:work")
@@ -755,6 +773,58 @@ async def test_an_integration_that_finds_the_credentials_refused_marks_the_accou
     assert found.last_error is not None
     assert found.last_error.message == "Refused"
     assert len(await needs_reauth_events(service)) == 1
+
+
+@pytest.mark.parametrize("previously", [False, True])
+async def test_credentials_in_the_middle_of_a_connection_never_mark_it(
+    service: UDLService, clock: FakeClock, previously: bool
+) -> None:
+    account = await connected(
+        service,
+        "work",
+        method=ConnectMethod.OAUTH,
+        status=AccountStatus.PENDING,
+        connected_at=clock.now() if previously else None,
+    )
+    handle = await service.accounts.handle(account)
+
+    with pytest.raises(ReauthRequired, match="still being connected"):
+        await handle.credentials()
+
+    found = await service.accounts.get("fake:work")
+    assert found.status is AccountStatus.PENDING
+    assert found.last_error is None
+    assert await needs_reauth_events(service) == []
+
+
+async def test_checking_an_account_still_being_connected_does_not_mark_it(
+    service: UDLService,
+) -> None:
+    await connected(service, "work", method=ConnectMethod.OAUTH, status=AccountStatus.PENDING)
+
+    health = await service.accounts.check("fake:work")
+
+    assert not health.ok
+    assert "still being connected" in health.problems[0]
+    found = await service.accounts.get("fake:work")
+    assert found.status is AccountStatus.PENDING
+    assert found.last_error is None
+    assert await needs_reauth_events(service) == []
+
+
+async def test_needs_reauth_does_not_mark_an_account_still_being_connected(
+    service: UDLService,
+) -> None:
+    account = await connected(
+        service, "work", method=ConnectMethod.OAUTH, status=AccountStatus.PENDING
+    )
+
+    await service.accounts.needs_reauth(account, ReauthRequired("Refused"))
+
+    found = await service.accounts.get("fake:work")
+    assert found.status is AccountStatus.PENDING
+    assert found.last_error is None
+    assert await needs_reauth_events(service) == []
 
 
 async def test_a_handle_on_an_account_that_is_gone_is_refused(service: UDLService) -> None:

@@ -316,24 +316,20 @@ class AccountManager:
         return removed
 
     async def keep_credentials(self, account: Account, credentials: BaseModel) -> Account:
-        """`account`, with `credentials` (its tokens) kept in the secret store, saved."""
+        """`account`, with `credentials` (its tokens) kept in the secret store, saved. Stores
+        them before saving and restores what was there if the save is refused."""
         async with self._locks[account.id]:
-            return await self._keep_locked(account, credentials)
-
-    async def _keep_locked(self, account: Account, credentials: BaseModel) -> Account:
-        """Store `credentials` before saving `account`, restoring what was there if the save is
-        refused. The caller holds `account`'s lock."""
-        ref = SecretRef.of("accounts", account.id, CREDENTIALS)
-        old = await self._service.secrets.get(ref)
-        await self._service.secrets.set(ref, SecretStr(revealed(credentials)))
-        try:
-            return await self._saved(account.model_copy(update={"secret_ref": ref}))
-        except BaseException:
-            if old is None:
-                await self._service.secrets.delete(ref)
-            else:
-                await self._service.secrets.set(ref, old)
-            raise
+            ref = SecretRef.of("accounts", account.id, CREDENTIALS)
+            old = await self._service.secrets.get(ref)
+            await self._service.secrets.set(ref, SecretStr(revealed(credentials)))
+            try:
+                return await self._saved(account.model_copy(update={"secret_ref": ref}))
+            except BaseException:
+                if old is None:
+                    await self._service.secrets.delete(ref)
+                else:
+                    await self._service.secrets.set(ref, old)
+                raise
 
     async def handle(self, account: Account) -> AccountHandle[Any]:
         """The handle an integration is given for `account`. Raises ConfigError when its
@@ -367,6 +363,11 @@ class AccountManager:
                 return None
             if current.status is AccountStatus.NEEDS_REAUTH:
                 raise ReauthRequired(f"{current.ref} needs connecting again", hint=_again(current))
+            if current.status is AccountStatus.PENDING:
+                raise ReauthRequired(
+                    f"{current.ref} is still being connected",
+                    hint=f"Finish connecting it, or start `udl accounts add {current.ref}` again.",
+                )
             store = self._service.secrets
             kept = None if current.secret_ref is None else await store.get(current.secret_ref)
             if kept is None or current.secret_ref is None:
@@ -681,10 +682,10 @@ class AccountManager:
                 "connected_at": self._service.clock.now(),
             }
         )
-        async with self._locks[account.id]:
-            if credentials is not None:
-                saved = await self._keep_locked(connected, credentials)
-            else:
+        if credentials is not None:
+            saved = await self.keep_credentials(connected, credentials)
+        else:
+            async with self._locks[account.id]:
                 saved = await self._saved(connected.model_copy(update={"secret_ref": None}))
                 await self._service.secrets.delete_prefix(SecretRef.of("accounts", account.id))
         log.info("Connected %s (%s)", saved.ref, identity.display)
@@ -732,7 +733,11 @@ class AccountManager:
         it already was."""
         async with self._locks[account.id]:
             current = await self._service.db.get_record(Account, account.id)
-            if current is not None and current.connected_at == account.connected_at:
+            if (
+                current is not None
+                and current.status is not AccountStatus.PENDING
+                and current.connected_at == account.connected_at
+            ):
                 await self._mark(current, error)
 
     async def _refused(self, account: Account, error: ReauthRequired) -> NoReturn:
