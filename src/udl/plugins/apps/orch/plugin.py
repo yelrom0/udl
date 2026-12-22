@@ -913,6 +913,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "move_task",
                 title="Move a task",
+                hints=OperationHints(permission="orch.write"),
                 cli=CLISpec(path=(*_TASKS, "move"), arguments=("key", "to")),
             ),
             cls.operation(
