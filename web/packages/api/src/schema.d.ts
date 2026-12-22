@@ -879,6 +879,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show the hub's status
+         * @description Each workspace's runtime on this hub, and any hub database error.
+         */
+        get: operations["get_hub_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/workspaces": {
         parameters: {
             query?: never;
@@ -3263,8 +3283,7 @@ export interface paths {
          * @description Say which udl runs the automations (running here, elsewhere, stopped: start `udl
          *     serve`, or disabled) and what waits: queued, running and waiting runs, pending events,
          *     when an event was last dispatched, the next schedules, and how each account's watcher
-         *     is (running, or failing and started again after a while). On a hub, also each
-         *     workspace's runtime separately.
+         *     is (running, or failing and started again after a while).
          */
         get: operations["get_status"];
         put?: never;
@@ -7195,6 +7214,22 @@ export interface components {
             };
         };
         /**
+         * HubStatus
+         * @description The hub's status: each workspace's runtime and any hub database error.
+         */
+        HubStatus: {
+            /**
+             * Hub Error
+             * @description What is wrong with the hub's own database, when it cannot be read (no passwords).
+             */
+            hub_error?: string | null;
+            /**
+             * Workspaces
+             * @description Each workspace's runtime, by name.
+             */
+            workspaces?: components["schemas"]["WorkspaceRuntimeStatus"][];
+        };
+        /**
          * ImportChainsRequest
          * @description Save the tag chains in a chain file.
          */
@@ -10353,11 +10388,6 @@ export interface components {
              */
             holder?: string | null;
             /**
-             * Hub Error
-             * @description What is wrong with the hub's own database, when it cannot be read (no passwords).
-             */
-            hub_error?: string | null;
-            /**
              * Last Dispatch
              * @description When an event was last dispatched.
              */
@@ -10401,11 +10431,6 @@ export interface components {
              * @description How each account's watcher is (stopped, all, while nothing runs the automations).
              */
             watchers?: components["schemas"]["WatcherStatus"][];
-            /**
-             * Workspaces
-             * @description Each workspace's runtime on a hub (empty on a standalone udl).
-             */
-            workspaces?: components["schemas"]["WorkspaceRuntimeStatus"][];
         };
         /**
          * Said
@@ -16267,6 +16292,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    get_hub_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HubStatus"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
                 };
             };
             /** @description Service Unavailable */

@@ -38,7 +38,8 @@ docker compose up -d
 
 The web UI is at `http://127.0.0.1:8765/ui/` on the machine running the hub (or at the
 `public_url` behind a reverse proxy; see [docs/proxy.md](proxy.md)). Check readiness with
-`curl http://127.0.0.1:8765/readyz`.
+`curl http://127.0.0.1:8765/readyz`, and check each workspace's runtime with
+`docker compose exec udl udl hub status`.
 
 The hub publishes only `127.0.0.1:8765`; PostgreSQL publishes no port. Put a reverse proxy in
 front to serve other machines.
