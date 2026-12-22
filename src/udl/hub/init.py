@@ -9,6 +9,8 @@ the hub database exists, with a hint naming `udl hub init`.
 """
 
 # System Imports
+import json
+from collections.abc import Sequence
 from pathlib import Path
 
 # Package Imports
@@ -18,21 +20,71 @@ from sqlalchemy.exc import ArgumentError
 
 # Local Imports
 from udl.clock import Clock
-from udl.config import Settings, expand_path
+from udl.config import DBConnectionConfig, Settings, expand_path
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError
-from udl.plugins.registry import PluginRegistry
+from udl.plugins.registry import DATABASES, PluginRegistry
 
-from .config import HubSettings
-from .manager import hub_manager
+from .config import HubSettings, workspace_url
+from .manager import hub_manager, plugin_for_url
 from .records import Workspace
 
 _HINT = "Run `udl hub init` to create the hub database."
 
 
-def config_lines(workspace: str) -> str:
-    """The `[hub]` and `[hub.workspaces.<name>]` lines to add to the config file."""
-    return f"[hub]\nenabled = true\n\n[hub.workspaces.{workspace}]\nlocal = true"
+def _toml(value: str) -> str:
+    return json.dumps(value)
+
+
+def _connection_line(connection: DBConnectionConfig) -> str:
+    fields = [
+        f"name = {_toml(connection.name)}",
+        f"plugin = {_toml(connection.plugin)}",
+        f"url = {_toml(connection.url)}",
+        f"primary = {'true' if connection.primary else 'false'}",
+    ]
+    if connection.priority:
+        fields.append(f"priority = {connection.priority}")
+    if connection.read_only:
+        fields.append("read_only = true")
+    return "  { " + ", ".join(fields) + " },"
+
+
+def config_lines(
+    hub: HubSettings,
+    workspaces: Sequence[str] | None = None,
+    *,
+    local: str | None = None,
+) -> str:
+    """The whole `[hub]` config: enabled, its db connections, workspace_db and every
+    workspace's table."""
+    names = list(workspaces) if workspaces is not None else list(hub.workspaces)
+    if local is not None and local not in names:
+        names.append(local)
+    lines = ["[hub]", "enabled = true", "db = ["]
+    lines.extend(_connection_line(connection) for connection in hub.db)
+    lines.append("]")
+    lines.append(f"workspace_db = {_toml(hub.workspace_db)}")
+    for name in names:
+        lines.append("")
+        lines.append(f"[hub.workspaces.{name}]")
+        allowed = hub.workspaces[name].local if name in hub.workspaces else name == local
+        lines.append(f"local = {'true' if allowed else 'false'}")
+    return "\n".join(lines)
+
+
+def _check_workspace_connections(
+    hub: HubSettings, workspace: str, connections: Sequence[DBConnectionConfig]
+) -> None:
+    hub_names = {connection.name for connection in hub.db}
+    repeated = sorted({connection.name for connection in connections} & hub_names)
+    if repeated:
+        name = repeated[0]
+        raise ConfigError(
+            f"The workspace {workspace!r} repeats the hub's connection name {name!r}",
+            hint="Rename the connection in [db] or [hub] db so the workspace's connections "
+            "and the hub's differ.",
+        )
 
 
 def primary_sqlite_file(hub: HubSettings) -> Path | None:
@@ -71,6 +123,10 @@ async def require_hub_ready(
 
     Raises ConfigError with a hint naming `udl hub init` when it has not been initialized."""
     _check_hub_file(settings.hub)
+    # (Check the workspace template and its plugin too: a bad workspace_db fails here with
+    # its own error, not only when a workspace first starts.)
+    template = workspace_url(settings.hub.workspace_db, "default")
+    registry.get(DATABASES, plugin_for_url(template))
     db = hub_manager(settings.hub, registry, clock=clock)
     try:
         await db.connect()
@@ -78,6 +134,24 @@ async def require_hub_ready(
             found = await db.list_records(Workspace, RecordQuery(limit=1))
             if not found:
                 raise ConfigError("The hub database has no workspaces", hint=_HINT)
+        for workspace in await db.list_records(Workspace, RecordQuery()):
+            if workspace.node_db:
+                connections = list(settings.db.connections)
+            elif workspace.db is not None:
+                connections = workspace.db
+            else:
+                url = workspace_url(settings.hub.workspace_db, workspace.name)
+                connections = [
+                    DBConnectionConfig(
+                        name="workspace",
+                        plugin=plugin_for_url(url),
+                        url=url,
+                        primary=True,
+                    )
+                ]
+            _check_workspace_connections(settings.hub, workspace.name, connections)
+            for connection in connections:
+                registry.get(DATABASES, connection.plugin)
     finally:
         await db.close()
 
@@ -93,9 +167,11 @@ async def init_hub(
     node's current [db] connections. Returns the stored workspace and whether it was created;
     running it again for a workspace that already exists changes nothing."""
     try:
-        candidate = Workspace(name=workspace, db=list(settings.db.connections))
+        candidate = Workspace(name=workspace, node_db=True)
     except ValidationError as e:
         raise ConfigError(f"The workspace name {workspace!r} is not valid: {e}") from e
+    plugin_for_url(workspace_url(settings.hub.workspace_db, workspace))
+    _check_workspace_connections(settings.hub, workspace, list(settings.db.connections))
     db = hub_manager(settings.hub, registry, clock=clock)
     try:
         await db.connect()
