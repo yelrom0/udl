@@ -323,21 +323,27 @@ class SQLAlchemyDatabase(DatabasePlugin):
 
         async def connect(database: str | Path, **kwargs: object) -> aiosqlite.Connection:
             connection = create(database, **kwargs)
+            connection._thread.daemon = True  # pyright: ignore[reportPrivateUsage] - (SQLAlchemy does the same)
             try:
                 await connection
             except BaseException:
                 await self._join_aiosqlite(connection)
                 raise
+            self._aiosqlite_connections = [
+                one
+                for one in self._aiosqlite_connections
+                if one._thread.is_alive()  # pyright: ignore[reportPrivateUsage] - (no public check)
+            ]
             self._aiosqlite_connections.append(connection)
             return connection
 
         return {"async_creator_fn": connect}
 
     async def _join_aiosqlite(self, connection: aiosqlite.Connection) -> None:
-        await asyncio.to_thread(
-            connection._thread.join,  # pyright: ignore[reportPrivateUsage] - (no public wait)
-            5,
-        )
+        thread = connection._thread  # pyright: ignore[reportPrivateUsage] - (no public wait)
+        await asyncio.to_thread(thread.join, 5)
+        if thread.is_alive():
+            log.warning("An aiosqlite worker thread did not end within 5 seconds")
 
     def _create_engine(self) -> AsyncEngine:
         """Subclasses can tune the engine (pooling, dialect options) here."""

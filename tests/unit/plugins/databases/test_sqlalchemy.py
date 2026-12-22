@@ -9,13 +9,18 @@ regression tests for the Phase 0 bugs (the per-class singleton, writes that were
 
 # System Imports
 import asyncio
+import logging
 import re
 import sqlite3
+import subprocess
+import sys
+import time
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
 # Package Imports
+import aiosqlite
 import pytest
 from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
@@ -122,6 +127,32 @@ async def test_a_database_that_cannot_be_opened_raises_database_error(tmp_path: 
         await workers_ended(before)  # (each failed open left one: see workers_ended)
 
 
+def test_a_program_that_ends_without_closing_its_database_exits(tmp_path: Path) -> None:
+    database = tmp_path / "udl.db"
+    program = (
+        "import asyncio\n"
+        "from udl.config import DBConnectionConfig\n"
+        "from udl.plugins.databases.sqlite import SQLitePlugin\n"
+        "async def main():\n"
+        f"    db = SQLitePlugin(DBConnectionConfig(name='x', plugin='sqlite', "
+        f"url='sqlite:///{database}'))\n"
+        "    await db.connect()\n"
+        "asyncio.run(main())\n"
+    )
+    started = time.monotonic()
+
+    done = subprocess.run(  # noqa: S603 - (this Python, running fixed code)
+        [sys.executable, "-c", program],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert time.monotonic() - started < 5
+
+
 async def test_a_failed_connect_leaves_no_aiosqlite_worker(tmp_path: Path) -> None:
     broken = tmp_path / "not-a-file"
     broken.mkdir()
@@ -160,6 +191,40 @@ async def test_a_cancelled_connect_leaves_no_aiosqlite_worker(
 
         assert aiosqlite_workers() == before
     finally:
+        await db.close()
+
+
+async def test_a_worker_that_does_not_end_is_logged(
+    make_db: MakeDB, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = make_db("udl.db")
+    connection = await aiosqlite.connect(":memory:")
+
+    async def no_wait(_: object, *args: object) -> None:
+        return None
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "to_thread", no_wait)
+            with caplog.at_level(logging.WARNING):
+                await db._join_aiosqlite(connection)  # pyright: ignore[reportPrivateUsage]
+        assert "did not end within 5 seconds" in caplog.text
+    finally:
+        await connection.close()
+
+
+async def test_ended_aiosqlite_connections_are_forgotten(make_db: MakeDB) -> None:
+    db = make_db("udl.db")
+    ended = await aiosqlite.connect(":memory:")
+    await ended.close()
+    live = await aiosqlite.connect(":memory:")
+    try:
+        db._aiosqlite_connections.append(ended)  # pyright: ignore[reportPrivateUsage]
+        await db.connect()
+        assert ended not in db._aiosqlite_connections  # pyright: ignore[reportPrivateUsage]
+        assert live not in db._aiosqlite_connections  # pyright: ignore[reportPrivateUsage]
+    finally:
+        await live.close()
         await db.close()
 
 
