@@ -52,11 +52,28 @@ The config and env files can be kept elsewhere with `UDL_CONFIG`, `UDL_ENV_FILE`
 
 ## The image
 
+The image is built, checked and published after every merge into `main`, on every `v*` version
+tag, and by hand on `main`:
+
+```sh
+gh workflow run image.yml --ref main
+```
+
+A new image changes no server until it is deployed there (for example `docker compose pull udl &&
+docker compose up -d udl`).
+
 The compose file uses `${UDL_IMAGE:-ghcr.io/yelrom0/udl:latest}`. To pin an exact commit, set
 `UDL_IMAGE=ghcr.io/yelrom0/udl:<full commit SHA>` in the environment or an operator override
-file. Version tags are also published as `ghcr.io/yelrom0/udl:<version>`, and `latest` is
-published only when the published commit is `main`'s newest commit: an older commit, or a
-version tag for one, gets its full SHA (and version) without moving `latest`.
+file. Every published commit gets its full SHA tag (and a version tag gets its version tag);
+those tags never change. `latest` is moved only when the published commit is `main`'s newest at
+push time: an older commit, or a version tag for one, gets its full SHA (and version) without
+moving `latest`. A commit already in the registry is not built or pushed again; if it is `main`'s
+newest and `latest` points elsewhere, `latest` is moved to it.
+
+One publishing run at a time per branch or tag, and a running publish is never cancelled. GitHub
+keeps only the newest waiting run, so when several merges happen quickly a middle merge may get
+no image of its own: start one by hand on `main` (`gh workflow run image.yml --ref main`), or pin
+a newer commit.
 
 The image has no browser: the fetcher says plainly if asked to read a page in the browser (it
 needs Playwright, udl's browser extra, which is not in the image).
