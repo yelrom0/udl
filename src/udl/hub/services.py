@@ -22,6 +22,7 @@ import re
 import traceback
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import TracebackType
 from typing import Final, Self
 from uuid import UUID
@@ -76,6 +77,12 @@ def without_passwords(text: str) -> str:
 def _seconds(timeout: timedelta | float) -> float:
     """`timeout` as seconds (a timedelta or a number, for tests)."""
     return timeout.total_seconds() if isinstance(timeout, timedelta) else float(timeout)
+
+
+def workspace_profile_dir(profile_dir: Path, workspace: str) -> Path:
+    """The browser profile folder of one workspace: its own folder under the node's workspaces
+    folder, beside the node's profile folder (so two workspaces never share cookies)."""
+    return profile_dir.parent / "workspaces" / workspace / profile_dir.name
 
 
 class _CleanTraceback(logging.Filter):
@@ -284,6 +291,13 @@ class WorkspaceServices:
             )
         updates["hub"] = self.settings.hub.model_copy(
             update={"workspaces": {workspace.name: own} if own is not None else {}}
+        )
+        updates["browser"] = self.settings.browser.model_copy(
+            update={
+                "profile_dir": workspace_profile_dir(
+                    self.settings.browser.profile_dir, workspace.name
+                )
+            }
         )
         return self.settings.model_copy(update=updates)
 

@@ -97,7 +97,16 @@ def login(
     udl's downloads from the site then send its cookies. Press Enter here (or close the browser)
     when you have signed in."""
     page = parse_url(url)
-    profile_dir = Runtime.of(ctx).settings.browser.profile_dir
+    runtime = Runtime.of(ctx)
+    settings = runtime.settings
+    if settings.hub.enabled:
+        from udl.hub.services import workspace_profile_dir
+
+        profile_dir = workspace_profile_dir(
+            settings.browser.profile_dir, runtime.workspace or "default"
+        )
+    else:
+        profile_dir = settings.browser.profile_dir
     stderr().print(
         f"Sign in to {page.site_key} in the browser, then press Enter here (or close the browser)."
     )

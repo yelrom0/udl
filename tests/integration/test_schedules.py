@@ -23,10 +23,11 @@ import pytest
 
 # Local Imports
 from support.clock import FakeClock
+from support.databases import PLUGINS, connection_for
 from support.interfaces import Harness
 from udl.automations.models import SetActionRequest, SetScheduleRequest
 from udl.automations.runtime import AutomationRuntime
-from udl.config import AutomationsSettings
+from udl.config import AutomationsSettings, DBConnectionConfig
 from udl.core.service import UDLService
 from udl.plugins.actions.script import ScriptAction
 from udl.plugins.registry import ACTIONS
@@ -49,8 +50,14 @@ def out(tmp_path: Path) -> Path:
     return found
 
 
+@pytest.fixture(params=["memory", "postgres"])
+def database(request: pytest.FixtureRequest) -> DBConnectionConfig:
+    """A fresh database of each plugin schedules run on."""
+    return connection_for(request, request.param)
+
+
 @pytest.fixture
-def harness(tmp_path: Path, clock: FakeClock) -> Harness:
+def harness(tmp_path: Path, clock: FakeClock, database: DBConnectionConfig) -> Harness:
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     record = scripts / "record.sh"
@@ -62,6 +69,8 @@ def harness(tmp_path: Path, clock: FakeClock) -> Harness:
     found = Harness(
         tmp_path,
         clock=clock,
+        databases=[PLUGINS[database.plugin]],
+        connections=[database],
         # (Long intervals, so the fake days pass quickly: what is published here wakes the
         # dispatcher anyway.)
         automations=AutomationsSettings(

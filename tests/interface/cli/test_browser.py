@@ -131,3 +131,20 @@ async def test_enter_is_not_waited_for_without_a_terminal(
 
     async with browser.enter_pressed() as pressed:
         assert pressed is None
+
+
+def test_login_on_a_hub_uses_the_workspace_s_profile(
+    cli: CLI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login = FakeLogin()
+    monkeypatch.setattr(browser, "browser_login", login)
+    profile = tmp_path / "profile"
+    config = tmp_path / "config.toml"
+    config.write_text(f'[browser]\nprofile_dir = "{profile}"\n\n[hub]\nenabled = true\n')
+
+    result = cli("--config", config, "-W", "a", "browser", "login", "example.com")
+
+    assert result.exit_code == 0, result.output
+    assert login.calls == [
+        ("https://example.com/", profile.parent / "workspaces" / "a" / "profile", False)
+    ]
