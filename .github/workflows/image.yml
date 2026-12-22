@@ -1,0 +1,108 @@
+name: Image
+
+# Builds and checks the image on pull requests that touch it or its inputs (never pushing), and
+# publishes it to GHCR on version tags or by hand on main, tagged with the full commit SHA (and
+# the version, on a tag). `latest` is only added when the published commit is main's newest.
+# Only the publishing job has packages: write.
+on:
+  pull_request:
+    paths:
+      - Containerfile
+      - .containerignore
+      - .dockerignore
+      - deploy/**
+      - scripts/image-check.sh
+      - Makefile
+      - pyproject.toml
+      - uv.lock
+      - README.md
+      - LICENSE
+      - src/**
+      - web/**
+      - .github/workflows/image.yml
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: make image-check
+        run: make image-check
+
+  publish:
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
+      - name: Build
+        id: build
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          names=("$IMAGE:$commit")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            names+=("$IMAGE:${GITHUB_REF_NAME}")
+          fi
+          main=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          if [[ -n "$main" && "$commit" == "$main" ]]; then
+            names+=("$IMAGE:latest")
+          fi
+          args=()
+          for name in "${names[@]}"; do
+            args+=(-t "$name")
+          done
+          docker build "${args[@]}" \
+            --build-arg UDL_REVISION="$commit" \
+            -f Containerfile .
+          printf 'tag=%s\n' "$IMAGE:$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Check the built image
+        env:
+          UDL_CHECK_IMAGE: ${{ steps.build.outputs.tag }}
+        run: make image-check
+
+      - name: Push
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          names=("$IMAGE:$commit")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            names+=("$IMAGE:${GITHUB_REF_NAME}")
+          fi
+          main=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          if [[ -n "$main" && "$commit" == "$main" ]]; then
+            names+=("$IMAGE:latest")
+          fi
+          for name in "${names[@]}"; do
+            docker push "$name"
+          done

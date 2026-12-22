@@ -94,6 +94,11 @@ class WorkspaceSettings(BaseModel):
     """Whether operations that run on this machine are allowed in the workspace (the config file
     only sets it)."""
 
+    onepassword: WorkspaceOnePasswordSettings = Field(
+        default_factory=lambda: WorkspaceOnePasswordSettings()
+    )
+    """The workspace's 1Password resolver: its own vault allow-list and service account token."""
+
 
 class HubSettings(BaseModel):
     """The [hub] table: whether this node is a hub, its own database, and workspace URLs."""
@@ -157,10 +162,26 @@ class HubSettings(BaseModel):
 
 # (Imported here, after HubSettings is defined: udl.config imports HubSettings at the bottom of
 # its module, so either module may be imported first.)
-from udl.config import DBConnectionConfig, DBSettings, Settings  # noqa: E402
+from udl.config import DBConnectionConfig, DBSettings, OnePasswordSettings, Settings  # noqa: E402
 from udl.plugins.settings import FileOnly  # noqa: E402
 
-WorkspaceSettings.model_rebuild(_types_namespace={"FileOnly": FileOnly})
+
+class WorkspaceOnePasswordSettings(OnePasswordSettings):
+    """A workspace's `[hub.workspaces.<name>.onepassword]` table: which vaults its 1Password
+    resolver may read (file-only: the hub's admin decides), and the rest of the resolver's
+    settings. Listing `vaults` turns the resolver on for the workspace unless `enabled = false`
+    says otherwise."""
+
+    vaults: Annotated[list[str], FileOnly()] = Field(default_factory=list[str])
+
+
+WorkspaceOnePasswordSettings.model_rebuild(_types_namespace={"FileOnly": FileOnly})
+WorkspaceSettings.model_rebuild(
+    _types_namespace={
+        "FileOnly": FileOnly,
+        "WorkspaceOnePasswordSettings": WorkspaceOnePasswordSettings,
+    }
+)
 HubSettings.model_rebuild(
     _types_namespace={
         "DBConnectionConfig": DBConnectionConfig,

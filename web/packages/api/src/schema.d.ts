@@ -12718,6 +12718,26 @@ export interface components {
             ui_plugin_dirs?: components["schemas"]["ExpandedPath"][];
         };
         /**
+         * WorkspaceOnePasswordSettings
+         * @description A workspace's `[hub.workspaces.<name>.onepassword]` table: which vaults its 1Password
+         *     resolver may read (file-only: the hub's admin decides), and the rest of the resolver's
+         *     settings. Listing `vaults` turns the resolver on for the workspace unless `enabled = false`
+         *     says otherwise.
+         */
+        WorkspaceOnePasswordSettings: {
+            /** @default PT5M */
+            cache_ttl: components["schemas"]["Duration-Output"];
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /** @default PT20S */
+            timeout: components["schemas"]["Duration-Output"];
+            /** Vaults */
+            vaults?: string[];
+        };
+        /**
          * WorkspaceRuntimeStatus
          * @description One workspace's runtime on a hub: its own automations lease and state.
          */
@@ -12764,6 +12784,8 @@ export interface components {
              * @default false
              */
             local: boolean;
+            /** @description The workspace's 1Password resolver: its own vault allow-list and service account token. */
+            onepassword?: components["schemas"]["WorkspaceOnePasswordSettings"];
         };
         /**
          * WorkspaceStatus

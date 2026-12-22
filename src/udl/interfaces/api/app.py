@@ -152,6 +152,13 @@ async def require_api_key(
         set_session_cookie(response, slid, request.app.state.settings, store)
 
 
+def accounts_callback_url(settings: Settings) -> str:
+    """The URL OAuth authorizations send the browser back to: the public URL when one is
+    configured, else this server's local address."""
+    base = settings.public_url or f"http://127.0.0.1:{settings.api.port}"
+    return f"{base.rstrip('/')}{CALLBACK_PATH}"
+
+
 def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService) -> FastAPI:
     """The API, on a service made from `settings` (started and closed by the app's lifespan).
     The service is made first: the operations its plugins add are routes too."""
@@ -159,8 +166,8 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     service = make_service(settings)
     public = settings.public_url
     public_host = urlsplit(public).hostname if public else None
-    base = public or f"http://127.0.0.1:{settings.api.port}"
-    service.accounts.callback_url = f"{base.rstrip('/')}{CALLBACK_PATH}"  # (OAuth's answers)
+    callback_url = accounts_callback_url(settings)
+    service.accounts.callback_url = callback_url  # (OAuth's answers)
     workspace_services: WorkspaceServices | None = None
     workspace_runtimes: WorkspaceRuntimes | None = None
 
@@ -184,6 +191,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
             registry=service.registry,
             clock=service.clock,
             make_service=make_service,
+            callback_url=callback_url,
         )
         workspace_runtimes = WorkspaceRuntimes(workspace_services)
         service.workspace_runtimes = workspace_runtimes
