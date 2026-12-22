@@ -31,10 +31,9 @@ api_key = "a long random secret"
   unset. On a hub, every request without a key is the owner; behind a proxy, anyone who finds
   the public URL would otherwise be the owner.
 - `/healthz` answers any Host, without a key, with `{"status": "ok"}` and never touches the
-  database. `/readyz` does the same after checking the primary database's health (on a hub, the
-  hub's own database); if that check fails, raises, or takes over 2 s, it answers 503 with
-  `{"status": "unavailable"}` and no other detail. Use them for the proxy's or Kubernetes'
-  health checks.
+  database. `/readyz` does the same after checking the primary database's health; if that
+  check fails, raises, or takes over 2 s, it answers 503 with `{"status": "unavailable"}` and
+  no other detail. Use them for the proxy's or Kubernetes' health checks.
 
 ## Caddy
 

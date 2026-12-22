@@ -41,8 +41,7 @@ from udl.config import Settings
 from udl.core.operations import Caller, current_caller
 from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager
-from udl.errors import ErrorCode, ErrorInfo, NotAllowed, PluginError, UDLError, Unauthorized
-from udl.hub.manager import hub_manager
+from udl.errors import ErrorCode, ErrorInfo, NotAllowed, UDLError, Unauthorized
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
@@ -138,27 +137,15 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         host=settings.api.host,
         transport_security=_mcp_transport_security(settings, public_host),
     )
-    hub_db: DBManager | None = None
-    if settings.hub.enabled:
-        try:
-            hub_db = hub_manager(settings.hub, service.registry, clock=service.clock)
-        except PluginError:
-            hub_db = None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         async with service, mcp.session_manager.run():
-            if hub_db is not None:
-                await hub_db.connect()
-            try:
-                if not settings.automations.enabled:
-                    yield
-                    return
-                async with AutomationRuntime(service):  # (unless [automations] enabled = false)
-                    yield
-            finally:
-                if hub_db is not None:
-                    await hub_db.close()
+            if not settings.automations.enabled:
+                yield
+                return
+            async with AutomationRuntime(service):  # (unless [automations] enabled = false)
+                yield
 
     app = FastAPI(
         title="udl",
@@ -169,7 +156,6 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     )
     app.state.settings = settings
     app.state.service = service
-    app.state.hub_db = hub_db
     app.state.sessions = session_store(settings)
     # (Health checks call these by address, with any Host, and need no key: a status and no
     # other detail.)
@@ -255,22 +241,15 @@ async def _health(request: Request) -> JSONResponse:
 
 
 async def _ready(request: Request) -> JSONResponse:
-    """Readiness: the primary database (on a hub, the hub's own) answers its health check."""
+    """Readiness: the service's primary database answers its health check."""
     service: UDLService = request.app.state.service
-    workspace_services = getattr(request.app.state, "workspace_services", None)
-    if workspace_services is not None:
-        manager: DBManager | None = workspace_services.hub
-    elif request.app.state.settings.hub.enabled and request.app.state.hub_db is not None:
-        manager = request.app.state.hub_db
-    else:
-        manager = service.db
+    manager: DBManager = service.db
     healthy = False
-    if manager is not None:
-        try:
-            async with asyncio.timeout(READY_TIMEOUT):
-                healthy = await manager.database(manager.primary).health()
-        except Exception as error:  # noqa: BLE001 - readiness reports it, never raises
-            log.warning("The primary database failed its readiness check: %s", type(error).__name__)
+    try:
+        async with asyncio.timeout(READY_TIMEOUT):
+            healthy = await manager.database(manager.primary).health()
+    except Exception as error:  # noqa: BLE001 - readiness reports it, never raises
+        log.warning("The primary database failed its readiness check: %s", type(error).__name__)
     if healthy:
         return JSONResponse({"status": "ok"})
     return JSONResponse({"status": "unavailable"}, 503)

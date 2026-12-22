@@ -413,36 +413,6 @@ async def test_healthz_never_touches_the_database(
     assert response.json() == {"status": "ok"}
 
 
-async def test_readyz_checks_the_hubs_database_on_a_hub(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = Settings(
-        hub=HubSettings.model_validate(
-            {
-                "enabled": True,
-                "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
-            }
-        )
-    )
-    harness = Harness(tmp_path, hub=settings.hub)
-    app = create_app(harness.settings, make_service=harness.service)
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=BASE_URL) as client,
-    ):
-        hub_db = app.state.hub_db
-        assert (await client.get("/readyz")).status_code == 200
-
-        async def unhealthy() -> bool:
-            return False
-
-        monkeypatch.setattr(hub_db.database(hub_db.primary), "health", unhealthy)
-        response = await client.get("/readyz")
-
-    assert response.status_code == 503
-    assert response.json() == {"status": "unavailable"}
-
-
 def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
