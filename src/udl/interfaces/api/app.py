@@ -65,12 +65,15 @@ from udl.interfaces.security import (
 )
 from udl.interfaces.web.app import add_web_routes
 from udl.interfaces.web.passkeys import add_passkey_routes
+from udl.interfaces.web.people import add_people_routes
 from udl.interfaces.web.sessions import (
     add_session_routes,
     authenticate,
     check_write_origin,
+    set_person_session_cookie,
     set_session_cookie,
 )
+from udl.people.sessions import PersonSessions
 
 log = logging.getLogger(__name__)
 
@@ -152,6 +155,9 @@ async def require_api_key(
     if slid is not None:
         store = request.app.state.sessions
         set_session_cookie(response, slid, request.app.state.settings, store)
+    person_slid = getattr(request.state, "slid_person_session", None)
+    if person_slid is not None:
+        set_person_session_cookie(response, person_slid, request.app.state.settings)
 
 
 def accounts_callback_url(settings: Settings) -> str:
@@ -233,6 +239,11 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.state.workspace_services = workspace_services
     app.state.workspace_runtimes = workspace_runtimes
     app.state.sessions = service.sessions
+    app.state.person_sessions = (
+        PersonSessions(workspace_services.hub, clock=service.clock)
+        if workspace_services is not None
+        else None
+    )
     # (Health checks call these by address, with any Host, and need no key: a status and no
     # other detail.)
     app.router.routes.insert(0, Route("/healthz", _health, methods=["GET"]))
@@ -256,6 +267,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.router.routes.insert(0, Route(CALLBACK_PATH, accounts.callback, methods=["GET"]))
     if settings.hub.enabled:
         add_passkey_routes(app, settings)  # (passkey registration and sign-in on a hub)
+        add_people_routes(app, settings)  # (people sign-in, invitations and account)
     if settings.web.enabled:
         add_web_routes(app, settings)  # (the web UI at /ui, which needs no API key)
         add_session_routes(app, settings)  # (signing in, which cannot need the key)

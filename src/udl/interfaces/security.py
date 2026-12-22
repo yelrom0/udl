@@ -84,6 +84,7 @@ class PrincipalKind(StrEnum):
     """What kind of caller udl is answering."""
 
     OWNER = "owner"  # (the person: the API key, or a request on localhost with no key set)
+    USER = "user"  # (a person signed in to the hub's web UI with their own account)
     AGENT = "agent"  # (an agent with its own token)
     CHAT = "chat"  # (a chat's own token: one chat, and nothing else)
 
@@ -102,11 +103,27 @@ class Principal(BaseModel):
     """The agent's role (implementer, manager or reviewer); an owner has none."""
     chat: UUID | None = None
     """The chat a chat's token is for (None for an owner and for an agent)."""
+    user_id: UUID | None = None
+    """The hub user's id for a person signed in to the web UI (None for other kinds)."""
+    hub_admin: bool = False
+    """Whether a signed-in hub user is a hub admin (always False for other kinds)."""
 
     @property
     def is_owner(self) -> bool:
         """Whether this is udl's owner (the person, with the server's API key)."""
         return self.kind is PrincipalKind.OWNER
+
+    @property
+    def is_user(self) -> bool:
+        """Whether this is a person signed in with their own hub account."""
+        return self.kind is PrincipalKind.USER
+
+    @property
+    def is_hub_admin(self) -> bool:
+        """Whether this is a hub admin (the server's owner or a signed-in admin user)."""
+        return self.kind is PrincipalKind.OWNER or (
+            self.kind is PrincipalKind.USER and self.hub_admin
+        )
 
     @property
     def is_agent(self) -> bool:

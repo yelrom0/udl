@@ -49,12 +49,15 @@ from udl.interfaces.security import (
     OWNER,
     AgentTokens,
     Principal,
+    PrincipalKind,
     current_principal,
 )
 from udl.interfaces.security import (
     authenticate as authenticate_request,
 )
 from udl.interfaces.web.records import WebPairing, WebSession
+from udl.people.records import User, UserStatus
+from udl.people.sessions import PERSON_SESSION_IDLE, PersonSessions
 
 # The cookie the browser keeps, and the header a script must add to a write that uses it.
 SESSION_COOKIE: Final = "udl_session"
@@ -417,6 +420,46 @@ def set_session_cookie(
     )
 
 
+def set_person_session_cookie(answer: Response, token: str, settings: Settings) -> None:
+    """Give `answer` the cookie of a signed-in person's session (12 hours)."""
+    answer.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=int(PERSON_SESSION_IDLE.total_seconds()),
+        httponly=True,
+        samesite="strict",
+        secure=is_https(settings),
+        path="/",
+    )
+
+
+def renew_session_cookie(request: Request, answer: Response, settings: Settings) -> None:
+    """Send the renewed cookie when `authenticate` slid this request's session."""
+    person = getattr(request.state, "slid_person_session", None)
+    if person is not None:
+        set_person_session_cookie(answer, person, settings)
+        return
+    owner = getattr(request.state, "slid_session", None)
+    if owner is not None:
+        set_session_cookie(answer, owner, settings, request.app.state.sessions)
+
+
+PERSON_ALLOWED_PREFIXES: Final = (
+    "/auth/account",
+    "/auth/passkeys/register",
+    "/auth/invite",
+    "/session",
+)
+"""The routes a non-admin person's session may reach (32.4): their account and sign-out."""
+
+
+def person_allowed(path: str) -> bool:
+    """Whether a signed-in person who is not a hub admin may reach `path` (closed by default)."""
+    return any(
+        path == prefix or path.startswith(f"{prefix}/") for prefix in PERSON_ALLOWED_PREFIXES
+    )
+
+
 def add_session_routes(app: FastAPI, settings: Settings) -> None:
     """`POST /session` (sign in, or pair) and `DELETE /session` (sign out) on `app`.
 
@@ -466,7 +509,11 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
 
     async def sign_out(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
-        await store.sign_out(request.cookies.get(SESSION_COOKIE))
+        token = request.cookies.get(SESSION_COOKIE)
+        await store.sign_out(token)
+        person_store: PersonSessions | None = getattr(request.app.state, "person_sessions", None)
+        if person_store is not None:
+            await person_store.sign_out(token)
         answer = Response(status_code=204)
         answer.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
         return answer
@@ -504,8 +551,45 @@ async def authenticate(
     if settings.api.api_key is None:
         current_principal.set(OWNER)  # (no key: the server is open, as it was before the UI)
         return OWNER
-    store: SessionStore = request.app.state.sessions
     token = request.cookies.get(SESSION_COOKIE)
+    person_store: PersonSessions | None = getattr(request.app.state, "person_sessions", None)
+    if person_store is not None:
+        person, person_slid = await person_store.check_and_slide(
+            token, slide=not _is_stream(request)
+        )
+        if person is not None:
+            user = await request.app.state.workspace_services.hub.get_record(User, person.user_id)
+            if user is None or user.handle != person.user or user.status is not UserStatus.ACTIVE:
+                await person_store.revoke(person.id)
+                raise Unauthorized(
+                    "This account's session is no longer valid",
+                    hint="Ask a hub admin to activate the account, or sign in again.",
+                )
+            if person_slid:
+                request.state.slid_person_session = token
+            request.state.person_session = person
+            if request.method in WRITES:
+                if request.headers.get(CSRF_HEADER) != CSRF_VALUE:
+                    raise NotAllowed(
+                        f"A write with a session's cookie also needs {CSRF_HEADER}: {CSRF_VALUE}",
+                        hint="The cookie alone is another site's to send: "
+                        "a script says it is udl's own.",
+                    )
+                check_write_origin(settings, request.method, request.headers, required=True)
+            principal = Principal(
+                kind=PrincipalKind.USER,
+                name=user.handle,
+                user_id=user.id,
+                hub_admin=user.hub_admin,
+            )
+            if not user.hub_admin and not person_allowed(request.url.path):
+                raise NotAllowed(
+                    "This account is not a hub admin yet",
+                    hint="A hub admin may do this, or a role you are given (32.6).",
+                )
+            current_principal.set(principal)
+            return principal
+    store: SessionStore = request.app.state.sessions
     checked = await store.check(token, slide=not _is_stream(request))
     if not checked.live:
         raise Unauthorized(

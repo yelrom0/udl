@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 from weakref import WeakValueDictionary
 
 # Package Imports
@@ -224,21 +225,29 @@ class Passkeys:
 
     async def _require_signer(self, user: str) -> User:
         found = await self._require_user(user)
-        if found.status is not UserStatus.ACTIVE or not found.hub_admin:
-            raise NotAllowed("Only an active hub admin can sign in with a passkey")
+        if found.status is not UserStatus.ACTIVE:
+            raise NotAllowed("Only an active user can sign in with a passkey")
         return found
 
-    async def _credentials(self, user: str, *, rp: str | None = None) -> list[PasskeyCredential]:
+    async def _credentials(
+        self, user: str, *, rp: str | None = None, user_id: UUID | None = None
+    ) -> list[PasskeyCredential]:
         where: JsonObject = {"user": user}
         if rp is not None:
             where["rp_id"] = rp
+        if user_id is not None:
+            where["user_id"] = str(user_id)
         return await self._hub.list_records(PasskeyCredential, RecordQuery(where=where))
 
     async def for_user(
-        self, user: UserHandle, *, rp_id: str | None = None
+        self,
+        user: UserHandle,
+        *,
+        rp_id: str | None = None,
+        user_id: UUID | None = None,
     ) -> list[PasskeyCredential]:
-        """A user's passkeys, optionally only those of one RP ID."""
-        return await self._credentials(user, rp=rp_id)
+        """A user's passkeys, optionally only those of one RP ID (or one User id)."""
+        return await self._credentials(user, rp=rp_id, user_id=user_id)
 
     async def get(self, credential_id: str) -> PasskeyCredential | None:
         """The passkey with `credential_id`, if one is stored."""
@@ -263,9 +272,9 @@ class Passkeys:
 
     async def registration_options(self, user: UserHandle) -> JsonObject:
         """The WebAuthn registration options for `user`."""
-        await self._require_active_user(user)
+        found = await self._require_active_user(user)
         challenge = secrets.token_bytes(32)
-        existing = await self._credentials(user, rp=self.rp_id)
+        existing = await self._credentials(user, rp=self.rp_id, user_id=found.id)
         options = generate_registration_options(
             rp_id=self.rp_id,
             rp_name="udl",
@@ -301,7 +310,7 @@ class Passkeys:
         name: str = "Passkey",
     ) -> PasskeyCredential:
         """Verify a registration response and store the new passkey."""
-        await self._require_active_user(user)
+        found = await self._require_active_user(user)
         pending = self._take(credential, "registration", user)
         try:
             verified = verify_registration_response(
@@ -319,6 +328,7 @@ class Passkeys:
         transports = self._transports(credential)
         record = PasskeyCredential(
             user=user,
+            user_id=found.id,
             credential_id=credential_id,
             public_key=b64url(verified.credential_public_key),
             sign_count=verified.sign_count,
@@ -373,7 +383,9 @@ class Passkeys:
         if user is not None:
             found = await self._hub.list_records(User, RecordQuery(where={"handle": user}, limit=1))
             active = bool(found) and found[0].status is UserStatus.ACTIVE
-            existing = await self._credentials(user, rp=self.rp_id) if active else []
+            existing = (
+                await self._credentials(user, rp=self.rp_id, user_id=found[0].id) if active else []
+            )
             if existing:
                 allow = [self._descriptor(credential) for credential in existing]
             else:
@@ -401,7 +413,9 @@ class Passkeys:
         record = await self.get(credential_id)
         if record is None or record.rp_id != self.rp_id:
             raise Unauthorized("Unknown passkey", hint="Register this passkey on this hub first.")
-        await self._require_signer(record.user)
+        signer = await self._require_signer(record.user)
+        if signer.id != record.user_id:
+            raise Unauthorized("Unknown passkey", hint="Register this passkey on this hub first.")
         pending = self._take(credential, "authentication", record.user)
         if pending.user is not None and pending.user != record.user:
             raise Unauthorized("The passkey belongs to another user")
@@ -429,12 +443,20 @@ class Passkeys:
         """Remove one of a user's passkeys, refusing to remove their last way to sign in."""
         async with self._lock_for(user):
             record = await self.get(credential_id)
-            if record is None or record.user != user:
+            found_user = await self._hub.list_records(
+                User, RecordQuery(where={"handle": user}, limit=1)
+            )
+            if (
+                record is None
+                or record.user != user
+                or not found_user
+                or record.user_id != found_user[0].id
+            ):
                 return False
-            passkeys = await self._credentials(user)
+            passkeys = await self._credentials(user, user_id=found_user[0].id)
             password = await self._hub.list_records(
                 PasswordCredential,
-                RecordQuery(where={"user": user}, limit=1),
+                RecordQuery(where={"user": user, "user_id": found_user[0].id}, limit=1),
             )
             if len(passkeys) <= 1 and not password:
                 raise NotAllowed(

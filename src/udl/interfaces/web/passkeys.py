@@ -25,15 +25,16 @@ from starlette.routing import Route
 from udl.auth.passkeys import Passkeys
 from udl.config import Settings
 from udl.db.models import JsonObject
+from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
 from udl.interfaces.web.sessions import (
-    SessionStore,
     authenticate,
     browser_label,
     check_write_origin,
-    set_session_cookie,
+    set_person_session_cookie,
 )
-from udl.people.records import PasskeyCredential, UserHandle
+from udl.people.records import PasskeyCredential, User, UserHandle
+from udl.people.sessions import PersonSessions
 
 _NO_STORE: Final = {"Cache-Control": "no-store"}
 
@@ -83,9 +84,10 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
         clock=app.state.service.clock,
         secrets=lambda: app.state.service.secrets,
     )
-    store: SessionStore = app.state.sessions
+    app.state.passkeys = passkeys
+    person_sessions: PersonSessions | None = getattr(app.state, "person_sessions", None)
 
-    async def require_signed_in(request: Request) -> None:
+    async def require_signed_in(request: Request, user: UserHandle | None = None) -> None:
         service = request.app.state.service
         from udl.plugins.apps.orch.tokens import tokens_for
 
@@ -95,22 +97,32 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
                 "Only a signed-in person may manage passkeys",
                 hint="Sign in with the hub's API key or an account session.",
             )
+        if (
+            principal.is_user
+            and not principal.hub_admin
+            and user is not None
+            and principal.name != user
+        ):
+            raise NotAllowed(
+                "A signed-in user may only manage their own passkeys",
+                hint="A hub admin may manage another user's passkeys.",
+            )
 
     async def register_options(request: Request) -> Response:
-        await require_signed_in(request)
         try:
             body = RegisterOptionsRequest.model_validate_json(await request.body())
         except ValueError:
             return _bad_request('Passkey registration options are {"user": "handle"}')
+        await require_signed_in(request, body.user)
         options = await passkeys.registration_options(body.user)
         return JSONResponse(options, headers=_NO_STORE)
 
     async def register_verify(request: Request) -> Response:
-        await require_signed_in(request)
         try:
             body = RegisterVerifyRequest.model_validate_json(await request.body())
         except ValueError:
             return _bad_request('A passkey registration is {"user", "credential", "name"}')
+        await require_signed_in(request, body.user)
         record = await passkeys.verify_registration(body.user, body.credential, name=body.name)
         return JSONResponse(_record_json(record), headers=_NO_STORE)
 
@@ -135,9 +147,20 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
         except ValueError:
             return _bad_request('A passkey sign-in is {"credential": {...}}')
         record = await passkeys.verify_authentication(body.credential)
+        found = await services.hub.list_records(
+            User, RecordQuery(where={"handle": record.user}, limit=1)
+        )
+        if not found:
+            raise NotAllowed("Only an active user can sign in with a passkey")
+        if person_sessions is None:
+            raise NotAllowed("This hub has no people sessions")
+        token = await person_sessions.sign_in(
+            found[0],
+            ip=request.client.host if request.client else "unknown",
+            user_agent=browser_label(request.headers.get("user-agent")),
+        )
         answer = JSONResponse(_record_json(record), headers=_NO_STORE)
-        token = await store.sign_in(browser_label(request.headers.get("user-agent")))
-        set_session_cookie(answer, token, settings, store)
+        set_person_session_cookie(answer, token, settings)
         return answer
 
     for route in (

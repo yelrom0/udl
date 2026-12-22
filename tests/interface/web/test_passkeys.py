@@ -264,7 +264,9 @@ async def test_a_standalone_node_has_no_passkey_routes(tmp_path: Path) -> None:
     assert answer.status_code == 404
 
 
-async def test_a_plain_member_gets_no_session_from_a_passkey(tmp_path: Path) -> None:
+async def test_a_plain_member_signs_in_with_a_passkey_but_is_closed_by_default(
+    tmp_path: Path,
+) -> None:
     auth = authenticator()
     async with hub_client(tmp_path) as (client, hub):
         await hub.upsert_record(User(handle="bob", status=UserStatus.ACTIVE, hub_admin=False))
@@ -276,10 +278,14 @@ async def test_a_plain_member_gets_no_session_from_a_passkey(tmp_path: Path) -> 
             "/auth/passkeys/sign-in/verify",
             json={"credential": auth.authenticate(options.json())},
         )
+        assert answer.status_code == 200, answer.text
+        client.cookies.set(SESSION_COOKIE, session_cookie(answer))
+        account = await client.get("/auth/account")
+        sites = await client.get("/sites")
 
-    assert answer.status_code == 403
-    assert "active hub admin" in answer.text
-    assert "set-cookie" not in answer.headers
+    assert account.status_code == 200, account.text
+    assert account.json()["user"]["handle"] == "bob"
+    assert sites.status_code == 403
 
 
 async def test_a_disabled_user_gets_no_session_from_a_passkey(tmp_path: Path) -> None:
@@ -297,7 +303,7 @@ async def test_a_disabled_user_gets_no_session_from_a_passkey(tmp_path: Path) ->
         )
 
     assert answer.status_code == 403
-    assert "active hub admin" in answer.text
+    assert "active user" in answer.text
     assert "set-cookie" not in answer.headers
 
 
