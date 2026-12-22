@@ -1937,8 +1937,8 @@ async def test_a_loop_logs_again_when_an_agents_error_changes(
     async def rest(_: Agent) -> None:
         return
 
-    found._step = step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportAssignmentType]
-    found._rest = rest  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportAssignmentType]
+    found._step = step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    found._rest = rest  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
     caplog.set_level("WARNING", logger="udl.plugins.apps.orch.dispatcher")
     await found._loop(agent)  # pyright: ignore[reportPrivateUsage]
     said = [one.getMessage() for one in caplog.records if "dispatching to" in one.getMessage()]

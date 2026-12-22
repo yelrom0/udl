@@ -149,7 +149,7 @@ def _no_shared_browser_lanes() -> Iterator[None]:
     from udl.fetch import kit
 
     yield
-    assert not kit._SHARED_LANES, "a test left a shared browser lane behind"
+    assert not kit._SHARED_LANES, "a test left a shared browser lane behind"  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.fixture(autouse=True)
