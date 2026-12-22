@@ -491,7 +491,7 @@ def add_routes(app: FastAPI, ops: OperationRegistry) -> None:
     """Add a route to `app` for each operation in `ops` that a plugin adds (or that has an
     APISpec), as route() gives it."""
     # (Imported here, as the API is: the CLI starts faster without it.)
-    from udl.interfaces.api.deps import documented_op
+    from udl.interfaces.api.deps import ServiceDep, documented_op
 
     for op in ops:
         if op.namespace is None and op.api is None:  # (udl's own are written by hand)
@@ -499,7 +499,7 @@ def add_routes(app: FastAPI, ops: OperationRegistry) -> None:
         spec = route(op)
         app.add_api_route(
             spec.path or "",
-            _endpoint(op, spec),
+            _endpoint(op, spec, ServiceDep),
             methods=[spec.method],
             status_code=spec.status,
             response_model=op.response,
@@ -508,14 +508,29 @@ def add_routes(app: FastAPI, ops: OperationRegistry) -> None:
         )
 
 
-def _endpoint(op: Operation, spec: APISpec) -> Callable[..., Any]:
+def add_hub_routes(app: FastAPI, ops: Mapping[str, Operation]) -> None:
+    """Add a route to `app` for each of the hub's workspace operations."""
+    from udl.interfaces.api.deps import HubDep, documented_op
+
+    for op in ops.values():
+        spec = route(op)
+        app.add_api_route(
+            spec.path or "",
+            _endpoint(op, spec, HubDep),
+            methods=[spec.method],
+            status_code=spec.status,
+            response_model=op.response,
+            tags=["hub"],
+            **documented_op(op, 400, 403, 404, 409, 503),
+        )
+
+
+def _endpoint(op: Operation, spec: APISpec, service_dependency: object) -> Callable[..., Any]:
     """The route's function: its path parameters, then the rest of the request as the body (or
     the query), and it runs the operation."""
     from fastapi import Path as InPath
     from fastapi import Query
     from fastapi.exceptions import RequestValidationError
-
-    from udl.interfaces.api.deps import ServiceDep
 
     fields = op.request.model_fields
     in_path = re.findall(r"{(\w+)}", spec.path or "")
@@ -543,7 +558,9 @@ def _endpoint(op: Operation, spec: APISpec) -> Callable[..., Any]:
                 inspect.Parameter("udl_body", inspect.Parameter.KEYWORD_ONLY, annotation=part)
             )
     parameters.append(
-        inspect.Parameter("udl_service", inspect.Parameter.KEYWORD_ONLY, annotation=ServiceDep)
+        inspect.Parameter(
+            "udl_service", inspect.Parameter.KEYWORD_ONLY, annotation=service_dependency
+        )
     )
 
     async def endpoint(**given: Any) -> BaseModel:

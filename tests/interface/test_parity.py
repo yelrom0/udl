@@ -20,6 +20,7 @@ from typer.core import TyperGroup
 from udl.config import Settings
 from udl.core.operations import operations
 from udl.core.service import UDLService
+from udl.hub.operations import hub_operations
 
 # The Feature Matrices of planning/archive/01-core.md and planning/archive/planning.md: each
 # operation's CLI command and API route (its MCP tool is named after the operation).
@@ -97,11 +98,19 @@ MATRIX: dict[str, tuple[str, str]] = {
     "list_ai_models": ("ai models", "GET /ai/models"),
     "get_secrets_status": ("secrets status", "GET /secrets"),
     "set_onepassword_token": ("secrets onepassword login", "PUT /secrets/onepassword"),
+    "list_workspaces": ("workspaces", "GET /hub/workspaces"),
+    "get_workspace": ("workspaces show", "GET /hub/workspaces/{name}"),
+    "create_workspace": ("workspaces create", "POST /hub/workspaces"),
+    "suspend_workspace": ("workspaces suspend", "POST /hub/workspaces/{name}/suspend"),
+    "resume_workspace": ("workspaces resume", "POST /hub/workspaces/{name}/resume"),
+    "delete_workspace": ("workspaces rm", "DELETE /hub/workspaces/{name}"),
+    "export_workspace": ("workspaces export", "POST /hub/workspaces/{name}/export"),
+    "import_workspace": ("workspaces import", "POST /hub/workspaces/import"),
 }
 
 # Interface-only, so exempt: they run the other interfaces, need a browser on the user's
 # machine, or ask the user (the wizard, which runs suggest_chain, test_chain and set_site_chain).
-CLI_ONLY = {"serve", "mcp", "browser login", "chain wizard"}
+CLI_ONLY = {"serve", "mcp", "browser login", "chain wizard", "hub init"}
 # A job's events, and the events and runs, as they happen (SSE): streams, not operations.
 API_ONLY = {
     "GET /downloads/{id}/events": "download_events",
@@ -115,7 +124,7 @@ API_ONLY = {
 
 
 def test_the_matrix_lists_every_operation() -> None:
-    assert set(MATRIX) == set(operations())
+    assert set(MATRIX) == set(operations()) | set(hub_operations())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -126,6 +135,8 @@ def test_the_matrix_lists_every_operation() -> None:
 def _commands(command: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[str, Any]]:
     # (Typer's commands are its own Click's, which it does not export.)
     if isinstance(command, TyperGroup):
+        if path and getattr(command, "callback", None) is not None:
+            yield " ".join(path), command
         for name, sub in command.commands.items():
             yield from _commands(sub, (*path, name))
     else:
@@ -154,11 +165,9 @@ def test_every_operation_has_its_cli_command() -> None:
 # ---------------------------------------------------------------------------------------------
 
 
-def test_every_operation_has_its_api_route() -> None:
+def _api_operations(app: Any) -> dict[str, str]:
     from udl.core.operations import route
-    from udl.interfaces.api.app import create_app
 
-    app = create_app(Settings())
     # (The documented routes, from the OpenAPI schema: its operationIds are the operations'.)
     paths = app.openapi()["paths"]
     found = {
@@ -173,10 +182,23 @@ def test_every_operation_has_its_api_route() -> None:
     assert {f"{route(op).method.upper()} {route(op).path}": name for name, op in added.items()} == {
         path: op for path, op in found.items() if op in added
     }
+    return {path: op for path, op in found.items() if op not in added}
 
-    assert {path: op for path, op in found.items() if op not in added} == {
-        api: op for op, (_, api) in MATRIX.items()
-    } | API_ONLY
+
+def test_every_operation_has_its_api_route() -> None:
+    from udl.interfaces.api.app import create_app
+
+    defaults = Settings()
+    standalone = create_app(defaults)
+    assert (
+        _api_operations(standalone)
+        == {api: op for op, (_, api) in MATRIX.items() if op not in hub_operations()} | API_ONLY
+    )
+
+    hub = create_app(
+        defaults.model_copy(update={"hub": defaults.hub.model_copy(update={"enabled": True})})
+    )
+    assert _api_operations(hub) == {api: op for op, (_, api) in MATRIX.items()} | API_ONLY
 
 
 # ---------------------------------------------------------------------------------------------
@@ -191,7 +213,11 @@ async def test_every_operation_has_its_mcp_tool() -> None:
         raise AssertionError("listing the tools needs no service")
 
     server = create_server(no_service)
-
     assert {tool.name for tool in await server.list_tools()} == {
         op.name for op in operations().values() if op.hints.mcp
+    }
+
+    hub_server = create_server(no_service, hub_operations=lambda: None)
+    assert {tool.name for tool in await hub_server.list_tools()} == {
+        op.name for op in [*operations().values(), *hub_operations().values()] if op.hints.mcp
     }

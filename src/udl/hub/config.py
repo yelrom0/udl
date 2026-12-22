@@ -23,6 +23,8 @@ from pydantic import (
     model_validator,
 )
 
+from udl.errors import DoesNotExist
+
 if TYPE_CHECKING:
     from udl.config import DBConnectionConfig
 
@@ -51,6 +53,14 @@ def _default_workspace_db() -> str:
     from udl.config import data_dir
 
     return f"sqlite:///{data_dir() / 'workspaces' / '{workspace}.db'}"
+
+
+def not_a_hub(name: str) -> DoesNotExist:
+    """The error for asking a standalone udl for a workspace other than `default`."""
+    return DoesNotExist(
+        f"This udl isn't a hub, so it has no workspace called {name!r}",
+        hint="A standalone udl has only the default workspace.",
+    )
 
 
 def schema_name(workspace: str) -> str:
@@ -83,6 +93,11 @@ class WorkspaceSettings(BaseModel):
     local: Annotated[bool, FileOnly()] = False
     """Whether operations that run on this machine are allowed in the workspace (the config file
     only sets it)."""
+
+    onepassword: WorkspaceOnePasswordSettings = Field(
+        default_factory=lambda: WorkspaceOnePasswordSettings()
+    )
+    """The workspace's 1Password resolver: its own vault allow-list and service account token."""
 
 
 class HubSettings(BaseModel):
@@ -147,10 +162,26 @@ class HubSettings(BaseModel):
 
 # (Imported here, after HubSettings is defined: udl.config imports HubSettings at the bottom of
 # its module, so either module may be imported first.)
-from udl.config import DBConnectionConfig, DBSettings, Settings  # noqa: E402
+from udl.config import DBConnectionConfig, DBSettings, OnePasswordSettings, Settings  # noqa: E402
 from udl.plugins.settings import FileOnly  # noqa: E402
 
-WorkspaceSettings.model_rebuild(_types_namespace={"FileOnly": FileOnly})
+
+class WorkspaceOnePasswordSettings(OnePasswordSettings):
+    """A workspace's `[hub.workspaces.<name>.onepassword]` table: which vaults its 1Password
+    resolver may read (file-only: the hub's admin decides), and the rest of the resolver's
+    settings. Listing `vaults` turns the resolver on for the workspace unless `enabled = false`
+    says otherwise."""
+
+    vaults: Annotated[list[str], FileOnly()] = Field(default_factory=list[str])
+
+
+WorkspaceOnePasswordSettings.model_rebuild(_types_namespace={"FileOnly": FileOnly})
+WorkspaceSettings.model_rebuild(
+    _types_namespace={
+        "FileOnly": FileOnly,
+        "WorkspaceOnePasswordSettings": WorkspaceOnePasswordSettings,
+    }
+)
 HubSettings.model_rebuild(
     _types_namespace={
         "DBConnectionConfig": DBConnectionConfig,

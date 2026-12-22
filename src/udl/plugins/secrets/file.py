@@ -62,6 +62,9 @@ class FileSecretStore(SecretStore):
         async with self._changing:
             return await asyncio.to_thread(self._change, str(prefix), None, under=True)
 
+    async def list(self) -> list[SecretRef]:
+        return [SecretRef(key) for key in (await asyncio.to_thread(self._read))]
+
     def _read(self) -> dict[str, str]:
         try:
             text = self.path.read_text(encoding="utf-8")

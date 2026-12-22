@@ -2986,6 +2986,31 @@
         "title": "CookieList",
         "type": "object"
       },
+      "CreateWorkspaceRequest": {
+        "additionalProperties": false,
+        "description": "Create a workspace.",
+        "properties": {
+          "name": {
+            "description": "The workspace's name.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "title": "Name",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "description": "A title for people to read.",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CreateWorkspaceRequest",
+        "type": "object"
+      },
       "CronSpec": {
         "additionalProperties": false,
         "description": "A cron expression, in the schedule's time zone.",
@@ -4238,6 +4263,44 @@
       "ExpandedPath": {
         "format": "path",
         "type": "string"
+      },
+      "ExportWorkspaceRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "description": "The SQLite file to write.",
+            "format": "path",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "ExportWorkspaceRequestBody",
+        "type": "object"
+      },
+      "ExportWorkspaceResponse": {
+        "additionalProperties": false,
+        "description": "The file an export wrote, and its manifest.",
+        "properties": {
+          "file": {
+            "description": "The SQLite file written.",
+            "format": "path",
+            "title": "File",
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/WorkspaceExportManifest",
+            "description": "What the file holds."
+          }
+        },
+        "required": [
+          "file",
+          "manifest"
+        ],
+        "title": "ExportWorkspaceResponse",
+        "type": "object"
       },
       "FanOutResult_PullInfo_": {
         "additionalProperties": false,
@@ -6873,6 +6936,32 @@
           }
         },
         "title": "ImportReport",
+        "type": "object"
+      },
+      "ImportWorkspaceRequest": {
+        "additionalProperties": false,
+        "description": "Import a workspace's records from an export file.",
+        "properties": {
+          "file": {
+            "description": "The SQLite file an export wrote.",
+            "format": "path",
+            "title": "File",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name of the new workspace.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "name"
+        ],
+        "title": "ImportWorkspaceRequest",
         "type": "object"
       },
       "ImportedChains": {
@@ -12701,6 +12790,12 @@
         "title": "SearchRequest",
         "type": "object"
       },
+      "SecretRef": {
+        "description": "What names a secret: a path of plain parts, e.g. `accounts/<account id>/refresh_token`.",
+        "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+        "title": "SecretRef",
+        "type": "string"
+      },
       "SecretsSettings": {
         "additionalProperties": false,
         "description": "The [secrets] table: where udl keeps secrets (tokens, keys, passwords), which are never\nin a database, the config or a log.",
@@ -16768,6 +16863,192 @@
         "title": "WebSettings",
         "type": "object"
       },
+      "Workspace": {
+        "description": "A workspace of a hub: its own database and its own UDLService. `db` names its explicit\nconnections; when None, they come from the hub's `workspace_db` template.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "db": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DBConnectionConfig"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Db"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/WorkspaceName"
+          },
+          "node_db": {
+            "default": false,
+            "title": "Node Db",
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkspaceStatus",
+            "default": "active"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "Workspace",
+        "type": "object"
+      },
+      "WorkspaceExportManifest": {
+        "additionalProperties": false,
+        "description": "What an export file holds: the workspace's details, what was copied and its secret\nreferences (never their values).",
+        "properties": {
+          "downloads": {
+            "default": 0,
+            "description": "Downloads copied.",
+            "minimum": 0.0,
+            "title": "Downloads",
+            "type": "integer"
+          },
+          "exported_at": {
+            "description": "When the export was made.",
+            "format": "date-time",
+            "title": "Exported At",
+            "type": "string"
+          },
+          "records": {
+            "additionalProperties": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "description": "Records copied, by kind.",
+            "title": "Records",
+            "type": "object"
+          },
+          "secrets": {
+            "description": "Secret references the workspace held (not values).",
+            "items": {
+              "$ref": "#/components/schemas/SecretRef"
+            },
+            "title": "Secrets",
+            "type": "array"
+          },
+          "sites": {
+            "default": 0,
+            "description": "Sites copied.",
+            "minimum": 0.0,
+            "title": "Sites",
+            "type": "integer"
+          },
+          "strategies": {
+            "default": 0,
+            "description": "Strategies copied.",
+            "minimum": 0.0,
+            "title": "Strategies",
+            "type": "integer"
+          },
+          "title": {
+            "default": "",
+            "description": "The exported workspace's title.",
+            "title": "Title",
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The exported workspace's name.",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "exported_at"
+        ],
+        "title": "WorkspaceExportManifest",
+        "type": "object"
+      },
+      "WorkspaceList": {
+        "additionalProperties": false,
+        "description": "The hub's workspaces.",
+        "properties": {
+          "workspaces": {
+            "description": "Every workspace, by name.",
+            "items": {
+              "$ref": "#/components/schemas/Workspace"
+            },
+            "title": "Workspaces",
+            "type": "array"
+          }
+        },
+        "required": [
+          "workspaces"
+        ],
+        "title": "WorkspaceList",
+        "type": "object"
+      },
+      "WorkspaceName": {
+        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$",
+        "type": "string"
+      },
+      "WorkspaceOnePasswordSettings": {
+        "additionalProperties": false,
+        "description": "A workspace's `[hub.workspaces.<name>.onepassword]` table: which vaults its 1Password\nresolver may read (file-only: the hub's admin decides), and the rest of the resolver's\nsettings. Listing `vaults` turns the resolver on for the workspace unless `enabled = false`\nsays otherwise.",
+        "properties": {
+          "cache_ttl": {
+            "$ref": "#/components/schemas/Duration-Output",
+            "default": "PT5M"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "timeout": {
+            "$ref": "#/components/schemas/Duration-Output",
+            "default": "PT20S"
+          },
+          "vaults": {
+            "fileOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "title": "Vaults",
+            "type": "array"
+          }
+        },
+        "title": "WorkspaceOnePasswordSettings",
+        "type": "object"
+      },
       "WorkspaceRuntimeStatus": {
         "additionalProperties": false,
         "description": "One workspace's runtime on a hub: its own automations lease and state.",
@@ -16853,6 +17134,10 @@
             "fileOnly": true,
             "title": "Local",
             "type": "boolean"
+          },
+          "onepassword": {
+            "$ref": "#/components/schemas/WorkspaceOnePasswordSettings",
+            "description": "The workspace's 1Password resolver: its own vault allow-list and service account token."
           }
         },
         "title": "WorkspaceSettings",
@@ -21536,6 +21821,794 @@
         "summary": "Check a host: run `uname -a` there, and look for the tools the runners need (git,",
         "tags": [
           "udl"
+        ]
+      }
+    },
+    "/hub/workspaces": {
+      "get": {
+        "description": "Every workspace on this hub, with its status, title and database.",
+        "operationId": "list_workspaces",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List the hub's workspaces",
+        "tags": [
+          "hub"
+        ]
+      },
+      "post": {
+        "description": "Create a new workspace on the hub, with its own database.",
+        "operationId": "create_workspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkspaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Create a workspace",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/workspaces/import": {
+      "post": {
+        "description": "Import a workspace from an export file, as a new workspace.",
+        "operationId": "import_workspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportWorkspaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Import a workspace",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/workspaces/{name}": {
+      "delete": {
+        "description": "Delete a workspace and its data, after confirming its name.",
+        "operationId": "delete_workspace",
+        "parameters": [
+          {
+            "description": "The workspace's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The workspace's name.",
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace's name again, to confirm the deletion.",
+            "in": "query",
+            "name": "confirm",
+            "required": true,
+            "schema": {
+              "description": "The workspace's name again, to confirm the deletion.",
+              "title": "Confirm",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete a workspace",
+        "tags": [
+          "hub"
+        ]
+      },
+      "get": {
+        "description": "A workspace's details, by name.",
+        "operationId": "get_workspace",
+        "parameters": [
+          {
+            "description": "The workspace's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The workspace's name.",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Show one of the hub's workspaces",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/workspaces/{name}/export": {
+      "post": {
+        "description": "Export a workspace's records to a SQLite file, with a manifest of what it holds.",
+        "operationId": "export_workspace",
+        "parameters": [
+          {
+            "description": "The workspace's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The workspace's name.",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportWorkspaceRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportWorkspaceResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Export a workspace",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/workspaces/{name}/resume": {
+      "post": {
+        "description": "Resume a suspended workspace, starting its service again.",
+        "operationId": "resume_workspace",
+        "parameters": [
+          {
+            "description": "The workspace's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The workspace's name.",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Resume a workspace",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/workspaces/{name}/suspend": {
+      "post": {
+        "description": "Suspend a workspace: stop its service and refuse new work until it is resumed.",
+        "operationId": "suspend_workspace",
+        "parameters": [
+          {
+            "description": "The workspace's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The workspace's name.",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Suspend a workspace",
+        "tags": [
+          "hub"
         ]
       }
     },

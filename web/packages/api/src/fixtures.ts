@@ -268,4 +268,14 @@ export const fixtures = {
 			}
 		]
 	} satisfies components["schemas"]["SubscriptionList"],
+	list_workspaces: {
+		"workspaces": [
+			{
+				"name": "text",
+				"node_db": false,
+				"status": "active",
+				"title": ""
+			}
+		]
+	} satisfies components["schemas"]["WorkspaceList"],
 };
