@@ -1233,3 +1233,17 @@ async def test_each_workspace_gets_its_own_browser_profile(
     finally:
         await services.close_all()
         await services.hub.close()
+
+
+async def test_a_node_db_workspace_keeps_the_nodes_browser_profile(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    services = WorkspaceServices(settings_for(tmp_path, hub_settings(tmp_path)), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="default", node_db=True))
+    try:
+        default = await services.get("default")
+        assert default.settings.browser.profile_dir == services.settings.browser.profile_dir
+    finally:
+        await services.close_all()
+        await services.hub.close()
