@@ -9,7 +9,7 @@ downloader's options) and a registry of them
 """
 
 # System Imports
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,7 @@ from udl.config import (
     WritePolicy,
 )
 from udl.db.manager import DBManager
+from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.databases.memory import MemoryDatabase
 from udl.plugins.downloaders.base import Cookie
 from udl.plugins.registry import DATABASES, DOWNLOADERS, SECRETS, PluginRegistry
@@ -46,11 +47,14 @@ def fake_tool(tool_name: str) -> type[FakeDownloader]:
     return Tool
 
 
-def registry(*tools: str) -> PluginRegistry:
-    """A registry of the memory database, the memory secret store and fake downloaders called
-    `tools` (by default, the names of udl's own downloaders)."""
+def registry(*tools: str, databases: Sequence[type[DatabasePlugin]] = ()) -> PluginRegistry:
+    """A registry of the memory database (and `databases` beside it), the memory secret store
+    and fake downloaders called `tools` (by default, the names of udl's own downloaders)."""
     plugins = PluginRegistry()
     plugins.register(DATABASES, MemoryDatabase)
+    for database in databases:
+        if database is not MemoryDatabase:
+            plugins.register(DATABASES, database)
     plugins.register(SECRETS, MemorySecretStore)
     for tool in tools or TOOLS:
         plugins.register(DOWNLOADERS, fake_tool(tool))
