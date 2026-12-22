@@ -8,24 +8,16 @@ it (by entry point), on a fresh, empty database
 """
 
 # System Imports
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 
 # Package Imports
 import pytest
 
 # Local Imports
+from support.databases import CONNECTIONS
 from udl.config import DBConnectionConfig
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
-
-# The URL of a fresh, empty database for each plugin. Those that need a server get one from its
-# fixture (tests/conftest.py), which skips them when there is no server to use.
-CONNECTIONS: dict[str, Callable[[pytest.FixtureRequest], str]] = {
-    "memory": lambda _: "memory://",
-    "sqlite": lambda request: f"sqlite+aiosqlite:///{request.getfixturevalue('tmp_path')}/udl.db",
-    "postgres": lambda request: request.getfixturevalue("postgres_url"),
-    "mongodb": lambda request: request.getfixturevalue("mongodb_url"),
-}
 
 
 @pytest.fixture(params=sorted(CONNECTIONS))

@@ -37,6 +37,7 @@ from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
+from udl.interfaces.cli.commands import browser
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import Agent as AgentRecord
@@ -495,3 +496,72 @@ async def test_an_agent_token_reaches_only_its_own_workspace_over_mcp(
         assert await schedules("/mcp", default_token) == ["job-default"]
         for path in ("/w/a/mcp", "/w/b/mcp"):
             assert await schedules(path, default_token) == 401
+
+
+def fake_browser_login(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Path]]:
+    calls: list[tuple[str, Path]] = []
+
+    async def login(
+        url: str, *, profile_dir: Path, headless: bool = False, until: object = None
+    ) -> list[object]:
+        calls.append((url, profile_dir))
+        return []
+
+    monkeypatch.setattr(browser, "browser_login", login)
+    return calls
+
+
+def test_browser_login_on_a_hub_uses_the_workspace_s_profile(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_browser_login(monkeypatch)
+    profile = hub.tmp_path / "profile"
+    config = write_config(hub.tmp_path)
+    config.write_text(config.read_text() + f'\n[browser]\nprofile_dir = "{profile}"\n')
+    result = CliRunner().invoke(
+        cli_app,
+        ["--config", str(config), "-W", "a", "browser", "login", "example.com"],
+        obj=hub.make_service,
+        env={"COLUMNS": "200"},
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [("https://example.com/", profile.parent / "workspaces" / "a" / "profile")]
+
+
+@pytest.mark.parametrize("workspace", ["nope", "../x"])
+def test_browser_login_asks_the_hub_for_the_workspace(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch, workspace: str
+) -> None:
+    calls = fake_browser_login(monkeypatch)
+    config = write_config(hub.tmp_path)
+    result = CliRunner().invoke(
+        cli_app,
+        ["--config", str(config), "-W", workspace, "browser", "login", "example.com"],
+        obj=hub.make_service,
+        env={"COLUMNS": "200"},
+    )
+    assert result.exit_code == 1
+    assert f"No workspace called '{workspace}'" in result.output
+    assert calls == []
+
+
+def test_browser_login_refuses_another_workspace_on_a_standalone_udl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_browser_login(monkeypatch)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[[db.connections]]\n"
+        'name = "local"\n'
+        'plugin = "sqlite"\n'
+        f'url = "sqlite:///{tmp_path / "udl.db"}"\n'
+        "primary = true\n"
+    )
+    result = CliRunner().invoke(
+        cli_app,
+        ["--config", str(config), "-W", "acme", "browser", "login", "example.com"],
+        env={"COLUMNS": "200"},
+    )
+    assert result.exit_code == 2
+    assert "isn't a hub" in result.output
+    assert calls == []

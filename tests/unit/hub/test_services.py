@@ -42,12 +42,13 @@ from udl.core.service import UDLService
 from udl.db.models import DownloadRecord, JobStatus
 from udl.db.records import Lease, Record, RecordQuery
 from udl.errors import DatabaseError, DoesNotExist, ErrorCode, NotAllowed
-from udl.hub.config import HubSettings, workspace_url
+from udl.hub.config import HubSettings, WorkspaceSettings, workspace_url
 from udl.hub.manager import workspace_manager
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import (
     WorkspaceRuntimes,
     WorkspaceServices,
+    workspace_profile_dir,
     workspace_status_report,
 )
 from udl.plugins.actions.base import ActionPlugin
@@ -1235,6 +1236,47 @@ async def test_the_status_reports_each_workspace_runtime_separately(
             a_status = await runtime_status(await services.get("a"))
             assert a_status.automations is AutomationState.RUNNING
             assert isinstance(a_status, RuntimeStatus)
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_each_workspace_gets_its_own_browser_profile(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path).model_copy(
+        update={
+            "workspaces": {
+                "a": WorkspaceSettings(local=True),
+                "b": WorkspaceSettings(local=True),
+            }
+        }
+    )
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
+    try:
+        a = await services.get("a")
+        b = await services.get("b")
+        node_profile = services.settings.browser.profile_dir
+        assert a.settings.browser.profile_dir == workspace_profile_dir(node_profile, "a")
+        assert b.settings.browser.profile_dir == workspace_profile_dir(node_profile, "b")
+        assert a.settings.browser.profile_dir != b.settings.browser.profile_dir
+        assert node_profile not in (a.settings.browser.profile_dir, b.settings.browser.profile_dir)
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_a_node_db_workspace_keeps_the_nodes_browser_profile(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    services = WorkspaceServices(settings_for(tmp_path, hub_settings(tmp_path)), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="default", node_db=True))
+    try:
+        default = await services.get("default")
+        assert default.settings.browser.profile_dir == services.settings.browser.profile_dir
     finally:
         await services.close_all()
         await services.hub.close()
