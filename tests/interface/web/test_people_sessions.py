@@ -696,6 +696,13 @@ async def test_a_plain_person_reaches_only_the_people_routes(tmp_path: Path) -> 
         assert answer.status_code == 200, answer.text
         cookie = session_cookie(answer)
         assert (await client.get("/auth/account", headers=write_headers(cookie))).status_code == 200
+        for mcp_path in ("/mcp", "/w/default/mcp"):
+            refused = await client.post(
+                mcp_path,
+                headers=write_headers(cookie),
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            )
+            assert refused.status_code in (401, 403), (mcp_path, refused.status_code)
         public = (
             "/healthz",
             "/readyz",
