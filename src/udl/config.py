@@ -422,6 +422,12 @@ _config_file: ContextVar[Path | None] = ContextVar("udl_config_file", default=No
 _defaults_only: ContextVar[bool] = ContextVar("udl_defaults_only", default=False)
 
 
+def _default_hub_settings() -> "HubSettings":  # noqa: UP037 - (imported below the settings)
+    from udl.hub.config import HubSettings
+
+    return HubSettings()
+
+
 class Settings(BaseSettings):
     """udl's configuration.
 
@@ -450,6 +456,7 @@ class Settings(BaseSettings):
     cookies_from_browser: str | None = None
     plugin_dirs: list[ExpandedPath] = Field(default_factory=lambda: [config_dir() / "plugins"])
     db: DBSettings = Field(default_factory=DBSettings)
+    hub: "HubSettings" = Field(default_factory=_default_hub_settings)  # noqa: UP037
     api: APISettings = Field(default_factory=APISettings)
     browser: BrowserSettings = Field(default_factory=BrowserSettings)
     secrets: SecretsSettings = Field(default_factory=SecretsSettings)
@@ -527,3 +534,8 @@ class Settings(BaseSettings):
             _config_file.reset(token)
         loaded._config_file = path if path.is_file() else None
         return loaded
+
+
+# (Imported here, after Settings is defined: udl.hub.config's HubSettings names
+# DBConnectionConfig and DBSettings, and rebuilds both models when this module is done.)
+from udl.hub.config import HubSettings  # noqa: E402

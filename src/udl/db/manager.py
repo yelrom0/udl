@@ -74,9 +74,17 @@ class DBManager:
     """
 
     def __init__(
-        self, settings: DBSettings, registry: PluginRegistry, *, clock: Clock | None = None
+        self,
+        settings: DBSettings,
+        registry: PluginRegistry,
+        *,
+        clock: Clock | None = None,
+        scope: RecordScope | None = None,
     ) -> None:
         self._clock: Clock = clock or SystemClock()
+        # None: a standalone node (every kind); RecordScope.HUB: the hub's database (HUB kinds
+        # only); RecordScope.CONFIG: a workspace's databases (every kind but HUB).
+        self._scope = scope
         self._read_policy = settings.read_policy
         self._connections = sorted(settings.connections, key=lambda c: c.priority)
         self._databases = {c.name: registry.get(DATABASES, c.plugin)(c) for c in self._connections}
@@ -179,6 +187,21 @@ class DBManager:
         if self._primary not in self._live:
             raise DatabaseError("The databases are not connected")
 
+    def _check_scope(self, kind: type[Record]) -> None:
+        """Refuse a kind that does not belong in this manager's database: a workspace's database
+        keeps no hub-level records, and the hub's keeps no workspace ones. A standalone node
+        (no scope) keeps both."""
+        if self._scope is RecordScope.HUB and kind.scope is not RecordScope.HUB:
+            raise DatabaseError(
+                f"{kind.kind} records belong to a workspace, not the hub's database",
+                hint="Store workspace records in the workspace's database.",
+            )
+        if self._scope is RecordScope.CONFIG and kind.scope is RecordScope.HUB:
+            raise DatabaseError(
+                f"{kind.kind} records are the hub's, not a workspace's",
+                hint="Store hub-level records in the hub's database.",
+            )
+
     # -----------------------------------------------------------------------------------------
     # Reads
     # -----------------------------------------------------------------------------------------
@@ -240,6 +263,7 @@ class DBManager:
         return query.page(sorted(records, key=download_order, reverse=True))
 
     async def get_record[R: Record](self, kind: type[R], record_id: UUID) -> R | None:
+        self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(lambda db: db.get_record(kind, record_id))
         answers = await self._read(
@@ -248,6 +272,7 @@ class DBManager:
         return next((record for record in answers if record is not None), None)
 
     async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
+        self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(lambda db: db.list_records(kind, query))
         answers = await self._read(lambda db: db.list_records(kind, query.from_start()))
@@ -328,6 +353,7 @@ class DBManager:
                 f"A batch of records cannot mix scopes ({named}): it is one write, on one "
                 "connection"
             )
+        self._check_scope(type(records[0]))
         now = self._clock.now()
         stamped = [
             record.model_copy(update={"created_at": now, "updated_at": now}) for record in records
@@ -343,16 +369,19 @@ class DBManager:
     async def _record_write[T](
         self, kind: type[Record], write: Callable[[DatabasePlugin], Awaitable[T]]
     ) -> T:
+        self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(write)
         return await self._write(write)
 
     async def claim_lease(self, name: str, holder: str, ttl: timedelta) -> Lease | None:
         """Claim a lease (in the primary connection, at the clock's time: see DatabasePlugin)."""
+        self._check_scope(Lease)
         now = self._clock.now()
         return await self._on_primary(lambda db: db.claim_lease(name, holder, ttl, now=now))
 
     async def release_lease(self, name: str, holder: str) -> bool:
+        self._check_scope(Lease)
         return await self._on_primary(lambda db: db.release_lease(name, holder))
 
 

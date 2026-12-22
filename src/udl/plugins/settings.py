@@ -27,9 +27,6 @@ from pydantic.fields import FieldInfo
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import CoreSchema
 
-# Local Imports
-from udl.plugins.secrets.base import SecretRef
-
 
 @dataclass(frozen=True)
 class FileOnly:
@@ -42,6 +39,11 @@ class FileOnly:
         found = handler(schema)
         found["fileOnly"] = True
         return found
+
+
+# (Imported after FileOnly is defined: udl.config's HubSettings imports FileOnly, so a module
+# imported before udl.config may import this one while it is still loading.)
+from udl.plugins.secrets.base import SecretRef  # noqa: E402
 
 
 class SettingSource(StrEnum):

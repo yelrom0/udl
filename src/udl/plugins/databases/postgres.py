@@ -7,10 +7,12 @@ PostgreSQL, through psycopg (udl's `postgres` extra): a database several machine
 """
 
 # System Imports
-from typing import ClassVar
+from collections.abc import Callable
+from typing import Any, ClassVar
 
 # Package Imports
-from sqlalchemy import Connection, func, select
+from sqlalchemy import Connection, event, func, select
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 # Local Imports
 from udl.config import DBConnectionConfig
@@ -28,12 +30,31 @@ _BACKENDS = ("postgresql", "postgres")
 _SCHEMA_LOCK = 0x75_64_6C_2E_73_63_68
 
 
+def _search_path_listener(schema: str) -> Callable[[Any, Any], None]:
+    """A connection event listener that sets `search_path` to `schema` on every connection."""
+    from psycopg import sql
+
+    def set_search_path(dbapi_connection: Any, _: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+            # (Committed here, not left to the connection's first transaction: PostgreSQL undoes
+            # a SET when its transaction rolls back, and a pooled connection would lose the
+            # search_path for good.)
+            dbapi_connection.commit()
+        finally:
+            cursor.close()
+
+    return set_search_path
+
+
 class PostgresPlugin(SQLAlchemyDatabase):
     """A PostgreSQL database, e.g. `postgresql://udl@nas/udl`.
 
     Whichever driver the URL names, udl uses psycopg's async one. udl's tables go in the
     database's default schema; to keep them apart, give udl's user a schema of its own (or add
-    `?options=-csearch_path%3Dudl` to the URL).
+    `?options=-csearch_path%3Dudl` to the URL), or name one with `?udl_schema=ws_acme`: udl
+    creates it if it is missing and sets `search_path` to it on every connection.
     """
 
     name = "postgres"
@@ -60,6 +81,29 @@ class PostgresPlugin(SQLAlchemyDatabase):
         if "connect_timeout" not in self.url.query:
             timeout = str(round(self.connect_timeout))
             self.url = self.url.update_query_dict({"connect_timeout": timeout})
+        schema = self.url.query.get("udl_schema")
+        self._schema: str | None = None
+        if schema is not None:
+            if isinstance(schema, tuple):
+                raise ConfigError(
+                    f"The database connection {connection.name!r} has more than one udl_schema"
+                )
+            self._schema = schema
+            self.url = self.url.difference_update_query(["udl_schema"])
+
+    def _create_engine(self) -> AsyncEngine:
+        engine = super()._create_engine()
+        if self._schema is not None:
+            event.listen(engine.sync_engine, "connect", _search_path_listener(self._schema))
+        return engine
 
     def _lock_schema(self, conn: Connection) -> None:
         conn.execute(select(func.pg_advisory_xact_lock(_SCHEMA_LOCK)))
+
+    def _before_migrate(self, conn: Connection) -> None:
+        if self._schema is None:
+            return
+        from psycopg import sql
+
+        statement = sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(self._schema))
+        conn.exec_driver_sql(statement.as_string())

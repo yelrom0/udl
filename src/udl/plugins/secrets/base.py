@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Self
 from pydantic import BaseModel, ConfigDict, RootModel, SecretStr, StringConstraints
 
 # Local Imports
-from udl.config import SecretsSettings
 from udl.errors import ConfigError, SecretStoreError
 from udl.plugins.requirements import Requirement, unmet
 from udl.plugins.ui.base import UIBundle
@@ -56,6 +55,11 @@ class SecretRef(RootModel[Annotated[str, StringConstraints(pattern=rf"^{_PART}(/
         """Whether this reference is `prefix` or under it (`accounts/1` holds `accounts/1/x`,
         not `accounts/12`)."""
         return self.root == prefix.root or self.root.startswith(f"{prefix.root}/")
+
+
+# (Imported after SecretRef is defined: udl.config's HubSettings imports FileOnly, whose module
+# imports SecretRef, so this module may be imported while udl.config is still loading.)
+from udl.config import SecretsSettings  # noqa: E402
 
 
 class SecretStore(ABC):
