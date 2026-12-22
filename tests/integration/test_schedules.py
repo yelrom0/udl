@@ -54,7 +54,10 @@ def harness(tmp_path: Path, clock: FakeClock) -> Harness:
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     record = scripts / "record.sh"
-    record.write_text('#!/bin/sh\ncat > "$OUT_DIR/$UDL_EVENT_ID.json"\n')
+    record.write_text(
+        '#!/bin/sh\ntmp="$OUT_DIR/.$UDL_EVENT_ID.tmp"\n'
+        'cat > "$tmp" && mv "$tmp" "$OUT_DIR/$UDL_EVENT_ID.json"\n'
+    )
     record.chmod(0o755)
     found = Harness(
         tmp_path,
@@ -90,6 +93,11 @@ def runs_recorded(out: Path) -> int:
     return len(list(out.glob("*.json")))
 
 
+def written(out: Path) -> list[dict[str, Any]]:
+    """Every complete event file the script wrote, as the JSON it holds."""
+    return [json.loads(path.read_text()) for path in out.glob("*.json")]
+
+
 def recorded(out: Path) -> list[dict[str, Any]]:
     """The schedule.fired data the script read, by the time each was for."""
     events = [json.loads(path.read_text()) for path in out.glob("*.json")]
@@ -97,6 +105,29 @@ def recorded(out: Path) -> list[dict[str, Any]]:
         (event["data"] for event in events),
         key=lambda data: (data["scheduled_for"], data["schedule"]),
     )
+
+
+async def test_the_recording_script_writes_a_complete_file_atomically(
+    harness: Harness, out: Path, tmp_path: Path
+) -> None:
+    """A reader counts `*.json` files: the script must not create one empty before its stdin
+    has ended (it writes a name without `.json` and renames it)."""
+    script = tmp_path / "scripts" / "record.sh"
+    process = await asyncio.create_subprocess_exec(
+        str(script),
+        stdin=asyncio.subprocess.PIPE,
+        env={"OUT_DIR": str(out), "UDL_EVENT_ID": "event-1", "PATH": "/bin:/usr/bin"},
+    )
+    assert process.stdin is not None
+    process.stdin.write(b'{"scheduled_for": ')
+    await process.stdin.drain()
+    await asyncio.sleep(0.05)
+    assert written(out) == []
+    process.stdin.write(b'"2026-01-05T08:00:00Z"}')
+    await process.stdin.drain()
+    process.stdin.close()
+    assert await process.wait() == 0
+    assert written(out) == [{"scheduled_for": "2026-01-05T08:00:00Z"}]
 
 
 async def until_recorded(service: UDLService, clock: FakeClock, out: Path, count: int) -> None:
