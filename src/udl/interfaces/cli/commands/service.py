@@ -129,19 +129,7 @@ def _try_run(argv: list[str]) -> str | None:
 
 def _is_active() -> bool:
     """Whether the user service is active (a missing or failing systemctl is not active)."""
-    systemctl = shutil.which("systemctl")
-    if systemctl is None:
-        return False
-    try:
-        result = subprocess.run(  # noqa: S603
-            [systemctl, "--user", "is-active", "--quiet", "udl"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except FileNotFoundError:
-        return False
-    return result.returncode == 0
+    return _try_run(["systemctl", "--user", "is-active", "--quiet", "udl"]) is None
 
 
 def _refuse_control_characters(path: Path, what: str) -> None:

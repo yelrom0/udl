@@ -432,6 +432,24 @@ def test_uninstall_without_systemctl_fails_with_a_clear_message(
     assert unit_path(tmp_path).exists()
 
 
+def test_uninstall_when_systemctl_disappears_before_it_runs_reports_it(
+    tmp_path: Path, harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli = CLI(harness)
+    assert cli("service", "install").exit_code == 0
+
+    def missing(*args: object, **kwargs: object) -> None:
+        raise FileNotFoundError("systemctl")
+
+    monkeypatch.setattr(subprocess, "run", missing)
+
+    result = cli("service", "uninstall")
+
+    assert result.exit_code == 1
+    assert "systemctl was not found" in result.output
+    assert not unit_path(tmp_path).exists()
+
+
 def test_install_when_systemctl_disappears_before_it_runs_reports_it(
     tmp_path: Path, harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
