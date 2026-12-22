@@ -43,27 +43,30 @@ from udl.plugins.integrations.base import Account, AccountStatus
 from udl.plugins.registry import DATABASES, INTEGRATIONS, PluginRegistry
 
 
-def hub_settings(tmp_path: Path) -> HubSettings:
-    return HubSettings.model_validate(
-        {
-            "enabled": True,
-            "db": [
-                {
-                    "name": "hub",
-                    "plugin": "sqlite",
-                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
-                    "primary": True,
-                }
-            ],
-            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
-            "max_active_runtimes": 10,
-        }
-    )
+def hub_settings(tmp_path: Path, *, public_url: str | None = None) -> HubSettings:
+    data: dict[str, Any] = {
+        "enabled": True,
+        "db": [
+            {
+                "name": "hub",
+                "plugin": "sqlite",
+                "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                "primary": True,
+            }
+        ],
+        "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        "max_active_runtimes": 10,
+    }
+    if public_url is not None:
+        data["public_url"] = public_url
+    return HubSettings.model_validate(data)
 
 
-def hub_config(tmp_path: Path, *, public_url: str | None = None) -> Any:
+def hub_config(
+    tmp_path: Path, *, public_url: str | None = None, hub_public_url: str | None = None
+) -> Any:
     fields: dict[str, Any] = {
-        "hub": hub_settings(tmp_path),
+        "hub": hub_settings(tmp_path, public_url=hub_public_url),
         "automations": AutomationsSettings(
             enabled=False, scripts_dir=tmp_path / "scripts", timezone="UTC"
         ),
@@ -82,11 +85,17 @@ def plugins() -> PluginRegistry:
 class Hub:
     """A hub with seeded workspaces and a fake OAuth integration."""
 
-    def __init__(self, tmp_path: Path, *, public_url: str | None = None) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        public_url: str | None = None,
+        hub_public_url: str | None = None,
+    ) -> None:
         self.tmp_path = tmp_path
         self.clock = FakeClock()
         self.registry = plugins()
-        self.settings = hub_config(tmp_path, public_url=public_url)
+        self.settings = hub_config(tmp_path, public_url=public_url, hub_public_url=hub_public_url)
         self.fakes = Fakes(fake_integration("fake"), FakeAuthorizationServer())
         self.registry.register(INTEGRATIONS, self.fakes.plugin)
         self.http = http_to((BASE, self.fakes.server.app()))
@@ -185,6 +194,17 @@ async def test_a_hub_connects_accounts_in_their_own_workspaces_through_the_callb
         assert page.status_code == 200, page.text
         assert (await hub.accounts("a"))[0].status is AccountStatus.CONNECTED
         assert (await hub.accounts("b"))[0].status is AccountStatus.CONNECTED
+
+
+async def test_a_hub_callback_url_comes_from_hub_public_url(tmp_path: Path) -> None:
+    found = Hub(tmp_path, hub_public_url="https://hub.example.com/")
+    await found.seed()
+    async with found.client():
+        assert found.app.state.service.accounts.callback_url == (
+            "https://hub.example.com/accounts/callback"
+        )
+        service = await found.app.state.workspace_services.get("a")
+        assert service.accounts.callback_url == "https://hub.example.com/accounts/callback"
 
 
 async def test_a_hub_callback_refuses_unknown_used_and_expired_states(hub: Hub) -> None:

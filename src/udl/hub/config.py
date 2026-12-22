@@ -9,10 +9,19 @@ each workspace keeps its database
 
 from __future__ import annotations
 
+import ipaddress
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, PositiveInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 
 from udl.errors import DoesNotExist
 
@@ -101,6 +110,25 @@ class HubSettings(BaseModel):
 
     public_url: Annotated[HttpUrl | None, FileOnly()] = None
     """The URL other machines reach this hub at (devices, OAuth and passkeys)."""
+
+    trusted_proxies: Annotated[list[str], FileOnly()] = Field(default_factory=list)
+    """The CIDRs of the reverse proxies whose X-Forwarded-For and X-Forwarded-Proto are
+    believed. Empty trusts nobody, loopback included."""
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _check_trusted_proxies(cls, values: list[str]) -> list[str]:
+        for value in values:
+            try:
+                network = ipaddress.ip_network(value, strict=False)
+            except ValueError as error:
+                raise ValueError(f"trusted_proxies entry {value!r} is not a CIDR") from error
+            if network.prefixlen == 0:
+                raise ValueError(
+                    f"trusted_proxies entry {value!r} trusts every address; name the proxy's "
+                    "network instead"
+                )
+        return values
 
     workspace_db: str = Field(default_factory=_default_workspace_db)
     """The URL template of each workspace's database, with `{workspace}` in it."""

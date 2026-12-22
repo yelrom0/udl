@@ -9,9 +9,7 @@ settings (Granian is stood in for here; tests/integration/test_servers.py runs t
 
 # System Imports
 import logging
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any, ClassVar
 
 # Package Imports
 import pytest
@@ -21,26 +19,10 @@ from pydantic import SecretStr
 
 # Local Imports
 from support.cli import CLI
+from support.granian import FakeGranian
 from support.interfaces import Harness
 from udl.config import APISettings, Settings
 from udl.interfaces.api import serve
-
-
-class FakeGranian:
-    """Stands in for Granian: remembers how it was made and what it was told to serve."""
-
-    made: ClassVar[list[FakeGranian]] = []
-
-    def __init__(self, target: str, **options: Any) -> None:
-        self.target = target
-        self.options = options
-        self.loader: Callable[[], Any] | None = None
-        self.wrap_loader: bool | None = None
-        FakeGranian.made.append(self)
-
-    def serve(self, *, target_loader: Callable[[], Any], wrap_loader: bool = True) -> None:
-        self.loader = target_loader
-        self.wrap_loader = wrap_loader
 
 
 @pytest.fixture(autouse=True)
@@ -107,3 +89,11 @@ def test_udl_serve_serves_with_the_settings_it_was_given(
 
 def test_udl_serve_with_a_bad_port_is_a_usage_error(tmp_path: Path) -> None:
     assert CLI(Harness(tmp_path))("serve", "--port", "0").exit_code == 2
+
+
+def test_udl_serve_with_a_public_url_and_no_api_key_is_a_usage_error(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text('[web]\npublic_url = "https://hub.example.com"\n')
+    result = CLI(Harness(tmp_path))("--config", config, "serve")
+    assert result.exit_code == 2
+    assert "api.api_key" in result.output

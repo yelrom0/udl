@@ -6672,6 +6672,15 @@
             "fileOnly": true,
             "title": "Public Url"
           },
+          "trusted_proxies": {
+            "description": "The CIDRs of the reverse proxies whose X-Forwarded-For and X-Forwarded-Proto are\nbelieved. Empty trusts nobody, loopback included.",
+            "fileOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "title": "Trusted Proxies",
+            "type": "array"
+          },
           "workspace_db": {
             "description": "The URL template of each workspace's database, with `{workspace}` in it.",
             "title": "Workspace Db",
