@@ -8,7 +8,11 @@ nothing that can make a fresh one.
 """
 
 # System Imports
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 # Package Imports
 import pytest
@@ -18,6 +22,7 @@ from udl.clock import SystemClock
 from udl.config import FetchSettings
 from udl.errors import ToolUnavailable
 from udl.fetch.kit import LazyBrowser
+from udl.plugins.downloaders.base import CancelToken
 
 
 def _browser(tmp_path: Path) -> LazyBrowser:
@@ -43,3 +48,58 @@ async def test_a_close_for_good_refuses_a_later_tab(tmp_path: Path) -> None:
 
     with pytest.raises(ToolUnavailable):
         browser.lane()
+
+
+async def test_a_lane_asked_for_while_the_shared_one_closes_waits_for_the_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.fetch import kit
+
+    close_started = asyncio.Event()
+    release = asyncio.Event()
+    lanes: list[Any] = []
+    events: list[str] = []
+
+    class FakeLane:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            lanes.append(self)
+
+        async def close(self, *, closing: bool = False) -> None:
+            events.append("close-start")
+            close_started.set()
+            await release.wait()
+            events.append("close-end")
+
+        @asynccontextmanager
+        async def tab(self, *, headers: Any, cancel: Any) -> AsyncGenerator[object]:
+            events.append("tab")
+            yield object()
+
+    class FakeBrowser:
+        BrowserLane = FakeLane
+
+    monkeypatch.setattr(kit, "_browser_module", lambda: FakeBrowser)
+    first = LazyBrowser(tmp_path / "profile", FetchSettings(), SystemClock())
+    second = LazyBrowser(tmp_path / "profile", FetchSettings(), SystemClock())
+    try:
+        lane = first.lane()
+        closing = asyncio.create_task(first.close())
+        await close_started.wait()
+        assert second.lane() is lane
+        assert len(lanes) == 1
+
+        async def use_second() -> None:
+            async with second.tab(headers={}, cancel=CancelToken()):
+                events.append("tab-body")
+
+        using = asyncio.create_task(use_second())
+        await asyncio.sleep(0)
+        assert "tab" not in events
+        release.set()
+        await closing
+        await using
+        assert events == ["close-start", "close-end", "tab", "tab-body"]
+    finally:
+        release.set()
+        await first.close()
+        await second.close()
