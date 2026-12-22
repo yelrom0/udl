@@ -46,12 +46,7 @@ from udl.hub.config import HubSettings, WorkspaceSettings, workspace_url
 from udl.hub.manager import workspace_manager
 from udl.hub.operations import HubOperations, HubStatusRequest
 from udl.hub.records import Workspace, WorkspaceStatus
-from udl.hub.services import (
-    WorkspaceRuntimes,
-    WorkspaceServices,
-    workspace_profile_dir,
-    workspace_status_report,
-)
+from udl.hub.services import WorkspaceRuntimes, WorkspaceServices, workspace_profile_dir
 from udl.plugins.actions.base import ActionPlugin
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import ACTIONS, DATABASES, PluginRegistry
@@ -758,6 +753,32 @@ async def test_get_hub_status_reports_a_hub_database_that_fails(
     assert status.workspaces == []
 
 
+async def test_get_hub_status_reuses_its_workspace_services(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a"))
+    made = 0
+    real_init = WorkspaceServices.__init__
+
+    def counting_init(self: WorkspaceServices, *args: Any, **kwargs: Any) -> None:
+        nonlocal made
+        made += 1
+        real_init(self, *args, **kwargs)
+
+    try:
+        monkeypatch.setattr(WorkspaceServices, "__init__", counting_init)
+        status = await HubOperations(services).get_hub_status(HubStatusRequest())
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+    assert made == 0
+    assert [one.name for one in status.workspaces] == ["a"]
+
+
 async def test_status_report_with_a_broken_hub_database_leaves_no_aiosqlite_worker(
     tmp_path: Path, clock: FakeClock
 ) -> None:
@@ -1230,9 +1251,14 @@ async def test_the_status_reports_each_workspace_runtime_separately(
             assert statuses[0].holder != statuses[1].holder
             assert all(isinstance(status, WorkspaceRuntimeStatus) for status in statuses)
 
-            standalone, standalone_error = await workspace_status_report(
-                services.settings, services.registry, clock
+            standalone_services = WorkspaceServices(
+                services.settings, services.registry, clock=clock
             )
+            try:
+                standalone, standalone_error = await standalone_services.status_report()
+            finally:
+                await standalone_services.close_all()
+                await standalone_services.hub.close()
             assert standalone_error is None
             assert [status.name for status in standalone] == ["a", "b"]
             assert all(status.automations is AutomationState.ELSEWHERE for status in standalone)

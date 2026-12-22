@@ -653,6 +653,13 @@ def test_the_status_says_who_holds_the_lease_and_the_last_dispatch() -> None:
     assert "disabled ([automations] enabled = false)" in shown(render.status, off)
 
 
+def test_the_hub_status_says_none_when_there_are_no_workspaces_and_no_error() -> None:
+    text = shown(render.hub_status, HubStatus())
+
+    assert "Workspaces" in text
+    assert "none" in text
+
+
 def test_the_hub_status_lists_each_workspace_and_a_failing_hub_database() -> None:
     status = HubStatus(
         workspaces=[

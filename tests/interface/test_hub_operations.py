@@ -21,6 +21,7 @@ from typing import Any
 # Package Imports
 import httpx
 import pytest
+from fastapi import FastAPI
 from pydantic import SecretStr
 from typer.testing import CliRunner
 
@@ -129,7 +130,7 @@ class Hub:
             tmp_path, api_key=api_key, automations_enabled=automations_enabled
         )
         self.calls = 0
-        self.app: Any = None
+        self.app: FastAPI | None = None
 
     def make_service(self, config: Settings) -> UDLService:
         self.calls += 1
@@ -1129,7 +1130,8 @@ async def test_exporting_a_suspended_workspace_does_not_run_a_due_schedule(
         assert events == []
 
 
-def _runtime_active(app: Any, name: str) -> bool:
+def _runtime_active(app: FastAPI | None, name: str) -> bool:
+    assert app is not None
     runtimes = app.state.workspace_runtimes
     runtime = runtimes.runtime(name)
     return runtime is not None and runtime.active
@@ -1233,7 +1235,11 @@ async def test_the_hub_status_reports_a_hub_database_that_cannot_be_read(tmp_pat
     services = WorkspaceServices(
         hub.settings, registry=hub.registry, clock=hub.clock, make_service=hub.make_service
     )
-    status = await HubOperations(services).get_hub_status(HubStatusRequest())
+    try:
+        status = await HubOperations(services).get_hub_status(HubStatusRequest())
+    finally:
+        await services.close_all()
+        await services.hub.close()
     assert status.hub_error is not None
     assert "password" not in status.hub_error.lower()
     assert status.workspaces == []

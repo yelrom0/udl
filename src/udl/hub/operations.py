@@ -45,7 +45,7 @@ from udl.errors import (
 )
 from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
-from udl.hub.services import WorkspaceRuntimes, WorkspaceServices, workspace_status_report
+from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import DATABASES
 from udl.plugins.secrets.base import SecretRef
@@ -236,9 +236,7 @@ class HubOperations:
         if self.runtimes is not None:
             workspaces, hub_error = await self.runtimes.status_report()
         else:
-            workspaces, hub_error = await workspace_status_report(
-                self.services.settings, self.services.registry, self.services.clock
-            )
+            workspaces, hub_error = await self.services.status_report()
         return HubStatus(workspaces=workspaces, hub_error=hub_error)
 
     async def get_workspace(self, request: WorkspaceRequest) -> Workspace:
