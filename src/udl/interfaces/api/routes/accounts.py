@@ -29,6 +29,18 @@ def _page(message: str, hint: str | None = None) -> str:
 async def callback(request: Request) -> Response:
     """Finish connecting the account an OAuth authorization was for."""
     service: UDLService = request.app.state.service
+    workspaces = request.app.state.workspace_services
+    if workspaces is not None:
+        name = workspaces.workspace_for_state(request.query_params.get("state", ""))
+        if name is not None:
+            try:
+                service = await workspaces.get(name)
+            except UDLError as e:
+                status = 403 if isinstance(e, NotAllowed) else 400
+                return HTMLResponse(
+                    _page(f"udl could not connect the account: {e.message}", e.hint),
+                    status_code=status,
+                )
     try:
         completed = await service.accounts.complete(dict(request.query_params))
     except UDLError as e:

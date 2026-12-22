@@ -20,9 +20,14 @@ import contextlib
 import logging
 import re
 import traceback
+from collections.abc import AsyncGenerator, Callable
 from datetime import datetime, timedelta
 from types import TracebackType
 from typing import Final, Self
+from uuid import UUID
+
+# Package Imports
+from pydantic import SecretStr
 
 # Local Imports
 from udl.automations.runtime import (
@@ -35,15 +40,17 @@ from udl.automations.runtime import (
 from udl.automations.schedules import Schedule
 from udl.automations.subscriptions import Subscription
 from udl.clock import Clock, SystemClock, pause
-from udl.config import DBSettings, Settings
+from udl.config import DBSettings, OnePasswordSettings, SecretsSettings, Settings
 from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
-from udl.errors import DoesNotExist, NotAllowed, UDLError
+from udl.errors import ConfigError, DoesNotExist, NotAllowed, UDLError
 from udl.hub.manager import connections_for, hub_manager, workspace_manager
 from udl.hub.records import Workspace, WorkspaceStatus
+from udl.hub.secrets import NamespacedStore
 from udl.plugins.registry import APPS, PluginRegistry
-from udl.plugins.secrets.base import SecretStore
+from udl.plugins.secrets.base import SecretRef, SecretStore, open_secret_store
+from udl.plugins.secrets.resolvers import ResolvingStore, resolving_store
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +92,46 @@ class _CleanTraceback(logging.Filter):
 log.addFilter(_CleanTraceback())
 
 
+class _LazyStore(SecretStore):
+    """A workspace's secret store, made the first time it is used (so building a workspace
+    service does not open the keyring or need the secret plugins until a secret is asked for)."""
+
+    def __init__(self, factory: Callable[[], SecretStore], settings: SecretsSettings) -> None:
+        super().__init__(settings)
+        self._factory = factory
+        self._store: SecretStore | None = None
+
+    def _get(self) -> SecretStore:
+        if self._store is None:
+            self._store = self._factory()
+        return self._store
+
+    @property
+    def name(self) -> str:  # pyright: ignore[reportIncompatibleVariableOverride] - (lazy)
+        return self._get().name
+
+    def unavailable(self) -> str | None:
+        return self._get().unavailable()
+
+    async def resolved(self, value: SecretStr, *, fresh: bool = False) -> SecretStr:
+        return await self._get().resolved(value, fresh=fresh)
+
+    async def get(self, ref: SecretRef) -> SecretStr | None:
+        return await self._get().get(ref)
+
+    async def set(self, ref: SecretRef, value: SecretStr) -> None:
+        await self._get().set(ref, value)
+
+    async def delete(self, ref: SecretRef) -> bool:
+        return await self._get().delete(ref)
+
+    async def delete_prefix(self, prefix: SecretRef) -> int:
+        return await self._get().delete_prefix(prefix)
+
+    async def list(self) -> list[SecretRef]:
+        return await self._get().list()
+
+
 class WorkspaceServices:
     """The services of a hub's workspaces, each built once on first use and cached."""
 
@@ -98,20 +145,34 @@ class WorkspaceServices:
         hub: DBManager | None = None,
         secrets: SecretStore | None = None,
         workspace_timeout: timedelta | float = WORKSPACE_TIMEOUT,
+        callback_url: str | None = None,
     ) -> None:
         self.settings = settings
         self.clock: Clock = clock or SystemClock()
+        self.callback_url = callback_url
+        """The OAuth callback URL every workspace service gets when this hub serves HTTP
+        (`udl serve`); None keeps each service's own listener (the CLI on a hub's machine)."""
+        self._pending_authorizations: dict[str, tuple[str, datetime]] = {}
+        """Which workspace started each OAuth authorization, by its one-time state."""
         self.workspace_timeout = workspace_timeout
         if registry is None:
             registry = PluginRegistry.discover(settings.plugin_dirs)
         self.registry = registry
         self._make_service = make_service
+        if isinstance(secrets, ResolvingStore):
+            raise ConfigError(
+                "WorkspaceServices cannot use a ResolvingStore as its secret store",
+                hint="Pass the hub's base store; each workspace wraps it with its own resolvers.",
+            )
         self._secrets = secrets
         self._owns_hub = hub is None
         self._hub = (
             hub if hub is not None else hub_manager(settings.hub, registry, clock=self.clock)
         )
         self._services: dict[str, UDLService] = {}
+        self._workspace_ids: dict[str, UUID] = {}
+        """The Workspace record id each cached service was built for (a delete and create of
+        the same name by another process makes a cached service stale)."""
         self._locks: dict[str, asyncio.Lock] = {}
         self._connected = False
 
@@ -176,7 +237,11 @@ class WorkspaceServices:
                 )
             cached = self._services.get(name)
             if cached is not None:
-                return cached
+                if self._workspace_ids.get(name) == workspace.id:
+                    return cached
+                self._services.pop(name, None)
+                self._workspace_ids.pop(name, None)
+                await cached.close()
             service = self._build(workspace)
             try:
                 await service.start()
@@ -185,23 +250,72 @@ class WorkspaceServices:
                     await service.close()
                 raise
             self._services[name] = service
+            self._workspace_ids[name] = workspace.id
             return service
+
+    def _workspace_config(self, workspace: Workspace) -> Settings:
+        """The hub's settings as `workspace` sees them: its own databases, its own secret
+        settings (1Password resolver) and only its own `[hub.workspaces.<name>]` table."""
+        updates: dict[str, object] = {}
+        if workspace.node_db:
+            updates["db"] = self.settings.db
+        else:
+            connections = connections_for(self.settings, workspace)
+            updates["db"] = DBSettings(connections=connections)
+        own = self.settings.hub.workspaces.get(workspace.name)
+        if own is not None and "onepassword" in own.model_fields_set:
+            onepassword = own.onepassword
+            enabled = onepassword.enabled or (
+                bool(onepassword.vaults) and "enabled" not in onepassword.model_fields_set
+            )
+            settings_onepassword = OnePasswordSettings(
+                enabled=enabled,
+                vaults=list(onepassword.vaults),
+                cache_ttl=onepassword.cache_ttl,
+                timeout=onepassword.timeout,
+            )
+            updates["secrets"] = self.settings.secrets.model_copy(
+                update={"onepassword": settings_onepassword}
+            )
+        elif not workspace.node_db:
+            updates["secrets"] = self.settings.secrets.model_copy(
+                update={"onepassword": OnePasswordSettings(enabled=False)}
+            )
+        updates["hub"] = self.settings.hub.model_copy(
+            update={"workspaces": {workspace.name: own} if own is not None else {}}
+        )
+        return self.settings.model_copy(update=updates)
+
+    def _base_store(self) -> SecretStore:
+        if self._secrets is None:
+            self._secrets = open_secret_store(self.settings.secrets, self.registry)
+        return self._secrets
+
+    def _open_workspace_store(
+        self, name: str, config: Settings, *, node_db: bool = False
+    ) -> SecretStore:
+        namespaced = NamespacedStore(self._base_store(), name, node_db=node_db)
+        return resolving_store(namespaced, config.secrets, self.registry, clock=self.clock)
+
+    def _store_for(self, name: str, config: Settings, *, node_db: bool = False) -> SecretStore:
+        if self._secrets is not None:
+            return self._open_workspace_store(name, config, node_db=node_db)
+        return _LazyStore(
+            lambda: self._open_workspace_store(name, config, node_db=node_db),
+            self.settings.secrets,
+        )
 
     def _build(self, workspace: Workspace) -> UDLService:
         """Build the workspace's service. A custom `make_service` factory gets the workspace's
         Settings only and brings its own registry, clock and secret store (tests and fakes);
         the default UDLService is given the hub's."""
-        if workspace.node_db:
-            config = self.settings
-        else:
-            connections = connections_for(self.settings, workspace)
-            config = self.settings.model_copy(update={"db": DBSettings(connections=connections)})
+        config = self._workspace_config(workspace)
         if self._make_service is UDLService:
             service = UDLService(
                 config,
                 registry=self.registry,
                 clock=self.clock,
-                secrets=self._secrets,
+                secrets=self._store_for(workspace.name, config, node_db=workspace.node_db),
                 workspace=workspace.name,
                 workspace_lock=not workspace.node_db,
             )
@@ -210,12 +324,75 @@ class WorkspaceServices:
             service.workspace = workspace.name
             if not workspace.node_db:
                 service.use_workspace_lock(workspace.name)
+        if self.callback_url is not None:
+            service.accounts.callback_url = self.callback_url
+        name = workspace.name
+        service.accounts.authorization_started = lambda state, until, name=name: (
+            self._remember_authorization(name, state, until)
+        )
+        service.accounts.authorization_finished = self._forget_authorization
         return service
+
+    @contextlib.asynccontextmanager
+    async def temporary(self, workspace: Workspace) -> AsyncGenerator[UDLService]:
+        """A workspace's service for a one-off read (export), not cached, even when the
+        workspace is suspended. Only its database is opened: nothing runs, recovers or starts."""
+        service = self._build(workspace)
+        try:
+            await service.db.connect()
+            yield service
+        finally:
+            await service.db.close()
+
+    async def resume(self, name: str) -> Workspace:
+        """Mark a suspended workspace active again. Raises DoesNotExist when it is unknown and
+        NotAllowed when it is being deleted."""
+        workspace = await self._workspace(name)
+        if workspace.status is WorkspaceStatus.ACTIVE:
+            return workspace
+        if workspace.status is WorkspaceStatus.DELETING:
+            raise NotAllowed(
+                f"The workspace {name!r} is being deleted",
+                hint="It cannot be resumed while it is being deleted.",
+            )
+        return await self.hub.upsert_record(
+            workspace.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+        )
+
+    async def delete_workspace_secrets(self, name: str) -> int:
+        """Forget every secret under the workspace's `ws/<name>/` namespace."""
+        return await self._base_store().delete_prefix(SecretRef.of("ws", name))
+
+    def _remember_authorization(self, workspace: str, state: str, until: datetime) -> None:
+        now = self.clock.now()
+        for old, (_, old_until) in list(self._pending_authorizations.items()):
+            if old_until <= now:
+                del self._pending_authorizations[old]
+        self._pending_authorizations[state] = (workspace, until)
+
+    def _forget_authorization(self, state: str) -> None:
+        self._pending_authorizations.pop(state, None)
+
+    def workspace_for_state(self, state: str) -> str | None:
+        """The workspace that started the OAuth authorization `state`; None when no flow this
+        hub started is waiting for it. The workspace's own `complete()` forgets the state, so a
+        retry after a failed start (e.g. a suspended workspace) can still find it."""
+        found = self._pending_authorizations.get(state)
+        return found[0] if found is not None else None
+
+    def _forget_workspace_authorizations(self, name: str) -> None:
+        self._pending_authorizations = {
+            state: (workspace, until)
+            for state, (workspace, until) in self._pending_authorizations.items()
+            if workspace != name
+        }
 
     async def close(self, name: str) -> None:
         """Close one workspace's service (if it is open) and forget it."""
         async with self._lock_for(name):
             service = self._services.pop(name, None)
+            self._workspace_ids.pop(name, None)
+            self._forget_workspace_authorizations(name)
             if service is not None:
                 await service.close()
 
@@ -224,6 +401,8 @@ class WorkspaceServices:
         for name in sorted(set(self._services) | set(self._locks)):
             async with self._lock_for(name):
                 service = self._services.pop(name, None)
+                self._workspace_ids.pop(name, None)
+                self._forget_workspace_authorizations(name)
                 if service is None:
                     continue
                 try:
@@ -650,6 +829,10 @@ class WorkspaceRuntimes:
             self._runtimes.pop(name, None)
             self._stops.pop(name, None)
             self._tasks.pop(name, None)
+
+    async def stop(self, name: str) -> None:
+        """Stop the workspace's runtime, if it has one."""
+        await self._try_stop(name)
 
     async def _stop_all(self) -> None:
         await asyncio.gather(*(self._try_stop(name) for name in list(self._tasks)))

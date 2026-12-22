@@ -26,6 +26,7 @@ import pytest
 # Local Imports
 from support.clock import FakeClock
 from support.engine import registry, settings
+from support.threads import aiosqlite_workers
 from udl.automations.events import EventRecord
 from udl.automations.models import SetActionRequest, SetScheduleRequest, StatusRequest
 from udl.automations.runtime import (
@@ -262,7 +263,7 @@ async def test_a_node_db_workspace_uses_the_nodes_current_connections_each_start
     await seed_workspaces(services, Workspace(name="a", node_db=True))
     try:
         service = await services.get("a")
-        assert service.settings is first
+        assert service.settings.db is first.db
         assert service.settings.db.connections == first.db.connections
     finally:
         await services.close_all()
@@ -752,6 +753,38 @@ async def test_get_status_reports_a_hub_database_that_fails(
     assert status.automations is AutomationState.STOPPED
 
 
+async def test_status_report_with_a_broken_hub_database_leaves_no_aiosqlite_worker(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    found = plugins()
+    broken = tmp_path / "not-a-file"
+    broken.mkdir()
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "sqlite",
+                    "url": f"sqlite:///{broken}",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    before = aiosqlite_workers()
+    try:
+        statuses, error = await services.status_report()
+        assert statuses == []
+        assert error is not None
+        assert aiosqlite_workers() == before
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
 @pytest.mark.parametrize(
     ("url", "hidden", "secret"),
     [
@@ -803,7 +836,7 @@ async def test_an_unexpected_error_hides_a_password_in_its_cause(
 
     async def bad_close(name: str) -> None:
         try:
-            raise RuntimeError("inner postgresql://udl:secret@db/udl")
+            raise RuntimeError("inner postgresql://udl:s3cr3t-pw@db/udl")
         except RuntimeError as e:
             raise ValueError("outer failure") from e
 
@@ -813,7 +846,7 @@ async def test_an_unexpected_error_hides_a_password_in_its_cause(
         with caplog.at_level(logging.ERROR):
             await runtimes.reconcile()
         assert "postgresql://udl:***@db/udl" in caplog.text
-        assert "secret" not in caplog.text
+        assert "s3cr3t-pw" not in caplog.text
     finally:
         await services.close_all()
         await services.hub.close()

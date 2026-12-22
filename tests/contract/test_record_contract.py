@@ -20,6 +20,7 @@ import pytest
 from support.records import Detail, HubNote, Note, NoteStatus, Tally
 from udl.db.records import Lease, Record, RecordQuery, record_kinds
 from udl.errors import DuplicateKey
+from udl.people.records import Invite, Membership, Role, User
 from udl.plugins.databases.base import DatabasePlugin
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
@@ -462,3 +463,36 @@ async def test_hub_records_are_stored_in_batches_and_pruned(db: DatabasePlugin) 
     assert stored_batch == [old, new]
     assert await db.prune_records(HubNote, T0 + MINUTE) == 1
     assert await db.list_records(HubNote, RecordQuery()) == [new]
+
+
+async def test_people_records_round_trip_their_examples(db: DatabasePlugin) -> None:
+    for kind in (User, Membership, Invite):
+        example = kind.example()
+        assert await db.upsert_record(example) == example
+        assert await db.get_record(kind, example.id) == example
+
+
+async def test_a_user_handle_and_email_are_unique_when_set(db: DatabasePlugin) -> None:
+    await db.upsert_record(User(handle="alice", email="alice@example.com"))
+
+    with pytest.raises(DuplicateKey):
+        await db.upsert_record(User(handle="alice", email="other@example.com"))
+    with pytest.raises(DuplicateKey):
+        await db.upsert_record(User(handle="bob", email="ALICE@EXAMPLE.COM"))
+    await db.upsert_record(User(handle="carol"))
+    await db.upsert_record(User(handle="dave"))
+
+
+async def test_a_membership_is_unique_on_user_and_workspace(db: DatabasePlugin) -> None:
+    await db.upsert_record(Membership(user="alice", workspace="acme", role=Role.OWNER))
+
+    with pytest.raises(DuplicateKey):
+        await db.upsert_record(Membership(user="alice", workspace="acme", role=Role.MEMBER))
+    await db.upsert_record(Membership(user="alice", workspace="other", role=Role.MEMBER))
+
+
+async def test_an_invite_s_token_hash_is_unique(db: DatabasePlugin) -> None:
+    await db.upsert_record(Invite.example())
+
+    with pytest.raises(DuplicateKey):
+        await db.upsert_record(Invite.example())

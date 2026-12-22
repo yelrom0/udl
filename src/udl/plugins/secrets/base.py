@@ -65,7 +65,7 @@ from udl.config import SecretsSettings  # noqa: E402
 class SecretStore(ABC):
     """Where secrets are kept, by reference."""
 
-    name: ClassVar[str]  # what [secrets] store names it by, e.g. "keyring"
+    name: str  # what [secrets] store names it by, e.g. "keyring"
     # What it needs installed (`udl plugins list` says what is missing).
     requires: ClassVar[tuple[Requirement, ...]] = ()
     ui: ClassVar[UIBundle | None] = None  # its UI plugin, if it has one (18.7)
@@ -102,6 +102,11 @@ class SecretStore(ABC):
     @abstractmethod
     async def delete_prefix(self, prefix: SecretRef) -> int:
         """Forget every secret under `prefix` (e.g. an account's). Returns how many."""
+
+    async def list(self) -> list[SecretRef]:
+        """Every reference the store keeps (never the secrets themselves). A store that cannot
+        say returns none."""
+        return []
 
 
 _AUTO: Final = "auto"

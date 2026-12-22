@@ -249,6 +249,11 @@ class AccountManager:
         self.callback_url: str | None = None
         """Where OAuth authorizations send the browser back to, when this udl serves HTTP (`udl
         serve`): its /accounts/callback. None: a listener on 127.0.0.1, in this process."""
+        self.authorization_started: Callable[[str, datetime], None] | None = None
+        """Called with an authorization's state and expiry when this manager starts waiting
+        for it (the hub remembers which workspace the state belongs to)."""
+        self.authorization_finished: Callable[[str], None] | None = None
+        """Called with an authorization's state when this manager stops waiting for it."""
 
     async def close(self) -> None:
         """Stop waiting for the authorizations this process listens for."""
@@ -506,7 +511,10 @@ class AccountManager:
         """Finish connecting the account an OAuth authorization was for, from its callback's
         query. Raises NotAllowed when it answers no authorization this process waits for (its
         state), it expired, or it was refused; the account is then failed."""
-        flow = self._flows.pop(callback.get("state", ""), None)
+        state = callback.get("state", "")
+        flow = self._flows.pop(state, None)
+        if flow is not None and self.authorization_finished is not None:
+            self.authorization_finished(state)
         if flow is None:
             raise NotAllowed(
                 "That is the answer to no authorization this udl waits for: it was answered "
@@ -598,6 +606,8 @@ class AccountManager:
             return_to=return_to,
         )
         self._flows[authorization.state] = flow
+        if self.authorization_started is not None:
+            self.authorization_started(authorization.state, until)
         if listener is not None:
             task = asyncio.create_task(self._listen(listener, flow), name=f"connecting {flow.ref}")
             task.add_done_callback(_retrieved)
@@ -609,7 +619,9 @@ class AccountManager:
         try:
             callback = await listener.wait()
         except NotAllowed as e:
-            self._flows.pop(flow.authorization.state, None)
+            state = flow.authorization.state
+            if self._flows.pop(state, None) is not None and self.authorization_finished is not None:
+                self.authorization_finished(state)
             await self._failed(flow.account_id, e)
             raise
         finally:
@@ -621,6 +633,8 @@ class AccountManager:
         for state, flow in list(self._flows.items()):
             if flow.account_id == account_id:
                 del self._flows[state]
+                if self.authorization_finished is not None:
+                    self.authorization_finished(state)
         await self._stop_listening(account_id)
 
     async def _stop_listening(self, account_id: UUID) -> None:

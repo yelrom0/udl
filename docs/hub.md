@@ -1,0 +1,112 @@
+# Running a hub
+
+The hub is one `udl` container and a PostgreSQL container, from `deploy/compose.yaml`. The hub's
+own database is schema `hub`; each workspace's is `ws_<name>` in the same PostgreSQL database,
+`udl` (user `udl`).
+
+## First run
+
+From a checkout of udl:
+
+```sh
+cd deploy
+cp config.example.toml config.toml
+cp env.example env
+cp postgres.env.example postgres.env
+chmod 600 env postgres.env
+```
+
+Edit `config.toml` to set `[hub] public_url` to the URL people and devices use (for example
+`https://hub.example.com`; the default is `http://localhost:8765`). It holds nothing secret.
+Make it readable by uid `10001` (the image's user), for example `chmod 644 config.toml`.
+
+Fill in the values, for example with `openssl rand -hex 32` (a `$` in an env file is read by
+Compose as a variable, so use plain hexadecimal values):
+
+- `UDL_API__API_KEY` in `env`: a long random string, sent in the `X-API-Key` header and used to
+  sign in to the web UI. Only the udl service reads this file;
+- `PGPASSWORD` in `postgres.env`: the PostgreSQL user's password. It is not in `config.toml` or
+  the database URLs. Both services read it: udl connects with it, and PostgreSQL's entrypoint
+  uses it as the database user's password before unsetting it.
+
+Then create the hub database and the default workspace, and start the containers:
+
+```sh
+docker compose run --rm udl hub init
+docker compose up -d
+```
+
+The web UI is at `http://127.0.0.1:8765/ui/` on the machine running the hub (or at the
+`public_url` behind a reverse proxy; see [docs/proxy.md](proxy.md)). Check readiness with
+`curl http://127.0.0.1:8765/readyz`.
+
+The hub publishes only `127.0.0.1:8765`; PostgreSQL publishes no port. Put a reverse proxy in
+front to serve other machines.
+
+The default workspace has `local = false`: a hub's workspaces run nothing on the hub's machine.
+Set the same for every workspace you add.
+
+The config and env files can be kept elsewhere with `UDL_CONFIG`, `UDL_ENV_FILE` and
+`UDL_POSTGRES_ENV_FILE`, for example
+`UDL_CONFIG=/etc/udl/config.toml UDL_ENV_FILE=/etc/udl/env UDL_POSTGRES_ENV_FILE=/etc/udl/postgres.env docker compose ...`.
+
+## The image
+
+The image is built, checked and published after every merge into `main`, on every `v*` version
+tag, and by hand on `main`:
+
+```sh
+gh workflow run image.yml --ref main
+```
+
+A new image changes no server until it is deployed there (for example `docker compose pull udl &&
+docker compose up -d udl`).
+
+The compose file uses `${UDL_IMAGE:-ghcr.io/yelrom0/udl:latest}`. To pin an exact commit, set
+`UDL_IMAGE=ghcr.io/yelrom0/udl:<full commit SHA>` in the environment or an operator override
+file. Every published commit gets its full SHA tag; a version tag also gets its version tag
+(even when the commit was already published), and those tags never change. Only a run on `main`
+moves `latest`, and only when the commit is `main`'s newest at push time: a tag run, an older
+commit, or a version tag for one gets its full SHA (and version) without moving `latest`. A
+commit already in the registry is not built or pushed again; if it is `main`'s newest and
+`latest` points elsewhere, `latest` is moved to it. A version tag that already points to a
+different digest fails the run.
+
+One publishing run at a time per branch or tag, and runs for the same commit are serialised too,
+so a merge and a tag made for it cannot publish it twice. A running publish is never cancelled.
+GitHub keeps only the newest waiting run, so when several merges happen quickly a middle merge
+may get no image of its own: start one by hand on `main` (`gh workflow run image.yml --ref main`),
+or pin a newer commit.
+
+The image has no browser: the fetcher says plainly if asked to read a page in the browser (it
+needs Playwright, udl's browser extra, which is not in the image).
+
+## Data, backups and restores
+
+Two named volumes hold the state:
+
+- `udl-data` at `/data`: the config file is mounted read-only at `/data/udl/config.toml`, and
+  the secret store is `/data/udl/secrets.json`. The image itself holds `/data/udl`, owned by
+  uid/gid `10001`, so a new volume starts with the right owner. The uid is fixed and must never
+  change: a restored file keeps the number it had.
+- `postgres-data` at `/var/lib/postgresql`: PostgreSQL 18's data directory.
+
+PostgreSQL's own socket is open without a password inside its container (the image's default),
+so a dump or restore runs there with `docker compose exec postgres`, for example:
+
+```sh
+docker compose exec postgres psql -U udl -d udl -c 'select 1'
+```
+
+To restore the secret store (mode `0600`) into a container that has been created but not yet
+started:
+
+```sh
+docker compose create
+tar --owner=10001 --group=10001 --mode=600 -cf - -C /path/to secrets.json |
+  docker cp -a - "$(docker compose ps -aq udl):/data/udl"
+docker compose up -d
+```
+
+The tar stream keeps the file's owner and mode, and the `/data/udl` folder in the image lets a
+new volume receive it before the first start.

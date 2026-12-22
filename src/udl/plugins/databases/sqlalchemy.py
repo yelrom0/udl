@@ -22,6 +22,7 @@ change to the tables needs a migration appended to SQLAlchemyDatabase.migrations
 """
 
 # System Imports
+import asyncio
 import enum
 import logging
 import re
@@ -33,6 +34,7 @@ from typing import Any, ClassVar
 from uuid import UUID, uuid4
 
 # Package Imports
+import aiosqlite
 import sqlalchemy as sa
 from pydantic import AwareDatetime, TypeAdapter
 from sqlalchemy import (
@@ -246,6 +248,13 @@ def record_table(kind: type[Record]) -> Table:
     )
 
 
+def udl_table_names() -> list[str]:
+    """The names of udl's own tables, dependents first (the order to drop them in)."""
+    names = [table.name for table in reversed(_registry.metadata.sorted_tables)]
+    names.extend(record_table(kind).name for kind in record_kinds())
+    return names
+
+
 def _column_type(python_type: type) -> Any:
     if python_type is bool:
         return Boolean()
@@ -303,6 +312,7 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 f"The database connection {connection.name!r} has an invalid URL: {e}"
             ) from e
         self._engine: AsyncEngine | None = None
+        self._aiosqlite_connections: list[aiosqlite.Connection] = []
         self._record_tables: set[str] = set()  # the kinds whose tables are known to be made
 
     @property
@@ -310,9 +320,48 @@ class SQLAlchemyDatabase(DatabasePlugin):
         """The schema version this code creates and uses."""
         return 1 + len(self.migrations)
 
+    def _sqlite_connect_args(self) -> dict[str, object]:
+        """Make SQLAlchemy's aiosqlite connections through a creator that keeps their worker
+        threads from outliving a failed or cancelled connect."""
+        if self.url.get_backend_name() != "sqlite":
+            return {}
+
+        create: Callable[..., aiosqlite.Connection] = aiosqlite.connect
+
+        async def connect(database: str | Path, **kwargs: object) -> aiosqlite.Connection:
+            connection = create(database, **kwargs)
+            connection._thread.daemon = True  # pyright: ignore[reportPrivateUsage] - (SQLAlchemy does the same)
+            try:
+                await connection
+            except BaseException:
+                await self._join_aiosqlite(connection)
+                raise
+            self._aiosqlite_connections = [
+                one
+                for one in self._aiosqlite_connections
+                if one._thread.is_alive()  # pyright: ignore[reportPrivateUsage] - (no public check)
+            ]
+            self._aiosqlite_connections.append(connection)
+            return connection
+
+        return {"async_creator_fn": connect}
+
+    async def _join_aiosqlite(self, connection: aiosqlite.Connection) -> None:
+        thread = connection._thread  # pyright: ignore[reportPrivateUsage] - (no public wait)
+        if thread.is_alive():
+            # (A connection checked out of the pool is not closed by `dispose()`: ask it to stop
+            # first, or its worker would wait out the whole join.)
+            connection.stop()  # pyright: ignore[reportUnknownMemberType] - (untyped aiosqlite)
+        await asyncio.to_thread(thread.join, 5)
+        if thread.is_alive():
+            log.warning(
+                "An aiosqlite worker thread of the %r database did not end within 5 seconds",
+                self.connection.name,
+            )
+
     def _create_engine(self) -> AsyncEngine:
         """Subclasses can tune the engine (pooling, dialect options) here."""
-        return create_async_engine(self.url)
+        return create_async_engine(self.url, connect_args=self._sqlite_connect_args())
 
     @property
     def engine(self) -> AsyncEngine:
@@ -323,12 +372,21 @@ class SQLAlchemyDatabase(DatabasePlugin):
     async def connect(self) -> None:
         if self._engine is None:
             self._engine = self._create_engine()
-        await self.migrate()
+        try:
+            await self.migrate()
+        except BaseException:
+            await self.close()
+            raise
 
     async def close(self) -> None:
-        if self._engine is not None:
-            await self._engine.dispose()
-            self._engine = None
+        try:
+            if self._engine is not None:
+                await self._engine.dispose()
+                self._engine = None
+        finally:
+            connections, self._aiosqlite_connections = self._aiosqlite_connections, []
+            for connection in connections:
+                await self._join_aiosqlite(connection)
 
     async def migrate(self) -> None:
         try:

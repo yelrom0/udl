@@ -7,6 +7,7 @@ DBManager: several database connections used as one (read policy, write policy, 
 """
 
 # System Imports
+import asyncio
 import logging
 import re
 from datetime import UTC, datetime, timedelta
@@ -532,6 +533,43 @@ async def test_a_primary_that_cannot_connect_raises_database_error(
 
     with pytest.raises(DatabaseError, match="'local' database failed: local is unreachable"):
         await manager.connect()
+
+
+async def test_a_failed_primary_connect_closes_connections_it_opened(
+    registry: PluginRegistry,
+) -> None:
+    manager = make_manager(
+        registry,
+        conn("shared", priority=0),
+        conn("local", primary=True, priority=1, url="broken://connect"),
+    )
+
+    with pytest.raises(DatabaseError, match="'local' database failed"):
+        await manager.connect()
+
+    assert not manager.is_connected("shared")
+    assert await manager.database("shared").health() is False
+
+
+async def test_a_cancelled_connect_closes_connections_it_opened(
+    registry: PluginRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = make_manager(registry, conn("shared", priority=0), conn("local", priority=1))
+    started = asyncio.Event()
+
+    async def slow_connect() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(manager.database("local"), "connect", slow_connect)
+    task = asyncio.create_task(manager.connect())
+    await started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not manager.is_connected("shared")
+    assert await manager.database("shared").health() is False
 
 
 async def test_using_the_databases_before_connecting_raises_database_error(
