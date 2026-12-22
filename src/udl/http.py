@@ -43,6 +43,13 @@ def with_user_agent(headers: Mapping[str, str], user_agent: str) -> dict[str, st
     return {"User-Agent": user_agent, **headers}
 
 
+CLOSE_GRACE: Final = 0.25
+"""How long closing a client lets abandoned connects finish by themselves (seconds), before
+cancelling what still hangs. Cancelling anyio's connect just as its socket opens loses the
+stream (the original socket leak); a connect that finishes in this time closes its stream
+through `_abandoned`. Only a host that does not answer costs a close this wait."""
+
+
 class _Settling(httpcore.AsyncNetworkBackend):
     """httpcore's network backend (anyio's), with each connect in a task of its own: a request
     cancelled as it connects gets its CancelledError at once, and the connect is left to finish
@@ -51,7 +58,8 @@ class _Settling(httpcore.AsyncNetworkBackend):
     opens the socket in a child task and returns it to the awaiting task; cancelled at that
     moment, the awaiting task lost the stream and the socket stayed open until garbage
     collection (the `::1` socket leak in 12.6's CI). A connect still running when the client
-    closes is cancelled and awaited (aclose()): an abandoned connect must not outlive its
+    closes gets CLOSE_GRACE to finish by itself (so its stream is closed, not lost), and is
+    cancelled and awaited only after that (aclose()): an abandoned connect must not outlive its
     client."""
 
     def __init__(self, inner: httpcore.AsyncNetworkBackend) -> None:
@@ -116,8 +124,11 @@ class _Settling(httpcore.AsyncNetworkBackend):
         closing.add_done_callback(self._done)
 
     async def aclose(self) -> None:
-        """Cancel the connects still running in the background and wait for them to end (a
-        cancelled connect ends at once), and wait for the streams they opened to close."""
+        """Let the abandoned connects finish for CLOSE_GRACE first (cancelling one just as its
+        socket opens loses the stream), then cancel what still hangs and wait for them to end,
+        and wait for the streams they opened to close."""
+        if self._connecting:
+            await asyncio.wait(list(self._connecting), timeout=CLOSE_GRACE)
         while self._running:
             for task in list(self._connecting):
                 task.cancel()

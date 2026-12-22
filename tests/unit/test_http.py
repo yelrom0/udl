@@ -14,6 +14,9 @@ error taken) when it does.
 # System Imports
 import asyncio
 import gc
+import subprocess
+import sys
+import warnings
 from collections.abc import Iterable
 
 # Package Imports
@@ -217,6 +220,93 @@ async def test_closing_the_client_cancels_a_connect_a_cancelled_request_left_run
             await cancelled_request()
 
     assert inner.cancelled.is_set()
+
+
+async def test_closing_lets_a_connect_finish_in_the_grace_before_cancelling() -> None:
+    """(A connect that answers during the close's short grace finishes and closes its stream;
+    it is not cancelled just as its socket opens, which can lose the stream.)"""
+    inner = _Stuck(stream=_Stream())
+    transport = httpx.AsyncHTTPTransport()
+    transport._pool._network_backend = inner  # pyright: ignore[reportPrivateUsage]
+    client = settled(httpx.AsyncClient(transport=transport))
+    request = asyncio.create_task(client.get("http://host/"))
+    await inner.started.wait()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    closing = asyncio.create_task(client.aclose())
+    await asyncio.sleep(0.05)  # (the close is waiting through the grace)
+    inner.release.set()
+    await asyncio.wait_for(closing, timeout=1)
+
+    assert inner.stream is not None
+    assert inner.stream.closed.is_set()
+    assert not inner.cancelled.is_set()
+
+
+_SERVER = """\
+import asyncio
+
+async def serve(reader, writer):
+    try:
+        await reader.read(1)
+    except Exception:
+        pass
+    finally:
+        writer.close()
+
+async def main():
+    server = await asyncio.start_server(serve, "localhost", 0, backlog=512)
+    print(server.sockets[0].getsockname()[1], flush=True)
+    await asyncio.sleep(55)
+
+asyncio.run(main())
+"""
+
+
+def test_a_request_cancelled_as_a_real_socket_opens_leaves_no_unclosed_socket() -> None:
+    """(Against a real localhost server in its own process, a request cancelled at each of the
+    first 40 event-loop steps and closed by `async with` leaves no ResourceWarning: closing
+    waits out the grace so a connect whose socket just opened closes its stream.)"""
+    server = subprocess.Popen(  # noqa: S603 - (this test's own Python and script)
+        [sys.executable, "-W", "ignore", "-c", _SERVER],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert server.stdout is not None
+        port = int(server.stdout.readline())
+        leaks: list[str] = []
+
+        async def run(wait: int, extra: int) -> None:
+            client = settled(httpx.AsyncClient(timeout=5))
+            async with client:
+                request = asyncio.create_task(client.get(f"http://localhost:{port}/"))
+                for _ in range(wait):
+                    await asyncio.sleep(0)
+                request.cancel()
+                with pytest.raises((asyncio.CancelledError, httpx.HTTPError)):
+                    await request
+                for _ in range(extra):
+                    await asyncio.sleep(0)
+
+        for wait in range(1, 41):
+            for extra in (0, 1, 2, 3, 5):
+                with warnings.catch_warnings(record=True) as seen:
+                    warnings.simplefilter("always")
+                    asyncio.run(run(wait, extra))
+                    gc.collect()
+                for warning in seen:
+                    text = str(warning.message)
+                    if "unclosed" in text or "never awaited" in text:
+                        leaks.append(f"{wait}/{extra}: {text[:60]}")
+        assert leaks == []
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
+        if server.stdout is not None:
+            server.stdout.close()
 
 
 async def test_http_client_closing_cancels_a_connect_a_cancelled_request_left_running(
