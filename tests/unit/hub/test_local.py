@@ -28,9 +28,8 @@ from udl.core.urls import URL
 from udl.db.models import JobStatus
 from udl.db.records import RecordQuery
 from udl.errors import ErrorCode, ErrorInfo, NotAllowed
-from udl.fetch.models import FetchOptions, FetchRequest, ItemStatus
-from udl.plugins.downloaders.base import CancelToken
-from udl.plugins.registry import PluginRegistry
+from udl.fetch.ladder import FetchOptions
+from udl.fetch.models import FetchRequest, ItemStatus
 from udl.hub.config import HubSettings, WorkspaceSettings
 from udl.plugins.actions.base import Action
 from udl.plugins.actions.emit import EmitAction
@@ -41,7 +40,8 @@ from udl.plugins.actions.webhook import WebhookAction
 from udl.plugins.ai.models import AIModelList
 from udl.plugins.ai.openai import OpenAIProvider
 from udl.plugins.ai.process import reset_default_pool
-from udl.plugins.registry import ACTIONS, AI
+from udl.plugins.downloaders.base import CancelToken
+from udl.plugins.registry import ACTIONS, AI, PluginRegistry
 
 LOCAL_OPERATIONS = {
     "download",
@@ -196,6 +196,41 @@ async def test_a_download_job_and_executor_refuse_when_local_is_not_allowed(
     assert found.status is JobStatus.FAILED
     assert found.error is not None
     assert found.error.code is ErrorCode.NOT_ALLOWED
+
+
+async def test_browsers_for_the_same_profile_share_one_lane_until_both_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.clock import FakeClock
+    from udl.config import FetchSettings
+    from udl.fetch import kit
+
+    lanes: list[Any] = []
+    closed: list[bool] = []
+
+    class FakeLane:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            lanes.append(self)
+
+        async def close(self, *, closing: bool = False) -> None:
+            closed.append(closing)
+
+    class FakeBrowser:
+        BrowserLane = FakeLane
+
+    monkeypatch.setattr(kit, "_browser_module", lambda: FakeBrowser)
+    first = kit.LazyBrowser(tmp_path / "profile", FetchSettings(), FakeClock())
+    second = kit.LazyBrowser(tmp_path / "profile", FetchSettings(), FakeClock())
+    try:
+        lane = first.lane()
+        assert second.lane() is lane
+        await first.close()
+        assert closed == []
+        await second.close()
+        assert closed == [False]
+    finally:
+        await first.close()
+        await second.close()
 
 
 async def test_fetches_and_its_browser_refuse_when_local_is_not_allowed(
