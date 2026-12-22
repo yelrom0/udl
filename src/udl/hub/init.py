@@ -10,6 +10,7 @@ the hub database exists, with a hint naming `udl hub init`.
 
 # System Imports
 import json
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -22,13 +23,15 @@ from sqlalchemy.exc import ArgumentError
 from udl.clock import Clock
 from udl.config import DBConnectionConfig, Settings, expand_path
 from udl.db.records import RecordQuery
-from udl.errors import ConfigError
+from udl.errors import ConfigError, UDLError
 from udl.plugins.registry import DATABASES, PluginRegistry
 
 from .config import HubSettings, workspace_url
-from .manager import hub_manager, plugin_for_url
-from .records import Workspace
+from .manager import connections_for, hub_manager, plugin_for_url, workspace_connections
+from .records import Workspace, WorkspaceStatus
 from .services import without_passwords
+
+log = logging.getLogger(__name__)
 
 _HINT = "Run `udl hub init` to create the hub database."
 _REDACTED_COMMENT = (
@@ -72,6 +75,10 @@ def config_lines(
     for connection in hub.db:
         lines.extend(_connection_lines(connection))
     lines.append("]")
+    if hub.public_url is not None:
+        lines.append(f"public_url = {_toml(str(hub.public_url))}")
+    if hub.max_active_runtimes != 50:
+        lines.append(f"max_active_runtimes = {hub.max_active_runtimes}")
     workspace_db = without_passwords(hub.workspace_db)
     if workspace_db != hub.workspace_db:
         lines.append(_REDACTED_COMMENT)
@@ -131,42 +138,36 @@ async def require_hub_ready(
     settings: Settings,
     registry: PluginRegistry,
     clock: Clock | None = None,
-    *,
-    require_workspace: bool = True,
 ) -> None:
-    """Check that the hub database exists (and, when `require_workspace`, has a workspace).
+    """Check that the hub database exists and has a workspace, and that the workspace template's
+    plugin is installed. What is wrong with one workspace's own connections is only logged: one
+    broken workspace must not stop the hub (31.2). Suspended and deleting workspaces are not
+    looked at.
 
     Raises ConfigError with a hint naming `udl hub init` when it has not been initialized."""
     _check_hub_file(settings.hub)
     # (Check the workspace template and its plugin too: a bad workspace_db fails here with
     # its own error, not only when a workspace first starts.)
-    template = workspace_url(settings.hub.workspace_db, "default")
-    registry.get(DATABASES, plugin_for_url(template))
+    template_connections = workspace_connections(settings.hub, "default")
+    _check_workspace_connections(settings.hub, "default", template_connections)
+    for connection in template_connections:
+        registry.get(DATABASES, connection.plugin)
     db = hub_manager(settings.hub, registry, clock=clock)
     try:
         await db.connect()
-        if require_workspace:
-            found = await db.list_records(Workspace, RecordQuery(limit=1))
-            if not found:
-                raise ConfigError("The hub database has no workspaces", hint=_HINT)
-        for workspace in await db.list_records(Workspace, RecordQuery()):
-            if workspace.node_db:
-                connections = list(settings.db.connections)
-            elif workspace.db is not None:
-                connections = workspace.db
-            else:
-                url = workspace_url(settings.hub.workspace_db, workspace.name)
-                connections = [
-                    DBConnectionConfig(
-                        name="workspace",
-                        plugin=plugin_for_url(url),
-                        url=url,
-                        primary=True,
-                    )
-                ]
-            _check_workspace_connections(settings.hub, workspace.name, connections)
-            for connection in connections:
-                registry.get(DATABASES, connection.plugin)
+        workspaces = await db.list_records(Workspace, RecordQuery())
+        if not workspaces:
+            raise ConfigError("The hub database has no workspaces", hint=_HINT)
+        for workspace in workspaces:
+            if workspace.status is not WorkspaceStatus.ACTIVE:
+                continue
+            try:
+                connections = connections_for(settings, workspace)
+                _check_workspace_connections(settings.hub, workspace.name, connections)
+                for connection in connections:
+                    registry.get(DATABASES, connection.plugin)
+            except UDLError as error:
+                log.warning("The workspace %r is not ready: %s", workspace.name, error)
     finally:
         await db.close()
 
