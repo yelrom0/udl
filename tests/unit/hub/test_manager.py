@@ -8,8 +8,10 @@ workspace_db template, never hub-level kinds)
 """
 
 # System Imports
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from pathlib import Path
+from uuid import UUID
 
 # Package Imports
 import pytest
@@ -18,6 +20,16 @@ import pytest
 from support.records import HubNote, Note
 from udl.config import DBConnectionConfig, DBSettings
 from udl.db.manager import DBManager
+from udl.db.models import (
+    DownloadQuery,
+    DownloadRecord,
+    JobStatus,
+    Outcome,
+    Site,
+    SiteQuery,
+    Strategy,
+    StrategySource,
+)
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DatabaseError
 from udl.hub.config import HubSettings
@@ -50,18 +62,80 @@ def workspace_settings(tmp_path: Path, **fields: object) -> HubSettings:
     )
 
 
-async def test_a_standalone_manager_stores_every_scope(registry: PluginRegistry) -> None:
-    settings = DBSettings(
+def standalone_settings() -> DBSettings:
+    return DBSettings(
         connections=[
             DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
         ]
     )
-    async with DBManager(settings, registry) as db:
+
+
+async def exercise_workspace_data(db: DBManager) -> None:
+    """Every site, strategy, outcome and download operation, on a manager that keeps them."""
+    site = await db.upsert_site(Site(key="example.com"))
+    assert await db.get_site("example.com") == site
+    assert await db.list_sites(SiteQuery()) == [site]
+    strategy = await db.upsert_strategy(
+        Strategy(site_key="example.com", tool="yt-dlp", source=StrategySource.PROBE)
+    )
+    assert await db.strategies_for("example.com") == [strategy]
+    counted = await db.record_outcome(strategy.id, Outcome(ok=True))
+    assert counted is not None
+    assert counted.success_count == 1
+    download = DownloadRecord(url="https://example.com/v", site_key="example.com")
+    await db.add_download(download)
+    assert await db.get_download(download.id) == download
+    assert await db.list_downloads(DownloadQuery()) == [download]
+    finished = download.model_copy(update={"status": JobStatus.FINISHED})
+    await db.update_download(finished)
+    assert await db.get_download(download.id) == finished
+    await db.upsert_site(Site(key="gone.example.com"))
+    assert await db.delete_site("gone.example.com") is True
+
+
+async def test_a_standalone_manager_stores_every_scope(registry: PluginRegistry) -> None:
+    async with DBManager(standalone_settings(), registry) as db:
         note = await db.upsert_record(Note.example())
         hub_note = await db.upsert_record(HubNote.example())
 
         assert await db.list_records(Note, RecordQuery()) == [note]
         assert await db.list_records(HubNote, RecordQuery()) == [hub_note]
+
+
+async def test_a_standalone_manager_keeps_workspace_data(registry: PluginRegistry) -> None:
+    async with DBManager(standalone_settings(), registry) as db:
+        await exercise_workspace_data(db)
+
+
+async def test_a_workspace_manager_keeps_workspace_data(
+    registry: PluginRegistry, tmp_path: Path
+) -> None:
+    async with workspace_manager(workspace_settings(tmp_path), "acme", registry) as db:
+        await exercise_workspace_data(db)
+
+
+async def test_the_hub_database_refuses_workspace_data(registry: PluginRegistry) -> None:
+    strategy = Strategy(site_key="example.com", tool="yt-dlp", source=StrategySource.PROBE)
+    download = DownloadRecord(url="https://example.com/v", site_key="example.com")
+    async with hub_manager(hub_settings(), registry) as db:
+        calls: list[Callable[[], Awaitable[object]]] = [
+            lambda: db.get_site("example.com"),
+            lambda: db.list_sites(SiteQuery()),
+            lambda: db.strategies_for("example.com"),
+            lambda: db.get_download(UUID(int=1)),
+            lambda: db.list_downloads(DownloadQuery()),
+            lambda: db.upsert_site(Site(key="example.com")),
+            lambda: db.delete_site("example.com"),
+            lambda: db.upsert_strategy(strategy),
+            lambda: db.record_outcome(strategy.id, Outcome(ok=True)),
+            lambda: db.add_download(download),
+            lambda: db.update_download(download),
+        ]
+        for call in calls:
+            with pytest.raises(DatabaseError, match="hub") as caught:
+                await call()
+            assert caught.value.hint is not None
+            assert "workspace" in caught.value.hint
 
 
 async def test_the_hub_database_stores_hub_level_records(registry: PluginRegistry) -> None:
