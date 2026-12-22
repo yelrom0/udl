@@ -1410,11 +1410,13 @@ class UDLService:
         if self.workspace is None and self.settings.hub.enabled:
             if self.workspace_runtimes is not None:
                 workspaces = await self.workspace_runtimes.statuses()
+                hub_error = await self.workspace_runtimes.services.hub_error()
             else:
-                from udl.hub.services import workspace_statuses
+                from udl.hub.services import hub_status_error, workspace_statuses
 
                 workspaces = await workspace_statuses(self.settings, self.registry, self.clock)
-            status = status.model_copy(update={"workspaces": workspaces})
+                hub_error = await hub_status_error(self.settings, self.registry, self.clock)
+            status = status.model_copy(update={"workspaces": workspaces, "hub_error": hub_error})
         return status
 
     # -- schedules -----------------------------------------------------------------------------
