@@ -183,8 +183,7 @@ printf '{"token": "op://udl/GitHub/credential"}' | \
 # `openrouter-ds-a` is the key of the agent whose model is `openrouter-ds-a/deepseek-v4.1-flash-1214`
 # (that name is how udl finds which key is whose, so each agent's usage and limits are its own).
 # --api-key asks for the key hidden: paste its op:// reference.
-udl ai providers set openrouter-ds-a --plugin openrouter --api-key \
-  --default-model openrouter-ds-a/deepseek-v4.1-flash-1214
+udl ai providers set openrouter-ds-a --plugin openrouter --api-key
 
 udl hosts list                                      # `local` is always there; SSH hosts are added here
 udl orch runners                                    # which harnesses each host has, and how they are
