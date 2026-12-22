@@ -711,10 +711,10 @@ async def test_the_session_is_ended_when_its_task_moves_on(service: UDLService) 
     await until_there(service, ended)
 
     sessions = await SessionRecords(AppRecords(service.db)).sessions(AGENT)
-    first = next(one for one in sessions if one.task == "F-1.1")
-
-    assert first.state is SessionState.ENDED
-    assert first.ref.id in STORE.stopped
+    # (Every session that is done is ended and its ref stopped; F-1.1's is not left open.)
+    assert {one.ref.id for one in sessions if one.state is SessionState.ENDED} <= STORE.stopped
+    assert all(one.state is SessionState.ENDED for one in sessions if one.task == "F-1.1")
+    assert any(one.task == "F-1.1" for one in sessions)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -770,25 +770,26 @@ async def test_a_nudge_waits_for_the_next_tick_instead_of_burning_the_rest_at_on
     clock = FakeClock()
     found, _ = await dispatcher(service, clock=clock)
     running = asyncio.ensure_future(found.run())
+    # (100 yields is far more than the loop needs to send a nudge it would send in the same
+    # tick; a nudge that should wait is still absent after them.)
+    quiet = 100
+
+    async def turns_at(count: int) -> bool:
+        return STORE.turns >= count
+
     try:
-        for _ in range(200):
-            if STORE.turns >= 2:
-                break
-            await asyncio.sleep(0)
+        await until(lambda: turns_at(2))
         assert STORE.turns == 2, "the first turn and the change"
-        for _ in range(100):
+        for _ in range(quiet):
             await asyncio.sleep(0)
         assert STORE.turns == 2, "the nudge waits for the tick"
         assert (await tasks_of(service))["F-1.1"].state == IN_PROGRESS
         assert not await questions_of(service)
 
         await clock.advance(timedelta(seconds=31))
-        for _ in range(200):
-            if STORE.turns >= 3:
-                break
-            await asyncio.sleep(0)
+        await until(lambda: turns_at(3))
         assert STORE.turns == 3, "the next tick sends one nudge"
-        for _ in range(100):
+        for _ in range(quiet):
             await asyncio.sleep(0)
         assert STORE.turns == 3, "and not the next one too"
     finally:
