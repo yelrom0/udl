@@ -1914,6 +1914,40 @@ async def test_a_loop_survives_what_is_not_a_udl_error_and_the_others_carry_on(
     assert every["F-1.1"].state == READY, "and the loop that raised carried on, and retried"
 
 
+async def test_a_loop_logs_again_when_an_agents_error_changes(
+    service: UDLService, caplog: pytest.LogCaptureFixture
+) -> None:
+    """(A loop does not repeat the same warning every tick, but a different error is said.)"""
+    agent = await AgentRecords(AppRecords(service.db)).agent(AGENT)
+    assert agent is not None
+    found, _ = await dispatcher(service)
+    calls = 0
+
+    async def step(_: Agent) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise PluginError("the first trouble")
+        if calls == 2:
+            raise PluginError("another trouble")
+        if calls == 3:
+            raise PluginError("another trouble")
+        found._stop.set()  # pyright: ignore[reportPrivateUsage]
+
+    async def rest(_: Agent) -> None:
+        return
+
+    found._step = step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportAssignmentType]
+    found._rest = rest  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportAssignmentType]
+    caplog.set_level("WARNING", logger="udl.plugins.apps.orch.dispatcher")
+    await found._loop(agent)  # pyright: ignore[reportPrivateUsage]
+    said = [one.getMessage() for one in caplog.records if "dispatching to" in one.getMessage()]
+    assert said == [
+        f"dispatching to {AGENT}: the first trouble",
+        f"dispatching to {AGENT}: another trouble",
+    ]
+
+
 async def test_a_turn_that_made_progress_starts_the_nudge_count_again(
     service: UDLService,
 ) -> None:

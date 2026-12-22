@@ -36,7 +36,7 @@ async def test_a_close_does_not_refuse_a_later_tab(tmp_path: Path) -> None:
 
     await browser.close()
 
-    browser.lane()
+    await browser.lane()
     await browser.close()
 
 
@@ -47,7 +47,7 @@ async def test_a_close_for_good_refuses_a_later_tab(tmp_path: Path) -> None:
     await browser.close(closing=True)
 
     with pytest.raises(ToolUnavailable):
-        browser.lane()
+        await browser.lane()
 
 
 async def test_a_lane_asked_for_while_the_shared_one_closes_waits_for_the_close(
@@ -82,21 +82,27 @@ async def test_a_lane_asked_for_while_the_shared_one_closes_waits_for_the_close(
     first = LazyBrowser(tmp_path / "profile", FetchSettings(), SystemClock())
     second = LazyBrowser(tmp_path / "profile", FetchSettings(), SystemClock())
     try:
-        lane = first.lane()
-        closing = asyncio.create_task(first.close())
+        lane = await first.lane()
+        closing = asyncio.create_task(first.close(closing=True))
         await close_started.wait()
-        assert second.lane() is lane
-        assert len(lanes) == 1
+
+        async def join_second() -> object:
+            return await second.lane()
+
+        joining = asyncio.create_task(join_second())
+        await asyncio.sleep(0)
+        assert not joining.done()
+        release.set()
+        await closing
+        fresh = await joining
+        assert fresh is not lane
+        assert len(lanes) == 2
 
         async def use_second() -> None:
             async with second.tab(headers={}, cancel=CancelToken()):
                 events.append("tab-body")
 
         using = asyncio.create_task(use_second())
-        await asyncio.sleep(0)
-        assert "tab" not in events
-        release.set()
-        await closing
         await using
         assert events == ["close-start", "close-end", "tab", "tab-body"]
     finally:

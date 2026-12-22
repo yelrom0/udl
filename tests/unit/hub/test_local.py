@@ -155,6 +155,15 @@ async def test_a_local_operation_is_refused_over_mcp_in_a_file_only_workspace(
     assert "on=<device>" in content.text
 
 
+async def test_the_plain_service_method_refuses_a_local_operation(tmp_path: Path) -> None:
+    from udl.core.models import DownloadRequest
+
+    harness = LocalHarness(tmp_path, "a", hub=hub_settings(tmp_path, {"a": False}))
+    async with harness.service() as service:
+        with pytest.raises(NotAllowed, match="hub's machine"):
+            await service.download(DownloadRequest(urls=[A]))
+
+
 async def test_a_workspace_with_local_true_runs_local_operations(tmp_path: Path) -> None:
     harness = LocalHarness(tmp_path, "b", hub=hub_settings(tmp_path, {"b": True}))
     async with mcp_client_for(harness) as client:
@@ -232,8 +241,8 @@ async def test_browsers_for_the_same_profile_share_one_lane_until_both_close(
     first = kit.LazyBrowser(tmp_path / "profile", FetchSettings(), FakeClock())
     second = kit.LazyBrowser(tmp_path / "profile", FetchSettings(), FakeClock())
     try:
-        lane = first.lane()
-        assert second.lane() is lane
+        lane = await first.lane()
+        assert await second.lane() is lane
         await first.close()
         assert closed == []
         await second.close()
@@ -256,7 +265,7 @@ async def test_fetches_and_its_browser_refuse_when_local_is_not_allowed(
         await service.fetches.queue.wait(batch.id, within=timedelta(seconds=2))
         [item] = await service.fetches.queue.items(batch.id)
         with pytest.raises(NotAllowed, match="hub's machine"):
-            service.fetches.browser.lane()
+            await service.fetches.browser.lane()
     assert item.status is ItemStatus.FAILED
     assert item.error is not None
     assert item.error.code is ErrorCode.NOT_ALLOWED

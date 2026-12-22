@@ -144,6 +144,15 @@ def isolated_user_dirs(
 
 
 @pytest.fixture(autouse=True)
+def _no_shared_browser_lanes() -> Iterator[None]:
+    """Every test closes the browser lanes it opened (the process-wide table is empty again)."""
+    from udl.fetch import kit
+
+    yield
+    assert not kit._SHARED_LANES, "a test left a shared browser lane behind"
+
+
+@pytest.fixture(autouse=True)
 def no_keyring() -> None:
     """Give udl a keyring that has nothing in it and keeps nothing: tests never read or write the
     user's real one (those of the keyring store set one of their own, support.secrets)."""
