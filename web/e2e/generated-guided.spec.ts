@@ -75,25 +75,50 @@ test("a list's fields keep what is typed on their first frame", async ({ page },
 	await page.getByRole("button", { name: "Connect", exact: true }).click();
 	await expect(page.getByText(`fake:${name}`)).toBeVisible();
 
-	// (Open the operations tab and do fill's focus/select in the same task, on the first frame
-	// before the list's run-on-open effect has run. On the old code the box was enabled then,
-	// so this selects it; the effect then disables it and insertText goes nowhere.)
-	const started = await page.evaluate(() => {
+	// (Hold the run-on-open's answer back so its busy state lasts long enough to see.)
+	await page.route("**/list_things", async (route) => {
+		await new Promise((done) => setTimeout(done, 500));
+		await route.continue();
+	});
+	// (Open the operations tab and do fill's focus/select as soon as the box is drawn, before
+	// the list's run-on-open effect has run. On the old code the box was enabled then, so this
+	// selects it; the effect then disables it and insertText goes nowhere.)
+	const started = await page.evaluate(async () => {
 		const tab = [...document.querySelectorAll('[role="tab"]')].find(
 			(one) => one.textContent?.trim() === "operations",
 		);
 		if (!(tab instanceof HTMLElement)) throw new Error("no operations tab");
-		tab.click();
-		const article = [...document.querySelectorAll("article")].find((one) =>
-			one.textContent?.includes("List the things"),
-		);
-		const box = article?.querySelector("textarea");
-		if (!(box instanceof HTMLTextAreaElement)) throw new Error("no account box");
-		if (box.disabled) return false;
-		box.focus();
-		box.select();
-		return true;
+		const found = await new Promise<boolean>((resolve, reject) => {
+			const look = (): boolean | null => {
+				const article = [...document.querySelectorAll("article")].find((one) =>
+					one.textContent?.includes("List the things"),
+				);
+				const box = article?.querySelector("textarea");
+				if (!(box instanceof HTMLTextAreaElement)) return null;
+				if (box.disabled) return false;
+				box.focus();
+				box.select();
+				return true;
+			};
+			const observer = new MutationObserver(() => {
+				const answer = look();
+				if (answer === null) return;
+				observer.disconnect();
+				resolve(answer);
+			});
+			observer.observe(document.body, { childList: true, subtree: true });
+			tab.click();
+			setTimeout(() => {
+				const answer = look();
+				if (answer === null) {
+					observer.disconnect();
+					reject(new Error("no account box"));
+				}
+			}, 100);
+		});
+		return found;
 	});
+
 	const list = page.locator("article", { hasText: "List the things" });
 	const box = list.getByRole("textbox", { name: /^Account/ });
 	if (!started) {
