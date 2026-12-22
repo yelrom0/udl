@@ -1,0 +1,271 @@
+"""
+--------------------
+- test_tokens.py -
+--------------------
+
+Personal access tokens (32.5): shown once, stored hashed, limited by workspace, scope and
+expiry, and stopping the moment they are revoked.
+"""
+
+# System Imports
+import hashlib
+from datetime import timedelta
+
+# Package Imports
+import pytest
+from pydantic import ValidationError
+
+# Local Imports
+from support.clock import FakeClock
+from udl.db.models import utcnow
+from udl.db.records import RecordQuery, RecordScope
+from udl.errors import NotAllowed
+from udl.hub.config import HubSettings
+from udl.hub.manager import hub_manager
+from udl.people.records import AccessToken, Role, User
+from udl.people.tokens import (
+    DEFAULT_TOKEN_LIFETIME,
+    MAX_TOKEN_LIFETIME,
+    TOKEN_PREFIX,
+    AccessTokens,
+    hash_token,
+    prefix_of,
+)
+from udl.plugins.registry import PluginRegistry
+
+
+@pytest.fixture
+def registry() -> PluginRegistry:
+    return PluginRegistry.discover(builtin_only=True)
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+def hub_settings() -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+        }
+    )
+
+
+def test_an_access_token_is_a_hub_record_with_a_unique_hash() -> None:
+    assert AccessToken.scope is RecordScope.HUB
+    assert AccessToken.unique == (("hash",),)
+    assert AccessToken.example().user == "alice"
+
+
+def test_an_access_token_validates_its_prefix_hash_and_scopes() -> None:
+    base = {
+        "user": "alice",
+        "name": "laptop",
+        "prefix": "udl_pat_AbCdEfGh",
+        "hash": hashlib.sha256(b"token").hexdigest(),
+        "scopes": ["read"],
+    }
+    assert AccessToken.model_validate(base).workspaces is None
+    cases: list[dict[str, object]] = [
+        {"prefix": "udl_pat_short"},
+        {"prefix": "other_AbCdEfGh"},
+        {"hash": "not-a-sha256"},
+        {"scopes": []},
+        {"scopes": ["unknown"]},
+        {"workspaces": ["Bad Workspace"]},
+    ]
+    for bad in cases:
+        with pytest.raises(ValidationError):
+            AccessToken.model_validate({**base, **bad})
+
+
+def test_an_access_token_defaults_to_ninety_days_and_no_workspace_limit() -> None:
+    token = AccessToken(
+        user="alice",
+        name="laptop",
+        prefix="udl_pat_AbCdEfGh",
+        hash=hashlib.sha256(b"token").hexdigest(),
+        scopes=["read"],
+    )
+    assert token.workspaces is None
+    assert token.last_used_at is None
+    assert token.expires_at - token.created_at == DEFAULT_TOKEN_LIFETIME
+
+
+async def test_issuing_a_token_shows_it_once_and_stores_only_its_prefix_and_hash(
+    registry: PluginRegistry, clock: FakeClock
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        tokens = AccessTokens(hub, clock=clock)
+        issued = await tokens.issue("alice", "laptop", scopes=["read", "write"])
+        token = issued.token
+        record = issued.access_token
+
+        assert token.startswith(TOKEN_PREFIX)
+        assert len(token) > len(TOKEN_PREFIX) + 8
+        assert record.prefix == prefix_of(token)
+        assert record.prefix == token[: len(TOKEN_PREFIX) + 8]
+        assert len(record.prefix) == len(TOKEN_PREFIX) + 8
+        assert record.hash == hash_token(token)
+        assert record.hash == hashlib.sha256(token.encode()).hexdigest()
+        assert token not in record.model_dump_json()
+        assert record.user == "alice"
+        assert record.name == "laptop"
+        assert record.scopes == ["read", "write"]
+        assert record.workspaces is None
+        assert record.last_used_at is None
+        assert record.expires_at == clock.now() + DEFAULT_TOKEN_LIFETIME
+
+        stored = await hub.list_records(AccessToken, RecordQuery())
+        assert stored == [record]
+
+
+async def test_listing_tokens_shows_prefixes_never_the_token_and_revoking_deletes_it(
+    registry: PluginRegistry, clock: FakeClock
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        tokens = AccessTokens(hub, clock=clock)
+        first = await tokens.issue("alice", "laptop", scopes=["read"])
+        second = await tokens.issue("alice", "phone", scopes=["admin"])
+        third = await tokens.issue("bob", "desktop", scopes=["read"])
+
+        listed = await tokens.list("alice")
+        assert {one.id for one in listed} == {first.access_token.id, second.access_token.id}
+        assert {one.id for one in await tokens.list()} == {
+            first.access_token.id,
+            second.access_token.id,
+            third.access_token.id,
+        }
+        assert first.token not in "".join(one.model_dump_json() for one in listed)
+
+        assert await tokens.revoke(first.access_token.id) is True
+        assert await tokens.revoke(first.access_token.id) is False
+        assert await tokens.get(first.access_token.id) is None
+        assert await tokens.verify(first.token) is None
+        assert await tokens.verify(second.token) is not None
+
+
+async def test_a_token_stops_working_at_its_expiry(
+    registry: PluginRegistry, clock: FakeClock
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        tokens = AccessTokens(hub, clock=clock)
+        issued = await tokens.issue("alice", "laptop", scopes=["read"])
+        assert await tokens.verify(issued.token) is not None
+
+        await clock.advance(DEFAULT_TOKEN_LIFETIME - timedelta(seconds=1))
+        assert await tokens.verify(issued.token) is not None
+        await clock.advance(timedelta(seconds=1))
+        assert await tokens.verify(issued.token) is None
+
+
+async def test_a_token_lasts_at_most_a_year_unless_a_hub_admin_makes_it_longer(
+    registry: PluginRegistry, clock: FakeClock
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        tokens = AccessTokens(hub, clock=clock)
+        with pytest.raises(NotAllowed, match="year"):
+            await tokens.issue(
+                "alice",
+                "forever",
+                scopes=["read"],
+                expires_at=clock.now() + MAX_TOKEN_LIFETIME + timedelta(seconds=1),
+            )
+        long = await tokens.issue(
+            "alice",
+            "forever",
+            scopes=["read"],
+            expires_at=clock.now() + MAX_TOKEN_LIFETIME + timedelta(days=1),
+            allow_long=True,
+        )
+        assert long.access_token.expires_at > clock.now() + MAX_TOKEN_LIFETIME
+        assert await tokens.verify(long.token) is not None
+
+
+async def test_a_token_is_limited_to_its_workspaces(
+    registry: PluginRegistry, clock: FakeClock
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        tokens = AccessTokens(hub, clock=clock)
+        limited = await tokens.issue("alice", "work", scopes=["read"], workspaces=["a"])
+        everywhere = await tokens.issue("alice", "all", scopes=["read"])
+
+        assert await tokens.verify(limited.token, workspace="a") is not None
+        assert await tokens.verify(limited.token, workspace="b") is None
+        assert await tokens.verify(everywhere.token, workspace="a") is not None
+        assert await tokens.verify(everywhere.token, workspace="b") is not None
+
+
+async def test_a_token_is_limited_to_its_scopes(registry: PluginRegistry, clock: FakeClock) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        tokens = AccessTokens(hub, clock=clock)
+        read = await tokens.issue("alice", "read", scopes=["read"])
+        write = await tokens.issue("alice", "write", scopes=["write"])
+        admin = await tokens.issue("alice", "admin", scopes=["admin"])
+
+        assert await tokens.verify(read.token, scope="read") is not None
+        assert await tokens.verify(read.token, scope="write") is None
+        assert await tokens.verify(read.token, scope="admin") is None
+
+        assert await tokens.verify(write.token, scope="read") is not None
+        assert await tokens.verify(write.token, scope="write") is not None
+        assert await tokens.verify(write.token, scope="admin") is None
+
+        assert await tokens.verify(admin.token, scope="read") is not None
+        assert await tokens.verify(admin.token, scope="write") is not None
+        assert await tokens.verify(admin.token, scope="admin") is not None
+
+
+async def test_using_a_token_notes_when_it_was_last_used(
+    registry: PluginRegistry, clock: FakeClock
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        tokens = AccessTokens(hub, clock=clock)
+        issued = await tokens.issue("alice", "laptop", scopes=["read"])
+
+        verified = await tokens.verify(issued.token)
+        assert verified is not None
+        assert verified.last_used_at is None
+        stored = await tokens.get(issued.access_token.id)
+        assert stored is not None
+        assert stored.last_used_at is None
+
+        await clock.advance(timedelta(minutes=5))
+        used = await tokens.use(issued.token, workspace="a", scope="read")
+        assert used is not None
+        assert used.last_used_at == clock.now()
+        stored = await tokens.get(issued.access_token.id)
+        assert stored is not None
+        assert stored.last_used_at == clock.now()
+
+        # (A refused use does not touch it.)
+        await clock.advance(timedelta(minutes=5))
+        assert await tokens.use(issued.token, scope="admin") is None
+        stored = await tokens.get(issued.access_token.id)
+        assert stored is not None
+        assert stored.last_used_at == clock.now() - timedelta(minutes=5)
+
+
+def test_access_token_allows_checks_its_workspace_scope_and_expiry_directly() -> None:
+    token = AccessToken(
+        user="alice",
+        name="laptop",
+        prefix="udl_pat_AbCdEfGh",
+        hash=hashlib.sha256(b"token").hexdigest(),
+        workspaces=["a"],
+        scopes=["write"],
+        expires_at=utcnow() + timedelta(days=1),
+    )
+    now = token.created_at + timedelta(hours=1)
+    assert token.allows(workspace="a", scope="read", now=now) is True
+    assert token.allows(workspace="a", scope="write", now=now) is True
+    assert token.allows(workspace="a", scope="admin", now=now) is False
+    assert token.allows(workspace="b", scope="read", now=now) is False
+    assert token.allows(workspace="a", scope="read", now=token.expires_at) is False
+
+
+def test_a_user_still_round_trips_with_membership_records() -> None:
+    assert User.example().status.value == "active"
+    assert Role.OWNER.value == "owner"
