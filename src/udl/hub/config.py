@@ -1,0 +1,115 @@
+"""
+-------------
+- config.py -
+-------------
+
+The [hub] table: whether this node is a hub, the hub's own database, its public URL, and where
+each workspace keeps its database
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import TYPE_CHECKING, Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+
+if TYPE_CHECKING:
+    from udl.config import DBConnectionConfig
+
+
+class NodeRole(StrEnum):
+    """What a node is: a standalone udl, or a hub serving workspaces."""
+
+    STANDALONE = "standalone"
+    HUB = "hub"
+
+
+def _default_hub_connections() -> list[DBConnectionConfig]:
+    from udl.config import DBConnectionConfig, data_dir
+
+    return [
+        DBConnectionConfig(
+            name="hub",
+            plugin="sqlite",
+            url=f"sqlite:///{data_dir() / 'hub.db'}",
+            primary=True,
+        )
+    ]
+
+
+def _default_workspace_db() -> str:
+    from udl.config import data_dir
+
+    return f"sqlite:///{data_dir() / 'workspaces' / '{workspace}.db'}"
+
+
+def schema_name(workspace: str) -> str:
+    """A workspace's name as a PostgreSQL schema name: `-` becomes `_`. A workspace's name has
+    no `_` of its own, so two names never meet."""
+    return workspace.replace("-", "_")
+
+
+def workspace_url(template: str, workspace: str) -> str:
+    """The URL of `workspace`'s database from the `workspace_db` template: `{workspace}` is the
+    workspace's name, except in the `udl_schema` query parameter, where it is the schema name
+    (`-` becomes `_`)."""
+    base, mark, query = template.partition("?")
+    rendered = base.replace("{workspace}", workspace)
+    if not mark:
+        return rendered
+    pairs: list[str] = []
+    for pair in query.split("&"):
+        key, equals, value = pair.partition("=")
+        name = schema_name(workspace) if key == "udl_schema" else workspace
+        pairs.append(f"{key}{equals}{value.replace('{workspace}', name)}")
+    return f"{rendered}?{'&'.join(pairs)}"
+
+
+class HubSettings(BaseModel):
+    """The [hub] table: whether this node is a hub, its own database, and workspace URLs."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+    enabled: bool = False
+    """Whether this node is a hub, serving workspaces."""
+
+    db: Annotated[list[DBConnectionConfig], Field(min_length=1)] = Field(
+        default_factory=_default_hub_connections
+    )
+    """The hub's own database connections, shaped like [db.connections]."""
+
+    public_url: Annotated[HttpUrl | None, FileOnly()] = None
+    """The URL other machines reach this hub at (devices, OAuth and passkeys)."""
+
+    workspace_db: str = Field(default_factory=_default_workspace_db)
+    """The URL template of each workspace's database, with `{workspace}` in it."""
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        from udl.config import DBSettings
+
+        DBSettings(connections=self.db)  # (the [db] rules: names, one primary...)
+        if "{workspace}" not in self.workspace_db:
+            raise ValueError("workspace_db must contain {workspace}")
+        return self
+
+    @property
+    def role(self) -> NodeRole:
+        """Whether this node is standalone or a hub."""
+        return NodeRole.HUB if self.enabled else NodeRole.STANDALONE
+
+
+# (Imported here, after HubSettings is defined: udl.config imports HubSettings at the bottom of
+# its module, so either module may be imported first.)
+from udl.config import DBConnectionConfig, DBSettings, Settings  # noqa: E402
+from udl.plugins.settings import FileOnly  # noqa: E402
+
+HubSettings.model_rebuild(
+    _types_namespace={
+        "DBConnectionConfig": DBConnectionConfig,
+        "DBSettings": DBSettings,
+        "FileOnly": FileOnly,
+    }
+)
+Settings.model_rebuild(_types_namespace={"HubSettings": HubSettings})

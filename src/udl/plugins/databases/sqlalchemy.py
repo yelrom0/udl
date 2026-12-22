@@ -339,6 +339,7 @@ class SQLAlchemyDatabase(DatabasePlugin):
 
     def _migrate(self, conn: Connection) -> None:
         self._lock_schema(conn)
+        self._before_migrate(conn)
         versions = _registry.metadata.tables[SchemaVersionTable.__tablename__]
         versions.create(conn, checkfirst=True)
         stored: int | None = conn.execute(select(versions.c.version)).scalar_one_or_none()
@@ -390,6 +391,9 @@ class SQLAlchemyDatabase(DatabasePlugin):
         """Keep other udls from migrating the database until `conn`'s transaction ends, so
         udls that connect to a new database at once do not each create its tables. Databases
         that take one writer at a time (SQLite) need nothing."""
+
+    def _before_migrate(self, conn: Connection) -> None:
+        """Subclasses can make what their schema needs before udl's tables (after the lock)."""
 
     async def health(self) -> bool:
         if self._engine is None:

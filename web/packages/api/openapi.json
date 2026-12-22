@@ -6630,6 +6630,50 @@
       "HttpURL": {
         "type": "string"
       },
+      "HubSettings": {
+        "additionalProperties": false,
+        "description": "The [hub] table: whether this node is a hub, its own database, and workspace URLs.",
+        "properties": {
+          "db": {
+            "description": "The hub's own database connections, shaped like [db.connections].",
+            "items": {
+              "$ref": "#/components/schemas/DBConnectionConfig"
+            },
+            "minItems": 1,
+            "title": "Db",
+            "type": "array"
+          },
+          "enabled": {
+            "default": false,
+            "description": "Whether this node is a hub, serving workspaces.",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "public_url": {
+            "anyOf": [
+              {
+                "format": "uri",
+                "maxLength": 2083,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The URL other machines reach this hub at (devices, OAuth and passkeys).",
+            "fileOnly": true,
+            "title": "Public Url"
+          },
+          "workspace_db": {
+            "description": "The URL template of each workspace's database, with `{workspace}` in it.",
+            "title": "Workspace Db",
+            "type": "string"
+          }
+        },
+        "title": "HubSettings",
+        "type": "object"
+      },
       "ImportChainsRequest": {
         "additionalProperties": false,
         "description": "Save the tag chains in a chain file.",
@@ -14346,6 +14390,9 @@
             "exclusiveMinimum": 0.0,
             "title": "Heal Threshold",
             "type": "integer"
+          },
+          "hub": {
+            "$ref": "#/components/schemas/HubSettings"
           },
           "integrations": {
             "additionalProperties": {

@@ -87,3 +87,19 @@ class Scratch(Record):
     @classmethod
     def example(cls) -> Scratch:
         return cls(note="example")
+
+
+class HubNote(Record):
+    """A hub-level kind (a workspace, a user, an audit entry...): the hub's database only."""
+
+    kind = "test_hub_note"
+    indexed = ("name",)
+    unique = (("name",),)
+    scope = RecordScope.HUB
+
+    name: str
+    note: str = ""
+
+    @classmethod
+    def example(cls) -> HubNote:
+        return cls(name="example", note="a hub record")

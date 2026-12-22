@@ -34,11 +34,13 @@ from support.engine import registry, settings
 from support.integrations import FakeTokens, fake_integration
 from support.runners import FakeRunner, FakeRunnerOptions, Sessions, Turn
 from udl.config import APISettings
+from udl.core.models import GetConfigRequest
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import RECORD_KINDS, RecordQuery
 from udl.errors import SecretStoreError, UDLError
 from udl.hosts.shell import HostShell, LocalShell, ResourceLimits
+from udl.hub.config import HubSettings
 from udl.integrations.models import ConnectAccountRequest
 from udl.plugins.apps.base import AppContext, AppEvents, AppRecords
 from udl.plugins.apps.orch.chat import ChatInfo, chat_secret_ref
@@ -68,7 +70,12 @@ from udl.process import CancelToken, ProcessResult
 AGENT = "deepseek-b"
 """The agent that runs a turn."""
 
-VALUES: dict[str, str] = {"op": "op-value-4c1b", "account": "ghp-account-token-7e2d"}
+VALUES: dict[str, str] = {
+    "op": "op-value-4c1b",
+    "hub_db": "hub-db-secret-7a2d",
+    "hub_workspace": "hub-ws-secret-9e4f",
+    "account": "ghp-account-token-7e2d",
+}
 """The values the test sets and sweeps for (distinct, so a hit names the secret that
 leaked); the agent's and chat's tokens are merged in at the check, not kept here."""
 
@@ -154,8 +161,24 @@ async def test_every_secret_is_in_no_record_event_transcript_log_or_argv(
 ) -> None:
     """(30.1: a secret is in no record, log, `argv`, event or transcript — and each was used.)"""
     caplog.set_level(logging.DEBUG)
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "memory",
+                    "url": f"memory://udl:{VALUES['hub_db']}@nas/udl",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": (
+                f"postgresql://udl:{VALUES['hub_workspace']}@db/udl?udl_schema=ws_{{workspace}}"
+            ),
+        }
+    )
     async with UDLService(
-        settings(tmp_path, api=APISettings(api_key=SecretStr("test-key"))),
+        settings(tmp_path, api=APISettings(api_key=SecretStr("test-key")), hub=hub),
         registry=sweep_registry(),
     ) as service:
         SECRETS.append(service.secrets)
@@ -286,6 +309,7 @@ async def test_every_secret_is_in_no_record_event_transcript_log_or_argv(
         assert await _transcripts(records, service.db)
         assert ARGV
         said = await _everything(service)
+        said += (await service.get_config(GetConfigRequest())).model_dump_json()
         said += await _transcripts(records, service.db)
         said += caplog.text
         said += "\n".join(argv for one in ARGV for argv in one)

@@ -50,6 +50,18 @@ def test_the_url_s_query_is_kept() -> None:
     assert plugin.url.query["options"] == "-csearch_path=udl"
 
 
+def test_udl_schema_is_taken_out_of_the_url() -> None:
+    plugin = PostgresPlugin(connection("postgresql://nas/udl?udl_schema=ws_acme"))
+
+    assert "udl_schema" not in plugin.url.query
+    assert plugin.url.query["connect_timeout"] == "10"
+
+
+def test_more_than_one_udl_schema_is_refused() -> None:
+    with pytest.raises(ConfigError, match="udl_schema"):
+        PostgresPlugin(connection("postgresql://nas/udl?udl_schema=a&udl_schema=b"))
+
+
 def test_udl_waits_for_the_server_for_its_connect_timeout_unless_the_url_says() -> None:
     assert PostgresPlugin.connect_timeout == 10
     assert PostgresPlugin(connection("postgresql://nas/udl")).url.query["connect_timeout"] == "10"
