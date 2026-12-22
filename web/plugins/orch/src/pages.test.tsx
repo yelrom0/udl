@@ -119,7 +119,7 @@ describe("every route the manifest contributes", () => {
 		);
 		await settle();
 
-		expect(screen.getAllByText("udl is not answering")).toHaveLength(2);
+		expect(await screen.findAllByText("udl is not answering")).toHaveLength(2);
 	});
 
 	it("says it is reading the inbox, until it is read", () => {
