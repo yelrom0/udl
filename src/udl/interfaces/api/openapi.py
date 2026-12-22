@@ -35,9 +35,11 @@ PATH is what would be written.
 def schema() -> dict[str, object]:
     """The API's schema: udl's own plugins, and the settings' defaults."""
     registry = PluginRegistry.discover(builtin_only=True)
-    app = create_app(
-        Settings.defaults(), make_service=lambda settings: UDLService(settings, registry=registry)
+    defaults = Settings.defaults()
+    settings = defaults.model_copy(
+        update={"hub": defaults.hub.model_copy(update={"enabled": True})}
     )
+    app = create_app(settings, make_service=lambda made: UDLService(made, registry=registry))
     return app.openapi()
 
 

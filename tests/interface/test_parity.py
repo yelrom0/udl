@@ -165,11 +165,9 @@ def test_every_operation_has_its_cli_command() -> None:
 # ---------------------------------------------------------------------------------------------
 
 
-def test_every_operation_has_its_api_route() -> None:
+def _api_operations(app: Any) -> dict[str, str]:
     from udl.core.operations import route
-    from udl.interfaces.api.app import create_app
 
-    app = create_app(Settings())
     # (The documented routes, from the OpenAPI schema: its operationIds are the operations'.)
     paths = app.openapi()["paths"]
     found = {
@@ -184,10 +182,23 @@ def test_every_operation_has_its_api_route() -> None:
     assert {f"{route(op).method.upper()} {route(op).path}": name for name, op in added.items()} == {
         path: op for path, op in found.items() if op in added
     }
+    return {path: op for path, op in found.items() if op not in added}
 
-    assert {path: op for path, op in found.items() if op not in added} == {
-        api: op for op, (_, api) in MATRIX.items()
-    } | API_ONLY
+
+def test_every_operation_has_its_api_route() -> None:
+    from udl.interfaces.api.app import create_app
+
+    defaults = Settings()
+    standalone = create_app(defaults)
+    assert (
+        _api_operations(standalone)
+        == {api: op for op, (_, api) in MATRIX.items() if op not in hub_operations()} | API_ONLY
+    )
+
+    hub = create_app(
+        defaults.model_copy(update={"hub": defaults.hub.model_copy(update={"enabled": True})})
+    )
+    assert _api_operations(hub) == {api: op for op, (_, api) in MATRIX.items()} | API_ONLY
 
 
 # ---------------------------------------------------------------------------------------------
@@ -202,7 +213,11 @@ async def test_every_operation_has_its_mcp_tool() -> None:
         raise AssertionError("listing the tools needs no service")
 
     server = create_server(no_service)
-
     assert {tool.name for tool in await server.list_tools()} == {
+        op.name for op in operations().values() if op.hints.mcp
+    }
+
+    hub_server = create_server(no_service, hub_operations=lambda: object())
+    assert {tool.name for tool in await hub_server.list_tools()} == {
         op.name for op in [*operations().values(), *hub_operations().values()] if op.hints.mcp
     }

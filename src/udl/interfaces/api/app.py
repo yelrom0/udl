@@ -176,7 +176,11 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
             return None
         return HubOperations(workspace_services, workspace_runtimes)
 
-    mcp = create_server(mcp_service, service.operations, hub_operations_for)
+    mcp = create_server(
+        mcp_service,
+        service.operations,
+        hub_operations_for if settings.hub.enabled else None,
+    )
     # (Called for its side effect: it creates mcp.session_manager, which the ASGI app below
     # serves with the transport-security settings for host.)
     mcp.streamable_http_app(
@@ -229,7 +233,8 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)
     add_routes(app, service.operations)  # (the operations plugins add)
-    add_hub_routes(app, hub_operations())  # (the hub's workspace operations)
+    if settings.hub.enabled:
+        add_hub_routes(app, hub_operations())  # (the hub's workspace operations)
     # (A route rather than a mount, which would answer only /mcp/...)
     tokens = _WorkspaceTokens(service, workspace_services)
     app.router.routes.append(

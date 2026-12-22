@@ -141,7 +141,7 @@ def create_server(
         instructions=INSTRUCTIONS,
     )
     core = list(operations if operations is not None else OperationRegistry.core())
-    hub = list(hub_operation_table().values())
+    hub = list(hub_operation_table().values()) if hub_operations is not None else []
     for op in [*core, *hub]:
         if not op.hints.mcp:
             continue  # (a merge, a power command: the person's own, never a tool)
