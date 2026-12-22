@@ -355,6 +355,7 @@ class Passkeys:
         record = await self.get(credential_id)
         if record is None or record.rp_id != self.rp_id:
             raise Unauthorized("Unknown passkey", hint="Register this passkey on this hub first.")
+        await self._require_signer(record.user)
         pending = self._take(credential, "authentication", record.user)
         if pending.user is not None and pending.user != record.user:
             raise Unauthorized("The passkey belongs to another user")
@@ -370,7 +371,6 @@ class Passkeys:
             )
         except InvalidAuthenticationResponse as exc:
             raise Unauthorized(f"Passkey sign-in refused: {exc}") from exc
-        await self._require_signer(record.user)
         updated = record.model_copy(
             update={
                 "sign_count": verified.new_sign_count,

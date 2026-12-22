@@ -351,6 +351,18 @@ async def test_only_an_active_user_may_sign_in(tmp_path: Path, status: UserStatu
     assert await passkeys.get(record.credential_id) == record
 
 
+async def test_a_disabled_users_passkey_is_refused_before_verifying(tmp_path: Path) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    user = await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    record = await register(passkeys, authenticator)
+
+    await hub.upsert_record(user.model_copy(update={"status": UserStatus.DISABLED}))
+
+    with pytest.raises(NotAllowed, match="active hub admin"):
+        await passkeys.verify_authentication({"id": record.credential_id})
+
+
 async def test_a_plain_member_may_not_sign_in_with_a_passkey(tmp_path: Path) -> None:
     passkeys, hub, _ = await make_passkeys(tmp_path)
     await add_user(hub, hub_admin=False)
