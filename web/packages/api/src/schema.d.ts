@@ -3135,7 +3135,8 @@ export interface paths {
          * @description Say which udl runs the automations (running here, elsewhere, stopped: start `udl
          *     serve`, or disabled) and what waits: queued, running and waiting runs, pending events,
          *     when an event was last dispatched, the next schedules, and how each account's watcher
-         *     is (running, or failing and started again after a while).
+         *     is (running, or failing and started again after a while). On a hub, also each
+         *     workspace's runtime separately.
          */
         get: operations["get_status"];
         put?: never;
@@ -6980,6 +6981,13 @@ export interface components {
              */
             enabled: boolean;
             /**
+             * Max Active Runtimes
+             * @description How many workspaces' runtimes `udl serve` runs at once. Past it, a workspace with no
+             *     subscriptions, schedules or apps has its runtime started only when one appears.
+             * @default 50
+             */
+            max_active_runtimes: number;
+            /**
              * Public Url
              * @description The URL other machines reach this hub at (devices, OAuth and passkeys).
              */
@@ -10132,6 +10140,11 @@ export interface components {
              */
             holder?: string | null;
             /**
+             * Hub Error
+             * @description What is wrong with the hub's own database, when it cannot be read (no passwords).
+             */
+            hub_error?: string | null;
+            /**
              * Last Dispatch
              * @description When an event was last dispatched.
              */
@@ -10175,6 +10188,11 @@ export interface components {
              * @description How each account's watcher is (stopped, all, while nothing runs the automations).
              */
             watchers?: components["schemas"]["WatcherStatus"][];
+            /**
+             * Workspaces
+             * @description Each workspace's runtime on a hub (empty on a standalone udl).
+             */
+            workspaces?: components["schemas"]["WorkspaceRuntimeStatus"][];
         };
         /**
          * Said
@@ -12571,6 +12589,47 @@ export interface components {
             /** Ui Plugin Dirs */
             ui_plugin_dirs?: components["schemas"]["ExpandedPath"][];
         };
+        /**
+         * WorkspaceRuntimeStatus
+         * @description One workspace's runtime on a hub: its own automations lease and state.
+         */
+        WorkspaceRuntimeStatus: {
+            /** @description Who runs this workspace's automations. */
+            automations: components["schemas"]["AutomationState"];
+            /**
+             * Error
+             * @description Why this workspace's status could not be read, when it could not (no passwords).
+             */
+            error?: string | null;
+            /**
+             * Here
+             * @description This udl's own name, when it runs this workspace's runtime.
+             */
+            here?: string | null;
+            /**
+             * Holder
+             * @description The udl that holds (or last held) this workspace's automations lease.
+             */
+            holder?: string | null;
+            /**
+             * Lease Expires At
+             * @description When this workspace's lease expires unless its holder renews it.
+             */
+            lease_expires_at?: string | null;
+            /**
+             * Name
+             * @description The workspace's name.
+             */
+            name: string;
+            /** @description The workspace's own status (active, suspended or deleting). */
+            status: components["schemas"]["WorkspaceStatus"];
+        };
+        /**
+         * WorkspaceStatus
+         * @description Where a workspace is: serving, paused, or on its way out.
+         * @enum {string}
+         */
+        WorkspaceStatus: "active" | "suspended" | "deleting";
         /**
          * WritePolicy
          * @description Which databases receive writes (a list of connection names is also allowed).
