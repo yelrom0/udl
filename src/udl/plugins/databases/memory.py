@@ -62,6 +62,9 @@ class MemoryDatabase(DatabasePlugin):
     async def migrate(self) -> None:
         """Nothing to do: the models are the schema."""
 
+    async def drop_storage(self) -> None:
+        """Nothing to drop: the data disappears with this object."""
+
     async def health(self) -> bool:
         return self._connected
 

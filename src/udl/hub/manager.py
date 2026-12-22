@@ -8,6 +8,10 @@ workspace_db template, never hub-level records)
 """
 
 # Package Imports
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -19,6 +23,11 @@ from udl.errors import ConfigError
 from udl.plugins.registry import PluginRegistry
 
 from .config import HubSettings, workspace_url
+
+if TYPE_CHECKING:
+    from udl.config import Settings
+
+    from .records import Workspace
 
 _PLUGINS = {"sqlite": "sqlite", "postgresql": "postgres", "mongodb": "mongodb"}
 
@@ -34,8 +43,11 @@ def plugin_for_url(url: str) -> str:
     """The database plugin a URL names: sqlite, postgres or mongodb."""
     try:
         backend = make_url(url).get_backend_name()
-    except ArgumentError as e:
-        raise ConfigError(f"workspace_db is not a database URL: {e}") from e
+    except ArgumentError, ValueError:
+        raise ConfigError(
+            "workspace_db is not a database URL",
+            hint="Use a sqlite://, postgresql:// or mongodb:// URL.",
+        ) from None
     try:
         return _PLUGINS[backend]
     except KeyError:
@@ -49,6 +61,16 @@ def workspace_connections(hub: HubSettings, workspace: str) -> list[DBConnection
     """The connections to a workspace's database, from the hub's workspace_db template."""
     url = workspace_url(hub.workspace_db, workspace)
     return [DBConnectionConfig(name="workspace", plugin=plugin_for_url(url), url=url, primary=True)]
+
+
+def connections_for(settings: Settings, workspace: Workspace) -> list[DBConnectionConfig]:
+    """The connections a workspace uses: the node's own [db] when `node_db`, its explicit `db`
+    when it has one, else the hub's workspace_db template."""
+    if workspace.node_db:
+        return list(settings.db.connections)
+    if workspace.db is not None:
+        return list(workspace.db)
+    return workspace_connections(settings.hub, workspace.name)
 
 
 def workspace_manager(

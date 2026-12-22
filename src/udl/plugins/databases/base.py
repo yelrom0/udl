@@ -23,6 +23,7 @@ from uuid import UUID
 from udl.config import DBConnectionConfig
 from udl.db.models import DownloadQuery, DownloadRecord, Outcome, Site, SiteQuery, Strategy
 from udl.db.records import Lease, Record, RecordQuery
+from udl.errors import NotAllowed
 from udl.plugins.requirements import Requirement
 from udl.plugins.ui.base import UIBundle
 
@@ -60,6 +61,14 @@ class DatabasePlugin(ABC):
 
     @abstractmethod
     async def close(self) -> None: ...
+
+    async def drop_storage(self) -> None:
+        """Delete the storage this connection names (a workspace being deleted). Plugins that
+        can drop it override this; others raise NotAllowed."""
+        raise NotAllowed(
+            f"The {self.name!r} database {self.connection.name!r} cannot be dropped",
+            hint="Remove its data by hand.",
+        )
 
     @abstractmethod
     async def migrate(self) -> None:

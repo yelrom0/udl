@@ -241,6 +241,25 @@ class MongoDBPlugin(DatabasePlugin):
             client, self._client = self._client, None
             await client.close()
 
+    async def drop_storage(self) -> None:
+        """Drop udl's own collections in the database, leaving the database and any other
+        application's collections alone."""
+        if self._client is None:
+            return
+        names = [
+            "sites",
+            "strategies",
+            "downloads",
+            "schema_version",
+            *(_collection(kind) for kind in record_kinds()),
+        ]
+        try:
+            with self._errors():
+                for name in names:
+                    await self._database[name].drop()
+        finally:
+            await self.close()
+
     async def migrate(self) -> None:
         with self._errors():
             # Stamp a new database; every udl that connects to it at once stamps the same.
