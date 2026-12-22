@@ -13,7 +13,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from typing import Annotated, Any, NoReturn, Self
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn, Self
 
 # Package Imports
 import typer
@@ -28,6 +28,9 @@ from udl.core.service import ServiceFactory, UDLService
 from udl.core.urls import URL
 from udl.errors import ConfigError, UDLError
 from udl.hub.config import not_a_hub
+
+if TYPE_CHECKING:
+    from udl.hub.operations import HubOperations
 
 EXIT_FAILED = 1
 EXIT_USAGE = 2
@@ -190,6 +193,37 @@ def run[T](
                 return await work(service)
         finally:
             current_workspace.reset(called)
+
+    return run_async(main())
+
+
+def run_hub[T](
+    ctx: typer.Context,
+    work: Callable[[HubOperations], Awaitable[T]],
+) -> T:
+    """Run `work` on the hub's workspace operations (a hub's own service, not a workspace's)."""
+    runtime = Runtime.of(ctx)
+    chosen = runtime.settings
+
+    async def main() -> T:
+        current_caller.set(Caller.CLI)
+        if not chosen.hub.enabled:
+            raise ConfigError(
+                "This udl isn't a hub",
+                hint="Add [hub] enabled = true and its database to the config to use workspaces.",
+            )
+        from udl.hub.operations import HubOperations
+        from udl.hub.services import WorkspaceServices
+
+        node_service = runtime.make_service(chosen)  # (never started: its registry is borrowed)
+        services = WorkspaceServices(
+            chosen,
+            registry=node_service.registry,
+            clock=node_service.clock,
+            make_service=runtime.make_service,
+        )
+        async with services:
+            return await work(HubOperations(services))
 
     return run_async(main())
 

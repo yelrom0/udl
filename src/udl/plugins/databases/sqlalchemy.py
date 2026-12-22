@@ -246,6 +246,13 @@ def record_table(kind: type[Record]) -> Table:
     )
 
 
+def udl_table_names() -> list[str]:
+    """The names of udl's own tables, dependents first (the order to drop them in)."""
+    names = [table.name for table in reversed(_registry.metadata.sorted_tables)]
+    names.extend(record_table(kind).name for kind in record_kinds())
+    return names
+
+
 def _column_type(python_type: type) -> Any:
     if python_type is bool:
         return Boolean()

@@ -78,6 +78,13 @@ class SQLitePlugin(SQLAlchemyDatabase):
             await asyncio.to_thread(_create, self._file)
         await super().connect()
 
+    async def drop_storage(self) -> None:
+        if self._file is None:
+            return
+        await self.close()
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            await asyncio.to_thread(Path(f"{self._file}{suffix}").unlink, missing_ok=True)
+
 
 def _create(path: Path) -> None:
     """Create the database file at `path` (and its directory) unless it exists. SQLite would
