@@ -68,6 +68,9 @@ class Scheduler:
         self.settings = settings
         self.recheck = recheck
         self._changed = asyncio.Event()
+        self.waiting = asyncio.Event()
+        """Set while the scheduler is waiting on the clock for the next time (tests wait on it
+        before moving a fake clock, so it has read the schedules and is asleep on the next)."""
 
     def changed(self) -> None:
         """Read the schedules again now (this udl saved one)."""
@@ -78,14 +81,11 @@ class Scheduler:
         starting = True
         while not stop.is_set():
             self._changed.clear()
+            rows = await self.db.list_records(Schedule, RecordQuery(where={"enabled": True}))
             now = self.clock.now()
-            schedules = [
-                await self._planned(schedule, now, again=starting)
-                for schedule in await self.db.list_records(
-                    Schedule, RecordQuery(where={"enabled": True})
-                )
-            ]
+            schedules = [await self._planned(schedule, now, again=starting) for schedule in rows]
             starting = False
+            now = self.clock.now()  # (the clock may have moved while the database answered)
             due = [
                 (schedule, time, at)
                 for schedule in schedules
@@ -98,7 +98,13 @@ class Scheduler:
             if due:
                 continue
             soonest = [at - now for schedule in schedules if (at := schedule.due_at()) is not None]
-            await pause(self.clock, min([self.recheck, *soonest]), self._changed, stop)
+            await pause(
+                self.clock,
+                min([self.recheck, *soonest]),
+                self._changed,
+                stop,
+                ready=self.waiting,
+            )
 
     async def fire(
         self,

@@ -44,9 +44,10 @@ from udl.errors import UDLError
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.hub.services import WorkspaceServices
+from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import OwnerKind
 from udl.plugins.apps.orch.plugin import Orch
-from udl.plugins.apps.orch.records import AgentSession, Task
+from udl.plugins.apps.orch.records import AgentSession, Project, ProjectRecords, Task
 from udl.plugins.databases.postgres import PostgresPlugin
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import APPS
@@ -103,66 +104,42 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
     ),
     "orch_estimate": (
         {"DoesNotExist"},
-        "a project is only in workspace a; workspace b has no project to work in",
+        "names one task; workspace b has its own project but no tasks",
     ),
     "orch_get_agent": (
         {"DoesNotExist"},
         "names one agent; other records' requests name none",
     ),
     "orch_get_feature": (
-        {"DoesNotExist", "NotAllowed"},
-        "names one feature; workspace b has no project to work in",
+        {"DoesNotExist"},
+        "names one feature; workspace b has its own project but no features",
+    ),
+    "orch_get_question": (
+        {"DoesNotExist"},
+        "names one question; workspace b has its own project but no questions",
+    ),
+    "orch_get_task": (
+        {"DoesNotExist"},
+        "names one task; workspace b has its own project but no tasks",
     ),
     "orch_get_project": (
         {"DoesNotExist"},
         "names one project; other records' requests name none",
     ),
-    "orch_get_question": (
-        {"DoesNotExist", "NotAllowed"},
-        "names one question; workspace b has no project to work in",
-    ),
-    "orch_get_queue": ({"NotAllowed"}, "workspace b has no project to work in"),
     "orch_get_session": (
         {"DoesNotExist"},
         "names one session; other records' requests name none",
     ),
-    "orch_get_task": (
-        {"DoesNotExist", "NotAllowed"},
-        "names one task; workspace b has no project to work in",
-    ),
     "orch_host_health": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
-    "orch_inbox": (
-        {"DoesNotExist", "NotAllowed"},
-        "a project is only in workspace a; workspace b has no project to work in",
-    ),
-    "orch_list_actions": ({"NotAllowed"}, "workspace b has no project to work in"),
-    "orch_list_features": ({"NotAllowed"}, "workspace b has no project to work in"),
-    "orch_list_questions": ({"NotAllowed"}, "workspace b has no project to work in"),
     "orch_list_runners": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
-    "orch_list_tasks": ({"NotAllowed"}, "workspace b has no project to work in"),
-    "orch_merge_list": (
-        {"DoesNotExist", "NotAllowed"},
-        "a project is only in workspace a; workspace b has no project to work in",
-    ),
-    "orch_my_task": ({"NotAllowed"}, "workspace b has no project to work in"),
     "orch_pr_status": (
-        {"DoesNotExist", "NotAllowed"},
-        "GitHub is not a plugin here; workspace b has no project to work in",
-    ),
-    "orch_progress": (
         {"DoesNotExist"},
-        "a project is only in workspace a; workspace b has no project to work in",
-    ),
-    "orch_promotion": (
-        {"DoesNotExist", "NotAllowed"},
-        "a project is only in workspace a; workspace b has no project to work in",
+        "names one task; GitHub is not a plugin here and workspace b has no tasks",
     ),
     "orch_readiness": (
-        {"DoesNotExist", "NotAllowed"},
-        "GitHub is not a plugin here; workspace b has no project to work in",
+        {"DoesNotExist"},
+        "names one task; GitHub is not a plugin here and workspace b has no tasks",
     ),
-    "orch_search": ({"NotAllowed"}, "workspace b has no project to work in"),
-    "orch_suggest": ({"NotAllowed"}, "workspace b has no project to work in"),
     "probe_url": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "suggest_chain": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "test_chain": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
@@ -557,25 +534,30 @@ async def _prove(
     site: Site,
     strategy: Strategy,
     download: DownloadRecord,
+    *,
+    check_database: bool = True,
 ) -> None:
     """Prove `b` sees, names and changes none of `a`'s records."""
-    # 1. At the database: every kind is empty in `b`, and so are its sites, strategies and
-    # downloads.
-    for kind in record_kinds():
-        if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
-            continue
-        assert await b.db.list_records(kind, RecordQuery()) == [], (
-            f"workspace b's database lists {kind.kind} records stored in workspace a"
-        )
-    for record in records:
-        assert await b.db.get_record(type(record), record.id) is None, (
-            f"workspace b's database has workspace a's {type(record).__name__} by id"
-        )
-    assert await b.db.get_site(site.key) is None
-    assert await b.db.list_sites(SiteQuery()) == []
-    assert await b.db.strategies_for(site.key) == []
-    assert await b.db.get_download(download.id) is None
-    assert await b.db.list_downloads(DownloadQuery()) == []
+    # 1. At the database: none of `a`'s records is in `b` (by id), and neither are its sites,
+    # strategies or downloads. (b has a project of its own with the same name, hence ids.)
+    if check_database:
+        for kind in record_kinds():
+            if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
+                continue
+            a_ids = {row.id for row in await a.db.list_records(kind, RecordQuery())}
+            b_ids = {row.id for row in await b.db.list_records(kind, RecordQuery())}
+            assert not (a_ids & b_ids), (
+                f"workspace b's database lists {kind.kind} records stored in workspace a"
+            )
+        for record in records:
+            assert await b.db.get_record(type(record), record.id) is None, (
+                f"workspace b's database has workspace a's {type(record).__name__} by id"
+            )
+        assert await b.db.get_site(site.key) is None
+        assert await b.db.list_sites(SiteQuery()) == []
+        assert await b.db.strategies_for(site.key) == []
+        assert await b.db.get_download(download.id) is None
+        assert await b.db.list_downloads(DownloadQuery()) == []
 
     markers_by_kind = {record.kind: _markers(record) for record in records}
     all_markers: set[str] = {marker for marks in markers_by_kind.values() for marker in marks}
@@ -717,6 +699,7 @@ async def test_a_record_in_one_workspace_is_invisible_and_untouchable_in_another
     try:
         a = await services.get("a")
         b = await services.get("b")
+        await ProjectRecords(AppRecords(b.db)).save_project(Project(name="udl", title="udl"))
         records = _record_examples()
         site, strategy, download = await _store_in_a(a, records)
         await _prove(a, b, records, site, strategy, download)
@@ -728,18 +711,22 @@ async def test_a_record_in_one_workspace_is_invisible_and_untouchable_in_another
 class _LeakyDB:
     """`b`'s database manager, except one record kind is answered from `a`'s database."""
 
-    def __init__(self, own: Any, other: Any, kind: type[Record]) -> None:
+    def __init__(
+        self, own: Any, other: Any, kind: type[Record], *, include_get: bool = True
+    ) -> None:
         self._own = own
         self._other = other
         self._kind = kind
+        self._include_get = include_get
 
     async def list_records(self, kind: type[Record], query: RecordQuery) -> Any:
-        if kind is self._kind:
+        # (A lookup by key is a get, not a list: leak only the listing.)
+        if kind is self._kind and "key" not in query.where:
             return await self._other.list_records(kind, query)
         return await self._own.list_records(kind, query)
 
     async def get_record(self, kind: type[Record], record_id: uuid.UUID) -> Any:
-        if kind is self._kind:
+        if kind is self._kind and self._include_get:
             return await self._other.get_record(kind, record_id)
         return await self._own.get_record(kind, record_id)
 
@@ -755,11 +742,32 @@ async def test_the_isolation_proof_notices_a_leaked_orchestrator_kind(
     try:
         a = await services.get("a")
         b = await services.get("b")
+        await ProjectRecords(AppRecords(b.db)).save_project(Project(name="udl", title="udl"))
         records = _record_examples()
         site, strategy, download = await _store_in_a(a, records)
         monkeypatch.setattr(b, "db", _LeakyDB(b.db, a.db, Task))
         with pytest.raises(AssertionError, match=r"Task|orch_task|workspace b"):
             await _prove(a, b, records, site, strategy, download)
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_the_operation_check_notices_a_leaked_orchestrator_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With step 1 (the database check) left out, the operations' own check catches the leak."""
+    template = f"sqlite:///{tmp_path}/workspaces/{{workspace}}.db"
+    services = await IsolationHub(tmp_path, "sqlite", template).open()
+    try:
+        a = await services.get("a")
+        b = await services.get("b")
+        await ProjectRecords(AppRecords(b.db)).save_project(Project(name="udl", title="udl"))
+        records = _record_examples()
+        site, strategy, download = await _store_in_a(a, records)
+        monkeypatch.setattr(b, "db", _LeakyDB(b.db, a.db, Task, include_get=False))
+        with pytest.raises(AssertionError, match="orch_list_tasks"):
+            await _prove(a, b, records, site, strategy, download, check_database=False)
     finally:
         await services.close_all()
         await services.hub.close()

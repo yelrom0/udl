@@ -257,3 +257,17 @@ async def test_a_pause_ends_when_what_it_waits_for_happens() -> None:
     assert paused.done()
     assert clock.sleepers == 0  # (its sleep is cancelled)
     assert clock.now() == T0
+
+
+async def test_a_pause_says_when_its_sleep_is_registered() -> None:
+    clock = FakeClock()
+    ready = asyncio.Event()
+    paused = asyncio.create_task(pause(clock, timedelta(hours=1), ready=ready))
+    assert not ready.is_set()
+
+    await ready.wait()
+    assert clock.sleepers == 1
+    await clock.advance(timedelta(hours=1))
+
+    assert paused.done()
+    assert not ready.is_set()
