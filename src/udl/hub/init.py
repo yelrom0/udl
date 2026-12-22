@@ -28,26 +28,33 @@ from udl.plugins.registry import DATABASES, PluginRegistry
 from .config import HubSettings, workspace_url
 from .manager import hub_manager, plugin_for_url
 from .records import Workspace
+from .services import without_passwords
 
 _HINT = "Run `udl hub init` to create the hub database."
+_REDACTED_COMMENT = (
+    "# The password is not shown: keep the one already in the config or the environment."
+)
 
 
 def _toml(value: str) -> str:
-    return json.dumps(value)
+    return json.dumps(value, ensure_ascii=False)
 
 
-def _connection_line(connection: DBConnectionConfig) -> str:
+def _connection_lines(connection: DBConnectionConfig) -> list[str]:
+    url = without_passwords(connection.url)
+    lines = [f"  {_REDACTED_COMMENT}"] if url != connection.url else []
     fields = [
         f"name = {_toml(connection.name)}",
         f"plugin = {_toml(connection.plugin)}",
-        f"url = {_toml(connection.url)}",
+        f"url = {_toml(url)}",
         f"primary = {'true' if connection.primary else 'false'}",
     ]
     if connection.priority:
         fields.append(f"priority = {connection.priority}")
     if connection.read_only:
         fields.append("read_only = true")
-    return "  { " + ", ".join(fields) + " },"
+    lines.append("  { " + ", ".join(fields) + " },")
+    return lines
 
 
 def config_lines(
@@ -62,9 +69,13 @@ def config_lines(
     if local is not None and local not in names:
         names.append(local)
     lines = ["[hub]", "enabled = true", "db = ["]
-    lines.extend(_connection_line(connection) for connection in hub.db)
+    for connection in hub.db:
+        lines.extend(_connection_lines(connection))
     lines.append("]")
-    lines.append(f"workspace_db = {_toml(hub.workspace_db)}")
+    workspace_db = without_passwords(hub.workspace_db)
+    if workspace_db != hub.workspace_db:
+        lines.append(_REDACTED_COMMENT)
+    lines.append(f"workspace_db = {_toml(workspace_db)}")
     for name in names:
         lines.append("")
         lines.append(f"[hub.workspaces.{name}]")
@@ -166,10 +177,11 @@ async def init_hub(
     *,
     workspace: str = "default",
     clock: Clock | None = None,
-) -> tuple[Workspace, bool]:
+) -> tuple[Workspace, bool, list[str]]:
     """Create the hub database and the Workspace record named `workspace`, whose database is the
-    node's current [db] connections. Returns the stored workspace and whether it was created;
-    running it again for a workspace that already exists changes nothing."""
+    node's current [db] connections. Returns the stored workspace, whether it was created and
+    every workspace's name (on one connection); running it again for a workspace that already
+    exists changes nothing."""
     try:
         candidate = Workspace(name=workspace, node_db=True)
     except ValidationError as e:
@@ -179,10 +191,13 @@ async def init_hub(
     db = hub_manager(settings.hub, registry, clock=clock)
     try:
         await db.connect()
-        found = await db.list_records(Workspace, RecordQuery(where={"name": workspace}, limit=1))
+        existing = await db.list_records(Workspace, RecordQuery())
+        found = next((one for one in existing if one.name == workspace), None)
+        names = {one.name for one in existing}
         if found:
-            return found[0], False
+            return found, False, sorted(names)
         stored = await db.upsert_record(candidate)
-        return stored, True
+        names.add(stored.name)
+        return stored, True, sorted(names)
     finally:
         await db.close()

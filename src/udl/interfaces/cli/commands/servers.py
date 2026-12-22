@@ -13,7 +13,8 @@ from typing import Annotated
 import typer
 
 # Local Imports
-from udl.interfaces.cli.common import Runtime, run
+from udl.errors import ConfigError
+from udl.interfaces.cli.common import EXIT_USAGE, Runtime, fail, run
 
 
 def serve(
@@ -41,7 +42,10 @@ def serve(
     api = runtime.settings.api.model_copy(
         update={name: value for name, value in chosen.items() if value is not None}
     )
-    serve_api(runtime.settings.model_copy(update={"api": api}), verbosity=runtime.verbosity)
+    try:
+        serve_api(runtime.settings.model_copy(update={"api": api}), verbosity=runtime.verbosity)
+    except ConfigError as e:
+        fail(e, EXIT_USAGE)
 
 
 def mcp(ctx: typer.Context) -> None:
