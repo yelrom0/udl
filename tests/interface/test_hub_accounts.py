@@ -228,11 +228,50 @@ async def test_a_hub_callback_refuses_a_suspended_workspace(hub: Hub) -> None:
         await hub.suspend("a")
         page = await client.get(back)
         await hub.set_status("a", WorkspaceStatus.ACTIVE)
+        retried = await client.get(back)
         account = await (await hub.app.state.workspace_services.get("a")).accounts.get("fake:work")
 
     assert page.status_code == 403
     assert "suspended" in page.text
-    assert account.status is AccountStatus.PENDING
+    assert retried.status_code == 200, retried.text
+    assert "fake:work is connected" in retried.text
+    assert account.status is AccountStatus.CONNECTED
+
+
+async def test_closing_a_workspace_forgets_its_pending_authorizations(hub: Hub) -> None:
+    async with hub.client() as client:
+        answer = await client.post(
+            "/accounts",
+            json={"integration": "fake", "name": "work"},
+            headers={"X-UDL-Workspace": "a"},
+        )
+        back = path_of(hub.fakes.server.approve(answer.json()["authorization_url"]))
+        state = back.split("state=")[1].split("&")[0]
+        services = hub.app.state.workspace_services
+        assert services.workspace_for_state(state) == "a"
+        await services.close("a")
+        assert services.workspace_for_state(state) is None
+        page = await client.get(back)
+
+    assert page.status_code == 403
+    assert "a" not in hub.app.state.workspace_services._services
+
+
+async def test_a_hub_callback_ignores_a_workspace_in_the_query_or_header(hub: Hub) -> None:
+    async with hub.client() as client:
+        answer = await client.post(
+            "/accounts",
+            json={"integration": "fake", "name": "work"},
+            headers={"X-UDL-Workspace": "a"},
+        )
+        back = path_of(hub.fakes.server.approve(answer.json()["authorization_url"]))
+        page = await client.get(
+            back + "&workspace=b",
+            headers={"X-UDL-Workspace": "b"},
+        )
+        assert page.status_code == 200, page.text
+        assert (await hub.accounts("a"))[0].status is AccountStatus.CONNECTED
+        assert await hub.accounts("b") == []
 
 
 async def test_a_cli_command_on_the_hub_keeps_its_own_listener(hub: Hub) -> None:
