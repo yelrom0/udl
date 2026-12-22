@@ -11,6 +11,7 @@ status show nothing of another's.
 """
 
 # System Imports
+import tomllib
 from pathlib import Path
 
 # Package Imports
@@ -24,7 +25,7 @@ from udl.config import AutomationsSettings, OnePasswordSettings, SecretsSettings
 from udl.core.models import GetConfigRequest
 from udl.errors import ConfigError
 from udl.hub.config import HubSettings, WorkspaceOnePasswordSettings, WorkspaceSettings
-from udl.hub.init import init_hub
+from udl.hub.init import config_lines, init_hub
 from udl.hub.records import Workspace
 from udl.hub.secrets import NamespacedStore
 from udl.hub.services import WorkspaceServices
@@ -355,3 +356,38 @@ async def test_hub_prefix_is_reserved_for_every_workspace() -> None:
     for ref in (SecretRef("hub/users/1/token"), SecretRef("ws/b/token")):
         with pytest.raises(ConfigError):
             await a.get(ref)
+
+
+async def test_config_lines_local_table_keeps_the_node_onepassword_for_node_db(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock()
+    secrets_settings = SecretsSettings(
+        store="memory",
+        onepassword=OnePasswordSettings(enabled=True, vaults=["Vault A"]),
+    )
+    base = MemorySecretStore(secrets_settings)
+    await base.set(
+        SecretRef("ai/providers/openrouter/api_key"), SecretStr("op://Vault A/item/field")
+    )
+    found = with_sqlite(registry())
+    found.register(SECRET_RESOLVERS, FakeOp)
+    config = settings_for(tmp_path, hub_settings(tmp_path), secrets=secrets_settings)
+    _, _, names = await init_hub(config, found, clock=clock)
+    printed = config_lines(config.hub, names, local="default")
+    hub = HubSettings.model_validate(tomllib.loads(printed)["hub"])
+    assert hub.workspaces["default"].local is True
+    config = settings_for(tmp_path, hub, secrets=secrets_settings)
+
+    services = WorkspaceServices(config, found, clock=clock, secrets=base)
+    await services.hub.connect()
+    try:
+        default = await services.get("default")
+        assert default.settings.secrets.onepassword.enabled is True
+        assert default.settings.secrets.onepassword.vaults == ["Vault A"]
+        resolved = await default.secrets.get(SecretRef("ai/providers/openrouter/api_key"))
+        assert resolved is not None
+        assert resolved.get_secret_value() == "resolved:Vault A/item/field"
+    finally:
+        await services.close_all()
+        await services.hub.close()

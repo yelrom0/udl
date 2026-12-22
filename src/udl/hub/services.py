@@ -243,7 +243,7 @@ class WorkspaceServices:
             connections = connections_for(self.settings, workspace)
             updates["db"] = DBSettings(connections=connections)
         own = self.settings.hub.workspaces.get(workspace.name)
-        if own is not None:
+        if own is not None and "onepassword" in own.model_fields_set:
             onepassword = own.onepassword
             enabled = onepassword.enabled or (
                 bool(onepassword.vaults) and "enabled" not in onepassword.model_fields_set
