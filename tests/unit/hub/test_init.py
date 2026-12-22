@@ -21,7 +21,9 @@ from support.clock import FakeClock
 from support.engine import registry
 from support.interfaces import Harness
 from support.records import Note
+from udl.clock import Clock
 from udl.config import DBConnectionConfig, DBSettings, Settings
+from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, PluginError
 from udl.hub.config import HubSettings
@@ -83,9 +85,10 @@ async def test_init_creates_the_hub_database_and_default_workspace_with_current_
     async with DBManager(config.db, found, clock=FakeClock()) as db:
         await db.upsert_record(Note(topic="t", slug="kept"))
 
-    workspace, created = await init_hub(config, found, clock=FakeClock())
+    workspace, created, names = await init_hub(config, found, clock=FakeClock())
 
     assert created is True
+    assert names == ["default"]
     assert workspace.name == "default"
     assert workspace.node_db is True
     assert workspace.db is None
@@ -106,15 +109,55 @@ async def test_init_creates_the_hub_database_and_default_workspace_with_current_
 async def test_running_init_twice_changes_nothing(tmp_path: Path) -> None:
     config = sqlite_settings(tmp_path, hub_settings(tmp_path))
     found = plugins()
-    first, made = await init_hub(config, found, clock=FakeClock())
-    again, made_again = await init_hub(config, found, clock=FakeClock())
+    first, made, first_names = await init_hub(config, found, clock=FakeClock())
+    again, made_again, again_names = await init_hub(config, found, clock=FakeClock())
 
     assert made is True
     assert made_again is False
+    assert first_names == ["default"]
+    assert again_names == ["default"]
     assert again.id == first.id
     assert again.updated_at == first.updated_at
     async with hub_manager(config.hub, found, clock=FakeClock()) as hub:
         assert len(await hub.list_records(Workspace, RecordQuery())) == 1
+
+
+def test_config_lines_hide_a_hub_database_password(tmp_path: Path) -> None:
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "postgresql",
+                    "url": "postgresql://udl:SEC/RET@pw@db/udl",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+
+    lines = config_lines(hub).splitlines()
+    text = "\n".join(lines)
+
+    assert "SEC" not in text
+    assert "RET" not in text
+    assert 'url = "postgresql://udl:***@db/udl"' in text
+    url_line = next(index for index, line in enumerate(lines) if 'url = "postgresql' in line)
+    comment = lines[url_line - 1]
+    assert comment.lstrip().startswith("#")
+    assert "password" in comment.lower()
+    assert "config" in comment.lower() or "environment" in comment.lower()
+
+
+def test_config_lines_keep_an_emoji_in_one_piece(tmp_path: Path) -> None:
+    hub = hub_settings(tmp_path).model_copy(
+        update={"workspace_db": f"sqlite:///{tmp_path / 'café-😀' / '{workspace}.db'}"}
+    )
+    text = config_lines(hub)
+    assert "café-😀" in text
+    assert "\\ud83d" not in text
 
 
 def test_config_lines_print_the_whole_hub_config(tmp_path: Path) -> None:
@@ -340,6 +383,57 @@ def test_cli_init_fails_on_a_bad_workspace_db(tmp_path: Path) -> None:
 
     assert result.exit_code != 0
     assert "no database plugin" in result.output
+
+
+def test_cli_init_opens_the_hub_database_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = hub_settings(tmp_path)
+    harness = Harness(tmp_path, hub=hub)
+    harness.registry.register(DATABASES, SQLitePlugin)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[hub]\n"
+        "enabled = true\n"
+        "db = [\n"
+        f'  {{ name = "hub", plugin = "sqlite", url = "sqlite:///{tmp_path / "hub.db"}", '
+        "primary = true },\n"
+        "]\n"
+        f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"\n'
+    )
+    calls: list[HubSettings] = []
+
+    def counted(
+        hub: HubSettings, registry: PluginRegistry, *, clock: Clock | None = None
+    ) -> DBManager:
+        calls.append(hub)
+        return hub_manager(hub, registry, clock=clock)
+
+    monkeypatch.setattr("udl.hub.init.hub_manager", counted)
+
+    result = CLI(harness)("--config", config, "hub", "init")
+
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1
+
+
+def test_cli_serve_reports_a_missing_hub_database_as_a_usage_error(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[hub]\n"
+        "enabled = true\n"
+        "db = [\n"
+        f'  {{ name = "hub", plugin = "sqlite", url = "sqlite:///{tmp_path / "missing.db"}", '
+        "primary = true },\n"
+        "]\n"
+        f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"\n'
+    )
+
+    result = CLI(Harness(tmp_path))("--config", config, "serve")
+
+    assert result.exit_code == 2
+    assert "udl hub init" in result.output
+    assert "Traceback" not in result.output
 
 
 def test_cli_serve_leaves_the_hub_check_to_serve_api(
