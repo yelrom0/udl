@@ -1805,6 +1805,24 @@
         "pattern": "^[A-Za-z_:][\\w:.-]*$",
         "type": "string"
       },
+      "AuthSettings": {
+        "additionalProperties": false,
+        "description": "The [hub.auth] table: failed sign-in lockout (32.2).",
+        "properties": {
+          "lockout": {
+            "$ref": "#/components/schemas/Duration-Output",
+            "default": "15m"
+          },
+          "max_failures": {
+            "default": 10,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Failures",
+            "type": "integer"
+          }
+        },
+        "title": "AuthSettings",
+        "type": "object"
+      },
       "AutomationState": {
         "description": "Who runs the automations.",
         "enum": [
@@ -6751,6 +6769,10 @@
         "additionalProperties": false,
         "description": "The [hub] table: whether this node is a hub, its own database, and workspace URLs.",
         "properties": {
+          "auth": {
+            "$ref": "#/components/schemas/AuthSettings",
+            "description": "Failed sign-in lockout settings."
+          },
           "db": {
             "description": "The hub's own database connections, shaped like [db.connections].",
             "items": {

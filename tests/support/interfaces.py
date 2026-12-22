@@ -10,7 +10,7 @@ CLI run makes its own service)
 
 # System Imports
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,8 @@ from pydantic import JsonValue
 # Local Imports
 from support.antibot import FakePerson
 from support.downloaders import FakeMedia
-from support.engine import StaticCookies, databases, registry, script, settings
+from support.engine import StaticCookies, registry, script, settings
+from support.engine import databases as database_manager
 from udl.clock import Clock
 from udl.config import Settings
 from udl.core.executor import RetryPolicy
@@ -28,6 +29,7 @@ from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.http import HttpClientFactory
+from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.secrets.base import SecretStore
 from udl.plugins.secrets.memory import MemorySecretStore
 
@@ -55,13 +57,14 @@ class Harness:
         *,
         tools: Mapping[str, dict[str, JsonValue]] | None = None,
         clock: Clock | None = None,
+        databases: Sequence[type[DatabasePlugin]] = (),
         **fields: Any,
     ) -> None:
         self.tmp_path = tmp_path
         self.settings = settings(tmp_path, tools=media() if tools is None else tools, **fields)
-        self.registry = registry()
+        self.registry = registry(databases=databases)
         self.clock = clock  # (the services' and the databases', else the system's)
-        self.db: DBManager = databases(self.settings, self.registry, clock=clock)
+        self.db: DBManager = database_manager(self.settings, self.registry, clock=clock)
         # (One store for every service, as the user's keyring is.)
         self.secrets: SecretStore = MemorySecretStore(self.settings.secrets)
         self.cookies = StaticCookies()

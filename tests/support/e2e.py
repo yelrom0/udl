@@ -71,7 +71,9 @@ SHELL_DIST: Final[Path] = ROOT / "src" / "udl" / "interfaces" / "web" / "dist"
 READY_TIMEOUT: Final[float] = 30
 # How long the server runs on its own before it stops itself, so a test that leaves it behind
 # does not leave it forever (Playwright's webServer stops it with SIGTERM, which it also takes).
-SELF_STOP: Final[float] = 600
+# Above the e2e job's timeout-minutes in .github/workflows/ci.yml (30): the job is killed first,
+# never the server failing the tests still to come with "connection refused".
+SELF_STOP: Final[float] = 2400
 # The API key the e2e server asks for, and the browser tests sign in with.
 API_KEY: Final = "e2e-key"
 # The GitHub the e2e tests merge against: the fake's own token and repository, so a test that
@@ -669,7 +671,12 @@ def main(
                     # (It ends when Playwright's webServer kills it after a few minutes, or on
                     # its own after `self_stop` — and a udl that never answered is the failure
                     # this try is for; what it started is stopped below either way.)
-                    stopping.wait(self_stop)
+                    if not stopping.wait(self_stop):
+                        print(  # noqa: T201 - (the log says why the tests got no answer)
+                            f"e2e: stopped itself after {self_stop:g}s",
+                            file=sys.stderr,
+                            flush=True,
+                        )
                 except TimeoutError as e:
                     print(f"e2e: {e}", file=sys.stderr, flush=True)  # noqa: T201
                     return 1

@@ -301,6 +301,16 @@ class APISettings(_Frozen):
     allowed_output_roots: list[ExpandedPath] = Field(default_factory=lambda: [downloads_dir()])
 
 
+class AuthSettings(_Frozen):
+    """The [hub.auth] table: failed sign-in lockout (32.2)."""
+
+    max_failures: PositiveInt = 10
+    """How many failures within `lockout` lock an account or client address."""
+
+    lockout: Duration = timedelta(minutes=15)
+    """How long failures are counted over, and how long a lock lasts."""
+
+
 class AutomationsSettings(_Frozen):
     """The [automations] table: the runtime that runs subscriptions' actions (in `udl serve`)."""
 

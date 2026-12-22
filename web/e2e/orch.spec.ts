@@ -468,7 +468,11 @@ async function stateOf(page: Page, key: string): Promise<string> {
 test.afterEach(async ({ page }, testInfo) => {
 	// (The run's own address: a test that failed before its first page has no `page.url()`.)
 	const origin = String(testInfo.project.use.baseURL);
-	for (const run of [testInfo.project.name, `${testInfo.project.name}-chat`]) {
+	for (const run of [
+		testInfo.project.name,
+		`${testInfo.project.name}-chat`,
+		`${testInfo.project.name}-story`,
+	]) {
 		await tidy(
 			page,
 			{
