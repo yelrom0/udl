@@ -248,6 +248,10 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         )
         return found[0] if found else None
 
+    async def user_tokens(user: User) -> list[AccessToken]:
+        tokens = await AccessTokens(hub, clock=clock).list(user.handle)
+        return [token for token in tokens if token.user_id == user.id]
+
     async def lookup_user(identifier: str) -> User | None:
         wanted = identifier.strip().lower()
         if not wanted:
@@ -500,7 +504,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         credentials = await passkeys().for_user(user.handle, user_id=user.id)
         totp = await totp_credential(user)
         sessions = await person_sessions().for_user(user.id)
-        tokens = await AccessTokens(hub, clock=clock).list(user.handle)
+        tokens = await user_tokens(user)
         return answer(
             request,
             {
@@ -624,7 +628,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
 
     async def list_tokens(request: Request) -> Response:
         user, _session = await current_person(request)
-        tokens = await AccessTokens(hub, clock=clock).list(user.handle)
+        tokens = await user_tokens(user)
         return answer(request, {"tokens": [_token_json(item) for item in tokens]})
 
     async def create_token(request: Request) -> Response:
