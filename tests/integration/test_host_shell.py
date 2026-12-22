@@ -388,6 +388,24 @@ def _fetch(url: str) -> bytes:
         return bytes(answer.read())
 
 
+async def test_a_stopped_program_whose_child_holds_its_output_leaves_no_pipe_open(
+    both: list[tuple[str, HostShell]],
+) -> None:
+    """A program stopped early can leave a child holding its stdout's write end, so asyncio
+    never sees EOF unless `_stopped` closes the program's pipes once it has ended."""
+    for _name, shell in both:
+        with pytest.raises(TimeoutError):
+            await shell.run(["sh", "-c", "sleep 5 & wait"], within=timedelta(seconds=0.3))
+        with pytest.raises(TimeoutError):
+            async for _ in shell.stream(
+                ["sh", "-c", "sleep 5 & wait"], within=timedelta(seconds=0.3)
+            ):
+                pass
+        talked = await shell.interact(["sh", "-c", "sleep 5 & cat"])
+        await talked.close()
+        gc.collect()
+
+
 async def test_a_tunnel_leaves_no_pipe_open(both: list[tuple[str, HostShell]]) -> None:
     """ssh's stderr goes to a file, not a pipe: a pipe left open is a transport asyncio warns
     about at the next collection (and a warning is an error here), which is what a ProxyCommand
