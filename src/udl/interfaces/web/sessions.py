@@ -274,26 +274,36 @@ def check_write_origin(
                 hint="A browser sends it: a request without one is not udl's own page.",
             )
         return
-    try:
-        origin_parts = urlsplit(normalise_public_url(origin))
-    except ValueError:
-        origin_parts = None
+    origin_host = origin_netloc(origin)
     ours: set[str] = set()
-    if origin_parts is not None:
+    if origin_host is not None:
+        scheme = urlsplit(origin.strip()).scheme.lower()
         host = headers.get("host")
         if host:
-            try:
-                ours.add(urlsplit(normalise_public_url(f"{origin_parts.scheme}://{host}")).netloc)
-            except ValueError:
-                ours.add(host.lower())
+            host_host = origin_netloc(f"{scheme}://{host}")
+            if host_host is not None:
+                ours.add(host_host)
         public = settings.public_url
         if public:
-            ours.add(urlsplit(normalise_public_url(public)).netloc)
-    if origin_parts is None or origin_parts.netloc not in ours:
+            public_host = origin_netloc(public)
+            if public_host is not None:
+                ours.add(public_host)
+    if origin_host is None or origin_host not in ours:
         raise NotAllowed(
             f"A write from {origin} is refused: only udl's own pages may change it",
             hint="Sign in at /ui/login on this server's own address.",
         )
+
+
+def origin_netloc(origin: str) -> str | None:
+    """The normalised host and port of an http(s) origin, or None for anything else."""
+    try:
+        parts = urlsplit(origin.strip())
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            return None
+        return urlsplit(normalise_public_url(origin.strip())).netloc
+    except ValueError:
+        return None
 
 
 def _is_https(settings: Settings) -> bool:
