@@ -16,6 +16,9 @@ from keyring.errors import KeyringLocked, PasswordDeleteError
 from pydantic import SecretStr
 
 # Local Imports
+from udl.config import SecretsSettings
+from udl.errors import SecretStoreError
+from udl.plugins.secrets.base import SecretStore
 from udl.plugins.secrets.resolvers import ResolverHealth, SecretResolver
 
 
@@ -54,16 +57,38 @@ class LockedKeyring(MemoryKeyring):
 
 class FakeResolver(SecretResolver):
     """A resolver that knows every reference of its scheme: `fake://<anything>` resolves to
-    `resolved:<anything>`, so a test of the store that resolves needs no `op`."""
+    `resolved:<anything>`, so a test of the store that resolves needs no `op`. It can be told
+    to fail, records what it was asked (`asked`), and answers `value` when one is set."""
 
     scheme = "fake"
+
+    def __init__(
+        self,
+        settings: SecretsSettings,
+        *,
+        store: SecretStore | None = None,
+        fails: bool = False,
+        value: str | None = None,
+    ) -> None:
+        super().__init__(settings, store=store)
+        self.fails = fails
+        """Whether every resolve fails (the resolver is down)."""
+        self.value = value
+        """What every reference resolves to when set (else `resolved:<reference>`)."""
+        self.asked: list[str] = []
+        """The references it was asked to resolve, in order."""
 
     def allows(self, reference: str) -> bool:
         """Whether it may read `reference`: any but the ones called "outside"."""
         return not reference.startswith("outside/")
 
     async def resolve(self, reference: str) -> SecretStr:
-        return SecretStr(f"resolved:{reference}")
+        self.asked.append(reference)
+        if self.fails:
+            raise SecretStoreError("the fake resolver is down")
+        return SecretStr(f"resolved:{reference}" if self.value is None else self.value)
 
     async def check(self) -> ResolverHealth:
+        if self.fails:
+            return ResolverHealth(ok=False, problems=["it is down"])
         return ResolverHealth(ok=True, vaults=["any"])

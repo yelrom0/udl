@@ -693,7 +693,8 @@ def test_the_inbox_s_agent_lines_carry_what_each_agent_has_left(harness: Harness
     assert result.exit_code == 0, result.output
     lines = {one["name"]: one["usage"] for one in json.loads(result.stdout)["agents"]}
     assert lines["deepseek-b"] == "$8.75 of $10 left"
-    assert lines["ernie-c"].startswith("1,000 of 1,000 requests")
+    # (FakeOpenRouter's key has sent 217 of its 1,000 free-model requests today.)
+    assert lines["ernie-c"].startswith("783 of 1,000 requests left")
 
 
 async def test_a_low_paid_key_raises_one_event_and_one_to_action(

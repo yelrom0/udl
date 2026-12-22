@@ -163,6 +163,7 @@ class ResolvingStore(SecretStore):
         self.cache_ttl = cache_ttl
         """How long a resolved value is kept."""
         self._cache: dict[SecretRef, tuple[datetime, SecretStr]] = {}
+        self._resolved: dict[str, tuple[datetime, SecretStr]] = {}
 
     # -- references ----------------------------------------------------------------------------
 
@@ -186,7 +187,7 @@ class ResolvingStore(SecretStore):
             self._refused(ref, named[0], named[1])
 
     @staticmethod
-    def _refused(ref: SecretRef, resolver: SecretResolver, reference: str) -> None:
+    def _refused(ref: SecretRef | str, resolver: SecretResolver, reference: str) -> None:
         """Raise ConfigError when `resolver` may not read `reference`."""
         if resolver.allows(reference):
             return
@@ -213,18 +214,41 @@ class ResolvingStore(SecretStore):
         self._cache[ref] = (self._clock.now() + self.cache_ttl, resolved)
         return resolved
 
+    async def resolved(self, value: SecretStr, *, fresh: bool = False) -> SecretStr:
+        """`value`, resolved when it names a reference (checked against the allow-list first):
+        the answer is kept for cache_ttl on the clock, by the reference's text, as get() keeps
+        its answer by the ref. `fresh` reads the reference again even when one is kept (a
+        connect does, so a token rotated in its vault is read). Any other value is returned as
+        it is."""
+        text = value.get_secret_value()
+        named = self._named(text)
+        if named is None:
+            return value
+        resolver, reference = named
+        self._refused(text, resolver, reference)
+        if not fresh:
+            kept = self._resolved.get(text)
+            if kept is not None and kept[0] > self._clock.now():
+                return kept[1]
+        resolved = await resolver.resolve(reference)
+        self._resolved[text] = (self._clock.now() + self.cache_ttl, resolved)
+        return resolved
+
     async def set(self, ref: SecretRef, value: SecretStr) -> None:
         self._allowed(ref, value.get_secret_value())
         self._cache.pop(ref, None)
+        self._resolved.clear()
         await self.wrapped.set(ref, value)
 
     async def delete(self, ref: SecretRef) -> bool:
         self._cache.pop(ref, None)
+        self._resolved.clear()
         return await self.wrapped.delete(ref)
 
     async def delete_prefix(self, prefix: SecretRef) -> int:
         for ref in [ref for ref in self._cache if ref.within(prefix)]:
             del self._cache[ref]
+        self._resolved.clear()
         return await self.wrapped.delete_prefix(prefix)
 
 
