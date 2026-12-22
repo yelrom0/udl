@@ -176,7 +176,9 @@ async def test_cancelling_the_task_stops_a_program_whose_child_holds_its_output(
     token = CancelToken()
     pid_file = tmp_path / "child-pid"
     code = f"sleep 30 & echo $! > {pid_file}; wait"
-    task = asyncio.create_task(run_process(["/bin/sh", "-c", code], cancel=token, interval=0.05))
+    task = asyncio.create_task(
+        run_process(["/bin/sh", "-c", code], cancel=token, interval=0.05, grace=0.5)
+    )
     try:
         await asyncio.to_thread(wait_for, pid_file)
         start = time.monotonic()
