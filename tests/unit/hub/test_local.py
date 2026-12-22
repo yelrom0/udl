@@ -33,6 +33,9 @@ from udl.plugins.actions.operation import OperationAction
 from udl.plugins.actions.script import ScriptAction
 from udl.plugins.actions.webhook import WebhookAction
 from udl.plugins.ai.models import AIModelList
+from udl.plugins.ai.openai import OpenAIProvider
+from udl.plugins.ai.process import reset_default_pool
+from udl.plugins.registry import ACTIONS, AI
 
 LOCAL_OPERATIONS = {
     "download",
@@ -57,8 +60,8 @@ def hub_settings(tmp_path: Path, workspaces: dict[str, bool]) -> HubSettings:
             "db": [
                 {
                     "name": "hub",
-                    "plugin": "sqlite",
-                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                    "plugin": "memory",
+                    "url": "memory://",
                     "primary": True,
                 }
             ],
@@ -72,6 +75,8 @@ class LocalHarness(Harness):
     def __init__(self, tmp_path: Path, workspace: str, **fields: Any) -> None:
         super().__init__(tmp_path, **fields)
         self.workspace = workspace
+        self.registry.register(ACTIONS, ScriptAction)
+        self.registry.register(AI, OpenAIProvider)
 
     def service(self, loaded: Settings | None = None) -> UDLService:
         made = super().service(loaded)
@@ -154,16 +159,21 @@ async def test_a_workspace_missing_from_the_config_is_file_only(tmp_path: Path) 
 async def test_run_action_refuses_a_script_action_in_a_file_only_workspace(
     tmp_path: Path,
 ) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    program = scripts / "mine.sh"
+    program.write_text("#!/bin/sh\nexit 0\n")
+    program.chmod(0o755)
     harness = LocalHarness(
         tmp_path,
         "a",
         hub=hub_settings(tmp_path, {"a": False}),
-        automations=AutomationsSettings(scripts_dir=tmp_path / "scripts"),
+        automations=AutomationsSettings(scripts_dir=scripts),
     )
     async with harness.service() as service:
         await service.call(
             "set_action",
-            SetActionRequest(name="mine", plugin="script", options={"command": ["true"]}),
+            SetActionRequest(name="mine", plugin="script", options={"command": ["mine.sh"]}),
         )
         with pytest.raises(NotAllowed, match="hub's machine"):
             await service.call("run_action", {"name": "mine"})
@@ -181,13 +191,19 @@ async def test_an_ai_provider_with_a_command_is_refused_in_a_file_only_workspace
         "a",
         hub=hub_settings(tmp_path, {"a": False}),
     )
+    reset_default_pool()
+    scripts = harness.settings.automations.scripts_dir
+    scripts.mkdir(parents=True, exist_ok=True)
+    program = scripts / "mine.sh"
+    program.write_text("#!/bin/sh\nexit 0\n")
+    program.chmod(0o755)
     async with harness.service() as service:
         await service.call(
             "set_ai_provider",
             {
                 "name": "mine",
                 "plugin": "openai",
-                "options": {"url": "http://127.0.0.1:9", "command": ["true"]},
+                "options": {"url": "http://127.0.0.1:9", "command": ["mine.sh"]},
             },
         )
         answer = AIModelList.model_validate(
