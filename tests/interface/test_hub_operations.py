@@ -9,6 +9,7 @@ and import, through the hub-level registry and its interfaces.
 
 # System Imports
 import json
+import os
 import stat
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -25,6 +26,8 @@ from typer.testing import CliRunner
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import registry, settings
+from udl.automations.events import EventRecord
+from udl.automations.models import SetScheduleRequest
 from udl.config import (
     APISettings,
     AutomationsSettings,
@@ -1023,3 +1026,76 @@ async def test_api_and_mcp_refuse_export_and_import_paths_outside_the_exports_fo
             "/hub/workspaces/import", json={"file": str(outside), "name": "copy"}
         )
         assert refused_import.status_code == 403, refused_import.text
+
+
+async def test_a_failed_export_leaves_no_file_and_raises_the_original_error(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "export.db"
+    manifest = file.with_name(file.name + ".manifest.json")
+
+    async def fail(source: DatabasePlugin, target: DatabasePlugin) -> Any:
+        raise RuntimeError("copy failed halfway")
+
+    monkeypatch.setattr(hub_operations_module, "_copy_workspace", fail)
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        with pytest.raises(RuntimeError, match="copy failed halfway"):
+            await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+    assert not file.exists()
+    assert not manifest.exists()
+
+
+async def test_export_manifest_race_raises_already_exists_and_keeps_the_other_manifest(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "export.db"
+    manifest = file.with_name(file.name + ".manifest.json")
+    real_open = os.open
+
+    def racing_open(path: Any, flags: int, mode: int = 0o777) -> int:
+        fd = real_open(path, flags, mode)
+        if Path(path) == file:
+            manifest.write_text("other export")
+        return fd
+
+    monkeypatch.setattr(os, "open", racing_open)
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        with pytest.raises(AlreadyExists):
+            await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+    assert not file.exists()
+    assert manifest.read_text() == "other export"
+
+
+async def test_exporting_a_suspended_workspace_does_not_start_its_service(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.suspend_workspace(WorkspaceRequest(name="a"))
+
+        async def fail_start(self: UDLService) -> None:
+            raise AssertionError("export must not start the workspace's service")
+
+        monkeypatch.setattr(UDLService, "start", fail_start)
+        file = tmp_path / "export.db"
+        exported = await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        assert exported.manifest.workspace == "a"
+        assert file.exists()
+
+
+async def test_exporting_a_suspended_workspace_does_not_run_a_due_schedule(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await hub.services() as services:
+        service = await services.get("a")
+        await service.set_schedule(SetScheduleRequest(name="tick", cron="* * * * *"))
+        ops = HubOperations(services)
+        await ops.suspend_workspace(WorkspaceRequest(name="a"))
+        file = tmp_path / "export.db"
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        await ops.resume_workspace(WorkspaceRequest(name="a"))
+        resumed = await services.get("a")
+        events = await resumed.db.list_records(EventRecord, RecordQuery())
+        assert events == []
