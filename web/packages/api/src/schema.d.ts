@@ -10147,6 +10147,11 @@ export interface components {
              */
             holder?: string | null;
             /**
+             * Hub Error
+             * @description What is wrong with the hub's own database, when it cannot be read (no passwords).
+             */
+            hub_error?: string | null;
+            /**
              * Last Dispatch
              * @description When an event was last dispatched.
              */

@@ -152,6 +152,8 @@ class RuntimeStatus(BaseModel):
     """How each app's service is (stopped, all, while nothing runs the automations)."""
     workspaces: list[WorkspaceRuntimeStatus] = Field(default_factory=list[WorkspaceRuntimeStatus])
     """Each workspace's runtime on a hub (empty on a standalone udl)."""
+    hub_error: str | None = None
+    """What is wrong with the hub's own database, when it cannot be read (no passwords)."""
 
 
 def check_scripts_dir(settings: Settings) -> None:
@@ -190,7 +192,6 @@ class AutomationRuntime:
         """Whether it holds the lease (and runs the automations)."""
         self._task: asyncio.Task[None] | None = None
         self._stopping = asyncio.Event()
-        self._scheduler_ready = asyncio.Event()
         self.ready = asyncio.Event()
         """Set once the first lease claim has been answered (and its work started, if it got
         the lease), or when the runtime could not start at all."""
@@ -259,27 +260,15 @@ class AutomationRuntime:
             log.warning("Could not claim the automations' lease: %s", e)
             return False
 
-    async def _begin(self) -> _Work | None:
-        self._scheduler_ready.clear()
+    async def _begin(self) -> _Work:
         log.info("This udl runs the automations (as %s)", self.holder)
+        self.active = True
         try:
             await self.service.runner.recover()
         except DatabaseError as e:
             log.warning("Could not read the runs to clean them up: %s", e)
         stop = asyncio.Event()
-        work = _Work(asyncio.create_task(self._serve(stop), name="udl automations' work"), stop)
-        ready = asyncio.create_task(self._scheduler_ready.wait())
-        stopping = asyncio.create_task(self._stopping.wait())
-        try:
-            await asyncio.wait({ready, stopping}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for waiter in (ready, stopping):
-                waiter.cancel()
-        if self._stopping.is_set():
-            await self._end(work)
-            return None
-        self.active = True
-        return work
+        return _Work(asyncio.create_task(self._serve(stop), name="udl automations' work"), stop)
 
     async def _end(self, work: _Work) -> None:
         self.active = False
@@ -292,13 +281,7 @@ class AutomationRuntime:
             group.create_task(self._dispatcher(stop))
             group.create_task(self._forever("run", self.service.runner.serve, stop))
             group.create_task(self._retention(stop))
-            group.create_task(
-                self._forever(
-                    "schedule",
-                    lambda stop: self.service.scheduler.serve(stop, ready=self._scheduler_ready),
-                    stop,
-                )
-            )
+            group.create_task(self._forever("schedule", self.service.scheduler.serve, stop))
             group.create_task(self._forever("watch", self.service.watchers.serve, stop))
             group.create_task(self._forever("apps", self.service.apps.serve, stop))
 
@@ -337,8 +320,6 @@ class AutomationRuntime:
                 await work(stop)
             except Exception:
                 log.exception("The automations' %s loop failed: starting it again", what)
-                if what == "schedule":
-                    self._scheduler_ready.set()
                 await self._pause(timedelta(seconds=1), stop)
 
 

@@ -879,6 +879,8 @@ def status(console: Console, shown: RuntimeStatus) -> None:
         )
     if shown.watchers:
         rows.append(("Watchers", "\n".join(_watcher(found) for found in shown.watchers)))
+    if shown.hub_error is not None:
+        rows.append(("Hub", f"[red]failing[/]: {escape(shown.hub_error)}"))
     if shown.workspaces:
         rows.append(
             ("Workspaces", "\n".join(_workspace_runtime(found) for found in shown.workspaces))
