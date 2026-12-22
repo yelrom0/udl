@@ -314,6 +314,40 @@ def test_the_cli_answers_an_unknown_or_suspended_workspace(hub: Hub) -> None:
     assert "suspended" in suspended.output
 
 
+async def test_a_made_up_agent_token_is_refused_without_starting_unknown_or_suspended(
+    hub: Hub,
+) -> None:
+    async with hub.client() as client:
+        before = hub.calls
+        for workspace in ("nope", "off"):
+            refused = await client.get(
+                "/schedules",
+                headers={"X-UDL-Workspace": workspace, "X-API-Key": "udl_agent_made_up"},
+            )
+            assert refused.status_code == 401
+        assert hub.calls == before
+        assert "off" not in hub.app.state.workspace_services._services
+        assert "nope" not in hub.app.state.workspace_services._services
+        active = await client.get(
+            "/schedules",
+            headers={"X-UDL-Workspace": "a", "X-API-Key": "udl_agent_made_up"},
+        )
+        assert active.status_code == 401
+
+
+def test_the_cli_refuses_a_workspace_for_serve(hub: Hub) -> None:
+    config = write_config(hub.tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(
+        cli_app,
+        ["--config", str(config), "-W", "b", "serve"],
+        obj=hub.make_service,
+        env={"COLUMNS": "200"},
+    )
+    assert result.exit_code == 2
+    assert "serves every workspace" in result.output
+
+
 def test_a_standalone_udl_refuses_another_workspace_on_the_cli(tmp_path: Path) -> None:
     config = tmp_path / "config.toml"
     config.write_text(
