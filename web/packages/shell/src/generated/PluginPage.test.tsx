@@ -12,6 +12,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import type { components, UdlApi } from "@udl/api";
 import { FakeUdl } from "@udl/api/testing";
 import type { JsonObject } from "@udl/ui-sdk";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfirmHost } from "../components/ConfirmHost";
 import { type Point, type Points, Registry } from "../plugins/registry";
@@ -235,6 +236,40 @@ describe("a plugin's generated page", () => {
 		// (It ran itself, once.)
 		await waitFor(() => expect(asked).toHaveLength(1));
 		expect(asked[0]).toEqual({ method: "POST", path: "/integrations/fake/list_things" });
+	});
+
+	it("draws a list's fields disabled on its first frame, before its run on open starts", () => {
+		const fake = new FakeUdl();
+		const one = plugin({
+			name: "fake",
+			title: "Fake",
+			operations: [
+				operation("fake_list_things", {
+					title: "List the things",
+					method: "POST",
+					path: "/integrations/fake/list_things",
+					request_schema: {
+						type: "object",
+						properties: {
+							account: {
+								anyOf: [
+									{ type: "string" },
+									{ type: "array", items: { type: "string" } },
+									{ type: "null" },
+								],
+								title: "Account",
+							},
+						},
+					},
+				}),
+			],
+		});
+		// (A server render is the first frame: effects have not run yet, so the run on open
+		// cannot be what disables the form — it must be disabled as it is first drawn.)
+		const html = renderToStaticMarkup(<PluginPage plugin={one} api={fake.api()} />);
+		const page = document.createElement("div");
+		page.innerHTML = html;
+		expect((within(page).getByLabelText(/^Account/) as HTMLTextAreaElement).disabled).toBe(true);
 	});
 
 	it("sends a fan-out list's account with the rest of its values", async () => {
