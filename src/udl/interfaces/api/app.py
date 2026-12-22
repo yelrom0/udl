@@ -271,12 +271,16 @@ async def _ready(request: Request) -> JSONResponse:
     for name, manager in targets:
         try:
             async with asyncio.timeout(READY_TIMEOUT):
-                healthy = healthy and await manager.database(manager.primary).health()
+                ok = await manager.database(manager.primary).health()
         except Exception as error:  # noqa: BLE001 - readiness reports it, never raises
             log.warning(
                 "The %s database failed its readiness check: %s", name, type(error).__name__
             )
             healthy = False
+        else:
+            if not ok:
+                log.warning("The %s database failed its readiness check", name)
+                healthy = False
     if healthy:
         return JSONResponse({"status": "ok"})
     return JSONResponse({"status": "unavailable"}, 503)

@@ -328,7 +328,7 @@ async def test_ipv4_mapped_ipv6_peer_and_entries_are_matched_as_ipv4(tmp_path: P
 
 
 async def test_readyz_is_unavailable_when_the_primary_database_is_not_healthy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     harness = Harness(tmp_path)
     app = create_app(harness.settings, make_service=harness.service)
@@ -346,6 +346,7 @@ async def test_readyz_is_unavailable_when_the_primary_database_is_not_healthy(
 
     assert response.status_code == 503
     assert response.json() == {"status": "unavailable"}
+    assert "The primary database failed its readiness check" in caplog.text
 
 
 async def test_readyz_is_unavailable_when_the_health_check_raises(
