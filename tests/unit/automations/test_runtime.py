@@ -225,7 +225,7 @@ async def test_a_stop_while_the_runtime_is_beginning_ends_promptly(
 
     async def serve(stop: asyncio.Event, *, ready: asyncio.Event | None = None) -> None:
         entered.set()
-        await asyncio.Event().wait()
+        await stop.wait()
 
     monkeypatch.setattr(service.scheduler, "serve", serve)
     runtime = AutomationRuntime(service, holder="here:1:a")
@@ -233,6 +233,30 @@ async def test_a_stop_while_the_runtime_is_beginning_ends_promptly(
     await asyncio.wait_for(entered.wait(), timeout=2)
     await asyncio.wait_for(runtime.stop(), timeout=2)
     assert not runtime.active
+    assert await leases(service) == []
+
+
+async def test_a_stop_while_the_runtime_is_beginning_does_not_cancel_the_work(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def serve(stop: asyncio.Event, *, ready: asyncio.Event | None = None) -> None:
+        entered.set()
+        try:
+            await asyncio.sleep(0.2)  # (work in progress: a database's answer, or such)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(service.scheduler, "serve", serve)
+    runtime = AutomationRuntime(service, holder="here:1:a")
+    await runtime.__aenter__()
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    await asyncio.wait_for(runtime.stop(), timeout=2)
+    assert not runtime.active
+    assert not cancelled.is_set()
     assert await leases(service) == []
 
 

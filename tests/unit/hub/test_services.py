@@ -13,6 +13,7 @@ runtimes; and the status reports each workspace's runtime separately.
 # System Imports
 import asyncio
 import inspect
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
@@ -39,7 +40,7 @@ from udl.core.models import JobRequest
 from udl.core.service import UDLService
 from udl.db.models import DownloadRecord, JobStatus
 from udl.db.records import Lease, RecordQuery
-from udl.errors import DoesNotExist, ErrorCode, NotAllowed
+from udl.errors import DatabaseError, DoesNotExist, ErrorCode, NotAllowed
 from udl.hub.config import HubSettings, workspace_url
 from udl.hub.manager import workspace_manager
 from udl.hub.records import Workspace, WorkspaceStatus
@@ -401,6 +402,95 @@ async def test_suspending_a_workspace_stops_only_its_runtime(
 def _active(runtimes: WorkspaceRuntimes, name: str) -> bool:
     runtime = runtimes.runtime(name)
     return runtime is not None and runtime.active
+
+
+async def test_a_hanging_workspace_does_not_hold_up_entering_or_the_others(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.actions import fake_action
+
+    found = plugins(fake_action("fake"))
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
+    b = await services.get("b")
+    await add_tick(b, "b")
+    hung = asyncio.Event()
+    original = services.has_work
+
+    async def has_work(workspace: Workspace) -> bool:
+        if workspace.name == "a":
+            await hung.wait()
+        return await original(workspace)
+
+    monkeypatch.setattr(services, "has_work", has_work)
+    runtimes = WorkspaceRuntimes(services)
+    try:
+        await asyncio.wait_for(runtimes.__aenter__(), timeout=2)
+        await until(lambda: _active(runtimes, "b"), clock)
+    finally:
+        hung.set()
+        await runtimes.__aexit__(None, None, None)
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_a_udl_error_is_logged_cleaned_without_a_traceback(
+    tmp_path: Path,
+    clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a", status=WorkspaceStatus.SUSPENDED))
+
+    async def bad_close(name: str) -> None:
+        raise DatabaseError("could not close postgresql://udl:secret@db/udl")
+
+    monkeypatch.setattr(services, "close", bad_close)
+    runtimes = WorkspaceRuntimes(services)
+    try:
+        with caplog.at_level(logging.ERROR):
+            await runtimes.reconcile()
+        [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+        said = record.getMessage()
+        assert "DatabaseError" in said
+        assert "postgresql://udl:***@db/udl" in said
+        assert "secret" not in caplog.text
+        assert record.exc_info is None
+        assert "Traceback" not in caplog.text
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_an_unexpected_workspace_error_keeps_its_traceback(
+    tmp_path: Path,
+    clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a", status=WorkspaceStatus.SUSPENDED))
+
+    async def bad_close(name: str) -> None:
+        raise RuntimeError("a bug in udl")
+
+    monkeypatch.setattr(services, "close", bad_close)
+    runtimes = WorkspaceRuntimes(services)
+    try:
+        with caplog.at_level(logging.ERROR):
+            await runtimes.reconcile()
+        [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert record.exc_info is not None
+        assert "a bug in udl" in caplog.text
+    finally:
+        await services.close_all()
+        await services.hub.close()
 
 
 async def test_a_broken_workspace_does_not_stop_the_others_and_returns(
