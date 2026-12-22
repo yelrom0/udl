@@ -86,8 +86,10 @@ class ForwardedHeaders:
             await self.app(scope, receive, send)
             return
         client = scope.get("client")
-        peer = client[0] if client else None
-        address = _parse_address(peer) if peer else None
+        if client is None:
+            await self.app(scope, receive, send)
+            return
+        address = _parse_address(client[0])
         if address is None or not is_trusted(address, self.networks):
             await self.app(scope, receive, send)
             return
@@ -95,10 +97,7 @@ class ForwardedHeaders:
         forwarded = ", ".join(headers.getlist("x-forwarded-for"))
         if forwarded.strip():
             resolved = client_from_forwarded(str(address), forwarded, self.networks)
-            if client is not None:
-                scope["client"] = (resolved, client[1])
-            else:
-                scope["client"] = (resolved, 0)
+            scope["client"] = (resolved, client[1])
         proto = ", ".join(headers.getlist("x-forwarded-proto"))
         if proto.strip():
             scheme = proto.split(",")[-1].strip().lower()

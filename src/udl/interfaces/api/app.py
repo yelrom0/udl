@@ -191,7 +191,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
 
     app.add_middleware(CalledThroughTheAPI)
     app.add_middleware(ForwardedHeaders, trusted_proxies=settings.hub.trusted_proxies)
-    if public_host is not None or is_local(settings.api.host):
+    if is_local(settings.api.host) or (settings.hub.enabled and public_host is not None):
         app.add_middleware(LocalHostsOnly, public_host=public_host)
     return app
 
@@ -200,8 +200,8 @@ def _mcp_transport_security(
     settings: Settings, public_host: str | None
 ) -> TransportSecuritySettings | None:
     """What the MCP server's own Host and Origin check allows: the loopback names and, when
-    set, `public_url`'s host and origin, on any bind address."""
-    if public_host is None and not is_local(settings.api.host):
+    set, `public_url`'s host and origin. On a non-loopback bind it applies on a hub only."""
+    if not is_local(settings.api.host) and (not settings.hub.enabled or public_host is None):
         return None
     hosts = [
         "127.0.0.1",
@@ -223,7 +223,7 @@ def _mcp_transport_security(
     if public is not None:
         parsed = urlsplit(public)
         netloc = parsed.netloc
-        hosts.extend([netloc, f"{netloc}:*"] if parsed.port is None else [netloc])
+        hosts.append(netloc)
         if public_host is not None:
             bracketed = f"[{public_host}]" if ":" in public_host else public_host
             hosts.extend([public_host, bracketed, f"{bracketed}:*"])

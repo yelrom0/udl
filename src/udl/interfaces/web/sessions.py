@@ -21,6 +21,7 @@ import secrets
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Final
+from urllib.parse import urlsplit
 
 # Package Imports
 from fastapi import FastAPI
@@ -30,7 +31,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 # Local Imports
-from udl.config import Settings
+from udl.config import Settings, normalise_public_url
 from udl.errors import NotAllowed, RateLimited, Unauthorized
 from udl.interfaces.security import (
     API_KEY_HEADER,
@@ -273,12 +274,22 @@ def check_write_origin(
                 hint="A browser sends it: a request without one is not udl's own page.",
             )
         return
-    host = origin.split("://", 1)[-1].split("/", 1)[0]
-    ours = {headers.get("host")}
-    public = settings.public_url
-    if public:
-        ours.add(public.split("://", 1)[-1].split("/", 1)[0])
-    if host not in ours:
+    try:
+        origin_parts = urlsplit(normalise_public_url(origin))
+    except ValueError:
+        origin_parts = None
+    ours: set[str] = set()
+    if origin_parts is not None:
+        host = headers.get("host")
+        if host:
+            try:
+                ours.add(urlsplit(normalise_public_url(f"{origin_parts.scheme}://{host}")).netloc)
+            except ValueError:
+                ours.add(host.lower())
+        public = settings.public_url
+        if public:
+            ours.add(urlsplit(normalise_public_url(public)).netloc)
+    if origin_parts is None or origin_parts.netloc not in ours:
         raise NotAllowed(
             f"A write from {origin} is refused: only udl's own pages may change it",
             hint="Sign in at /ui/login on this server's own address.",

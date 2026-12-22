@@ -16,6 +16,7 @@ from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Final, Self
+from urllib.parse import urlsplit, urlunsplit
 
 # Package Imports
 import platformdirs
@@ -46,6 +47,22 @@ from udl.errors import ConfigError
 from udl.plugins.downloaders.base import FilenameTemplate
 
 APP_NAME: Final[str] = "udl"
+
+_DEFAULT_URL_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
+
+
+def normalise_public_url(url: str) -> str:
+    """A public URL as compared and matched: scheme and host lower-case, the scheme's default
+    port dropped, and no trailing slash."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parts.port
+    if port is not None and port != _DEFAULT_URL_PORTS.get(scheme):
+        host = f"{host}:{port}"
+    return urlunsplit((scheme, host, parts.path.rstrip("/"), parts.query, parts.fragment))
 
 
 def config_dir() -> Path:
@@ -476,16 +493,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _one_public_url(self) -> Self:
-        if (
-            self.hub.enabled
-            and self.hub.public_url is not None
-            and self.web.public_url is not None
-            and str(self.hub.public_url).rstrip("/") != self.web.public_url.rstrip("/")
-        ):
-            raise ValueError(
-                "[hub] public_url and [web] public_url are both set and different: "
-                f"{str(self.hub.public_url).rstrip('/')!r} and {self.web.public_url!r}"
-            )
+        if self.hub.enabled and self.hub.public_url is not None and self.web.public_url is not None:
+            hub_url = normalise_public_url(str(self.hub.public_url))
+            web_url = normalise_public_url(self.web.public_url)
+            if hub_url != web_url:
+                raise ValueError(
+                    "[hub] public_url and [web] public_url are both set and different: "
+                    f"{hub_url!r} and {web_url!r}"
+                )
         return self
 
     @property
@@ -493,8 +508,12 @@ class Settings(BaseSettings):
         """The URL other machines reach this udl at: on a hub, [hub] public_url (or [web]'s
         when only it is set); on a standalone node, [web] public_url."""
         if self.hub.enabled and self.hub.public_url is not None:
-            return str(self.hub.public_url).rstrip("/")
-        return self.web.public_url.rstrip("/") if self.web.public_url else self.web.public_url
+            return normalise_public_url(str(self.hub.public_url))
+        return (
+            normalise_public_url(self.web.public_url)
+            if self.web.public_url
+            else self.web.public_url
+        )
 
     @property
     def config_file(self) -> Path | None:

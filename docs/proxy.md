@@ -22,14 +22,18 @@ api_key = "a long random secret"
 - The client address is the right-most `X-Forwarded-For` entry that is not itself a trusted
   proxy. Entries to its left are the client's own claim and are never believed. A malformed
   entry ends the walk at the last good address.
-- `X-Forwarded-Host` is never believed. The Host check accepts loopback names and addresses and
-  the host in `public_url` (on any bind address, including `0.0.0.0`); any other Host gets
-  `421`.
-- `[hub] public_url` and `[web] public_url`, when both are set, must be the same URL. The
+- `X-Forwarded-Host` is never believed. On a hub, the Host check accepts loopback names and
+  addresses and the host in `public_url` (on any bind address, including `0.0.0.0`); any other
+  Host gets `421`. On a standalone node the check applies on a loopback bind (accepting
+  `public_url`'s host there too); a standalone node on `0.0.0.0` keeps answering any Host, as
+  before.
+- `[hub] public_url` and `[web] public_url`, when both are set, must be the same URL after
+  normalisation (lower-case host, the scheme's default port dropped, no trailing slash). The
   effective `public_url` is used for OAuth callbacks, cookie security and the Host check.
 - `udl serve` refuses to start when `public_url`'s host is not loopback and `api.api_key` is
-  unset. On a hub, every request without a key is the owner; behind a proxy, anyone who finds
-  the public URL would otherwise be the owner.
+  unset. This applies to standalone udls as well as hubs (a change for standalone nodes, which
+  only warned before): behind a proxy, anyone who finds the public URL would otherwise be the
+  owner.
 - `/healthz` answers any Host, without a key, with `{"status": "ok"}` and never touches the
   database. `/readyz` does the same after checking the primary database's health; if that
   check fails, raises, or takes over 2 s, it answers 503 with `{"status": "unavailable"}` and
@@ -139,6 +143,7 @@ curl -H 'Host: 192.0.2.10' http://127.0.0.1:8765/healthz
 ```
 
 `/healthz` always answers `{"status": "ok"}`. `/readyz` answers `{"status": "ok"}` when the
-primary database is healthy and `{"status": "unavailable"}` (503) when it is not. A request to
-any other path with a Host that is neither loopback nor `public_url`'s host is refused with
-`421`, even from a trusted proxy, and `X-Forwarded-Host` cannot change that.
+primary database is healthy and `{"status": "unavailable"}` (503) when it is not. Where the
+Host check applies (on a hub, on any bind address; on a standalone node, on a loopback bind),
+a request to any other path with a Host that is neither loopback nor `public_url`'s host is
+refused with `421`, even from a trusted proxy, and `X-Forwarded-Host` cannot change that.
