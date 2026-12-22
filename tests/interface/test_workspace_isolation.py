@@ -17,7 +17,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 # Package Imports
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from pymongo import MongoClient
 from sqlalchemy.exc import DBAPIError
 
@@ -31,6 +31,7 @@ from udl.config import AISettings, AutomationsSettings, Settings
 from udl.core.jobs import InstanceLock
 from udl.core.operations import Operation
 from udl.core.service import UDLService
+from udl.db.manager import DBManager
 from udl.db.models import (
     DownloadQuery,
     DownloadRecord,
@@ -41,6 +42,7 @@ from udl.db.models import (
 )
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import UDLError
+from udl.hosts.shell import Host
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.hub.services import WorkspaceServices
@@ -153,6 +155,7 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
     ),
     "delete_cookies": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "delete_host": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
+    "set_host": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "set_account": (
         {"DoesNotExist"},
         "workspace b has no such account to edit; the gmail and github integrations are not here",
@@ -382,10 +385,15 @@ def _markers(record: Record) -> set[str]:
     return markers
 
 
-def _placeholder(name: str, annotation: Any) -> Any:
-    """A minimal valid value for a required request field."""
-    if annotation is uuid.UUID or str(annotation) == "<class 'uuid.UUID'>":
+def _placeholder(name: str, annotation: object) -> object:
+    """A minimal valid value for a required request field.
+
+    The table below is the whole set of required request fields the proof knows how to fill; a
+    new required field fails here (with its name and type) until its placeholder is added."""
+    if annotation is uuid.UUID:
         return uuid.uuid4()
+    if annotation is Host:
+        return Host.example()
     if name == "url":
         return "http://127.0.0.1:9/"
     if name == "urls":
@@ -419,16 +427,22 @@ def _placeholder(name: str, annotation: Any) -> Any:
     raise AssertionError(f"no placeholder for required field {name!r} of {annotation!r}")
 
 
-def _request(op: Operation, overrides: dict[str, Any] | None = None) -> BaseModel:
-    values: dict[str, Any] = {}
+def _request(op: Operation, overrides: dict[str, object] | None = None) -> BaseModel:
+    values: dict[str, object] = {}
     for field_name, info in op.request.model_fields.items():
         if info.is_required():
             values[field_name] = _placeholder(field_name, info.annotation)
     if op.name == "set_schedule":
+        # (A schedule needs a cron expression, and the request leaves it optional.)
         values.setdefault("cron", "* * * * *")
     if overrides:
         for key, value in overrides.items():
-            if key in op.request.model_fields and value is not None:
+            info = op.request.model_fields.get(key)
+            if info is None or value is None:
+                continue
+            if info.annotation is Host and isinstance(value, str):
+                values[key] = Host.example().model_copy(update={"name": value})
+            else:
                 values[key] = value
     return op.request.model_validate(values)
 
@@ -439,17 +453,18 @@ def _text(response: object) -> str:
     return str(response)
 
 
-def _identifiers(record: Record | Site | Strategy | DownloadRecord) -> dict[str, Any]:
+def _identifiers(record: Record | Site | Strategy | DownloadRecord) -> dict[str, object]:
     """The values a request can use to name this record, by request field name."""
-    found: dict[str, Any] = {}
+    found: dict[str, object] = {}
     data = record.model_dump()
     if "id" in data:
         found["id"] = data["id"]
     if isinstance(data.get("name"), str):
         found["name"] = data["name"]
     for field_name in ("site", "host", "account", "plugin", "key", "project"):
-        if isinstance(data.get(field_name), str):
-            found[field_name] = data[field_name]
+        value = data.get(field_name)
+        if isinstance(value, str) and value:
+            found[field_name] = value
     kind = type(record).__name__
     if kind == "Site" and isinstance(data.get("key"), str):
         found["site"] = data["key"]
@@ -573,10 +588,7 @@ async def _prove(
             overrides = {
                 key: value for key, value in identifiers.items() if key in op.request.model_fields
             }
-            try:
-                request = _request(op, overrides)
-            except ValidationError:
-                continue
+            request = _request(op, overrides)
             request_text = _text(request)
             for label, service in (("a", a), ("b", b)):
                 try:
@@ -649,10 +661,7 @@ async def _prove(
             }
             if not overrides:
                 continue
-            try:
-                request = _request(op, overrides)
-            except ValidationError:
-                continue
+            request = _request(op, overrides)
             request_text = _text(request)
             try:
                 response = await op.method(b, request)
@@ -712,25 +721,25 @@ class _LeakyDB:
     """`b`'s database manager, except one record kind is answered from `a`'s database."""
 
     def __init__(
-        self, own: Any, other: Any, kind: type[Record], *, include_get: bool = True
+        self, own: DBManager, other: DBManager, kind: type[Record], *, include_get: bool = True
     ) -> None:
         self._own = own
         self._other = other
         self._kind = kind
         self._include_get = include_get
 
-    async def list_records(self, kind: type[Record], query: RecordQuery) -> Any:
+    async def list_records(self, kind: type[Record], query: RecordQuery) -> list[Record]:
         # (A lookup by key is a get, not a list: leak only the listing.)
         if kind is self._kind and "key" not in query.where:
             return await self._other.list_records(kind, query)
         return await self._own.list_records(kind, query)
 
-    async def get_record(self, kind: type[Record], record_id: uuid.UUID) -> Any:
+    async def get_record(self, kind: type[Record], record_id: uuid.UUID) -> Record | None:
         if kind is self._kind and self._include_get:
             return await self._other.get_record(kind, record_id)
         return await self._own.get_record(kind, record_id)
 
-    def __getattr__(self, name: str) -> Any:
+    def __getattr__(self, name: str) -> object:
         return getattr(self._own, name)
 
 

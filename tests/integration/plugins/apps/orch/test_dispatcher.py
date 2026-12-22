@@ -17,14 +17,7 @@ dispatcher does with it.
 import asyncio
 import contextlib
 import re
-from collections.abc import (
-    AsyncGenerator,
-    AsyncIterator,
-    Awaitable,
-    Callable,
-    Iterator,
-    Sequence,
-)
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -503,7 +496,7 @@ async def service_for(tmp_path: Path, connection: DBConnectionConfig) -> AsyncGe
 
 @pytest.fixture
 async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
-    """A service with a project (with rules), its feature, an agent, and one queued task."""
+    """A service with a project (with rules), its feature, an agent, and two queued tasks."""
     async with service_for(
         tmp_path,
         DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True),
@@ -1273,11 +1266,9 @@ async def test_only_so_many_agents_are_mid_turn_at_once(
     """(The card's 5: `max_agents_running` agents mid-turn at once, the rest waiting.)"""
 
     midturn: list[str] = []
-    started = asyncio.Event()
 
     async def hold(runner: FakeRunner, session: SessionRef) -> AsyncIterator[AgentEvent]:
         midturn.append(session.id)
-        started.set()
         await runner.waiting(session)  # (a turn that only ends when its session is stopped)
         yield TextDelta(text="done.")
 
@@ -1317,11 +1308,20 @@ async def test_only_so_many_agents_are_mid_turn_at_once(
         )
         running_task = asyncio.ensure_future(found.run())
         try:
-            for _ in range(20):
-                if midturn:
-                    break
-                await clock.advance(timedelta(seconds=31))
-                await asyncio.wait_for(started.wait(), timeout=10)
+            async with asyncio.timeout(15):
+                # (Both agents have their session; the second is either in its turn, if the cap is
+                # ignored, or waiting for a place: wait for whichever it is before counting.)
+                for _ in range(2000):
+                    waiting = found._turns._waiters  # pyright: ignore[reportPrivateUsage]
+                    if (
+                        len(midturn) >= 1
+                        and len(STORE.specs) >= 2
+                        and (len(midturn) >= 2 or waiting)
+                    ):
+                        break
+                    await asyncio.sleep(0.005)
+                else:
+                    raise AssertionError("the agents did not reach their turns")
             turning = len(midturn)
         finally:
             running_task.cancel()
