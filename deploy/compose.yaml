@@ -19,7 +19,10 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U udl -d udl"]
+      # On first start postgres runs a temporary socket-only server; pg_isready without a
+      # host sees that one and reports healthy before the real server is ready. The TCP host
+      # waits for the real server.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U udl -d udl"]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -27,6 +30,10 @@ services:
   udl:
     image: ${UDL_IMAGE:-ghcr.io/yelrom0/udl:latest}
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     env_file:
       - ${UDL_ENV_FILE:-./env}
     ports:

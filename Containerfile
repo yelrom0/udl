@@ -13,7 +13,8 @@ RUN mkdir -p src/udl/interfaces/web src/udl/plugins/apps/orch \
     && pnpm -C web build
 
 # Install udl and its runtime dependencies (the postgres extra, no dev tools, no browser) into
-# /app/.venv. The web build is put in place first so it is included in the installed package.
+# /app/.venv. Dependencies are installed first, so a source-only rebuild is quick; the web
+# build is put in place before the final install so it is included in the package.
 FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS build
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=uv /uvx /usr/local/bin/uvx
@@ -23,6 +24,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/app/.venv
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-dev --no-install-project --extra postgres
 COPY src ./src
 COPY --from=web /src/src/udl/interfaces/web/dist ./src/udl/interfaces/web/dist
 COPY --from=web /src/src/udl/plugins/apps/orch/ui ./src/udl/plugins/apps/orch/ui
@@ -30,6 +32,9 @@ RUN uv sync --locked --no-dev --no-editable --extra postgres \
     && chmod -R a-w /app
 
 FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS runtime
+ARG UDL_REVISION=unknown
+LABEL org.opencontainers.image.source="https://github.com/yelrom0/udl" \
+      org.opencontainers.image.revision="${UDL_REVISION}"
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH" \
@@ -43,7 +48,7 @@ RUN groupadd --gid 10001 udl \
     && chown 10001:10001 /data /data/udl \
     && chmod 0750 /data/udl
 WORKDIR /app
-COPY --from=build /app /app
+COPY --from=build /app/.venv /app/.venv
 USER 10001:10001
 EXPOSE 8765
 VOLUME ["/data"]

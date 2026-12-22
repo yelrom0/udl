@@ -54,14 +54,19 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Log in to GHCR
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
 
-      - name: Build and push
+      - name: Build
+        id: build
         env:
           IMAGE: ghcr.io/${{ github.repository }}
         run: |
           set -euo pipefail
-          names=("$IMAGE:$GITHUB_SHA" "$IMAGE:latest")
+          commit=$(git rev-parse HEAD)
+          names=("$IMAGE:$commit" "$IMAGE:latest")
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             names+=("$IMAGE:${GITHUB_REF_NAME}")
           fi
@@ -69,7 +74,26 @@ jobs:
           for name in "${names[@]}"; do
             args+=(-t "$name")
           done
-          docker build "${args[@]}" -f Containerfile .
+          docker build "${args[@]}" \
+            --build-arg UDL_REVISION="$commit" \
+            -f Containerfile .
+          printf 'tag=%s\n' "$IMAGE:$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Check the built image
+        env:
+          UDL_CHECK_IMAGE: ${{ steps.build.outputs.tag }}
+        run: make image-check
+
+      - name: Push
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          names=("$IMAGE:$commit" "$IMAGE:latest")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            names+=("$IMAGE:${GITHUB_REF_NAME}")
+          fi
           for name in "${names[@]}"; do
             docker push "$name"
           done

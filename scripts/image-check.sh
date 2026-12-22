@@ -8,7 +8,12 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 
 PROJECT="udl-image-check-$$-$(date +%s)"
-IMAGE="udl-image-check:${PROJECT}"
+EXTERNAL_IMAGE=${UDL_CHECK_IMAGE:-}
+if [ -n "$EXTERNAL_IMAGE" ]; then
+	IMAGE=$EXTERNAL_IMAGE
+else
+	IMAGE="udl-image-check:${PROJECT}"
+fi
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/udl-image-check.XXXXXX")
 
 fail() {
@@ -26,7 +31,7 @@ cleanup() {
 	if [ -n "${TMP:-}" ] && [ -f "$TMP/compose.yaml" ]; then
 		compose down -v --remove-orphans >/dev/null 2>&1 || true
 	fi
-	if [ -n "${IMAGE:-}" ]; then
+	if [ -z "${EXTERNAL_IMAGE:-}" ] && [ -n "${IMAGE:-}" ]; then
 		docker image rm -f "$IMAGE" >/dev/null 2>&1 || true
 	fi
 	if [ -n "${TMP:-}" ]; then
@@ -42,8 +47,22 @@ if command -v flock >/dev/null 2>&1; then
 	flock 9
 fi
 
-echo "image-check: building $IMAGE"
-docker build -t "$IMAGE" -f Containerfile "$ROOT"
+if [ -n "$EXTERNAL_IMAGE" ]; then
+	echo "image-check: checking $IMAGE"
+else
+	echo "image-check: building $IMAGE"
+	REVISION=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
+	docker build -t "$IMAGE" --build-arg UDL_REVISION="$REVISION" -f Containerfile "$ROOT"
+fi
+
+source_label=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$IMAGE")
+[ "$source_label" = "https://github.com/yelrom0/udl" ] ||
+	fail "image source label is '$source_label'"
+revision_label=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")
+[ -n "$revision_label" ] || fail "image revision label is empty"
+if [ -z "$EXTERNAL_IMAGE" ] && [ "$revision_label" != "$REVISION" ]; then
+	fail "image revision label is '$revision_label', not '$REVISION'"
+fi
 
 PORT=$(python3 - <<'PY'
 import socket
@@ -91,11 +110,10 @@ fi
 
 # A created container (never started yet): restore a file into /data/udl before first start.
 compose create
-docker run --rm --user 0 --entrypoint sh -v "$TMP:/work" "$IMAGE" -c \
-	'printf "restore probe\n" > /work/probe.txt && chown 10001:10001 /work/probe.txt && chmod 644 /work/probe.txt'
-SOURCE_STAT=$(stat -c '%u:%g %a' "$TMP/probe.txt")
+printf "restore probe\n" >"$TMP/probe.txt"
 UDL_CONTAINER=$(compose ps -aq udl)
-docker cp -a "$TMP/probe.txt" "$UDL_CONTAINER:/data/udl/probe.txt"
+tar --owner=10001 --group=10001 --mode=600 -cf - -C "$TMP" probe.txt |
+	docker cp -a - "$UDL_CONTAINER:/data/udl"
 
 # PostgreSQL starts alone, and its own socket needs no password inside its container.
 compose up -d postgres
@@ -116,7 +134,10 @@ if grep -q '^UDL_API__API_KEY=' <<<"$pg_env" || grep -q '^PGPASSWORD=' <<<"$pg_e
 fi
 
 # First run: hub init, then start.
-compose run --rm udl hub init
+init_out=$(compose run --rm udl hub init 2>&1)
+if grep -Fq "$API_KEY" <<<"$init_out" || grep -Fq "$PG_PASSWORD" <<<"$init_out"; then
+	fail "a secret is in hub init's output"
+fi
 compose up -d
 
 wait_ready() {
@@ -129,7 +150,15 @@ wait_ready() {
 	compose logs --no-color || true
 	fail "/readyz did not answer 200"
 }
+check_logs() {
+	local logs
+	logs=$(compose logs --no-color 2>&1)
+	if grep -Fq "$API_KEY" <<<"$logs" || grep -Fq "$PG_PASSWORD" <<<"$logs"; then
+		fail "a secret is in the logs"
+	fi
+}
 wait_ready
+check_logs
 
 # The built web UI is served at /ui/.
 ui=$(curl -fsS "http://127.0.0.1:$PORT/ui/")
@@ -161,7 +190,7 @@ pg_bindings=$(docker inspect --format '{{range $p, $conf := .NetworkSettings.Por
 
 # The restored file kept its owner and mode, and udl reads it.
 probe=$(compose exec -T udl stat -c '%u:%g %a' /data/udl/probe.txt | tr -d '\r')
-[ "$probe" = "$SOURCE_STAT" ] || fail "restored file is $probe, not $SOURCE_STAT"
+[ "$probe" = "10001:10001 600" ] || fail "restored file is $probe, not 10001:10001 600"
 content=$(compose exec -T udl cat /data/udl/probe.txt | tr -d '\r')
 [ "$content" = "restore probe" ] || fail "udl could not read the restored file: '$content'"
 dir_owner=$(compose exec -T udl stat -c '%u:%g' /data/udl | tr -d '\r')
@@ -196,9 +225,6 @@ history=$(docker history --no-trunc --format '{{.CreatedBy}}' "$IMAGE")
 if grep -Fq "$API_KEY" <<<"$history" || grep -Fq "$PG_PASSWORD" <<<"$history"; then
 	fail "a secret is in the image history"
 fi
-logs=$(compose logs --no-color 2>&1)
-if grep -Fq "$API_KEY" <<<"$logs" || grep -Fq "$PG_PASSWORD" <<<"$logs"; then
-	fail "a secret is in the logs"
-fi
+check_logs
 
 echo "image-check: passed"

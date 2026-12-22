@@ -17,8 +17,10 @@ chmod 600 env
 
 Edit `config.toml` to set `[hub] public_url` to the URL people and devices use (for example
 `https://hub.example.com`; the default is `http://localhost:8765`). It holds nothing secret.
+Make it readable by uid `10001` (the image's user), for example `chmod 644 config.toml`.
 
-Fill in both values in `env`:
+Fill in both values in `env`, for example with `openssl rand -hex 32` (a `$` in an env file is
+read by Compose as a variable, so use plain hexadecimal values):
 
 - `UDL_API__API_KEY`: a long random string, sent in the `X-API-Key` header and used to sign in
   to the web UI;
@@ -71,13 +73,15 @@ so a dump or restore runs there with `docker compose exec postgres`, for example
 docker compose exec postgres psql -U udl -d udl -c 'select 1'
 ```
 
-To restore the secret store into a container that has been created but not yet started:
+To restore the secret store (mode `0600`) into a container that has been created but not yet
+started:
 
 ```sh
 docker compose create
-docker cp -a /path/to/secrets.json "$(docker compose ps -aq udl):/data/udl/secrets.json"
+tar --owner=10001 --group=10001 --mode=600 -cf - -C /path/to secrets.json |
+  docker cp -a - "$(docker compose ps -aq udl):/data/udl"
 docker compose up -d
 ```
 
-`docker cp -a` keeps the file's owner and mode, and the `/data/udl` folder in the image lets a
+The tar stream keeps the file's owner and mode, and the `/data/udl` folder in the image lets a
 new volume receive it before the first start.
