@@ -281,7 +281,7 @@ describe("reading what udl answers", () => {
 			"unexpected answer (user)",
 		);
 
-		serve(200, { options: { challenge: "x" } });
+		serve(200, { challenge: "x" });
 		expect(await api.passkeySignInOptions("alice")).toEqual({ challenge: "x" });
 		expect(await api.registerPasskeyOptions("alice")).toEqual({ challenge: "x" });
 

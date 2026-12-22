@@ -44,6 +44,13 @@ function whenDate(iso: string): string {
 	return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString();
 }
 
+function dayText(date: Date): string {
+	const year = date.getFullYear();
+	const month = String(date.getMonth() + 1).padStart(2, "0");
+	const day = String(date.getDate()).padStart(2, "0");
+	return `${year}-${month}-${day}`;
+}
+
 function Card({ title, children }: { title: string; children: ReactNode }) {
 	return (
 		<section className="card border border-base-300 bg-base-100">
@@ -730,6 +737,9 @@ function TokensSection({
 	const [issued, setIssued] = useState<string | null>(null);
 	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 	const [busy, setBusy] = useState<string | null>(null);
+	const today = new Date();
+	const minEnd = dayText(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1));
+	const maxEnd = dayText(new Date(today.getFullYear() + 1, today.getMonth(), today.getDate()));
 
 	const toggle = (list: string[], value: string): string[] =>
 		list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
@@ -962,6 +972,8 @@ function TokensSection({
 						id="account-token-expires"
 						className="input w-full"
 						type="date"
+						min={minEnd}
+						max={maxEnd}
 						value={expires}
 						onChange={(event) => setExpires(event.target.value)}
 					/>

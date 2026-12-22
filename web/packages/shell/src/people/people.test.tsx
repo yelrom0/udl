@@ -1225,7 +1225,16 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		fireEvent.change(await screen.findByLabelText("Token name"), {
+		await screen.findByLabelText("Token name");
+		const endDate = screen.getByLabelText("End date") as HTMLInputElement;
+		const now = new Date();
+		const day = (date: Date) =>
+			`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
+				date.getDate(),
+			).padStart(2, "0")}`;
+		expect(endDate.min).toBe(day(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)));
+		expect(endDate.max).toBe(day(new Date(now.getFullYear() + 1, now.getMonth(), now.getDate())));
+		fireEvent.change(screen.getByLabelText("Token name"), {
 			target: { value: "New token" },
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Make token" }));
@@ -1449,7 +1458,7 @@ describe("the account page", () => {
 		expect(await screen.findByText("Choose at least one workspace for the token.")).toBeTruthy();
 		expect(calls.some((call) => call.path === "/auth/account/tokens")).toBe(false);
 
-		fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-05-01" } });
+		fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2027-05-01" } });
 		fireEvent.click(screen.getByRole("checkbox", { name: "default" }));
 		fireEvent.click(screen.getByRole("button", { name: "Make token" }));
 		expect(await screen.findByText("udl_pat_secretvalue")).toBeTruthy();
@@ -1457,7 +1466,7 @@ describe("the account page", () => {
 			name: "New",
 			scopes: ["read", "write"],
 			workspaces: ["default"],
-			expires_at: new Date("2026-05-01T23:59:59").toISOString(),
+			expires_at: new Date("2027-05-01T23:59:59").toISOString(),
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Copy token" }));
 		expect(writeText).toHaveBeenCalledWith("udl_pat_secretvalue");

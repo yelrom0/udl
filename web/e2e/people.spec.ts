@@ -184,6 +184,42 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	}
 });
 
+test("the people pages fit a phone and work from the keyboard", async ({ page }) => {
+	const { url } = hub();
+	const handle = unique("dana");
+	const token = await makeInvite(`${handle}@example.com`);
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.goto(`${url}/ui/invite#${token}`);
+	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
+	const fits = async () =>
+		page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+	expect(await fits()).toBe(true);
+
+	const tabTo = async (id: string) => {
+		for (let press = 0; press < 40; press += 1) {
+			await page.keyboard.press("Tab");
+			if ((await page.evaluate(() => document.activeElement?.id)) === id) {
+				return;
+			}
+		}
+		throw new Error(`could not reach ${id} with Tab`);
+	};
+	await tabTo("invite-handle");
+	await page.keyboard.type(handle);
+	expect(await page.getByLabel("Handle").inputValue()).toBe(handle);
+	await tabTo("invite-name");
+	await page.keyboard.type("Dana");
+	expect(await page.getByLabel("Name").inputValue()).toBe("Dana");
+	await page.keyboard.press("Tab");
+	await page.keyboard.press("Tab");
+	expect(await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "")).toBe(
+		"Use a password and authenticator app",
+	);
+	await page.keyboard.press("Enter");
+	await expect(page.getByLabel("Password")).toBeVisible();
+	expect(await fits()).toBe(true);
+});
+
 test("accepts a passkey invitation with a virtual authenticator and signs in with it", async ({
 	page,
 }) => {
