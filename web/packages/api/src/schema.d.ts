@@ -6964,6 +6964,33 @@ export interface components {
         HostTransport: "local" | "ssh";
         HttpURL: string;
         /**
+         * HubSettings
+         * @description The [hub] table: whether this node is a hub, its own database, and workspace URLs.
+         */
+        HubSettings: {
+            /**
+             * Db
+             * @description The hub's own database connections, shaped like [db.connections].
+             */
+            db?: components["schemas"]["DBConnectionConfig"][];
+            /**
+             * Enabled
+             * @description Whether this node is a hub, serving workspaces.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Public Url
+             * @description The URL other machines reach this hub at (devices, OAuth and passkeys).
+             */
+            public_url?: string | null;
+            /**
+             * Workspace Db
+             * @description The URL template of each workspace's database, with `{workspace}` in it.
+             */
+            workspace_db?: string;
+        };
+        /**
          * ImportChainsRequest
          * @description Save the tag chains in a chain file.
          */
@@ -11223,6 +11250,7 @@ export interface components {
              * @default 3
              */
             heal_threshold: number;
+            hub?: components["schemas"]["HubSettings"];
             /** Integrations */
             integrations?: {
                 [key: string]: {
