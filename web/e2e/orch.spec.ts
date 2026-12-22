@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
-import { API_KEY, SIGNED_IN } from "./helpers";
 
 /**
  * 29.2's proof, in a real browser: `web/plugins/orch` is the orchestrator's own UI plugin,
@@ -182,16 +181,10 @@ async function restarted(page: Page): Promise<void> {
 	await expect
 		.poll(async () => (await page.request.get("/docs")).ok(), { timeout: 120_000 })
 		.toBe(true);
-	// (The browser signs in again, as a person would: the page it is on is from the server that
-	// has just stopped.)
-	await page.goto("/ui/login");
-	await page.getByLabel("API key").fill(API_KEY);
-	await page.getByRole("button", { name: "Sign in" }).click();
+	// (The session lives in udl's database, so the browser is still paired after the restart:
+	// reloading the page it is on goes straight to the dashboard, with no sign-in.)
+	await page.reload();
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
-	// (Sessions live in udl's memory, so the restart signed every browser out: this one signed in
-	// again, and the file the other specs start from is refreshed with it — the suite runs one
-	// spec at a time (workers: 1), so a later spec is signed in.)
-	await page.context().storageState({ path: SIGNED_IN });
 }
 
 /** Where the story's checkout and its origin are. */

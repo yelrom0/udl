@@ -41,6 +41,7 @@ from udl.interfaces.cli.commands import (
     servers,
     sites,
     system,
+    web,
 )
 from udl.interfaces.cli.common import EXIT_USAGE, Runtime, fail
 from udl.log import configure_logging
@@ -219,6 +220,7 @@ app.add_typer(system.config, name="config")
 app.command("serve")(servers.serve)
 app.command("mcp")(servers.mcp)
 app.add_typer(browser.app, name="browser")
+app.add_typer(web.app, name="web")
 app.add_typer(accounts.app, name="accounts")
 app.add_typer(fetch.app, name="fetch")
 # (The automations': events, subs, actions, runs, schedules and status; the accounts', the
@@ -239,6 +241,7 @@ add_commands(
         ("fetch",): fetch.app,
         ("browser",): browser.app,
         ("browser", "cookies"): browser.cookies,
+        ("web",): web.app,
     },
 )
 

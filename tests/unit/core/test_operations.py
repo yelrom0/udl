@@ -150,6 +150,10 @@ def test_every_operation_says_whether_it_is_admin() -> None:
         # token is (an agent never gets it: it has no MCP tool).
         "get_secrets_status": False,
         "set_onepassword_token": True,
+        # The web UI's: pairing a browser and ending a session are the owner's own.
+        "pair_browser": True,
+        "list_browsers": True,
+        "forget_browser": True,
     }
 
 

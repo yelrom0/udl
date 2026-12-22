@@ -107,6 +107,7 @@ function draw(path: string) {
 
 beforeEach(() => {
 	startFakingMatchMedia();
+	window.history.replaceState({}, "", "/");
 	session.setState({ state: "unknown" });
 	clear();
 	localStorage.clear();
@@ -181,13 +182,91 @@ describe("the shell", () => {
 		draw("/ui/downloads");
 
 		expect(await screen.findByRole("heading", { level: 1, name: "udl" })).toBeTruthy();
-		expect(screen.getByText("This server needs its API key.")).toBeTruthy();
+		expect(screen.getByText("This browser isn't paired with udl yet.")).toBeTruthy();
+		expect(screen.getByText("udl web open")).toBeTruthy();
+		expect(screen.getByText("udl web pair")).toBeTruthy();
+		expect(screen.queryByLabelText("API key")).toBeNull();
 		expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+	});
+
+	it("pairs this browser with the one-time code in the URL's fragment", async () => {
+		window.history.replaceState({}, "", "/ui/pair#code-123");
+		let paired = false;
+		const bodies: (string | null | undefined)[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+				if (input === "/session") {
+					bodies.push(init?.body as string | null | undefined);
+					paired = true;
+					return Promise.resolve(new Response(null, { status: 204 }));
+				}
+				if (!paired) {
+					return Promise.resolve(
+						answer(401, { code: "unauthorized", message: "This udl server needs its API key" }),
+					);
+				}
+				return Promise.resolve(
+					answer(200, pathOf(input) === "/downloads" ? { downloads: [] } : EMPTY),
+				);
+			}),
+		);
+		draw("/ui/pair");
+
+		await waitFor(() => {
+			expect(session.getState().state).toBe("signed-in");
+		});
+		expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
+		expect(bodies).toEqual([JSON.stringify({ pairing: "code-123" })]);
+		expect(window.location.hash).toBe("");
+	});
+
+	it("says a pairing code was spent, expired or unknown", async () => {
+		window.history.replaceState({}, "", "/ui/pair#spent");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL) => {
+				if (input === "/session") {
+					return Promise.resolve(
+						answer(401, {
+							code: "unauthorized",
+							message: "This pairing code is not valid or has expired",
+						}),
+					);
+				}
+				return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
+			}),
+		);
+		draw("/ui/pair");
+
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This pairing code is not valid or has expired",
+		);
+		expect(window.location.hash).toBe("");
+	});
+
+	it("says a pairing link has no code", async () => {
+		const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+			if (input === "/session") {
+				return Promise.resolve(new Response(null, { status: 204 }));
+			}
+			return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
+		});
+		vi.stubGlobal("fetch", fetchSpy);
+		draw("/ui/pair");
+
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This pairing link has no code.",
+		);
+		expect(fetchSpy).not.toHaveBeenCalledWith("/session", expect.anything());
 	});
 
 	it("signs in with the key, and lands on the dashboard", async () => {
 		udl({ signedIn: false });
 		draw("/ui/login");
+		fireEvent.click(await screen.findByRole("button", { name: "Use the API key instead" }));
 		const key = await screen.findByLabelText("API key");
 
 		fireEvent.change(key, { target: { value: "s3cret" } });
@@ -208,7 +287,7 @@ describe("the shell", () => {
 		udl({ signedIn: false });
 		fireEvent.click(screen.getAllByRole("link", { name: "Dashboard" })[0] as HTMLElement);
 
-		expect(await screen.findByLabelText("API key")).toBeTruthy();
+		expect(await screen.findByText("This browser isn't paired with udl yet.")).toBeTruthy();
 		expect(session.getState().state).toBe("signed-out");
 	});
 
@@ -566,6 +645,7 @@ describe("the shell", () => {
 			}),
 		);
 		draw("/ui/login");
+		fireEvent.click(await screen.findByRole("button", { name: "Use the API key instead" }));
 		fireEvent.change(await screen.findByLabelText("API key"), { target: { value: "wrong" } });
 		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
@@ -586,6 +666,7 @@ describe("the shell", () => {
 			}),
 		);
 		draw("/ui/login");
+		fireEvent.click(await screen.findByRole("button", { name: "Use the API key instead" }));
 		fireEvent.change(await screen.findByLabelText("API key"), { target: { value: "x" } });
 		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 

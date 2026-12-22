@@ -275,11 +275,19 @@ next task that needed it a step closer. A task merged into a promotion branch wa
 
 ```sh
 udl serve
+udl web open                        # pair this machine's browser and open the dashboard
 ```
 
 `http://127.0.0.1:8000/ui` is the shell: the board (a drag is an assignment), the inbox, the agents
 with their transcripts, the chat sidebar, and the progress page — the burn-up of merged points, the
 forecast, and the hours a point has really taken.
+
+A browser is paired once, with a one-time link: `udl web open` does it for this machine's browser
+with no API key typed (the link goes through a 0600 file, never the command line). On another
+device, run `udl web pair` there and open the link it prints. A pairing works once and for five
+minutes (`[web] pairing_minutes`); the session it gives lasts `[web] session_hours` (30 days by
+default), is kept in the database so a restart of `udl serve` does not sign anyone out, and slides
+while it is used. `udl web browsers` lists paired browsers and `udl web forget <id>` ends one.
 
 ## Agents on another host
 

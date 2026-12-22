@@ -34,7 +34,8 @@ export const Route = createRootRoute({
 		// (Asked once a visit: the store keeps the answer, and signing in or out sets it.)
 		const known = session.getState().state;
 		const state = known === "unknown" ? await check() : known;
-		if (state === "signed-out" && location.pathname !== "/login") {
+		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
+		if (state === "signed-out" && path !== "/login" && path !== "/pair") {
 			throw redirect({ to: "/login" });
 		}
 	},
@@ -49,6 +50,7 @@ function Layout() {
 	const connection = useLive((live) => live.connection);
 	const nav = useRef<HTMLInputElement>(null);
 	const at = useLocation({ select: (location) => location.pathname });
+	const path = at.replace(/^\/ui(?=\/)/, "") || "/";
 	// (The shell's own pages and each plugin's: one list, from 18.9's registry.)
 	const pages = useNav();
 
@@ -57,10 +59,10 @@ function Layout() {
 	}, [theme]);
 
 	useEffect(() => {
-		if (state === "signed-out") {
+		if (state === "signed-out" && path !== "/pair") {
 			void navigate({ to: "/login" });
 		}
-	}, [state, navigate]);
+	}, [state, path, navigate]);
 
 	// (Live data only while the page may read it: udl's streams are the API's, behind the session.)
 	useEffect(() => {

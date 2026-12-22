@@ -90,6 +90,7 @@ _UDL_KINDS: Final = (
     "udl.fetch.models",
     "udl.hosts.shell",
     "udl.plugins.ai.base",
+    "udl.interfaces.web.records",
 )
 
 NAME_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"

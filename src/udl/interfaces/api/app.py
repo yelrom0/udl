@@ -26,7 +26,7 @@ from typing import Annotated, Final
 from urllib.parse import urlsplit
 
 # Package Imports
-from fastapi import FastAPI, Request, Security
+from fastapi import FastAPI, Request, Response, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from starlette.datastructures import Headers
@@ -57,7 +57,7 @@ from udl.interfaces.web.sessions import (
     add_session_routes,
     authenticate,
     check_write_origin,
-    session_store,
+    set_session_cookie,
 )
 
 log = logging.getLogger(__name__)
@@ -100,7 +100,9 @@ _api_key = APIKeyHeader(
 )
 
 
-async def require_api_key(request: Request, key: Annotated[str | None, Security(_api_key)]) -> None:
+async def require_api_key(
+    request: Request, response: Response, key: Annotated[str | None, Security(_api_key)]
+) -> None:
     # (The key's header, or a live session's cookie: udl.interfaces.web.sessions. The header is
     # asked for here as well as read there, so the schema documents it.)
     service: UDLService = request.app.state.service
@@ -113,6 +115,10 @@ async def require_api_key(request: Request, key: Annotated[str | None, Security(
         given=key if key is not None else api_key_of(request.headers),
         tokens=tokens_for(service),
     )
+    slid = getattr(request.state, "slid_session", None)
+    if slid is not None:
+        store = request.app.state.sessions
+        set_session_cookie(response, slid, request.app.state.settings, store)
 
 
 def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService) -> FastAPI:
@@ -143,7 +149,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     )
     app.state.settings = settings
     app.state.service = service
-    app.state.sessions = session_store(settings)
+    app.state.sessions = service.sessions
     # (The event stream before the generated routes: /events/stream is not /events/{id}.)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)

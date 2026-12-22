@@ -10,27 +10,46 @@ whoever it is. The MCP server takes the key alone.
 """
 
 # System Imports
+import socket
+from datetime import timedelta
 from pathlib import Path
+from uuid import UUID
 
 # Package Imports
 import httpx
+import pytest
 from pydantic import SecretStr
 
 # Local Imports
 from support.api import client_for
+from support.clock import FakeClock
 from support.interfaces import A, Harness
+from support.tasks import held
 from udl.config import APISettings, WebSettings
+from udl.errors import NotAllowed
+from udl.interfaces.security import Principal, PrincipalKind, current_principal
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.records import Agent as AgentRecord
+from udl.plugins.apps.orch.records import AgentRecords
+from udl.plugins.apps.orch.tokens import issue_token
 
 KEY = "s3cret"
 
 
-def secured(tmp_path: Path, *, session_hours: int = 12) -> Harness:
+def secured(
+    tmp_path: Path,
+    *,
+    session_hours: int = 12,
+    pairing_minutes: int = 5,
+    clock: FakeClock | None = None,
+) -> Harness:
     """A udl that needs its API key (and serves the UI, where sessions live)."""
     return Harness(
         tmp_path,
+        clock=clock,
         api=APISettings(api_key=SecretStr(KEY)),
-        web=WebSettings(enabled=True, session_hours=session_hours),
+        web=WebSettings(enabled=True, session_hours=session_hours, pairing_minutes=pairing_minutes),
     )
 
 
@@ -297,3 +316,257 @@ async def test_a_delete_with_a_session_needs_the_csrf_header(tmp_path: Path) -> 
     assert refused.status_code == 403
     assert allowed.status_code != 403
     assert allowed.status_code != 401
+
+
+# ---------------------------------------------------------------------------------------------
+# Pairing a browser (29.17)
+# ---------------------------------------------------------------------------------------------
+
+
+async def new_pairing(client: httpx.AsyncClient) -> dict[str, object]:
+    """A pairing code from the API (as `udl web pair` or the CLI asks for it)."""
+    answer = await client.post("/web/pairing", headers={"X-API-Key": KEY}, json={})
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def code_of(link: str) -> str:
+    """The code in a pairing link's fragment (never sent to the server)."""
+    return link.split("#", 1)[1]
+
+
+async def test_a_pairing_code_signs_a_browser_in_with_a_session_cookie(tmp_path: Path) -> None:
+    harness = secured(tmp_path)
+    async with client_for(harness) as client:
+        answer = await new_pairing(client)
+        link = answer["links"][0]
+        ua = "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0"
+        paired = await client.post(
+            "/session", json={"pairing": code_of(link)}, headers={"User-Agent": ua}
+        )
+        assert paired.status_code == 204, paired.text
+        token = session_cookie(paired)
+        keep(client, token)
+        sites = await client.get("/sites")
+        browsers = await client.get("/web/browsers", headers={"X-API-Key": KEY})
+
+    assert sites.status_code == 200
+    assert browsers.status_code == 200
+    [browser] = browsers.json()["browsers"]
+    assert browser["label"] == "Firefox on Linux"
+    assert "hash" not in browser
+    assert token not in browsers.text
+
+
+async def test_a_pairing_code_works_once_and_the_same_answer_for_spent_unknown_or_expired(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock()
+    harness = secured(tmp_path, clock=clock)
+    async with client_for(harness) as client:
+        answer = await new_pairing(client)
+        link = answer["links"][0]
+        code = code_of(link)
+        first = await client.post("/session", json={"pairing": code})
+        spent = await client.post("/session", json={"pairing": code})
+        unknown = await client.post("/session", json={"pairing": "not-a-code"})
+        await clock.advance(timedelta(minutes=6))
+        expired = await client.post("/session", json={"pairing": code})
+
+    assert first.status_code == 204
+    assert spent.status_code == 401
+    assert unknown.status_code == 401
+    assert expired.status_code == 401
+    assert spent.json()["message"] == unknown.json()["message"]
+    assert spent.json()["message"] == expired.json()["message"]
+    assert "set-cookie" not in spent.headers
+    assert "set-cookie" not in unknown.headers
+    assert "set-cookie" not in expired.headers
+
+
+async def test_a_pairing_from_another_origin_is_refused(tmp_path: Path) -> None:
+    harness = secured(tmp_path)
+    async with client_for(harness) as client:
+        answer = await new_pairing(client)
+        link = answer["links"][0]
+        evil = await client.post(
+            "/session",
+            json={"pairing": code_of(link)},
+            headers={"Origin": "https://evil.example"},
+        )
+        ours = await client.post(
+            "/session",
+            json={"pairing": code_of(link)},
+            headers={"Origin": own_origin(client)},
+        )
+
+    assert evil.status_code == 403
+    assert "set-cookie" not in evil.headers
+    assert ours.status_code == 204
+
+
+async def test_the_eleventh_pairing_try_in_a_minute_is_a_429(tmp_path: Path) -> None:
+    harness = secured(tmp_path)
+    async with client_for(harness) as client:
+        answer = await new_pairing(client)
+        link = answer["links"][0]
+        wrong = [await client.post("/session", json={"pairing": "wrong"}) for _ in range(10)]
+        eleventh = await client.post("/session", json={"pairing": code_of(link)})
+
+    assert [one.status_code for one in wrong] == [401] * 10
+    assert eleventh.status_code == 429
+
+
+async def test_pairing_and_api_key_together_or_neither_is_a_400(tmp_path: Path) -> None:
+    harness = secured(tmp_path)
+    async with client_for(harness) as client:
+        answer = await new_pairing(client)
+        link = answer["links"][0]
+        neither = await client.post("/session", json={})
+        both = await client.post("/session", json={"api_key": KEY, "pairing": code_of(link)})
+
+    assert neither.status_code == 400
+    assert both.status_code == 400
+
+
+async def test_an_agent_token_is_refused_pairing(tmp_path: Path) -> None:
+    harness = secured(tmp_path)
+    async with harness.service() as service:
+        await AgentRecords(AppRecords(service.db)).save_agent(
+            AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
+        )
+        token = await issue_token(service, "fake-a")
+    async with client_for(harness) as client:
+        answer = await client.post("/web/pairing", headers={"X-API-Key": token}, json={})
+
+    assert answer.status_code == 403
+
+
+async def test_a_chat_principal_is_refused_pair_browser(tmp_path: Path) -> None:
+    harness = secured(tmp_path)
+    async with harness.service() as service:
+        current_principal.set(
+            Principal(kind=PrincipalKind.CHAT, name="human:owner", chat=UUID(int=1))
+        )
+        with pytest.raises(NotAllowed):
+            await service.call("pair_browser", {})
+
+
+async def test_a_loopback_request_with_no_cookie_is_still_a_401(tmp_path: Path) -> None:
+    harness = secured(tmp_path)
+    async with client_for(harness) as client:
+        answer = await client.get("/sites")
+        localhost = await client.get(
+            "/sites", headers={"Host": f"localhost:{client.base_url.port}"}
+        )
+
+    assert answer.status_code == 401
+    assert localhost.status_code == 401
+
+
+async def test_a_session_outlives_the_app(tmp_path: Path) -> None:
+    harness = secured(tmp_path)
+    async with client_for(harness) as client:
+        token = session_cookie(await sign_in(client))
+    async with client_for(harness) as client:
+        keep(client, token)
+        sites = await client.get("/sites")
+
+    assert sites.status_code == 200
+
+
+async def test_a_slid_session_sends_the_cookie_again_with_its_new_max_age(tmp_path: Path) -> None:
+    clock = FakeClock()
+    harness = secured(tmp_path, session_hours=720, clock=clock)
+    async with client_for(harness) as client:
+        token = session_cookie(await sign_in(client))
+        keep(client, token)
+        await clock.advance(timedelta(hours=1, minutes=1))
+        slid = await client.get("/sites")
+        await clock.advance(timedelta(minutes=30))
+        quiet = await client.get("/sites")
+
+    assert slid.status_code == 200
+    assert "set-cookie" in slid.headers
+    assert session_cookie(slid) == token
+    assert "max-age=2592000" in slid.headers["set-cookie"].lower()
+    assert quiet.status_code == 200
+    assert "set-cookie" not in quiet.headers
+
+
+async def test_list_browsers_and_forget_one(tmp_path: Path) -> None:
+    harness = secured(tmp_path)
+    async with client_for(harness) as client:
+        token = session_cookie(await sign_in(client))
+        keep(client, token)
+        listed = await client.get("/web/browsers", headers={"X-API-Key": KEY})
+        assert listed.status_code == 200
+        [browser] = listed.json()["browsers"]
+        assert "hash" not in browser
+        assert "id" in browser and "label" in browser
+        forgotten = await client.delete(
+            f"/web/browsers/{browser['id']}", headers={"X-API-Key": KEY}
+        )
+        again = await client.get("/sites")
+        missing = await client.delete(
+            "/web/browsers/00000000-0000-4000-8000-000000000009", headers={"X-API-Key": KEY}
+        )
+
+    assert forgotten.json() == {"deleted": True}
+    assert again.status_code == 401
+    assert missing.json() == {"deleted": False}
+
+
+async def test_pairing_links_use_the_public_url_or_loopback_and_the_hostname(
+    tmp_path: Path,
+) -> None:
+    harness = Harness(
+        tmp_path,
+        api=APISettings(api_key=SecretStr(KEY), host="0.0.0.0", port=9999),
+        web=WebSettings(enabled=True),
+    )
+    async with client_for(harness) as client:
+        answer = await new_pairing(client)
+    links = answer["links"]
+    assert len(links) == 2
+    assert links[0].startswith("http://127.0.0.1:9999/ui/pair#")
+    assert links[1].startswith(f"http://{socket.gethostname()}:9999/ui/pair#")
+    assert code_of(links[0]) == code_of(links[1])
+    assert answer["expires_at"] is not None
+
+    public = Harness(
+        tmp_path,
+        api=APISettings(api_key=SecretStr(KEY)),
+        web=WebSettings(enabled=True, public_url="https://udl.example"),
+    )
+    async with client_for(public) as client:
+        named = await new_pairing(client)
+    assert all(link.startswith("https://udl.example/ui/pair#") for link in named["links"])
+
+
+async def test_pairing_without_an_api_key_gives_the_plain_link(tmp_path: Path) -> None:
+    harness = Harness(tmp_path, web=WebSettings(enabled=True))
+    async with client_for(harness) as client:
+        answer = await client.post("/web/pairing", json={})
+
+    assert answer.status_code == 200
+    body = answer.json()
+    assert body["links"] == ["/ui/"]
+    assert body["expires_at"] is None
+
+
+async def test_no_code_or_token_is_logged(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    harness = secured(tmp_path)
+    caplog.set_level("DEBUG")
+    async with client_for(harness) as client:
+        answer = await new_pairing(client)
+        link = answer["links"][0]
+        code = code_of(link)
+        paired = await client.post("/session", json={"pairing": code})
+        token = session_cookie(paired)
+        keyed = await sign_in(client)
+
+    assert code not in caplog.text
+    assert token not in caplog.text
+    assert KEY not in caplog.text
+    assert keyed.status_code == 204
