@@ -76,17 +76,68 @@ async def test_failures_older_than_the_lockout_window_fall_off() -> None:
     assert not lockout.is_locked("alice", "203.0.113.1")
 
 
-def test_a_successful_sign_in_clears_the_failures() -> None:
+def test_a_successful_sign_in_clears_only_the_users_failures() -> None:
     clock = FakeClock()
     lockout = Lockout(HubSettings().auth, clock)
 
     for _ in range(9):
         lockout.fail("alice", "203.0.113.1")
+    for _ in range(9):
+        lockout.fail("bob", "203.0.113.1")
     lockout.succeeded("alice", "203.0.113.1")
 
+    # Alice's own failures are gone: nine more from another address do not lock her.
     for _ in range(9):
-        lockout.fail("alice", "203.0.113.1")
-    assert not lockout.is_locked("alice", "203.0.113.1")
+        lockout.fail("alice", "203.0.113.2")
+    assert not lockout.is_locked("alice", "203.0.113.2")
+
+    # The address's failures stay: Bob's tenth failure from it locks the address.
+    assert lockout.fail("bob", "203.0.113.1") is not None
+    assert lockout.is_locked("carol", "203.0.113.1")
+    assert not lockout.is_locked("alice", "203.0.113.2")
+
+
+def test_an_unknown_name_is_counted_for_the_address_only() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+
+    for _ in range(10):
+        lockout.fail("ghost", "203.0.113.1", known=False)
+
+    state = vars(lockout)
+    assert ("user", "ghost") not in state["_failures"]
+    assert ("user", "ghost") not in state["_locked"]
+    assert lockout.is_locked("ghost", "203.0.113.1")
+    assert lockout.is_locked("alice", "203.0.113.1")
+    assert not lockout.is_locked("ghost", "203.0.113.2")
+    assert not lockout.is_locked("alice", "203.0.113.2")
+
+
+async def test_expired_failures_for_untouched_names_and_addresses_are_dropped() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+
+    lockout.fail("alice", "203.0.113.1")
+    lockout.fail("bob", "203.0.113.2")
+    await clock.advance(timedelta(minutes=16))
+    lockout.fail("carol", "203.0.113.3")
+
+    state = vars(lockout)
+    assert ("user", "alice") not in state["_failures"]
+    assert ("client", "203.0.113.1") not in state["_failures"]
+    assert ("user", "bob") not in state["_failures"]
+    assert ("client", "203.0.113.2") not in state["_failures"]
+
+
+def test_ipv6_addresses_are_counted_by_their_64() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+
+    for index in range(10):
+        lockout.fail(f"user{index}", f"2001:db8:1:2::{index + 1}")
+
+    assert lockout.is_locked("new-user", "2001:db8:1:2:ffff::1")
+    assert not lockout.is_locked("new-user", "2001:db8:1:3::1")
 
 
 def test_the_settings_choose_the_limit_and_duration() -> None:

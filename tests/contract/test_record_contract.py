@@ -155,6 +155,50 @@ async def test_deleting_a_record(db: DatabasePlugin) -> None:
     assert await db.list_records(Note, RecordQuery()) == [kept]
 
 
+async def test_swapping_a_record_checks_the_old_value(db: DatabasePlugin) -> None:
+    [original] = await stored(db, note(count=1, created_at=T0, updated_at=T0))
+    newer = original.model_copy(
+        update={"count": 2, "created_at": T0 + MINUTE, "updated_at": T0 + MINUTE}
+    )
+
+    assert await db.swap_record(original, newer) is True
+    found = await db.get_record(Note, original.id)
+    assert found == newer.model_copy(update={"created_at": T0})
+
+    stale = original.model_copy(update={"count": 3, "updated_at": T0 + 2 * MINUTE})
+    assert await db.swap_record(original, stale) is False
+    assert await db.get_record(Note, original.id) == found
+
+    missing = note(created_at=T0, updated_at=T0)
+    assert (
+        await db.swap_record(missing, missing.model_copy(update={"updated_at": T0 + MINUTE}))
+        is False
+    )
+
+
+async def test_a_record_is_swapped_by_one_of_many_at_once(
+    db: DatabasePlugin, other: DatabasePlugin
+) -> None:
+    [original] = await stored(db, note(count=0, created_at=T0, updated_at=T0))
+
+    results = await asyncio.gather(
+        *(
+            (db if index % 2 else other).swap_record(
+                original,
+                original.model_copy(
+                    update={"count": index + 1, "updated_at": T0 + timedelta(seconds=index + 1)}
+                ),
+            )
+            for index in range(10)
+        )
+    )
+
+    assert sum(results) == 1
+    found = await db.get_record(Note, original.id)
+    assert found is not None
+    assert found.count in range(1, 11)
+
+
 async def test_changing_a_record_does_not_change_the_stored_one(db: DatabasePlugin) -> None:
     record = note(body={"a": [1]})
     returned = await db.upsert_record(record)

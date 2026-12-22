@@ -608,6 +608,33 @@ class SQLAlchemyDatabase(DatabasePlugin):
             ) from e
         return _record(kind, (await conn.execute(stored)).one())
 
+    async def swap_record[R: Record](self, old: R, new: R) -> bool:
+        if new.id != old.id:
+            raise ValueError("swap_record needs records with the same id")
+        if new.updated_at <= old.updated_at:
+            raise ValueError("swap_record needs new.updated_at later than old.updated_at")
+        kind = type(old)
+        table = await self._records_of(kind)
+        row = _record_row(new)
+        changes = {name: value for name, value in row.items() if name not in ("id", "created_at")}
+        try:
+            async with self._connection() as conn:
+                replaced = await conn.execute(
+                    update(table)
+                    .where(
+                        table.c.id == old.id,
+                        table.c.created_at == old.created_at,
+                        table.c.updated_at == old.updated_at,
+                    )
+                    .values(changes)
+                )
+        except IntegrityError as e:
+            raise DuplicateKey(
+                f"A {kind.kind} record with one of its unique keys "
+                f"({_unique(kind)}) the same is already stored"
+            ) from e
+        return replaced.rowcount > 0
+
     async def delete_record(self, kind: type[Record], record_id: UUID) -> bool:
         table = await self._records_of(kind)
         async with self._connection() as conn:

@@ -8,11 +8,22 @@ reference to the hub's secret store, and is unconfirmed until its first good cod
 """
 
 # System Imports
+import asyncio
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+# Package Imports
+import pytest
 
 # Local Imports
+from support.clock import FakeClock
+from support.engine import databases, registry
+from support.engine import settings as make_settings
+from udl.auth.recovery import CODE_COUNT, generate_recovery_codes, hash_recovery_code
 from udl.auth.totp import generate_secret, step_at, totp
-from udl.people.credentials import check_totp
+from udl.db.manager import DBManager
+from udl.people.credentials import check_totp, consume_recovery_code, consume_totp
 from udl.people.records import PasswordCredential, TotpCredential
 from udl.plugins.secrets.base import SecretRef
 
@@ -68,3 +79,77 @@ def test_a_confirmed_totp_code_cannot_be_replayed_and_the_next_step_works() -> N
     next_used = check_totp(used, secret, totp(secret, at=later), at=later)
     assert next_used is not None
     assert next_used.last_step == step_at(later)
+
+
+@pytest.fixture
+async def db(tmp_path: Path) -> AsyncIterator[DBManager]:
+    found = databases(make_settings(tmp_path), registry(), clock=FakeClock())
+    async with found:
+        yield found
+
+
+def test_a_totp_credential_stores_the_ten_recovery_code_hashes() -> None:
+    credential = TotpCredential.example()
+
+    assert len(credential.recovery_hashes) == CODE_COUNT == 10
+    assert len(set(credential.recovery_hashes)) == 10
+    assert all(len(hashed) == 64 for hashed in credential.recovery_hashes)
+
+
+async def test_consuming_a_totp_code_writes_its_step_only_once(db: DBManager) -> None:
+    secret = generate_secret()
+    at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    credential = await db.upsert_record(
+        TotpCredential(user="alice", secret=SecretRef.of("hub", "auth", "alice", "totp"))
+    )
+    code = totp(secret, at=at)
+
+    results = await asyncio.gather(
+        consume_totp(db, credential, secret, code, at=at),
+        consume_totp(db, credential, secret, code, at=at),
+    )
+
+    assert sum(result is not None for result in results) == 1
+    stored = await db.get_record(TotpCredential, credential.id)
+    assert stored is not None
+    assert stored.confirmed is True
+    assert stored.last_step == step_at(at)
+    assert await consume_totp(db, stored, secret, code, at=at) is None
+
+
+async def test_consuming_a_recovery_code_writes_only_once(db: DBManager) -> None:
+    codes = generate_recovery_codes()
+    credential = await db.upsert_record(
+        TotpCredential(
+            user="alice",
+            secret=SecretRef.of("hub", "auth", "alice", "totp"),
+            recovery_hashes=[hash_recovery_code(code) for code in codes],
+        )
+    )
+
+    results = await asyncio.gather(
+        consume_recovery_code(db, credential, codes[0]),
+        consume_recovery_code(db, credential, codes[0]),
+    )
+
+    assert sum(result is not None for result in results) == 1
+    stored = await db.get_record(TotpCredential, credential.id)
+    assert stored is not None
+    assert len(stored.recovery_hashes) == CODE_COUNT - 1
+    assert hash_recovery_code(codes[0]) not in stored.recovery_hashes
+    assert await consume_recovery_code(db, stored, codes[0]) is None
+    assert await consume_recovery_code(db, stored, codes[1]) is not None
+
+
+async def test_an_unknown_recovery_code_leaves_the_credential_unchanged(db: DBManager) -> None:
+    codes = generate_recovery_codes()
+    credential = await db.upsert_record(
+        TotpCredential(
+            user="alice",
+            secret=SecretRef.of("hub", "auth", "alice", "totp"),
+            recovery_hashes=[hash_recovery_code(code) for code in codes],
+        )
+    )
+
+    assert await consume_recovery_code(db, credential, "NOT-A-CODE") is None
+    assert await db.get_record(TotpCredential, credential.id) == credential
