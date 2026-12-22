@@ -297,6 +297,22 @@ def test_the_table_includes_the_hub_operations_on_the_hub_resource(
     assert all(line.split("\t")[4] == "False" for line in hub_lines)
 
 
+def test_browser_pairing_operations_are_hub_admins_only(
+    registry: OperationRegistry,
+) -> None:
+    lines = role_table_lines(registry)
+    for name in ("pair_browser", "list_browsers", "forget_browser"):
+        op = registry.get(name)
+        assert required_permission(op) == "hub.admin"
+        assert op.hints.resource is not None
+        assert op.hints.resource(op.request.model_construct()) == "hub"
+        found = [line.split("\t") for line in lines if line.split("\t")[1] == name]
+        assert found
+        assert all(parts[2] == "hub.admin" for parts in found)
+        assert all(parts[3] == "hub" for parts in found)
+        assert all(parts[4] == "False" for parts in found)
+
+
 def test_the_table_shows_projects_the_role_is_in_and_not_in(registry: OperationRegistry) -> None:
     lines = role_table_lines(registry)
     maintainer = {

@@ -19,6 +19,7 @@ owner	emit_event	events.admin	workspace	True
 owner	export_chain	downloads.read	workspace	True
 owner	export_workspace	hub.admin	hub	False
 owner	fetch_pages	downloads.read	workspace	True
+owner	forget_browser	hub.admin	hub	False
 owner	get_account	accounts.read	workspace	True
 owner	get_action	automations.read	workspace	True
 owner	get_config	settings.read	workspace	True
@@ -48,6 +49,7 @@ owner	list_accounts	accounts.read	workspace	True
 owner	list_actions	automations.read	workspace	True
 owner	list_ai_models	ai.read	workspace	True
 owner	list_ai_providers	ai.read	workspace	True
+owner	list_browsers	hub.admin	hub	False
 owner	list_challenges	downloads.read	workspace	True
 owner	list_cookies	downloads.read	workspace	True
 owner	list_databases	settings.read	workspace	True
@@ -188,6 +190,7 @@ owner	orch_suggest	orch.read	project:other	True
 owner	orch_unassign	decide.assign	project:demo	True
 owner	orch_unassign	decide.assign	project:other	True
 owner	orch_usage	orch.write	workspace	True
+owner	pair_browser	hub.admin	hub	False
 owner	preview_schedule	automations.read	workspace	True
 owner	probe_url	downloads.read	workspace	True
 owner	replay_event	events.admin	workspace	True
@@ -232,6 +235,7 @@ admin	emit_event	events.admin	workspace	True
 admin	export_chain	downloads.read	workspace	True
 admin	export_workspace	hub.admin	hub	False
 admin	fetch_pages	downloads.read	workspace	True
+admin	forget_browser	hub.admin	hub	False
 admin	get_account	accounts.read	workspace	True
 admin	get_action	automations.read	workspace	True
 admin	get_config	settings.read	workspace	True
@@ -261,6 +265,7 @@ admin	list_accounts	accounts.read	workspace	True
 admin	list_actions	automations.read	workspace	True
 admin	list_ai_models	ai.read	workspace	True
 admin	list_ai_providers	ai.read	workspace	True
+admin	list_browsers	hub.admin	hub	False
 admin	list_challenges	downloads.read	workspace	True
 admin	list_cookies	downloads.read	workspace	True
 admin	list_databases	settings.read	workspace	True
@@ -401,6 +406,7 @@ admin	orch_suggest	orch.read	project:other	True
 admin	orch_unassign	decide.assign	project:demo	True
 admin	orch_unassign	decide.assign	project:other	True
 admin	orch_usage	orch.write	workspace	True
+admin	pair_browser	hub.admin	hub	False
 admin	preview_schedule	automations.read	workspace	True
 admin	probe_url	downloads.read	workspace	True
 admin	replay_event	events.admin	workspace	True
@@ -445,6 +451,7 @@ member	emit_event	events.admin	workspace	False
 member	export_chain	downloads.read	workspace	True
 member	export_workspace	hub.admin	hub	False
 member	fetch_pages	downloads.read	workspace	True
+member	forget_browser	hub.admin	hub	False
 member	get_account	accounts.read	workspace	True
 member	get_action	automations.read	workspace	True
 member	get_config	settings.read	workspace	True
@@ -474,6 +481,7 @@ member	list_accounts	accounts.read	workspace	True
 member	list_actions	automations.read	workspace	True
 member	list_ai_models	ai.read	workspace	True
 member	list_ai_providers	ai.read	workspace	True
+member	list_browsers	hub.admin	hub	False
 member	list_challenges	downloads.read	workspace	True
 member	list_cookies	downloads.read	workspace	True
 member	list_databases	settings.read	workspace	True
@@ -614,6 +622,7 @@ member	orch_suggest	orch.read	project:other	True
 member	orch_unassign	decide.assign	project:demo	False
 member	orch_unassign	decide.assign	project:other	False
 member	orch_usage	orch.write	workspace	True
+member	pair_browser	hub.admin	hub	False
 member	preview_schedule	automations.read	workspace	True
 member	probe_url	downloads.read	workspace	True
 member	replay_event	events.admin	workspace	False
@@ -658,6 +667,7 @@ guest	emit_event	events.admin	workspace	False
 guest	export_chain	downloads.read	workspace	False
 guest	export_workspace	hub.admin	hub	False
 guest	fetch_pages	downloads.read	workspace	False
+guest	forget_browser	hub.admin	hub	False
 guest	get_account	accounts.read	workspace	False
 guest	get_action	automations.read	workspace	False
 guest	get_config	settings.read	workspace	False
@@ -687,6 +697,7 @@ guest	list_accounts	accounts.read	workspace	False
 guest	list_actions	automations.read	workspace	False
 guest	list_ai_models	ai.read	workspace	False
 guest	list_ai_providers	ai.read	workspace	False
+guest	list_browsers	hub.admin	hub	False
 guest	list_challenges	downloads.read	workspace	False
 guest	list_cookies	downloads.read	workspace	False
 guest	list_databases	settings.read	workspace	False
@@ -827,6 +838,7 @@ guest	orch_suggest	orch.read	project:other	False
 guest	orch_unassign	decide.assign	project:demo	False
 guest	orch_unassign	decide.assign	project:other	False
 guest	orch_usage	orch.write	workspace	False
+guest	pair_browser	hub.admin	hub	False
 guest	preview_schedule	automations.read	workspace	False
 guest	probe_url	downloads.read	workspace	False
 guest	replay_event	events.admin	workspace	False
@@ -871,6 +883,7 @@ guest (project demo)	emit_event	events.admin	workspace	False
 guest (project demo)	export_chain	downloads.read	workspace	False
 guest (project demo)	export_workspace	hub.admin	hub	False
 guest (project demo)	fetch_pages	downloads.read	workspace	False
+guest (project demo)	forget_browser	hub.admin	hub	False
 guest (project demo)	get_account	accounts.read	workspace	False
 guest (project demo)	get_action	automations.read	workspace	False
 guest (project demo)	get_config	settings.read	workspace	False
@@ -900,6 +913,7 @@ guest (project demo)	list_accounts	accounts.read	workspace	False
 guest (project demo)	list_actions	automations.read	workspace	False
 guest (project demo)	list_ai_models	ai.read	workspace	False
 guest (project demo)	list_ai_providers	ai.read	workspace	False
+guest (project demo)	list_browsers	hub.admin	hub	False
 guest (project demo)	list_challenges	downloads.read	workspace	False
 guest (project demo)	list_cookies	downloads.read	workspace	False
 guest (project demo)	list_databases	settings.read	workspace	False
@@ -1040,6 +1054,7 @@ guest (project demo)	orch_suggest	orch.read	project:other	False
 guest (project demo)	orch_unassign	decide.assign	project:demo	False
 guest (project demo)	orch_unassign	decide.assign	project:other	False
 guest (project demo)	orch_usage	orch.write	workspace	False
+guest (project demo)	pair_browser	hub.admin	hub	False
 guest (project demo)	preview_schedule	automations.read	workspace	False
 guest (project demo)	probe_url	downloads.read	workspace	False
 guest (project demo)	replay_event	events.admin	workspace	False
@@ -1084,6 +1099,7 @@ maintainer (project demo)	emit_event	events.admin	workspace	False
 maintainer (project demo)	export_chain	downloads.read	workspace	False
 maintainer (project demo)	export_workspace	hub.admin	hub	False
 maintainer (project demo)	fetch_pages	downloads.read	workspace	False
+maintainer (project demo)	forget_browser	hub.admin	hub	False
 maintainer (project demo)	get_account	accounts.read	workspace	False
 maintainer (project demo)	get_action	automations.read	workspace	False
 maintainer (project demo)	get_config	settings.read	workspace	False
@@ -1113,6 +1129,7 @@ maintainer (project demo)	list_accounts	accounts.read	workspace	False
 maintainer (project demo)	list_actions	automations.read	workspace	False
 maintainer (project demo)	list_ai_models	ai.read	workspace	False
 maintainer (project demo)	list_ai_providers	ai.read	workspace	False
+maintainer (project demo)	list_browsers	hub.admin	hub	False
 maintainer (project demo)	list_challenges	downloads.read	workspace	False
 maintainer (project demo)	list_cookies	downloads.read	workspace	False
 maintainer (project demo)	list_databases	settings.read	workspace	False
@@ -1253,6 +1270,7 @@ maintainer (project demo)	orch_suggest	orch.read	project:other	False
 maintainer (project demo)	orch_unassign	decide.assign	project:demo	True
 maintainer (project demo)	orch_unassign	decide.assign	project:other	False
 maintainer (project demo)	orch_usage	orch.write	workspace	False
+maintainer (project demo)	pair_browser	hub.admin	hub	False
 maintainer (project demo)	preview_schedule	automations.read	workspace	False
 maintainer (project demo)	probe_url	downloads.read	workspace	False
 maintainer (project demo)	replay_event	events.admin	workspace	False
@@ -1297,6 +1315,7 @@ contributor (project demo)	emit_event	events.admin	workspace	False
 contributor (project demo)	export_chain	downloads.read	workspace	False
 contributor (project demo)	export_workspace	hub.admin	hub	False
 contributor (project demo)	fetch_pages	downloads.read	workspace	False
+contributor (project demo)	forget_browser	hub.admin	hub	False
 contributor (project demo)	get_account	accounts.read	workspace	False
 contributor (project demo)	get_action	automations.read	workspace	False
 contributor (project demo)	get_config	settings.read	workspace	False
@@ -1326,6 +1345,7 @@ contributor (project demo)	list_accounts	accounts.read	workspace	False
 contributor (project demo)	list_actions	automations.read	workspace	False
 contributor (project demo)	list_ai_models	ai.read	workspace	False
 contributor (project demo)	list_ai_providers	ai.read	workspace	False
+contributor (project demo)	list_browsers	hub.admin	hub	False
 contributor (project demo)	list_challenges	downloads.read	workspace	False
 contributor (project demo)	list_cookies	downloads.read	workspace	False
 contributor (project demo)	list_databases	settings.read	workspace	False
@@ -1466,6 +1486,7 @@ contributor (project demo)	orch_suggest	orch.read	project:other	False
 contributor (project demo)	orch_unassign	decide.assign	project:demo	False
 contributor (project demo)	orch_unassign	decide.assign	project:other	False
 contributor (project demo)	orch_usage	orch.write	workspace	False
+contributor (project demo)	pair_browser	hub.admin	hub	False
 contributor (project demo)	preview_schedule	automations.read	workspace	False
 contributor (project demo)	probe_url	downloads.read	workspace	False
 contributor (project demo)	replay_event	events.admin	workspace	False
@@ -1510,6 +1531,7 @@ viewer (project demo)	emit_event	events.admin	workspace	False
 viewer (project demo)	export_chain	downloads.read	workspace	False
 viewer (project demo)	export_workspace	hub.admin	hub	False
 viewer (project demo)	fetch_pages	downloads.read	workspace	False
+viewer (project demo)	forget_browser	hub.admin	hub	False
 viewer (project demo)	get_account	accounts.read	workspace	False
 viewer (project demo)	get_action	automations.read	workspace	False
 viewer (project demo)	get_config	settings.read	workspace	False
@@ -1539,6 +1561,7 @@ viewer (project demo)	list_accounts	accounts.read	workspace	False
 viewer (project demo)	list_actions	automations.read	workspace	False
 viewer (project demo)	list_ai_models	ai.read	workspace	False
 viewer (project demo)	list_ai_providers	ai.read	workspace	False
+viewer (project demo)	list_browsers	hub.admin	hub	False
 viewer (project demo)	list_challenges	downloads.read	workspace	False
 viewer (project demo)	list_cookies	downloads.read	workspace	False
 viewer (project demo)	list_databases	settings.read	workspace	False
@@ -1679,6 +1702,7 @@ viewer (project demo)	orch_suggest	orch.read	project:other	False
 viewer (project demo)	orch_unassign	decide.assign	project:demo	False
 viewer (project demo)	orch_unassign	decide.assign	project:other	False
 viewer (project demo)	orch_usage	orch.write	workspace	False
+viewer (project demo)	pair_browser	hub.admin	hub	False
 viewer (project demo)	preview_schedule	automations.read	workspace	False
 viewer (project demo)	probe_url	downloads.read	workspace	False
 viewer (project demo)	replay_event	events.admin	workspace	False
