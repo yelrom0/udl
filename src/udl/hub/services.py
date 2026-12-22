@@ -335,14 +335,14 @@ class WorkspaceServices:
 
     @contextlib.asynccontextmanager
     async def temporary(self, workspace: Workspace) -> AsyncGenerator[UDLService]:
-        """A workspace's service, built and started for a one-off read (export), not cached,
-        even when the workspace is suspended."""
+        """A workspace's service for a one-off read (export), not cached, even when the
+        workspace is suspended. Only its database is opened: nothing runs, recovers or starts."""
         service = self._build(workspace)
         try:
-            await service.start()
+            await service.db.connect()
             yield service
         finally:
-            await service.close()
+            await service.db.close()
 
     async def resume(self, name: str) -> Workspace:
         """Mark a suspended workspace active again. Raises DoesNotExist when it is unknown and
