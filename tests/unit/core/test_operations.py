@@ -418,6 +418,29 @@ def test_a_plugin_whose_operations_fail_is_reported_and_the_others_kept() -> Non
     assert "no operations today" in problem.error
 
 
+def test_a_bad_core_permission_raises_before_a_plugin_is_blamed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def bad(service: object, request: GetConfigRequest) -> GetConfigRequest:
+        """A broken core operation."""
+        return request
+
+    core = dict(operations())
+    core["bad_core"] = Operation.of(
+        bad,
+        name="bad_core",
+        title="Bad core",
+        hints=OperationHints(permission="bogus.permission"),
+    )
+    monkeypatch.setattr("udl.core.operations.operations", lambda: core)
+    plugins = gizmo_registry(Gizmo)
+
+    with pytest.raises(PluginError, match="bad_core"):
+        OperationRegistry.discover(plugins)
+
+    assert plugins.problems == []
+
+
 def test_a_plugin_with_an_unknown_permission_is_reported_and_left_out() -> None:
     class Broken(SitePlugin):
         name = "broken"

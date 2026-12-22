@@ -657,7 +657,8 @@ class OperationRegistry:
         from udl.people.permissions import catalogue
 
         found = cls.core()
-        validated = False
+        # (A mistake in udl's own operations raises here, before any plugin is checked or blamed.)
+        found.permissions = catalogue(found)
         for info, plugin in plugins.entries():
             provide = getattr(plugin, "operations", None)
             if not callable(provide):
@@ -683,15 +684,12 @@ class OperationRegistry:
             found.plugin_summaries[info.name] = str(getattr(plugin, "summary", ""))
             try:
                 found.permissions = catalogue(found)
-                validated = True
             except PluginError as e:
                 for op in accepted:
                     found._ops.pop(op.name, None)
                 found.plugin_titles.pop(info.name, None)
                 found.plugin_summaries.pop(info.name, None)
                 plugins.report(info.kind, info.origin, e)
-        if not validated:
-            found.permissions = catalogue(found)
         return found
 
     def add(self, op: Operation) -> None:

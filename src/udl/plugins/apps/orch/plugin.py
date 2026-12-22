@@ -913,6 +913,8 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "move_task",
                 title="Move a task",
+                # (It is orch.write like any write; 32.7 also asks decide.done/decide.merge
+                # when a move is into those states.)
                 hints=OperationHints(permission="orch.write"),
                 cli=CLISpec(path=(*_TASKS, "move"), arguments=("key", "to")),
             ),
