@@ -47,7 +47,7 @@ from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import (
     WorkspaceRuntimes,
     WorkspaceServices,
-    workspace_statuses,
+    workspace_status_report,
 )
 from udl.plugins.actions.base import ActionPlugin
 from udl.plugins.databases.sqlite import SQLitePlugin
@@ -588,7 +588,7 @@ async def test_stopping_runtimes_stops_them_side_by_side(
         await services.hub.close()
 
 
-async def test_hub_error_times_out_a_hanging_hub_database(
+async def test_status_report_times_out_a_hanging_hub_database(
     tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     found = plugins()
@@ -604,7 +604,8 @@ async def test_hub_error_times_out_a_hanging_hub_database(
 
     monkeypatch.setattr(services.hub, "list_records", hang)
     try:
-        error = await asyncio.wait_for(services.hub_error(), timeout=1)
+        statuses, error = await asyncio.wait_for(services.status_report(), timeout=1)
+        assert statuses == []
         assert error is not None
         assert "timed out" in error
     finally:
@@ -630,8 +631,9 @@ async def test_statuses_time_out_a_hanging_hub_database(
 
     monkeypatch.setattr(services.hub, "list_records", hang)
     try:
-        statuses = await asyncio.wait_for(services.statuses(), timeout=1)
+        statuses, error = await asyncio.wait_for(services.status_report(), timeout=1)
         assert statuses == []
+        assert error is not None
     finally:
         hung.set()
         await services.close_all()
@@ -711,7 +713,8 @@ async def test_statuses_time_out_a_hanging_workspace_and_report_the_others(
 
     monkeypatch.setattr(services, "status_of", status)
     try:
-        statuses = await asyncio.wait_for(services.statuses(), timeout=1)
+        statuses, error = await asyncio.wait_for(services.status_report(), timeout=1)
+        assert error is None
         assert [found.name for found in statuses] == ["a", "b"]
         assert statuses[0].error is not None
         assert statuses[1].error is None
@@ -1065,7 +1068,8 @@ async def test_the_status_reports_a_failing_workspace_and_the_others(
     services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
     await seed_workspaces(services, Workspace(name="a", db=[bad]), Workspace(name="b"))
     try:
-        statuses = await services.statuses()
+        statuses, error = await services.status_report()
+        assert error is None
         assert [status.name for status in statuses] == ["a", "b"]
         a_status, b_status = statuses
         assert a_status.error is not None
@@ -1180,14 +1184,18 @@ async def test_the_status_reports_each_workspace_runtime_separately(
             await until(lambda: active("a"), clock)
             await until(lambda: active("b"), clock)
 
-            statuses = await runtimes.statuses()
+            statuses, error = await runtimes.status_report()
+            assert error is None
 
             assert [status.name for status in statuses] == ["a", "b"]
             assert all(status.automations is AutomationState.RUNNING for status in statuses)
             assert statuses[0].holder != statuses[1].holder
             assert all(isinstance(status, WorkspaceRuntimeStatus) for status in statuses)
 
-            standalone = await workspace_statuses(services.settings, services.registry, clock)
+            standalone, standalone_error = await workspace_status_report(
+                services.settings, services.registry, clock
+            )
+            assert standalone_error is None
             assert [status.name for status in standalone] == ["a", "b"]
             assert all(status.automations is AutomationState.ELSEWHERE for status in standalone)
 

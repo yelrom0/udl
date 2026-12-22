@@ -10,9 +10,8 @@ connections, explicit or from the `workspace_db` template) and keeps it; `close(
 under that workspace's own lease while `udl serve` runs on a hub: every active workspace gets a
 runtime (up to `[hub] max_active_runtimes` for workspaces with no subscriptions, schedules or
 apps, which then start only when one appears), and suspending a workspace stops only its
-runtime. `statuses()` and `status_report()` (and `workspace_statuses()`/`workspace_status_report()`
-for a CLI status) report each workspace's runtime separately, and what is wrong with the hub's
-own database.
+runtime. `status_report()` (and `workspace_status_report()` for a CLI status) reports each
+workspace's runtime separately, and what is wrong with the hub's own database.
 """
 
 # System Imports
@@ -281,17 +280,6 @@ class WorkspaceServices:
             return [], _without_passwords(str(e))
         return sorted(found, key=lambda workspace: workspace.name), None
 
-    async def hub_error(self) -> str | None:
-        """What is wrong with the hub's own database, if anything (no passwords)."""
-        _, error = await self._workspace_list()
-        if error is not None:
-            log.warning("Could not read the hub's workspaces: %s", error)
-        return error
-
-    async def statuses(self) -> list[WorkspaceRuntimeStatus]:
-        """Each workspace's runtime, separately."""
-        return (await self.status_report())[0]
-
     async def status_report(self) -> tuple[list[WorkspaceRuntimeStatus], str | None]:
         """Each workspace's runtime, separately (read from each workspace's database, side by
         side and with the same limit for each), and what is wrong with the hub's own database,
@@ -390,17 +378,6 @@ async def _has_work(db: DBManager, settings: Settings, registry: PluginRegistry)
     return False
 
 
-async def workspace_statuses(
-    settings: Settings, registry: PluginRegistry, clock: Clock
-) -> list[WorkspaceRuntimeStatus]:
-    """Each workspace's runtime status, for a command outside `udl serve` (e.g. `udl status`)."""
-    services = WorkspaceServices(settings, registry, clock=clock)
-    try:
-        return await services.statuses()
-    finally:
-        await services.hub.close()
-
-
 async def workspace_status_report(
     settings: Settings, registry: PluginRegistry, clock: Clock
 ) -> tuple[list[WorkspaceRuntimeStatus], str | None]:
@@ -409,17 +386,6 @@ async def workspace_status_report(
     services = WorkspaceServices(settings, registry, clock=clock)
     try:
         return await services.status_report()
-    finally:
-        await services.hub.close()
-
-
-async def hub_status_error(
-    settings: Settings, registry: PluginRegistry, clock: Clock
-) -> str | None:
-    """What is wrong with the hub's own database, if anything (no passwords)."""
-    services = WorkspaceServices(settings, registry, clock=clock)
-    try:
-        return await services.hub_error()
     finally:
         await services.hub.close()
 
@@ -477,10 +443,6 @@ class WorkspaceRuntimes:
         if self._task is not None:
             await self._task
             self._task = None
-
-    async def statuses(self) -> list[WorkspaceRuntimeStatus]:
-        """Each workspace's runtime, separately."""
-        return (await self.status_report())[0]
 
     async def status_report(self) -> tuple[list[WorkspaceRuntimeStatus], str | None]:
         """Each workspace's runtime, separately, and what is wrong with the hub's own database,
