@@ -255,14 +255,11 @@ class ResolvingStore(SecretStore):
         return await self.wrapped.delete_prefix(prefix)
 
 
-def open_secret_store(
-    settings: SecretsSettings, plugins: PluginRegistry, *, clock: Clock
+def resolving_store(
+    store: SecretStore, settings: SecretsSettings, plugins: PluginRegistry, *, clock: Clock
 ) -> SecretStore:
-    """The secret store udl uses: the one [secrets] store names, wrapped to resolve references
-    when a resolver is enabled (see ResolvingStore)."""
-    from udl.plugins.secrets.base import open_secret_store as opened
-
-    store = opened(settings, plugins)
+    """`store`, wrapped to resolve references through the enabled resolvers (see ResolvingStore);
+    `store` itself when no resolver is enabled."""
     found = [
         resolver for resolver in open_resolvers(plugins, settings, store=store) if resolver.enabled
     ]
@@ -271,3 +268,13 @@ def open_secret_store(
     return ResolvingStore(
         store, found, clock=clock, cache_ttl=min(resolver.cache_ttl for resolver in found)
     )
+
+
+def open_secret_store(
+    settings: SecretsSettings, plugins: PluginRegistry, *, clock: Clock
+) -> SecretStore:
+    """The secret store udl uses: the one [secrets] store names, wrapped to resolve references
+    when a resolver is enabled (see ResolvingStore)."""
+    from udl.plugins.secrets.base import open_secret_store as opened
+
+    return resolving_store(opened(settings, plugins), settings, plugins, clock=clock)

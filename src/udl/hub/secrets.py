@@ -40,9 +40,6 @@ class NamespacedStore(SecretStore):
     def unavailable(self) -> str | None:
         return self.wrapped.unavailable()
 
-    async def resolved(self, value: SecretStr, *, fresh: bool = False) -> SecretStr:
-        return await self.wrapped.resolved(value, fresh=fresh)
-
     def _scoped(self, ref: SecretRef) -> SecretRef:
         """`ref` under the workspace's prefix (or as it is for a `node_db` workspace), refusing
         a reference that tries to leave its namespace or names a reserved prefix."""

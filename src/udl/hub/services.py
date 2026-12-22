@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 from types import TracebackType
 from typing import Final, Self
 
+# Package Imports
 from pydantic import SecretStr
 
 # Local Imports
@@ -42,13 +43,13 @@ from udl.config import DBSettings, OnePasswordSettings, SecretsSettings, Setting
 from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
-from udl.errors import DoesNotExist, NotAllowed, UDLError
+from udl.errors import ConfigError, DoesNotExist, NotAllowed, UDLError
 from udl.hub.manager import connections_for, hub_manager, workspace_manager
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.secrets import NamespacedStore
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.secrets.base import SecretRef, SecretStore, open_secret_store
-from udl.plugins.secrets.resolvers import ResolvingStore, open_resolvers
+from udl.plugins.secrets.resolvers import ResolvingStore, resolving_store
 
 log = logging.getLogger(__name__)
 
@@ -104,10 +105,9 @@ class _LazyStore(SecretStore):
             self._store = self._factory()
         return self._store
 
-    def __getattr__(self, attr: str) -> object:
-        if attr == "name":
-            return self._get().name
-        raise AttributeError(attr)
+    @property
+    def name(self) -> str:  # pyright: ignore[reportIncompatibleVariableOverride] - (lazy)
+        return self._get().name
 
     def unavailable(self) -> str | None:
         return self._get().unavailable()
@@ -158,6 +158,11 @@ class WorkspaceServices:
             registry = PluginRegistry.discover(settings.plugin_dirs)
         self.registry = registry
         self._make_service = make_service
+        if isinstance(secrets, ResolvingStore):
+            raise ConfigError(
+                "WorkspaceServices cannot use a ResolvingStore as its secret store",
+                hint="Pass the hub's base store; each workspace wraps it with its own resolvers.",
+            )
         self._secrets = secrets
         self._owns_hub = hub is None
         self._hub = (
@@ -281,19 +286,7 @@ class WorkspaceServices:
         self, name: str, config: Settings, *, node_db: bool = False
     ) -> SecretStore:
         namespaced = NamespacedStore(self._base_store(), name, node_db=node_db)
-        resolvers = [
-            resolver
-            for resolver in open_resolvers(self.registry, config.secrets, store=namespaced)
-            if resolver.enabled
-        ]
-        if not resolvers:
-            return namespaced
-        return ResolvingStore(
-            namespaced,
-            resolvers,
-            clock=self.clock,
-            cache_ttl=min(resolver.cache_ttl for resolver in resolvers),
-        )
+        return resolving_store(namespaced, config.secrets, self.registry, clock=self.clock)
 
     def _store_for(self, name: str, config: Settings, *, node_db: bool = False) -> SecretStore:
         if self._secrets is not None:
