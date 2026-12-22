@@ -381,7 +381,10 @@ def _is_wildcard(host: str) -> bool:
 
 def local_host(host: str) -> str:
     """The host to reach a udl listening on `host` from this machine: 127.0.0.1 for a loopback
-    or wildcard address, else that one address itself (bracketed when it is IPv6)."""
+    or wildcard address (except IPv6 loopback, which only listens on ::1), else that one address
+    itself (bracketed when it is IPv6)."""
+    if host.strip("[]") == "::1":
+        return "[::1]"
     if not host or _is_loopback(host) or _is_wildcard(host):
         return "127.0.0.1"
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
