@@ -37,7 +37,7 @@ def no_real_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     (tmp_path / "home").mkdir()
     (tmp_path / "config").mkdir()
-    for name in ("systemctl", "loginctl", "launchctl"):
+    for name in ("systemctl", "loginctl"):
         script = bin_dir / name
         script.write_text('#!/bin/sh\nprintf \'%s %s\\n\' "${0##*/}" "$*" >> "$FAKE_CALLS"\n')
         script.chmod(0o755)
@@ -66,6 +66,8 @@ def test_install_writes_the_systemd_unit_reloads_and_prints_the_linger_hint(
     assert "Restart=on-failure" in text
     assert "RestartSec=5" in text
     assert "UDL_CONFIG" not in text
+    assert "After=" not in text
+    assert "Wants=" not in text
     assert calls_of(tmp_path) == ["systemctl --user daemon-reload"]
     assert "loginctl enable-linger $USER" in result.output
 
@@ -185,34 +187,86 @@ def test_nothing_is_written_outside_home_and_xdg_config_home(
     assert real_after == real_before
 
 
-def test_macos_install_writes_and_loads_the_launchd_plist(
+def test_install_escapes_percent_and_dollar_for_systemd(
     tmp_path: Path, harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
-    plist = tmp_path / "home" / "Library" / "LaunchAgents" / "dev.udl.serve.plist"
-    config = tmp_path / "config.toml"
+    executable = tmp_path / "a%hb" / "$bin" / "udl"
+    config = tmp_path / "c%fg$h.toml"
     config.write_text("")
+    monkeypatch.setattr(sys, "argv", [str(executable)])
 
     result = CLI(harness)("--config", config, "service", "install")
 
     assert result.exit_code == 0, result.output
-    assert plist.is_file()
-    assert calls_of(tmp_path) == [
-        f"launchctl bootstrap gui/{os.getuid()} {plist}",
-    ]
-    assert "UDL_CONFIG" in plist.read_text()
+    text = unit_path(tmp_path).read_text()
+    assert f"ExecStart={str(executable).replace('%', '%%').replace('$', '$$')} serve" in text
+    assert "a%%hb" in text
+    assert "$$bin" in text
+    assert f"UDL_CONFIG={str(config).replace('%', '%%')}" in text
+    assert "c%%fg$h.toml" in text
 
 
-def test_macos_uninstall_boots_out_and_removes_the_plist(
+def test_install_keeps_the_udl_path_not_its_symlink_target(
+    tmp_path: Path, harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "real" / "udl"
+    target.parent.mkdir()
+    target.write_text("")
+    link = tmp_path / "bin-udl" / "udl"
+    link.parent.mkdir()
+    link.symlink_to(target)
+    monkeypatch.setattr(sys, "argv", [str(link)])
+
+    result = CLI(harness)("service", "install")
+
+    assert result.exit_code == 0, result.output
+    text = unit_path(tmp_path).read_text()
+    assert f"ExecStart={link} serve" in text
+    assert str(target) not in text
+
+
+def test_install_without_a_udl_command_fails_without_writing(
+    tmp_path: Path, harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "argv", [str(tmp_path / "pytest")])
+
+    result = CLI(harness)("service", "install")
+
+    assert result.exit_code == 1
+    assert "udl" in result.output
+    assert "not found" in result.output
+    assert not unit_path(tmp_path).exists()
+    assert calls_of(tmp_path) == []
+
+
+def test_install_without_systemctl_fails_before_writing_anything(
+    tmp_path: Path, harness: Harness
+) -> None:
+    (tmp_path / "bin" / "systemctl").unlink()
+
+    result = CLI(harness)("service", "install")
+
+    assert result.exit_code == 1
+    assert "systemctl" in result.output
+    assert "not found" in result.output
+    assert not unit_path(tmp_path).exists()
+    assert calls_of(tmp_path) == []
+
+
+def test_macos_says_service_management_comes_later(
     tmp_path: Path, harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
     cli = CLI(harness)
-    assert cli("service", "install").exit_code == 0
-    (tmp_path / "calls").write_text("")
 
-    result = cli("service", "uninstall")
+    installed = cli("service", "install")
+    uninstalled = cli("service", "uninstall")
 
-    assert result.exit_code == 0, result.output
-    assert not (tmp_path / "home" / "Library" / "LaunchAgents" / "dev.udl.serve.plist").exists()
-    assert calls_of(tmp_path) == [f"launchctl bootout gui/{os.getuid()}/dev.udl.serve"]
+    assert installed.exit_code == 1
+    assert uninstalled.exit_code == 1
+    assert "macOS" in installed.output
+    assert "35.1" in installed.output
+    assert "macOS" in uninstalled.output
+    assert "35.1" in uninstalled.output
+    assert not unit_path(tmp_path).exists()
+    assert calls_of(tmp_path) == []

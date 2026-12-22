@@ -3,13 +3,12 @@
 - service.py -
 --------------
 
-udl service install / uninstall: keep `udl serve` running as a systemd user service (a launchd
-agent on macOS), so a machine's links stay up.
+udl service install / uninstall: keep `udl serve` running as a systemd user service, so a
+machine's links stay up.
 """
 
 # System Imports
 import os
-import plistlib
 import shutil
 import subprocess
 import sys
@@ -31,17 +30,24 @@ app = typer.Typer(
 
 MANAGED = "# Managed by udl service install; do not edit."
 """The marker of a systemd unit udl wrote (never overwrite one without it)."""
-MANAGED_PLIST = "<!-- Managed by udl service install -->"
-PLIST_LABEL = "dev.udl.serve"
 
 
 def _udl_executable() -> Path:
-    """The absolute path of the `udl` command running now."""
+    """The absolute path of the `udl` command running now (its stable name, not a symlink's
+    target, which may move with an update)."""
     here = Path(sys.argv[0])
     if here.name == "udl":
-        return here.resolve()
+        return here.absolute()
     found = shutil.which("udl")
-    return Path(found).resolve() if found else here.resolve()
+    if found is None:
+        fail(
+            UDLError(
+                "udl was not found on PATH",
+                hint="Run `udl service install` with the udl command installed (for example "
+                "from the same environment as `udl serve`).",
+            )
+        )
+    return Path(found).absolute()
 
 
 def _explicit_config(ctx: typer.Context) -> Path | None:
@@ -58,10 +64,6 @@ def systemd_unit_path() -> Path:
     return _config_root() / "systemd" / "user" / "udl.service"
 
 
-def launchd_plist_path() -> Path:
-    return Path.home() / "Library" / "LaunchAgents" / f"{PLIST_LABEL}.plist"
-
-
 def _quote_argument(text: str) -> str:
     if any(c.isspace() or c in '"\\' for c in text):
         escaped = text.replace("\\", "\\\\").replace('"', '\\"')
@@ -69,43 +71,33 @@ def _quote_argument(text: str) -> str:
     return text
 
 
+def _escape_specifiers(text: str, *, dollars: bool = False) -> str:
+    """Escape what systemd expands in a unit's values: % always, $ in ExecStart."""
+    escaped = text.replace("%", "%%")
+    if dollars:
+        escaped = escaped.replace("$", "$$")
+    return escaped
+
+
 def systemd_unit(executable: Path, config: Path | None) -> str:
     """The systemd user unit for `udl serve`."""
+    exec_path = _quote_argument(_escape_specifiers(str(executable), dollars=True))
     lines = [
         MANAGED,
         "[Unit]",
         "Description=udl serve",
-        "After=network-online.target",
-        "Wants=network-online.target",
         "",
         "[Service]",
         "Type=simple",
-        f"ExecStart={_quote_argument(str(executable))} serve",
+        f"ExecStart={exec_path} serve",
         "Restart=on-failure",
         "RestartSec=5",
     ]
     if config is not None:
-        escaped = str(config).replace("\\", "\\\\").replace('"', '\\"')
-        lines.append(f'Environment="UDL_CONFIG={escaped}"')
+        value = _escape_specifiers(str(config)).replace("\\", "\\\\").replace('"', '\\"')
+        lines.append(f'Environment="UDL_CONFIG={value}"')
     lines += ["", "[Install]", "WantedBy=default.target", ""]
     return "\n".join(lines)
-
-
-def launchd_plist(executable: Path, config: Path | None) -> bytes:
-    """The launchd agent for `udl serve` on macOS."""
-    payload: dict[str, object] = {
-        "Label": PLIST_LABEL,
-        "ProgramArguments": [str(executable), "serve"],
-        "RunAtLoad": True,
-        "KeepAlive": True,
-    }
-    if config is not None:
-        payload["EnvironmentVariables"] = {"UDL_CONFIG": str(config)}
-    data = plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=False)
-    declaration = b'<?xml version="1.0" encoding="UTF-8"?>\n'
-    if data.startswith(declaration):
-        return declaration + MANAGED_PLIST.encode() + b"\n" + data[len(declaration) :]
-    return data
 
 
 def _run(argv: list[str]) -> None:
@@ -135,6 +127,13 @@ def _check_unmanaged(path: Path, marker: str) -> None:
 
 
 def _install_systemd(executable: Path, config: Path | None, now: bool) -> None:
+    if shutil.which("systemctl") is None:
+        fail(
+            UDLError(
+                "systemctl was not found",
+                hint="Install systemd (the systemctl command) first.",
+            )
+        )
     unit = systemd_unit_path()
     _check_unmanaged(unit, MANAGED)
     _check_unmanaged(unit.with_name("udl-serve.service"), MANAGED)
@@ -159,26 +158,6 @@ def _uninstall_systemd() -> None:
     typer.echo(f"Removed {unit}")
 
 
-def _install_launchd(executable: Path, config: Path | None) -> None:
-    plist = launchd_plist_path()
-    _check_unmanaged(plist, MANAGED_PLIST)
-    plist.parent.mkdir(parents=True, exist_ok=True)
-    plist.write_bytes(launchd_plist(executable, config))
-    _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)])
-    typer.echo(f"Installed {plist}")
-
-
-def _uninstall_launchd() -> None:
-    plist = launchd_plist_path()
-    if not plist.exists():
-        typer.echo(f"No udl service is installed at {plist}")
-        return
-    _check_unmanaged(plist, MANAGED_PLIST)
-    _run(["launchctl", "bootout", f"gui/{os.getuid()}/{PLIST_LABEL}"])
-    plist.unlink()
-    typer.echo(f"Removed {plist}")
-
-
 @app.command("install")
 def install(
     ctx: typer.Context,
@@ -189,21 +168,28 @@ def install(
 ) -> None:
     """Install a user service that runs `udl serve` in the background.
 
-    On Linux it writes `~/.config/systemd/user/udl.service` and reloads systemd; on macOS it
-    writes `~/Library/LaunchAgents/dev.udl.serve.plist` and loads it. udl never overwrites a
-    unit it didn't write."""
+    On Linux it writes `~/.config/systemd/user/udl.service` and reloads systemd. udl never
+    overwrites a unit it didn't write."""
+    if sys.platform == "darwin":
+        fail(
+            UDLError(
+                "udl service install on macOS comes later (task 35.1)",
+                hint="macOS service management is planned for 35.1.",
+            )
+        )
     executable = _udl_executable()
     config = _explicit_config(ctx)
-    if sys.platform == "darwin":
-        _install_launchd(executable, config)
-    else:
-        _install_systemd(executable, config, now)
+    _install_systemd(executable, config, now)
 
 
 @app.command("uninstall")
 def uninstall() -> None:
-    """Stop the user service and remove its unit or agent."""
+    """Stop the user service and remove its unit."""
     if sys.platform == "darwin":
-        _uninstall_launchd()
-    else:
-        _uninstall_systemd()
+        fail(
+            UDLError(
+                "udl service uninstall on macOS comes later (task 35.1)",
+                hint="macOS service management is planned for 35.1.",
+            )
+        )
+    _uninstall_systemd()
