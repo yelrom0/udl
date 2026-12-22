@@ -12,6 +12,7 @@ import asyncio
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -114,3 +115,79 @@ def test_web_open_puts_no_link_in_argv_and_its_file_is_0600_and_gone_afterwards(
     assert "#" not in opened[0]
     assert "ui/pair#" not in " ".join(sys.argv)
     assert not any(one.is_file() for one in runtime.rglob("*"))
+
+
+def test_web_browsers_prints_a_browser_label_as_text_not_markup(tmp_path: Path) -> None:
+    harness = secured(tmp_path)
+
+    async def sign_in() -> None:
+        async with harness.service() as service:
+            await service.sessions.sign_in("[red]x[/red]")
+
+    asyncio.run(sign_in())
+    cli = CLI(harness)
+    listed = cli("--config", config_file(tmp_path), "web", "browsers")
+
+    assert listed.exit_code == 0, listed.output
+    assert "[red]x[/red]" in listed.stdout
+
+
+def test_web_open_without_a_key_uses_the_one_address_api_host_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "open.toml"
+    config.write_text('[api]\nhost = "192.0.2.10"\nport = 9999\n[web]\nenabled = true\n')
+    harness = Harness(
+        tmp_path,
+        api=APISettings(host="192.0.2.10", port=9999),
+        web=WebSettings(enabled=True),
+    )
+    opened: list[str] = []
+
+    def fake_open(url: str) -> bool:
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr("webbrowser.open", fake_open)
+
+    result = CLI(harness)("--config", config, "web", "open")
+
+    assert result.exit_code == 0, result.output
+    assert opened == ["http://192.0.2.10:9999/ui/"]
+
+
+def test_without_xdg_runtime_dir_the_pair_file_is_in_a_private_temp_folder_and_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    harness = secured(tmp_path)
+    cli = CLI(harness)
+    opened: list[str] = []
+    seen: list[Path] = []
+
+    def fake_open(target: str) -> bool:
+        opened.append(target)
+        path = Path(urlparse(target).path)
+        seen.append(path)
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.parent.stat().st_mode & 0o777 == 0o700
+        assert path.parent.parent == tmp_path
+        link = re.search(r"https?://[^\"'<> ]+", path.read_text())
+        assert link is not None
+        code = link.group(0).split("#", 1)[1]
+
+        async def redeem() -> None:
+            await harness.service().sessions.pair(code, "Test browser")
+
+        asyncio.get_running_loop().create_task(redeem())
+        return True
+
+    monkeypatch.setattr("webbrowser.open", fake_open)
+    result = cli("--config", config_file(tmp_path), "web", "open")
+
+    assert result.exit_code == 0, result.output
+    assert len(opened) == 1
+    assert len(seen) == 1
+    assert not seen[0].exists()
+    assert not seen[0].parent.exists()

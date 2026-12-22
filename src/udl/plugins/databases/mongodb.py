@@ -463,6 +463,19 @@ class MongoDBPlugin(DatabasePlugin):
     async def upsert_record[R: Record](self, record: R) -> R:
         return (await self.upsert_records([record]))[0]
 
+    async def update_record(self, record: Record) -> bool:
+        kind = type(record)
+        collection = await self._records_of(kind)
+        document = _document(record)
+        try:
+            with self._errors(duplicates=True):
+                replaced = await collection.replace_one(
+                    {"_id": document["_id"]}, document, upsert=False
+                )
+        except _Duplicate as e:
+            raise _duplicate(record, e) from e
+        return replaced.matched_count > 0
+
     async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
         """Store `records` as one write: all of them, or none where the deployment has
         transactions (a standalone server writes them in order)."""

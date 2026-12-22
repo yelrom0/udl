@@ -90,7 +90,7 @@ class SignInRequest(BaseModel):
     pairing: str | None = None
 
     @model_validator(mode="after")
-    def exactly_one(self) -> "SignInRequest":
+    def exactly_one(self) -> SignInRequest:
         if (self.api_key is None) == (self.pairing is None):
             raise ValueError('A sign-in is {"api_key": "..."} or {"pairing": "..."}, not both')
         return self
@@ -194,8 +194,9 @@ class SessionStore:
         """Whether `token` is a session that has not expired (dropping it when it has)."""
         return (await self.check(token)).live
 
-    async def check(self, token: str | None) -> SessionCheck:
-        """Whether `token` is live, and slide it when it is used after an hour."""
+    async def check(self, token: str | None, *, slide: bool = True) -> SessionCheck:
+        """Whether `token` is live, and slide it when it is used after an hour (if `slide`; a
+        stream does not, because its own Response would lose the renewed cookie)."""
         record = await self._find_session(token)
         if record is None:
             return SessionCheck(False)
@@ -203,9 +204,9 @@ class SessionStore:
         if record.expires_at <= now:
             await self.db.delete_record(WebSession, record.id)
             return SessionCheck(False)
-        if now - record.last_seen_at < SLIDE_INTERVAL:
+        if not slide or now - record.last_seen_at < SLIDE_INTERVAL:
             return SessionCheck(True, False)
-        await self.db.upsert_record(
+        slid = await self.db.update_record(
             record.model_copy(
                 update={
                     "expires_at": now + self.ttl,
@@ -213,7 +214,7 @@ class SessionStore:
                 }
             )
         )
-        return SessionCheck(True, True)
+        return SessionCheck(slid, slid)
 
     async def sign_out(self, token: str | None) -> None:
         """End a session (an unknown token is nothing to do)."""
@@ -342,14 +343,14 @@ class Attempts:
         return recent
 
 
-def session_store(
-    settings: Settings, db: DBManager, *, clock: Clock | None = None
-) -> SessionStore:
+def session_store(settings: Settings, db: DBManager, *, clock: Clock | None = None) -> SessionStore:
     """The store for `settings`: a session lives [web] session_hours."""
     return SessionStore(settings, db, clock=clock)
 
 
-def set_session_cookie(response: Response, token: str, settings: Settings, store: SessionStore) -> None:
+def set_session_cookie(
+    response: Response, token: str, settings: Settings, store: SessionStore
+) -> None:
     """Give the browser its session cookie."""
     response.set_cookie(
         SESSION_COOKIE,
@@ -371,15 +372,34 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _is_wildcard(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        return False
+
+
+def local_host(host: str) -> str:
+    """The host to reach a udl listening on `host` from this machine: 127.0.0.1 for a loopback
+    or wildcard address, else that one address itself (bracketed when it is IPv6)."""
+    if not host or _is_loopback(host) or _is_wildcard(host):
+        return "127.0.0.1"
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
 def pairing_links(settings: Settings, code: str) -> list[str]:
-    """The URLs a pairing code may be opened at: the public URL if set; else loopback, and
-    this machine's host name when the API listens beyond loopback."""
+    """The URLs a pairing code may be opened at: the public URL if set; else the one address
+    the API listens on when api.host names one, or loopback and this machine's host name when
+    it listens beyond loopback."""
     if settings.web.public_url:
         base = settings.web.public_url.rstrip("/")
         return [f"{base}/ui/pair#{code}"]
     port = settings.api.port
+    host = settings.api.host
+    if host and not _is_loopback(host) and not _is_wildcard(host):
+        return [f"http://{local_host(host)}:{port}/ui/pair#{code}"]
     links = [f"http://127.0.0.1:{port}/ui/pair#{code}"]
-    if not _is_loopback(settings.api.host):
+    if not _is_loopback(host):
         links.append(f"http://{socket.gethostname()}:{port}/ui/pair#{code}")
     return links
 
@@ -418,7 +438,10 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
                     hint="Run `udl web pair` again for a new link.",
                 )
         else:
-            assert given.api_key is not None
+            if given.api_key is None:
+                return JSONResponse(
+                    {"detail": 'A sign-in is {"api_key": "..."} or {"pairing": "..."}'}, 400
+                )
             await authenticate_request(settings, given.api_key.get_secret_value())
             # (Without a key the server is open: there is nothing to sign in to, so no cookie.)
             if settings.api.api_key is None:
@@ -462,7 +485,7 @@ async def authenticate(
         return OWNER
     store: SessionStore = request.app.state.sessions
     token = request.cookies.get(SESSION_COOKIE)
-    checked = await store.check(token)
+    checked = await store.check(token, slide=request.url.path.rstrip("/") != "/events/stream")
     if not checked.live:
         raise Unauthorized(
             f"This udl server needs its API key, in the {API_KEY_HEADER} header, or a session",

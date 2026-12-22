@@ -13,22 +13,31 @@ whoever it is. The MCP server takes the key alone.
 import socket
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TypedDict
 from uuid import UUID
 
 # Package Imports
 import httpx
 import pytest
 from pydantic import SecretStr
+from starlette.requests import Request
 
 # Local Imports
 from support.api import client_for
 from support.clock import FakeClock
 from support.interfaces import A, Harness
-from support.tasks import held
 from udl.config import APISettings, WebSettings
+from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
 from udl.interfaces.security import Principal, PrincipalKind, current_principal
-from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
+from udl.interfaces.web.records import WebSession
+from udl.interfaces.web.sessions import (
+    CSRF_HEADER,
+    SESSION_COOKIE,
+    SessionStore,
+    authenticate,
+)
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.records import Agent as AgentRecord
 from udl.plugins.apps.orch.records import AgentRecords
@@ -323,11 +332,19 @@ async def test_a_delete_with_a_session_needs_the_csrf_header(tmp_path: Path) -> 
 # ---------------------------------------------------------------------------------------------
 
 
-async def new_pairing(client: httpx.AsyncClient) -> dict[str, object]:
+class PairingAnswer(TypedDict):
+    """What `POST /web/pairing` answers: the links, and when the code expires."""
+
+    links: list[str]
+    expires_at: str | None
+
+
+async def new_pairing(client: httpx.AsyncClient) -> PairingAnswer:
     """A pairing code from the API (as `udl web pair` or the CLI asks for it)."""
     answer = await client.post("/web/pairing", headers={"X-API-Key": KEY}, json={})
     assert answer.status_code == 200, answer.text
-    return answer.json()
+    body: PairingAnswer = answer.json()
+    return body
 
 
 def code_of(link: str) -> str:
@@ -494,6 +511,38 @@ async def test_a_slid_session_sends_the_cookie_again_with_its_new_max_age(tmp_pa
     assert "set-cookie" not in quiet.headers
 
 
+async def test_the_event_stream_does_not_slide_a_session(tmp_path: Path) -> None:
+    """(The stream's route answers with its own Response, so a cookie set there would be lost;
+    the page's next ordinary call slides the session instead.)"""
+    clock = FakeClock()
+    harness = secured(tmp_path, session_hours=720, clock=clock)
+    async with harness.db:
+        store = SessionStore(harness.settings, harness.db, clock=clock)
+        token = await store.sign_in("Firefox on Linux")
+        await clock.advance(timedelta(hours=1, minutes=1))
+        [before] = await harness.db.list_records(WebSession, RecordQuery())
+        app = SimpleNamespace(state=SimpleNamespace(sessions=store))
+        request = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/events/stream",
+                "headers": [(b"cookie", f"{SESSION_COOKIE}={token}".encode())],
+                "app": app,
+            }
+        )
+
+        await authenticate(harness.settings, request)
+
+        assert getattr(request.state, "slid_session", None) is None
+        [after] = await harness.db.list_records(WebSession, RecordQuery())
+        assert after.last_seen_at == before.last_seen_at
+        assert after.expires_at == before.expires_at
+        slid = await store.check(token)
+        assert slid.live
+        assert slid.slid
+
+
 async def test_list_browsers_and_forget_one(tmp_path: Path) -> None:
     harness = secured(tmp_path)
     async with client_for(harness) as client:
@@ -503,7 +552,8 @@ async def test_list_browsers_and_forget_one(tmp_path: Path) -> None:
         assert listed.status_code == 200
         [browser] = listed.json()["browsers"]
         assert "hash" not in browser
-        assert "id" in browser and "label" in browser
+        assert "id" in browser
+        assert "label" in browser
         forgotten = await client.delete(
             f"/web/browsers/{browser['id']}", headers={"X-API-Key": KEY}
         )
@@ -522,7 +572,7 @@ async def test_pairing_links_use_the_public_url_or_loopback_and_the_hostname(
 ) -> None:
     harness = Harness(
         tmp_path,
-        api=APISettings(api_key=SecretStr(KEY), host="0.0.0.0", port=9999),
+        api=APISettings(api_key=SecretStr(KEY), host="0.0.0.0", port=9999),  # noqa: S104
         web=WebSettings(enabled=True),
     )
     async with client_for(harness) as client:
@@ -542,6 +592,22 @@ async def test_pairing_links_use_the_public_url_or_loopback_and_the_hostname(
     async with client_for(public) as client:
         named = await new_pairing(client)
     assert all(link.startswith("https://udl.example/ui/pair#") for link in named["links"])
+
+
+async def test_pairing_links_use_one_listening_address_when_that_is_what_api_host_names(
+    tmp_path: Path,
+) -> None:
+    harness = Harness(
+        tmp_path,
+        api=APISettings(api_key=SecretStr(KEY), host="192.0.2.10", port=9999),
+        web=WebSettings(enabled=True),
+    )
+    async with client_for(harness) as client:
+        answer = await new_pairing(client)
+
+    links = answer["links"]
+    assert len(links) == 1
+    assert links[0].startswith("http://192.0.2.10:9999/ui/pair#")
 
 
 async def test_pairing_without_an_api_key_gives_the_plain_link(tmp_path: Path) -> None:

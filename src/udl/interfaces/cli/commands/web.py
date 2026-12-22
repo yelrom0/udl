@@ -21,6 +21,7 @@ from typing import Annotated
 
 # Package Imports
 import typer
+from rich.markup import escape
 
 # Local Imports
 from udl.core.models import (
@@ -37,6 +38,7 @@ from udl.interfaces.cli.common import (
     stderr,
     stdout,
 )
+from udl.interfaces.web.sessions import local_host
 
 app = typer.Typer(
     help="Pair browsers with this udl's web UI, and forget them.",
@@ -69,7 +71,9 @@ def browsers(ctx: typer.Context, as_json: JsonOption = False) -> None:
         stdout().print(listed.model_dump_json())
         return
     for one in listed.browsers:
-        stdout().print(f"{one.id}  {one.label}  last seen {one.last_seen_at:%Y-%m-%d %H:%M}")
+        stdout().print(
+            f"{one.id}  {escape(one.label)}  last seen {one.last_seen_at:%Y-%m-%d %H:%M}"
+        )
 
 
 @app.command("forget")
@@ -89,14 +93,26 @@ def forget(
 
 
 def _runtime_dir() -> Path:
-    """The user's runtime folder, where the short-lived pairing file goes."""
+    """The folder where the short-lived pairing file goes: the user's runtime folder, or a
+    private temporary folder of its own when XDG_RUNTIME_DIR is not set (a shared /tmp path
+    another user could make first and swap the file in)."""
     base = os.environ.get("XDG_RUNTIME_DIR")
-    root = Path(base) if base else Path(tempfile.gettempdir())
-    folder = root / f"udl-{os.getuid()}"
+    if not base:
+        return Path(tempfile.mkdtemp(prefix=f"udl-{os.getuid()}-"))
+    folder = Path(base) / f"udl-{os.getuid()}"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         folder.chmod(0o700)
     return folder
+
+
+def _remove_pair_file(path: Path) -> None:
+    """Remove the pairing file, and its private temporary folder when it has one."""
+    with contextlib.suppress(OSError):
+        path.unlink()
+    if not os.environ.get("XDG_RUNTIME_DIR"):
+        with contextlib.suppress(OSError):
+            path.parent.rmdir()
 
 
 def _write_pair_file(link: str) -> Path:
@@ -113,8 +129,7 @@ def _write_pair_file(link: str) -> Path:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
             file.write(body)
     except BaseException:
-        with contextlib.suppress(OSError):
-            path.unlink()
+        _remove_pair_file(path)
         raise
     return path
 
@@ -129,7 +144,8 @@ async def _open_browser(service: UDLService) -> None:
     info = await service.pair_browser(PairBrowserRequest())
     link = info.links[0]
     if "#" not in link:
-        base = f"http://127.0.0.1:{service.settings.api.port}"
+        settings = service.settings
+        base = f"http://{local_host(settings.api.host)}:{settings.api.port}"
         url = link if link.startswith("http") else f"{base}{link}"
         if not webbrowser.open(url):
             stdout().print(url)
@@ -144,5 +160,4 @@ async def _open_browser(service: UDLService) -> None:
         while await service.sessions.pairing_live(code):
             await service.clock.sleep(timedelta(seconds=0.25))
     finally:
-        with contextlib.suppress(OSError):
-            path.unlink()
+        _remove_pair_file(path)

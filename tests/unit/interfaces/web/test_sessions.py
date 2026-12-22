@@ -113,6 +113,33 @@ async def test_a_use_after_an_hour_slides_the_session_and_writes_at_most_once_an
         assert still.updated_at == slid.updated_at
 
 
+async def test_a_slide_does_not_bring_back_a_forgotten_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    harness = secured(tmp_path, session_hours=2, clock=clock)
+    async with harness.db:
+        store = SessionStore(harness.settings, harness.db, clock=clock)
+        token = await store.sign_in("Firefox on Linux")
+        await clock.advance(timedelta(hours=1, minutes=1))
+
+        listed = harness.db.list_records
+        forgotten = False
+
+        async def list_records[R: Record](kind: type[R], query: RecordQuery) -> list[R]:
+            nonlocal forgotten
+            found = await listed(kind, query)
+            if kind is WebSession and found and not forgotten:
+                forgotten = True
+                await harness.db.delete_record(WebSession, found[0].id)
+            return found
+
+        monkeypatch.setattr(harness.db, "list_records", list_records)
+
+        assert not (await store.check(token)).live
+        assert await sessions_of(harness) == []
+
+
 async def test_signing_out_drops_a_session(tmp_path: Path) -> None:
     clock = FakeClock()
     harness = secured(tmp_path, clock=clock)

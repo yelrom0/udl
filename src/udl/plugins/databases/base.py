@@ -140,6 +140,12 @@ class DatabasePlugin(ABC):
         unique keys (none of them None)."""
 
     @abstractmethod
+    async def update_record(self, record: Record) -> bool:
+        """Replace a stored record with this one, only if it is still stored (matched by id),
+        in one statement. Returns whether it was stored. Raises DuplicateKey when another record
+        of its kind has the same values in one of its kind's unique keys (none of them None)."""
+
+    @abstractmethod
     async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
         """Store records, matched by id, as one write: all of them, or none.
 
