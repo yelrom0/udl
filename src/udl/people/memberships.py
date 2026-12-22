@@ -117,8 +117,9 @@ class Memberships:
     async def _ensure_owner(self, workspace: WorkspaceName, previous: Membership) -> None:
         """Undo a change when another writer left `workspace` with no owner.
 
-        The hub's database refuses Lease records (they are workspace-scoped), so membership
-        changes cannot take a lease there. Within one process the lock above serializes them;
+        The hub's database refuses Lease records (they are runtime-scoped, RecordScope.RUNTIME,
+        and not HUB-scoped), so membership changes cannot take a lease there. Within one process
+        the lock above serializes them;
         across processes a change is written and immediately checked and undone here, which is
         acceptable for these rare admin operations: the gap is only the time of one write and
         one read, and a crash in it is a rare operator event (never a normal request path).
