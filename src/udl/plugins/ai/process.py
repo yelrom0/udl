@@ -260,7 +260,10 @@ class ProviderProcess:
         if not await wait_ended(process, GRACE):
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
-            await wait_ended(process, GRACE)
+            # (SIGKILL ends it at once; the limit is only a guard against a stuck process, so
+            # the wait cannot hang on a transport whose waiters are not woken.)
+            if not await wait_ended(process, GRACE):
+                log.warning("The program (pid %d) did not end after being killed", process.pid)
 
     async def _shutdown(self) -> None:
         """End the program and forget it. (What the idle keeper calls too: it must not call

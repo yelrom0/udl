@@ -110,23 +110,25 @@ async def wait_ended(process: asyncio.subprocess.Process, limit: float | None = 
     waiter = asyncio.ensure_future(process.wait())
     loop = asyncio.get_running_loop()
     deadline = None if limit is None else loop.time() + limit
+    poll = 0.05
     try:
         while process.returncode is None:
             if deadline is None:
-                done, _ = await asyncio.wait({waiter})
+                wait_for = poll
             else:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     return False
-                done, _ = await asyncio.wait({waiter}, timeout=min(remaining, 0.05))
+                wait_for = min(remaining, poll)
+            done, _ = await asyncio.wait({waiter}, timeout=wait_for)
             if waiter in done or process.returncode is not None:
                 return True
+            poll = min(poll * 2, 0.5)
         return True
     finally:
         if not waiter.done():
             waiter.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await waiter
+        await asyncio.gather(waiter, return_exceptions=True)
 
 
 async def _stop(process: asyncio.subprocess.Process, grace: float) -> None:
@@ -138,7 +140,10 @@ async def _stop(process: asyncio.subprocess.Process, grace: float) -> None:
         if not await wait_ended(process, grace):
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
-            await wait_ended(process, grace)
+            # (SIGKILL ends it at once; the limit is only a guard against a stuck process, so
+            # the wait cannot hang on a transport whose waiters are not woken.)
+            if not await wait_ended(process, grace):
+                log.warning("The program (pid %d) did not end after being killed", process.pid)
     close_pipes(process)
 
 

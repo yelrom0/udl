@@ -12,6 +12,7 @@ environment, its folder, and how much of its output is kept
 import asyncio
 import contextlib
 import gc
+import logging
 import os
 import signal
 import sys
@@ -215,8 +216,10 @@ async def test_stopping_a_program_that_has_already_ended_closes_its_pipes() -> N
     assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
 
 
+@pytest.mark.parametrize("limit", [2.0, None])
 async def test_wait_ended_sees_returncode_when_wait_is_not_woken(
     monkeypatch: pytest.MonkeyPatch,
+    limit: float | None,
 ) -> None:
     """(On Python 3.14.4, wait() is woken only when the pipes close, so a child holding the
     output leaves a waiter asleep after the program has ended: returncode is set by then.)"""
@@ -233,11 +236,59 @@ async def test_wait_ended_sees_returncode_when_wait_is_not_woken(
 
     monkeypatch.setattr(process, "wait", never_wakes)
     start = time.monotonic()
-    ended = await wait_ended(process, 2.0)
+    ended = await wait_ended(process, limit)
     elapsed = time.monotonic() - start
 
     assert ended is True
     assert elapsed < 1.5, f"Python {sys.version}; wait_ended took {elapsed:.3f}s"
+
+
+async def test_a_cancelled_caller_of_wait_ended_is_really_cancelled() -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        task = asyncio.create_task(wait_ended(process, 10.0))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelled()
+    finally:
+        process.kill()
+        await process.wait()
+
+
+async def test_stopping_logs_a_warning_when_a_killed_program_still_does_not_end(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    async def never_ends(proc: asyncio.subprocess.Process, limit: float | None = None) -> bool:
+        return False
+
+    def no_close(proc: asyncio.subprocess.Process) -> None:
+        return None
+
+    monkeypatch.setattr("udl.process.wait_ended", never_ends)
+    monkeypatch.setattr("udl.process.close_pipes", no_close)
+    try:
+        with caplog.at_level(logging.WARNING, logger="udl.process"):
+            await _stop(process, grace=0.01)
+        assert "did not end after being killed" in caplog.text
+    finally:
+        process.kill()
+        await process.wait()
 
 
 async def test_wait_ended_waits_without_a_limit_when_none_is_given() -> None:

@@ -21,6 +21,7 @@ error message.
 # System Imports
 import asyncio
 import contextlib
+import logging
 import os
 import re
 import shlex
@@ -51,6 +52,8 @@ from udl.db.records import Name, Record
 from udl.errors import OverCap, PluginFailed, ToolUnavailable
 from udl.plugins.requirements import Requirement
 from udl.process import CancelToken, ProcessResult, close_pipes, run_process, wait_ended
+
+log = logging.getLogger(__name__)
 
 type HostName = Name
 """What a host is called (local, thevault): letters, digits, `_`, `.`, `:` and `-`."""
@@ -664,7 +667,10 @@ async def _stopped(process: asyncio.subprocess.Process) -> None:
         if not await wait_ended(process, GRACE.total_seconds()):
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
-            await wait_ended(process, GRACE.total_seconds())
+            # (SIGKILL ends it at once; the limit is only a guard against a stuck process, so
+            # the wait cannot hang on a transport whose waiters are not woken.)
+            if not await wait_ended(process, GRACE.total_seconds()):
+                log.warning("The program (pid %d) did not end after being killed", process.pid)
     close_pipes(process)
 
 
