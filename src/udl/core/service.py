@@ -482,7 +482,7 @@ class UDLService:
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
-        await _refuse_an_agent(self, principal(), name, admin=op.hints.admin, hints=op.hints)
+        await _refuse_caller(self, principal(), name, admin=op.hints.admin, hints=op.hints)
         if isinstance(request, Mapping):
             request = op.request.model_validate(request)
         elif not isinstance(request, op.request):
@@ -2165,7 +2165,7 @@ def principal() -> Principal | None:
     return current_principal.get()
 
 
-async def _refuse_an_agent(
+async def _refuse_caller(
     service: UDLService,
     who: Principal | None,
     name: str,

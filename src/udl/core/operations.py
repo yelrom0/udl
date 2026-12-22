@@ -481,7 +481,7 @@ def scope_allows(scopes: frozenset[str] | None, needed: str) -> bool:
     return any(_SCOPE_RANK.get(scope, -1) >= rank for scope in scopes)
 
 
-def refuse_scopes(who: "Principal", name: str, hints: OperationHints) -> None:  # noqa: UP037
+def refuse_scopes(who: Principal, name: str, hints: OperationHints) -> None:
     """Refuse a principal its scopes or the owner-only rule do not allow for `name`."""
     from udl.people.principals import PrincipalKind
 

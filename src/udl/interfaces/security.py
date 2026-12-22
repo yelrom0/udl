@@ -14,10 +14,15 @@ current_caller, and udl.core.service holds an agent to its role's operations.
 """
 
 # System Imports
+import functools
 import hmac
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Final, Protocol, runtime_checkable
+
+# Package Imports
+from starlette.requests import Request
+from starlette.responses import Response
 
 # Local Imports
 from udl.config import Settings
@@ -99,6 +104,19 @@ def refuse_token_headers(headers: Mapping[str, str]) -> None:
             "A token may only call operations and their streams",
             hint="Sign in with your account for the web UI, or use the owner's API key.",
         )
+
+
+def no_tokens(
+    endpoint: Callable[[Request], Awaitable[Response]],
+) -> Callable[[Request], Awaitable[Response]]:
+    """A Starlette route that refuses token headers before `endpoint` runs."""
+
+    @functools.wraps(endpoint)
+    async def guarded(request: Request) -> Response:
+        refuse_token_headers(request.headers)
+        return await endpoint(request)
+
+    return guarded
 
 
 @runtime_checkable

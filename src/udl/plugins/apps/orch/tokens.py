@@ -320,7 +320,7 @@ class OrchTokens:
 def tokens_for(service: UDLService) -> OrchTokens:
     """The book of the agents on `service`'s database (and of the chats', 27.11: its `chat_idle`
     comes from the app's settings)."""
-    return OrchTokens(AppRecords(service.db), service=service)
+    return OrchTokens(AppRecords(service.db), service=service, clock=service.clock)
 
 
 async def issue_token(service: UDLService, agent: str) -> str:

@@ -817,8 +817,6 @@ def _token_route_allowed(request: Request) -> bool:
     if isinstance(getattr(route, "operation_id", None), str):
         return True
     path = getattr(getattr(request, "url", None), "path", "") or ""
-    if path == "/_whoami":
-        return True
     return path == "/mcp" or (path.startswith("/w/") and path.rstrip("/").endswith("/mcp"))
 
 

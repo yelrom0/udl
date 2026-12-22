@@ -10,6 +10,7 @@ disagree are refused; and current_principal does not leak from one request to th
 """
 
 # System Imports
+import re
 import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -29,8 +30,10 @@ from support.clock import FakeClock
 from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
 from udl.db.manager import DBManager
+from udl.core.operations import Operation, OperationRegistry, operations
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
+from udl.hub.operations import hub_operations
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import SESSION_COOKIE
@@ -41,7 +44,7 @@ from udl.people.tokens import AccessTokens
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import Agent as AgentRecord
-from udl.plugins.apps.orch.records import AgentRecords, Chat, ChatTokenRecords
+from udl.plugins.apps.orch.records import AgentRecords, Chat, ChatRecords, ChatTokenRecords
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
@@ -112,7 +115,7 @@ async def hub_client(
     harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)
 
-    @app.get("/_whoami")
+    @app.get("/_whoami", operation_id="whoami_test")
     async def whoami(request: Request) -> dict[str, Any]:
         principal = current_principal.get()
         if principal is None:
@@ -149,6 +152,91 @@ async def token_for(
 ) -> str:
     issued = await AccessTokens(hub).issue(handle, "test", scopes=scopes, workspaces=workspaces)
     return issued.token
+
+
+def all_operations(app: FastAPI) -> dict[str, Operation]:
+    """Every operation the app serves: core, plugin and hub."""
+    found = dict(operations())
+    registry: OperationRegistry = app.state.service.operations
+    found.update({op.name: op for op in registry})
+    found.update(hub_operations())
+    return found
+
+
+def http_routes(app: FastAPI) -> list[tuple[str, str, str | None]]:
+    """Every HTTP route of the app as (method, path, operation_id), flattened and without HEAD."""
+    found: set[tuple[str, str, str | None]] = set()
+    for route in app.router.routes:
+        inner = getattr(route, "original_router", None)
+        routes = inner.routes if inner is not None else [route]
+        for one in routes:
+            methods = getattr(one, "methods", None)
+            if not methods:
+                continue
+            path = getattr(one, "path", None)
+            if not isinstance(path, str):
+                continue
+            response_class = getattr(one, "response_class", None)
+            if getattr(response_class, "__name__", "") == "EventSourceResponse":
+                continue  # (a stream never ends; streams are tested separately)
+            op_id = getattr(one, "operation_id", None)
+            for method in methods:
+                if method in ("HEAD", "OPTIONS"):
+                    continue
+                found.add((method, path, op_id if isinstance(op_id, str) else None))
+    return sorted(found)
+
+
+def filled_path(path: str) -> str:
+    """`path` with its placeholders replaced by values that parse as UUIDs or plain names."""
+    uuid_like = {
+        "id",
+        "token_id",
+        "session_id",
+        "credential_id",
+        "agent_id",
+        "task_id",
+        "project_id",
+    }
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name == "workspace":
+            return "default"
+        if name in uuid_like:
+            return "00000000-0000-0000-0000-000000000001"
+        return "x"
+
+    return re.sub(r"{([^}:]+)(?::[^}]+)?}", replace, path)
+
+
+async def call_route(
+    client: httpx.AsyncClient, method: str, path: str, headers: dict[str, str]
+) -> httpx.Response:
+    kwargs: dict[str, Any] = {}
+    if method in ("POST", "PUT", "PATCH"):
+        kwargs["json"] = {}
+    return await client.request(method, filled_path(path), headers=headers, **kwargs)
+
+
+async def mcp_session(client: httpx.AsyncClient, headers: dict[str, str]) -> dict[str, str]:
+    init = await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
+    assert init.status_code == 200, init.text
+    session_id = init.headers.get("mcp-session-id")
+    assert session_id is not None
+    return {**headers, "mcp-session-id": session_id}
+
+
+async def call_mcp_tool(
+    client: httpx.AsyncClient, headers: dict[str, str], name: str, arguments: dict[str, Any]
+) -> httpx.Response:
+    call = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    }
+    return await client.post("/mcp", json=call, headers={**MCP_HEADERS, **headers})
 
 
 async def test_a_hub_without_an_api_key_answers_no_one_as_owner(tmp_path: Path) -> None:
@@ -357,19 +445,117 @@ async def test_a_read_token_cannot_change_things_through_the_api_or_mcp(tmp_path
             await client.post("/hub/workspaces", json={"name": "made-by-read"}, headers=headers)
         ).status_code == 403
         assert (
-            await client.post("/orch/projects", json={"name": "p1"}, headers=headers)
+            await client.post(
+                "/downloads", json={"urls": ["https://example.com/file"]}, headers=headers
+            )
         ).status_code == 403
-        call = {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": "orch_set_project", "arguments": {"request": {"name": "p2"}}},
-        }
-        answer = await client.post("/mcp", json=call, headers={**MCP_HEADERS, **headers})
+        session = await mcp_session(client, headers)
+        answer = await call_mcp_tool(client, session, "solve_challenges", {})
         assert answer.status_code == 200
         assert "not allowed" in answer.text.lower() or "needs a token" in answer.text.lower()
         assert (await client.get("/status", headers=headers)).status_code == 200
         assert app is not None
+
+
+async def test_a_hub_admin_read_token_answers_nothing_but_reads_on_every_route(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.ADMIN)
+        token = await token_for(hub, "alice", scopes=("read",))
+        headers = {"Authorization": f"Bearer {token}"}
+        ops = all_operations(app)
+        routes = http_routes(app)
+        assert len(routes) > 50
+        for method, path, op_id in routes:
+            if path in ("/mcp", "/w/{workspace}/mcp"):
+                continue
+            op = ops.get(op_id) if op_id is not None else None
+            is_read = op.hints.read_only if op is not None else method in ("GET", "HEAD")
+            answer = await call_route(client, method, path, headers)
+            if not is_read:
+                assert answer.status_code not in {200, 201, 202, 204}, (
+                    method,
+                    path,
+                    op_id,
+                    answer.status_code,
+                    answer.text,
+                )
+
+
+async def test_a_hub_admin_read_token_is_refused_every_mcp_write_tool(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.ADMIN)
+        token = await token_for(hub, "alice", scopes=("read",))
+        headers = {"Authorization": f"Bearer {token}"}
+        session = await mcp_session(client, headers)
+        tools = [
+            op
+            for op in [*app.state.service.operations, *hub_operations().values()]
+            if op.hints.mcp
+        ]
+        assert len(tools) > 50
+        for op in tools:
+            if op.hints.read_only:
+                continue
+            answer = await call_mcp_tool(client, session, op.name, {})
+            assert answer.status_code == 200, (op.name, answer.status_code, answer.text)
+            text = answer.text.lower()
+            assert '"iserror":true' in text or '"iserror": true' in text, (op.name, answer.text)
+            if not any(field.is_required() for field in op.request.model_fields.values()):
+                assert (
+                    "needs a token" in text
+                    or "only the server's owner" in text
+                    or "not allowed" in text
+                ), (op.name, answer.text)
+        read = await call_mcp_tool(client, session, "get_status", {})
+        assert read.status_code == 200, read.text
+        assert "needs a token" not in read.text.lower()
+        assert "not allowed" not in read.text.lower()
+
+
+async def test_a_plain_members_token_reaches_nothing_on_any_route_or_mcp_tool(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "bob", hub_admin=False, role=Role.MEMBER)
+        token = await token_for(hub, "bob", scopes=("read", "write", "admin"))
+        headers = {"Authorization": f"Bearer {token}"}
+        ops = all_operations(app)
+        routes = http_routes(app)
+        assert len(routes) > 50
+        for method, path, op_id in routes:
+            if path in ("/mcp", "/w/{workspace}/mcp"):
+                continue
+            if method in ("GET", "HEAD"):
+                anonymous = await call_route(client, method, path, {})
+                if anonymous.status_code in {200, 201, 202, 204}:
+                    continue  # (a public page or file, which no credential is asked for)
+            answer = await call_route(client, method, path, headers)
+            assert answer.status_code not in {200, 201, 202, 204}, (
+                method,
+                path,
+                op_id,
+                answer.status_code,
+                answer.text,
+            )
+        for path in ("/mcp", "/w/default/mcp"):
+            assert (
+                await client.post(
+                    path, json=INITIALIZE, headers={**MCP_HEADERS, **headers}
+                )
+            ).status_code == 403
+        tools = [
+            op
+            for op in [*app.state.service.operations, *hub_operations().values()]
+            if op.hints.mcp
+        ]
+        for op in tools[:10]:
+            answer = await call_mcp_tool(client, headers, op.name, {})
+            assert answer.status_code == 403, (op.name, answer.status_code, answer.text)
+        assert ops
 
 
 async def test_account_and_sign_in_routes_refuse_tokens(tmp_path: Path) -> None:

@@ -12,7 +12,6 @@ a signed-in person who is not a hub admin may reach only these (closed by defaul
 # System Imports
 import asyncio
 import contextlib
-import functools
 import hashlib
 import secrets
 from collections.abc import Awaitable, Callable
@@ -47,7 +46,7 @@ from udl.errors import (
     Unauthorized,
 )
 from udl.hub.records import WorkspaceName
-from udl.interfaces.security import refuse_token_headers
+from udl.interfaces.security import no_tokens
 from udl.interfaces.web.sessions import (
     authenticate,
     browser_label,
@@ -240,16 +239,6 @@ def _token_json(record: AccessToken) -> JsonObject:
 
 def add_people_routes(app: FastAPI, settings: Settings) -> None:
     """Add the people sign-in and account routes to `app` (and `/auth/methods` everywhere)."""
-
-    def no_tokens(
-        endpoint: Callable[[Request], Awaitable[Response]],
-    ) -> Callable[[Request], Awaitable[Response]]:
-        @functools.wraps(endpoint)
-        async def guarded(request: Request) -> Response:
-            refuse_token_headers(request.headers)
-            return await endpoint(request)
-
-        return guarded
 
     async def auth_methods(_request: Request) -> Response:
         return JSONResponse({"people": app.state.workspace_services is not None}, headers=_NO_STORE)
