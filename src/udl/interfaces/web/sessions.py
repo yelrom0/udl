@@ -275,8 +275,9 @@ def check_write_origin(
         return
     host = origin.split("://", 1)[-1].split("/", 1)[0]
     ours = {headers.get("host")}
-    if settings.web.public_url:
-        ours.add(settings.web.public_url.split("://", 1)[-1].split("/", 1)[0])
+    public = settings.public_url
+    if public:
+        ours.add(public.split("://", 1)[-1].split("/", 1)[0])
     if host not in ours:
         raise NotAllowed(
             f"A write from {origin} is refused: only udl's own pages may change it",
@@ -286,4 +287,5 @@ def check_write_origin(
 
 def _is_https(settings: Settings) -> bool:
     """Whether the UI is reached over HTTPS (then the cookie may not travel over plain HTTP)."""
-    return bool(settings.web.public_url and settings.web.public_url.startswith("https://"))
+    public = settings.public_url
+    return bool(public and public.startswith("https://"))

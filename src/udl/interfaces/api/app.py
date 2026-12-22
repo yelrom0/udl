@@ -43,6 +43,7 @@ from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
 from udl.interfaces.mcp.server import create_server
+from udl.interfaces.proxy import ForwardedHeaders
 from udl.interfaces.security import (
     API_KEY_HEADER,
     AgentTokens,
@@ -120,7 +121,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     The service is made first: the operations its plugins add are routes too."""
 
     service = make_service(settings)
-    base = settings.web.public_url or f"http://127.0.0.1:{settings.api.port}"
+    base = settings.public_url or f"http://127.0.0.1:{settings.api.port}"
     service.accounts.callback_url = f"{base.rstrip('/')}{CALLBACK_PATH}"  # (OAuth's answers)
     mcp = create_server(lambda: service, service.operations)
     mcp_app = mcp.streamable_http_app(streamable_http_path=MCP_PATH, host=settings.api.host)
@@ -144,6 +145,10 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.state.settings = settings
     app.state.service = service
     app.state.sessions = session_store(settings)
+    # (Health checks call these by address, with any Host, and need no key: a status and no
+    # other detail.)
+    for health_path in ("/healthz", "/readyz"):
+        app.router.routes.insert(0, Route(health_path, _health, methods=["GET"]))
     # (The event stream before the generated routes: /events/stream is not /events/{id}.)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)
@@ -173,9 +178,17 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         return JSONResponse(failed.model_dump(mode="json"), 500)
 
     app.add_middleware(CalledThroughTheAPI)
-    if is_local(settings.api.host):
-        app.add_middleware(LocalHostsOnly)
+    app.add_middleware(ForwardedHeaders, trusted_proxies=settings.hub.trusted_proxies)
+    public = settings.public_url
+    public_host = urlsplit(public).hostname if public else None
+    if public_host is not None or is_local(settings.api.host):
+        app.add_middleware(LocalHostsOnly, public_host=public_host)
     return app
+
+
+async def _health(request: Request) -> JSONResponse:
+    """A health check's answer: its status and no other detail."""
+    return JSONResponse({"status": "ok"})
 
 
 # ---------------------------------------------------------------------------------------------
@@ -246,21 +259,33 @@ class CalledThroughTheAPI:
 
 
 class LocalHostsOnly:
-    """Answers only requests whose Host header is a loopback name or address (421 otherwise)."""
+    """Answers only requests whose Host header is a loopback name or address (or the public
+    URL's host, when one is set), with 421 otherwise; /healthz and /readyz answer any Host."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, public_host: str | None = None) -> None:
         self.app = app
+        self.public_host = public_host.lower() if public_host else None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
+            path = scope.get("path", "")
+            if path in ("/healthz", "/readyz"):
+                await self.app(scope, receive, send)
+                return
             host = Headers(scope=scope).get("host", "")
             name = urlsplit(f"//{host}").hostname or ""
-            if not is_local(name):
+            allowed = is_local(name) or (
+                self.public_host is not None and name.lower() == self.public_host
+            )
+            if not allowed:
+                ours = (
+                    "localhost" if self.public_host is None else f"localhost or {self.public_host}"
+                )
                 refused = ErrorInfo(
                     code=ErrorCode.NOT_ALLOWED,
-                    message=f"This udl answers only requests for localhost, not {host!r}",
-                    hint="To serve other machines, set api.host (or `udl serve --host`) to "
-                    "their network's address, and an api.api_key.",
+                    message=f"This udl answers only requests for {ours}, not {host!r}",
+                    hint="To serve other machines, set [hub] public_url (or [web] public_url) "
+                    "to the address people use, and an api.api_key.",
                 )
                 response = JSONResponse(refused.model_dump(mode="json"), 421)
                 await response(scope, receive, send)

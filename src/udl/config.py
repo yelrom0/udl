@@ -474,6 +474,28 @@ class Settings(BaseSettings):
     apps: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)
     _config_file: Path | None = PrivateAttr(default=None)
 
+    @model_validator(mode="after")
+    def _one_public_url(self) -> Self:
+        if (
+            self.hub.enabled
+            and self.hub.public_url is not None
+            and self.web.public_url is not None
+            and str(self.hub.public_url).rstrip("/") != self.web.public_url.rstrip("/")
+        ):
+            raise ValueError(
+                "[hub] public_url and [web] public_url are both set and different: "
+                f"{str(self.hub.public_url).rstrip('/')!r} and {self.web.public_url!r}"
+            )
+        return self
+
+    @property
+    def public_url(self) -> str | None:
+        """The URL other machines reach this udl at: on a hub, [hub] public_url (or [web]'s
+        when only it is set); on a standalone node, [web] public_url."""
+        if self.hub.enabled and self.hub.public_url is not None:
+            return str(self.hub.public_url).rstrip("/")
+        return self.web.public_url.rstrip("/") if self.web.public_url else self.web.public_url
+
     @property
     def config_file(self) -> Path | None:
         """The config file these settings were read from (load()), if there was one."""
