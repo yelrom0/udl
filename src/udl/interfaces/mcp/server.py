@@ -18,13 +18,11 @@ current_caller). udl's errors are tool errors that say what to do next.
 import functools
 import importlib.metadata
 import inspect
-import re
 import types
 import typing
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Annotated, Any, Final, Union
-from urllib.parse import unquote
 from uuid import UUID
 
 # Package Imports
@@ -104,8 +102,6 @@ _DEFAULTS: Final[dict[str, dict[str, object]]] = {"download": {"timeout": DEFAUL
 type ServiceProvider = Callable[[], UDLService | Awaitable[UDLService]]
 """What gives the tool its service: a started service, or an awaitable of one (on a hub)."""
 
-_WORKSPACE_PATH: Final = re.compile(r"^/w/([^/]+)/mcp/?$")
-
 
 async def _resolved(service: ServiceProvider) -> UDLService:
     found = service()
@@ -124,13 +120,9 @@ def _request_workspace(ctx: Context) -> str | None:
         return None
     if not isinstance(request, Request):
         return None
-    path = request.url.path
-    found = _WORKSPACE_PATH.match(path)
-    if found is not None:
-        return unquote(found.group(1))
-    if path.rstrip("/") == "/mcp":
-        return "default"
-    return None
+    from udl.interfaces.security import workspace_in_path
+
+    return workspace_in_path(request.url.path)
 
 
 def create_server(

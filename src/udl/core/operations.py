@@ -713,7 +713,7 @@ current_caller: ContextVar[Caller | None] = ContextVar("udl_current_caller", def
 """Who is calling the operation that runs: set by each interface; None for udl's own Python."""
 
 current_workspace: ContextVar[str | None] = ContextVar("udl_current_workspace", default=None)
-"""The workspace an operation on a hub runs for: set by each interface; None on a standalone udl."""
+"""The workspace an operation runs for: set by each interface (`default` on a standalone udl)."""
 
 
 def checks_paths() -> bool:

@@ -157,10 +157,15 @@ def run[T](
 
     async def main() -> T:
         current_caller.set(Caller.CLI)  # (for this run's context only)
+        if not chosen.hub.enabled and runtime.workspace not in (None, "default"):
+            raise ConfigError(
+                f"This udl isn't a hub, so it has no workspace called {runtime.workspace!r}",
+                hint="A standalone udl has only the default workspace; leave --workspace out.",
+            )
+        workspace = "default" if node else (runtime.workspace or "default")
         if chosen.hub.enabled and not node:
             from udl.hub.services import WorkspaceServices
 
-            workspace = runtime.workspace or "default"
             called = current_workspace.set(workspace)
             try:
                 node_service = runtime.make_service(chosen)
@@ -175,8 +180,12 @@ def run[T](
                     return await work(service)
             finally:
                 current_workspace.reset(called)
-        async with runtime.make_service(chosen) as service:
-            return await work(service)
+        called = current_workspace.set(workspace)
+        try:
+            async with runtime.make_service(chosen) as service:
+                return await work(service)
+        finally:
+            current_workspace.reset(called)
 
     return run_async(main())
 

@@ -20,11 +20,10 @@ default), it answers only requests for localhost: a web page that points its own
 import importlib.metadata
 import ipaddress
 import logging
-import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 # Package Imports
 from fastapi import FastAPI, Request, Security
@@ -40,7 +39,7 @@ from udl.automations.runtime import AutomationRuntime
 from udl.config import Settings
 from udl.core.operations import Caller, current_caller, current_workspace
 from udl.core.service import ServiceFactory, UDLService
-from udl.errors import ErrorCode, ErrorInfo, NotAllowed, UDLError, Unauthorized
+from udl.errors import DoesNotExist, ErrorCode, ErrorInfo, NotAllowed, UDLError, Unauthorized
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_routes
@@ -50,8 +49,10 @@ from udl.interfaces.security import (
     API_KEY_HEADER,
     WORKSPACE_HEADER,
     AgentTokens,
+    Principal,
     api_key_of,
     current_principal,
+    workspace_in_path,
 )
 from udl.interfaces.security import (
     authenticate as authenticate_request,
@@ -104,18 +105,35 @@ _api_key = APIKeyHeader(
 )
 
 
+class _WorkspaceTokens:
+    """The agent and chat tokens of the workspace a request names; on a standalone udl, the
+    node's own. Only an agent's (or a chat's) token reaches a workspace service."""
+
+    def __init__(self, service: UDLService, workspaces: WorkspaceServices | None) -> None:
+        self.service = service
+        self.workspaces = workspaces
+
+    async def principal_for(self, token: str) -> Principal | None:
+        from udl.plugins.apps.orch.tokens import tokens_for
+
+        service = self.service
+        if self.workspaces is not None:
+            try:
+                service = await self.workspaces.get(current_workspace.get() or "default")
+            except DoesNotExist, NotAllowed:
+                return None
+        return await tokens_for(service).principal_for(token)
+
+
 async def require_api_key(request: Request, key: Annotated[str | None, Security(_api_key)]) -> None:
     # (The key's header, or a live session's cookie: udl.interfaces.web.sessions. The header is
     # asked for here as well as read there, so the schema documents it.)
-    service: UDLService = request.app.state.service
-    from udl.plugins.apps.orch.tokens import tokens_for
-
     # (Which sets current_principal as well: the operations the request runs are held to it.)
     await authenticate(
         request.app.state.settings,
         request,
         given=key if key is not None else api_key_of(request.headers),
-        tokens=tokens_for(service),
+        tokens=_WorkspaceTokens(request.app.state.service, request.app.state.workspace_services),
     )
 
 
@@ -177,19 +195,12 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         app.include_router(router)
     add_routes(app, service.operations)  # (the operations plugins add)
     # (A route rather than a mount, which would answer only /mcp/...)
-    from udl.plugins.apps.orch.tokens import tokens_for
-
+    tokens = _WorkspaceTokens(service, workspace_services)
     app.router.routes.append(
-        Route(
-            MCP_PATH,
-            KeyRequired(McpWorkspace(mcp_endpoint, "default"), settings, tokens_for(service)),
-        )
+        Route(MCP_PATH, McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens), "default"))
     )
     app.router.routes.append(
-        Route(
-            "/w/{workspace}/mcp",
-            KeyRequired(McpWorkspace(mcp_endpoint), settings, tokens_for(service)),
-        )
+        Route("/w/{workspace}/mcp", McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens)))
     )
     # (Before /accounts/{account}; and a route of Starlette's, so no API key is asked for: the
     # authorization's one-time state is what it is checked by.)
@@ -234,13 +245,9 @@ class McpWorkspace:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        name = self.default
-        if name is None:
-            path = scope.get("path", "")
-            found = re.match(r"^/w/([^/]+)/mcp/?$", path) if isinstance(path, str) else None
-            if found is not None:
-                name = unquote(found.group(1))
-        chosen = current_workspace.set(name or "default")
+        path = scope.get("path", "")
+        name = workspace_in_path(path) if isinstance(path, str) else None
+        chosen = current_workspace.set(name or self.default or "default")
         try:
             await self.app(scope, receive, send)
         finally:
@@ -272,6 +279,15 @@ class KeyRequired:
         except NotAllowed as e:
             # (A write from another origin: answered here, as the API's own handler would.)
             refused = JSONResponse(e.to_info().model_dump(mode="json"), 403)
+            await refused(scope, receive, send)
+            return
+        if not self.settings.hub.enabled and (current_workspace.get() or "default") != "default":
+            name = current_workspace.get() or "default"
+            error = DoesNotExist(
+                f"This udl isn't a hub, so it has no workspace called {name!r}",
+                hint="A standalone udl has only the default workspace.",
+            )
+            refused = JSONResponse(error.to_info().model_dump(mode="json"), 404)
             await refused(scope, receive, send)
             return
         called = current_principal.set(principal)
