@@ -12,10 +12,12 @@ runtimes; and the status reports each workspace's runtime separately.
 
 # System Imports
 import asyncio
+import inspect
 import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 # Package Imports
 import pytest
@@ -42,6 +44,7 @@ from udl.hub.services import (
     WorkspaceServices,
     workspace_statuses,
 )
+from udl.plugins.actions.base import ActionPlugin
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import ACTIONS, DATABASES, PluginRegistry
 
@@ -53,7 +56,7 @@ def clock() -> FakeClock:
     return FakeClock()
 
 
-def plugins(*actions: type[object]) -> PluginRegistry:
+def plugins(*actions: type[ActionPlugin[Any]]) -> PluginRegistry:
     found = registry()
     found.register(DATABASES, SQLitePlugin)
     for action in actions:
@@ -115,15 +118,13 @@ async def until(
 ) -> None:
     for _ in range(200):
         found = check()
-        if await found if inspect_awaitable(found) else found:
+        if inspect.isawaitable(found):
+            found = await found
+        if found:
             return
         await clock.advance(step)
         await asyncio.sleep(0.005)
     raise AssertionError("it never happened")
-
-
-def inspect_awaitable(value: object) -> bool:
-    return isinstance(value, Awaitable) or hasattr(value, "__await__")
 
 
 def fire_events(service: UDLService) -> Callable[[], Awaitable[list[EventRecord]]]:
@@ -327,10 +328,6 @@ async def test_two_workspaces_each_fire_their_own_schedule(
         await services.hub.close()
 
 
-async def _nonempty(events: Callable[[], Awaitable[list[EventRecord]]]) -> bool:
-    return bool(await events())
-
-
 async def wait_for(
     events: Callable[[], Awaitable[list[EventRecord]]], count: int
 ) -> list[EventRecord]:
@@ -428,12 +425,13 @@ async def test_the_status_reports_each_workspace_runtime_separately(
         async with WorkspaceRuntimes(services) as runtimes:
             await until(lambda: runtimes.runtime("a") is not None, clock)
             await until(lambda: runtimes.runtime("b") is not None, clock)
-            await until(
-                lambda: runtimes.runtime("a").active if runtimes.runtime("a") else False, clock
-            )
-            await until(
-                lambda: runtimes.runtime("b").active if runtimes.runtime("b") else False, clock
-            )
+
+            def active(name: str) -> bool:
+                runtime = runtimes.runtime(name)
+                return runtime is not None and runtime.active
+
+            await until(lambda: active("a"), clock)
+            await until(lambda: active("b"), clock)
 
             statuses = await runtimes.statuses()
 
