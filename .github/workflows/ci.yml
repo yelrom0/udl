@@ -78,15 +78,20 @@ jobs:
         run: uv run playwright install --with-deps chromium
 
       - name: make e2e
+        env:
+          UDL_E2E_LOG: e2e-server.log
         run: make e2e
 
-      # (When a browser test fails, its trace and error-context.md explain what the page showed.)
+      # (When a browser test fails, its trace, error-context.md and udl's own log explain it.
+      # The log holds only the harness's fake tokens.)
       - name: Keep the Playwright results of a failed run
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: e2e-test-results
-          path: web/test-results
+          path: |
+            web/test-results
+            e2e-server.log
           retention-days: 3
 
       # The built UI is package data (18.3): `uv build` must put it in the wheel. `make e2e` has

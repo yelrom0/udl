@@ -9,7 +9,8 @@ One loop per enabled agent. Each takes its next task, prepares the worktree, sta
 session, sends it a turn and streams what the runner says into the transcript, then looks at the
 task again: a task that moved on (`ready`, `blocked`, `merged`, `moved`) ends that session's
 business, and one that is still `in_progress` is nudged — and a task still going after
-`max_nudges` nudges is `blocked` ("agent stalled").
+`max_nudges` nudges is `blocked` ("agent stalled"). A nudge waits for the next tick or event
+(one nudge per tick), so a stalled agent is blocked after about `max_nudges` ticks.
 
 A turn is a long thing (minutes), so a loop holds its own agent's turn and nothing else: one agent
 waiting on its harness never holds up another. Loops are woken by `orch.*` and `github.pr.*`
@@ -1196,6 +1197,11 @@ class Dispatcher:
                 await stored.WaitRecords(self._records).opening(
                     now.id, waiting or "ci", at=self._clock.now()
                 )
+                return spoke
+            if kind == "nudge":
+                # (A nudge waits for the next tick or event: a runner whose turns end at once
+                # must not spend every nudge in one step before udl's own view of the task has
+                # had a chance to catch up — a push the GitHub watcher has not polled yet, say.)
                 return spoke
             prompt = next_prompt
 
