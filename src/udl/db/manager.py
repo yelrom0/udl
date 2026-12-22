@@ -399,8 +399,9 @@ class DBManager:
         return await self._record_write(type(records[0]), lambda db: db.upsert_records(stamped))
 
     async def swap_record[R: Record](self, old: R, new: R) -> bool:
-        """Replace `old` with `new` only if the stored record is still `old`, stamped with the
-        clock's time (a later time than `old.updated_at`). Returns whether it did."""
+        """Replace `old` with `new` only if the stored record still has `old`'s id, created_at
+        and updated_at, stamped with the clock's time (a later time than `old.updated_at`).
+        Returns whether it did."""
         if type(new) is not type(old):
             raise TypeError("swap_record needs records of the same kind")
         if new.id != old.id:

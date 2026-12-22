@@ -1,7 +1,7 @@
 """
-------
+--------
 - totp -
-------
+--------
 
 Time-based one-time passwords, RFC 6238 (32.2): SHA-1, 6 digits, a 30 s step, one step either
 side accepted, and a step that has been used refused. Web accounts (13.8) import this too.

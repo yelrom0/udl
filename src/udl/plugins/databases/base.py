@@ -158,9 +158,10 @@ class DatabasePlugin(ABC):
 
     @abstractmethod
     async def swap_record[R: Record](self, old: R, new: R) -> bool:
-        """Replace `old` with `new` only when the stored record is still `old`, as one write.
-        Returns whether it did. `new` must have the same id and a later `updated_at` than `old`,
-        so two writers that read the same record cannot both replace it."""
+        """Replace `old` with `new` only when the stored record still has `old`'s id,
+        created_at and updated_at, as one write. Returns whether it did. `new` must have the same
+        id and a later `updated_at` than `old`, so two writers that read the same record cannot
+        both replace it."""
 
     @property
     def transactions(self) -> bool:

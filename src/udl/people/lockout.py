@@ -4,7 +4,8 @@
 ----------
 
 Failed sign-in lockout (32.2): `[hub.auth] max_failures` failures within `lockout` lock the
-account and the client address for `lockout`, counted separately for each.
+account and the client address for `lockout`, counted separately for each. Counts and locks
+live in this process's memory: a restart clears them, and separate processes do not share them.
 """
 
 # System Imports
@@ -102,8 +103,8 @@ class Lockout:
         return until
 
     def succeeded(self, user: str, client: str) -> None:
-        """A successful sign-in clears the user's failures, not the client address's."""
+        """A successful sign-in clears the user's failures, not the client address's; an active
+        lock stays until it expires."""
         self._prune(self._clock.now())
         key = ("user", user)
         self._failures.pop(key, None)
-        self._locked.pop(key, None)

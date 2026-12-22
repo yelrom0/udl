@@ -200,7 +200,11 @@ class MemoryDatabase(DatabasePlugin):
         kind = type(old)
         records = self._of(kind)
         stored = records.get(old.id)
-        if stored is None or stored != old:
+        if stored is None or (
+            stored.id,
+            stored.created_at,
+            stored.updated_at,
+        ) != (old.id, old.created_at, old.updated_at):
             return False
         record = new.model_copy(update={"created_at": stored.created_at})
         _check_unique(record, records.values())
