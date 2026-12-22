@@ -28,17 +28,20 @@ import httpx
 import pytest
 from fastapi import Request
 from pydantic import SecretStr, ValidationError
+from starlette.types import Message
 
 # Local Imports
 from support.api import BASE_URL
+from support.granian import FakeGranian
 from support.interfaces import Harness
-from udl.config import APISettings, Settings
-from udl.errors import ConfigError
+from udl.config import APISettings, Settings, normalise_public_url
+from udl.errors import ConfigError, NotAllowed
 from udl.hub.config import HubSettings
 from udl.interfaces.api import app as app_module
 from udl.interfaces.api import serve
 from udl.interfaces.api.app import create_app
-from udl.interfaces.proxy import client_from_forwarded, parse_networks
+from udl.interfaces.proxy import ForwardedHeaders, client_from_forwarded, parse_networks
+from udl.interfaces.web.sessions import check_write_origin
 
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 INITIALIZE = {
@@ -244,16 +247,14 @@ def test_a_hub_public_url_is_used_for_oauth_callbacks(tmp_path: Path) -> None:
     assert app.state.service.accounts.callback_url == "https://hub.example.com/accounts/callback"
 
 
-class FakeGranian:
-    def __init__(self, target: str, **options: Any) -> None:
-        self.options = options
-
-    def serve(self, *, target_loader: Any, wrap_loader: bool = True) -> None:
-        pass
-
-
 def test_serve_refuses_a_public_url_with_no_api_key() -> None:
     settings = Settings(hub=hub(public_url="https://hub.example.com"))
+    with pytest.raises(ConfigError, match=r"api\.api_key"):
+        serve.serve(settings)
+
+
+def test_serve_refuses_a_standalone_public_url_with_no_api_key() -> None:
+    settings = Settings.model_validate({"web": {"public_url": "https://hub.example.com"}})
     with pytest.raises(ConfigError, match=r"api\.api_key"):
         serve.serve(settings)
 
@@ -411,6 +412,146 @@ async def test_healthz_never_touches_the_database(
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+async def test_a_standalone_udl_on_0000_answers_any_host(tmp_path: Path) -> None:
+    settings = Settings.model_validate(
+        {"api": {"host": "0.0.0.0"}, "web": {"public_url": "https://hub.example.com"}}  # noqa: S104
+    )
+    async with client_for(settings, tmp_path=tmp_path, peer="127.0.0.1") as client:
+        response = await client.get("/sites", headers={"Host": "evil.example"})
+        mcp = await client.post(
+            "/mcp", json=INITIALIZE, headers={**MCP_HEADERS, "Host": "evil.example"}
+        )
+
+    assert response.status_code == 200
+    assert mcp.status_code == 200, mcp.text
+
+
+async def test_a_standalone_udl_on_loopback_accepts_public_host_and_refuses_others(
+    tmp_path: Path,
+) -> None:
+    settings = Settings.model_validate(
+        {"api": {"host": "127.0.0.1"}, "web": {"public_url": "https://hub.example.com"}}
+    )
+    async with client_for(settings, tmp_path=tmp_path, peer="127.0.0.1") as client:
+        ours = await client.get("/sites", headers={"Host": "hub.example.com"})
+        evil = await client.get("/sites", headers={"Host": "evil.example"})
+
+    assert ours.status_code == 200
+    assert evil.status_code == 421
+
+
+def test_public_url_normalisation() -> None:
+    assert normalise_public_url("HTTPS://HUB.Example.COM:443/path/") == (
+        "https://hub.example.com/path"
+    )
+    assert normalise_public_url("http://Hub.Example.com:80/") == "http://hub.example.com"
+    assert normalise_public_url("https://hub.example.com:8443/") == ("https://hub.example.com:8443")
+
+
+def test_the_two_public_urls_agree_when_spelled_differently() -> None:
+    settings = Settings.model_validate(
+        {
+            "hub": {"enabled": True, "public_url": "https://HUB.example.com:443/"},
+            "web": {"public_url": "https://hub.example.com/"},
+        }
+    )
+    assert settings.public_url == "https://hub.example.com"
+
+
+async def test_mcp_origin_matches_a_normalised_public_url(tmp_path: Path) -> None:
+    settings = Settings.model_validate(
+        {
+            "api": {"host": "127.0.0.1"},
+            "web": {"public_url": "https://HUB.example.com:443/"},
+        }
+    )
+    async with client_for(settings, tmp_path=tmp_path, peer="127.0.0.1") as client:
+        response = await client.post(
+            "/mcp",
+            json=INITIALIZE,
+            headers={
+                **MCP_HEADERS,
+                "Host": "hub.example.com",
+                "Origin": "https://hub.example.com",
+            },
+        )
+
+    assert response.status_code == 200, response.text
+
+
+def test_write_origin_uses_the_normalised_public_url() -> None:
+    settings = Settings.model_validate({"web": {"public_url": "https://HUB.example.com:443/"}})
+    check_write_origin(
+        settings,
+        "POST",
+        {"host": "hub.example.com", "origin": "https://hub.example.com"},
+    )
+    check_write_origin(
+        settings,
+        "POST",
+        {"host": "HUB.example.com:443", "origin": "https://HUB.example.com:443"},
+    )
+    with pytest.raises(NotAllowed):
+        check_write_origin(
+            settings,
+            "POST",
+            {"host": "hub.example.com", "origin": "https://evil.example"},
+        )
+
+
+async def test_forwarded_proto_without_forwarded_for(tmp_path: Path) -> None:
+    settings = Settings(hub=hub(trusted=["127.0.0.1/32"]))
+    async with client_for(settings, tmp_path=tmp_path, peer="127.0.0.1", whoami=True) as client:
+        found = await whoami(client, headers={"X-Forwarded-Proto": "https"})
+
+    assert found["client"] == "127.0.0.1"
+    assert found["scheme"] == "https"
+
+
+@pytest.mark.parametrize(
+    ("proto", "expected"), [("ftp", "http"), ("http, https", "https"), ("https, http", "http")]
+)
+async def test_forwarded_proto_uses_the_rightmost_known_value(
+    tmp_path: Path, proto: str, expected: str
+) -> None:
+    settings = Settings(hub=hub(trusted=["127.0.0.1/32"]))
+    async with client_for(settings, tmp_path=tmp_path, peer="127.0.0.1", whoami=True) as client:
+        found = await whoami(client, headers={"X-Forwarded-Proto": proto})
+
+    assert found["scheme"] == expected
+
+
+@pytest.mark.parametrize(
+    ("proto", "expected"),
+    [("https", "wss"), ("wss", "wss"), ("http", "ws"), ("ws", "ws"), ("ftp", "ws")],
+)
+async def test_forwarded_proto_maps_websocket_schemes(proto: str, expected: str) -> None:
+    seen: dict[str, Any] = {}
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        seen.update(scope)
+
+    async def receive() -> Message:
+        return {"type": "websocket.connect"}
+
+    async def send(message: Message) -> None:
+        pass
+
+    middleware = ForwardedHeaders(app, trusted_proxies=["127.0.0.1/32"])
+    await middleware(
+        {
+            "type": "websocket",
+            "client": ("127.0.0.1", 1234),
+            "scheme": "ws",
+            "headers": [(b"x-forwarded-proto", proto.encode())],
+        },
+        receive,
+        send,
+    )
+
+    assert seen["scheme"] == expected
 
 
 def _free_port() -> int:
