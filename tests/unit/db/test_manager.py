@@ -838,3 +838,18 @@ async def test_a_batch_of_records_is_never_empty_and_never_mixed(
         # (A batch goes to one connection, so every record in it is of one scope.)
         with pytest.raises(DatabaseError, match="scope"):
             await db.upsert_records([note("a"), Scratch(note="b")])
+
+
+async def test_swap_record_refuses_records_of_different_kinds(registry: PluginRegistry) -> None:
+    async with make_manager(registry, conn("local", primary=True)) as db:
+        original = await db.upsert_record(note("a"))
+        with pytest.raises(TypeError, match="same kind"):
+            await db.swap_record(original, Scratch(note="x"))
+
+
+async def test_swap_record_refuses_a_different_id(registry: PluginRegistry) -> None:
+    async with make_manager(registry, conn("local", primary=True)) as db:
+        original = await db.upsert_record(note("a"))
+        other = original.model_copy(update={"id": uuid4()})
+        with pytest.raises(ValueError, match="same id"):
+            await db.swap_record(original, other)
