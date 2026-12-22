@@ -254,11 +254,13 @@ class WorkspaceServices:
                 cache_ttl=onepassword.cache_ttl,
                 timeout=onepassword.timeout,
             )
-        else:
-            settings_onepassword = OnePasswordSettings(enabled=False)
-        updates["secrets"] = self.settings.secrets.model_copy(
-            update={"onepassword": settings_onepassword}
-        )
+            updates["secrets"] = self.settings.secrets.model_copy(
+                update={"onepassword": settings_onepassword}
+            )
+        elif not workspace.node_db:
+            updates["secrets"] = self.settings.secrets.model_copy(
+                update={"onepassword": OnePasswordSettings(enabled=False)}
+            )
         updates["hub"] = self.settings.hub.model_copy(
             update={"workspaces": {workspace.name: own} if own is not None else {}}
         )
@@ -269,8 +271,10 @@ class WorkspaceServices:
             self._secrets = open_secret_store(self.settings.secrets, self.registry)
         return self._secrets
 
-    def _open_workspace_store(self, name: str, config: Settings) -> SecretStore:
-        namespaced = NamespacedStore(self._base_store(), name)
+    def _open_workspace_store(
+        self, name: str, config: Settings, *, node_db: bool = False
+    ) -> SecretStore:
+        namespaced = NamespacedStore(self._base_store(), name, node_db=node_db)
         resolvers = [
             resolver
             for resolver in open_resolvers(self.registry, config.secrets, store=namespaced)
@@ -285,10 +289,13 @@ class WorkspaceServices:
             cache_ttl=min(resolver.cache_ttl for resolver in resolvers),
         )
 
-    def _store_for(self, name: str, config: Settings) -> SecretStore:
+    def _store_for(self, name: str, config: Settings, *, node_db: bool = False) -> SecretStore:
         if self._secrets is not None:
-            return self._open_workspace_store(name, config)
-        return _LazyStore(lambda: self._open_workspace_store(name, config), self.settings.secrets)
+            return self._open_workspace_store(name, config, node_db=node_db)
+        return _LazyStore(
+            lambda: self._open_workspace_store(name, config, node_db=node_db),
+            self.settings.secrets,
+        )
 
     def _build(self, workspace: Workspace) -> UDLService:
         """Build the workspace's service. A custom `make_service` factory gets the workspace's
@@ -300,7 +307,7 @@ class WorkspaceServices:
                 config,
                 registry=self.registry,
                 clock=self.clock,
-                secrets=self._store_for(workspace.name, config),
+                secrets=self._store_for(workspace.name, config, node_db=workspace.node_db),
                 workspace=workspace.name,
                 workspace_lock=not workspace.node_db,
             )

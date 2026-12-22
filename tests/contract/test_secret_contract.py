@@ -36,6 +36,7 @@ SECRET = "s3cret-Value_42"  # noqa: S105 - (a test's)
 STORES: dict[str, Callable[[Path], SecretsSettings]] = {
     "memory": lambda _: SecretsSettings(store="memory"),
     "namespaced": lambda _: SecretsSettings(store="memory"),
+    "namespaced-node": lambda _: SecretsSettings(store="memory"),
     "resolving": lambda _: SecretsSettings(store="memory"),
     "file": lambda tmp_path: SecretsSettings(store="file", file=tmp_path / "udl" / "secrets.json"),
     "keyring": lambda _: SecretsSettings(store="keyring", keyring_service="udl-test"),
@@ -69,6 +70,8 @@ def store(kind: str, settings: SecretsSettings) -> SecretStore:
     udl uses when a resolver is enabled (over the memory store)."""
     if kind == "namespaced":
         return NamespacedStore(MemorySecretStore(settings), "a")
+    if kind == "namespaced-node":
+        return NamespacedStore(MemorySecretStore(settings), "default", node_db=True)
     if kind == "resolving":
         return ResolvingStore(
             MemorySecretStore(settings), [FakeResolver(settings)], clock=FakeClock()

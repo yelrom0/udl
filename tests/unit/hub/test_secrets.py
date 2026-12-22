@@ -20,10 +20,11 @@ from pydantic import SecretStr, ValidationError
 # Local Imports
 from support.clock import FakeClock
 from support.engine import registry, settings
-from udl.config import AutomationsSettings, SecretsSettings, Settings
+from udl.config import AutomationsSettings, OnePasswordSettings, SecretsSettings, Settings
 from udl.core.models import GetConfigRequest
 from udl.errors import ConfigError
 from udl.hub.config import HubSettings, WorkspaceOnePasswordSettings, WorkspaceSettings
+from udl.hub.init import init_hub
 from udl.hub.records import Workspace
 from udl.hub.secrets import NamespacedStore
 from udl.hub.services import WorkspaceServices
@@ -33,7 +34,7 @@ from udl.plugins.secrets.base import SecretRef
 from udl.plugins.secrets.memory import MemorySecretStore
 from udl.plugins.secrets.models import GetSecretsStatusRequest
 from udl.plugins.secrets.onepassword import TOKEN_REF, OnePasswordResolver
-from udl.plugins.secrets.resolvers import ResolvingStore
+from udl.plugins.secrets.resolvers import ResolverHealth, ResolvingStore, SecretResolver
 
 
 def memory() -> tuple[MemorySecretStore, SecretsSettings]:
@@ -148,13 +149,36 @@ def hub_settings(
     )
 
 
-def settings_for(tmp_path: Path, hub: HubSettings) -> Settings:
+def settings_for(
+    tmp_path: Path, hub: HubSettings, *, secrets: SecretsSettings | None = None
+) -> Settings:
     return settings(
         tmp_path,
         hub=hub,
-        secrets=SecretsSettings(store="memory"),
+        secrets=secrets or SecretsSettings(store="memory"),
         automations=AutomationsSettings(scripts_dir=tmp_path / "scripts"),
     )
+
+
+class FakeOp(SecretResolver):
+    """An `op` resolver that resolves without the `op` binary, and is on when [secrets.onepassword]
+    says so."""
+
+    scheme = "op"
+
+    @property
+    def enabled(self) -> bool:
+        return self.settings.onepassword.enabled
+
+    @property
+    def settings_table(self) -> str:
+        return "onepassword"
+
+    async def resolve(self, reference: str) -> SecretStr:
+        return SecretStr(f"resolved:{reference}")
+
+    async def check(self) -> ResolverHealth:
+        return ResolverHealth(ok=True, vaults=list(self.settings.onepassword.vaults))
 
 
 def with_sqlite(found: PluginRegistry) -> PluginRegistry:
@@ -247,3 +271,87 @@ async def test_each_workspace_has_its_own_onepassword_vaults(tmp_path: Path) -> 
     finally:
         await services.close_all()
         await services.hub.close()
+
+
+async def test_a_node_db_workspace_keeps_the_nodes_own_secrets(tmp_path: Path) -> None:
+    clock = FakeClock()
+    secrets_settings = SecretsSettings(
+        store="memory",
+        onepassword=OnePasswordSettings(enabled=True, vaults=["Vault A"]),
+    )
+    base = MemorySecretStore(secrets_settings)
+    await base.set(SecretRef("accounts/1/credentials"), SecretStr("account-secret"))
+    await base.set(SecretRef("plugins/foo/token"), SecretStr("plugin-secret"))
+    await base.set(
+        SecretRef("ai/providers/openrouter/api_key"), SecretStr("op://Vault A/item/field")
+    )
+    found = with_sqlite(registry())
+    found.register(SECRET_RESOLVERS, FakeOp)
+    config = settings_for(tmp_path, hub_settings(tmp_path), secrets=secrets_settings)
+    await init_hub(config, found, clock=clock)
+
+    services = WorkspaceServices(config, found, clock=clock, secrets=base)
+    await services.hub.connect()
+    await services.hub.upsert_record(Workspace(name="b"))
+    try:
+        default = await services.get("default")
+        account = await default.secrets.get(SecretRef("accounts/1/credentials"))
+        plugin = await default.secrets.get(SecretRef("plugins/foo/token"))
+        resolved = await default.secrets.get(SecretRef("ai/providers/openrouter/api_key"))
+        assert account is not None
+        assert account.get_secret_value() == "account-secret"
+        assert plugin is not None
+        assert plugin.get_secret_value() == "plugin-secret"
+        assert resolved is not None
+        assert resolved.get_secret_value() == "resolved:Vault A/item/field"
+        assert default.settings.secrets.onepassword.enabled is True
+        assert default.settings.secrets.onepassword.vaults == ["Vault A"]
+
+        b = await services.get("b")
+        assert await b.secrets.get(SecretRef("accounts/1/credentials")) is None
+        assert await b.secrets.get(SecretRef("plugins/foo/token")) is None
+        assert await b.secrets.get(SecretRef("ai/providers/openrouter/api_key")) is None
+        for ref in (
+            SecretRef.model_construct("../default/accounts/1/credentials"),
+            SecretRef("ws/default/accounts/1/credentials"),
+            SecretRef("hub/users/1/token"),
+        ):
+            with pytest.raises(ConfigError):
+                await b.secrets.get(ref)
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_a_node_db_store_keeps_unprefixed_secrets_and_refuses_reserved_names() -> None:
+    base, _ = memory()
+    await base.set(SecretRef("accounts/1/token"), SecretStr("one"))
+    await base.set(SecretRef("ws/b/token"), SecretStr("b"))
+    await base.set(SecretRef("hub/users/1/token"), SecretStr("hub"))
+    node = NamespacedStore(base, "default", node_db=True)
+
+    assert await node.get(SecretRef("accounts/1/token")) is not None
+    assert {str(ref) for ref in await node.list()} == {"accounts/1/token"}
+    for ref in (
+        SecretRef("ws/b/token"),
+        SecretRef("hub/users/1/token"),
+        SecretRef.model_construct(".."),
+        SecretRef.model_construct("/abs"),
+        SecretRef.model_construct("a/../b"),
+    ):
+        with pytest.raises(ConfigError):
+            await node.get(ref)
+        with pytest.raises(ConfigError):
+            await node.set(ref, SecretStr("x"))
+        with pytest.raises(ConfigError):
+            await node.delete(ref)
+        with pytest.raises(ConfigError):
+            await node.delete_prefix(ref)
+
+
+async def test_hub_prefix_is_reserved_for_every_workspace() -> None:
+    base, _ = memory()
+    a = NamespacedStore(base, "a")
+    for ref in (SecretRef("hub/users/1/token"), SecretRef("ws/b/token")):
+        with pytest.raises(ConfigError):
+            await a.get(ref)
