@@ -17,6 +17,7 @@ from typing import Final
 
 # Package Imports
 import pytest
+from pydantic import JsonValue
 
 # Local Imports
 from support.ai_servers import OPENROUTER_BASE, OPENROUTER_KEY, FakeOpenRouter
@@ -40,6 +41,16 @@ from udl.plugins.ai.openrouter import (
 
 MODEL: Final = "fake-1"
 """The model these chats ask for."""
+
+KEY: Final = KeyStatus(
+    label="sk-or-v1-xxx…yyy",
+    spent=Decimal("1.25"),
+    limit=Decimal("10"),
+    left=Decimal("8.75"),
+    is_free_tier=False,
+    free_model_daily_requests=217,
+)
+"""The key FakeOpenRouter describes, as udl reads it."""
 
 
 def options(**fields: object) -> OpenRouterOptions:
@@ -182,13 +193,7 @@ async def test_its_health_says_its_labels_usage_and_limit() -> None:
         ok=True,
         detail="sk-or-v1-xxx…yyy: used 1.25 of 10 USD (8.75 left)",
         credit_left=Decimal("8.75"),
-        key=KeyStatus(
-            label="sk-or-v1-xxx…yyy",
-            spent=Decimal("1.25"),
-            limit=Decimal("10"),
-            left=Decimal("8.75"),
-            is_free_tier=False,
-        ),
+        key=KEY,
     )
 
 
@@ -203,6 +208,56 @@ async def test_its_health_carries_the_key_as_a_key_status() -> None:
     assert health.key.limit == Decimal("10")
     assert health.key.left == Decimal("8.75")
     assert health.key.is_free_tier is False
+
+
+@pytest.mark.parametrize(
+    ("given", "counted"),
+    [
+        ({"used": 7, "limit": 1000, "remaining": 993}, 7),
+        (7, 7),
+        ({"used": "lots"}, None),
+        ("lots", None),
+        (True, None),
+    ],
+)
+async def test_its_free_model_count_is_read_from_an_object_or_a_number(
+    given: JsonValue, counted: int | None
+) -> None:
+    """(30.4: `GET /key` answers `free_model_daily_requests` as an object `{"used": n, "limit": n,
+    "remaining": n}` now; a plain number is still read, and anything else is no count. The rest
+    of the key is read either way.)"""
+    health = await provider(FakeOpenRouter(free_model_daily=given)).health()
+
+    assert health.ok
+    assert health.key is not None
+    assert health.key.free_model_daily_requests == counted
+    assert health.key == KEY.model_copy(update={"free_model_daily_requests": counted})
+
+
+@pytest.mark.parametrize(
+    ("field", "given", "changed"),
+    [
+        ("label", 42, {"label": ""}),
+        ("used", {"nope": 1}, {"spent": None, "left": Decimal("10")}),
+        ("limit", ["10"], {"limit": None, "left": None}),
+        ("limit_remaining", {"left": 1}, {}),
+        ("used_daily", "yesterday", {}),
+        ("is_free_tier", "yes", {"is_free_tier": None}),
+        ("free_model_daily", [7], {"free_model_daily_requests": None}),
+    ],
+)
+async def test_a_key_field_of_an_unexpected_shape_does_not_fail_the_key(
+    field: str, given: JsonValue, changed: dict[str, object]
+) -> None:
+    """(30.4: a field udl only shows must not fail the key: any of `_KeyInfo`'s optional fields
+    with an unexpected shape is no value, and the rest of the key is still read.)"""
+    fake = FakeOpenRouter()
+    setattr(fake, field, given)
+
+    health = await provider(fake).health()
+
+    assert health.ok, health.problems
+    assert health.key == KEY.model_copy(update=changed)
 
 
 async def test_a_free_tier_key_says_so() -> None:
