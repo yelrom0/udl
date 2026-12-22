@@ -550,7 +550,7 @@ def test_the_shared_mongodb_keeps_a_small_cache(docker: FakeDocker, run: servers
         pytest.param(
             servers.MONGODB,
             "UDL_TEST_MONGODB_URL",
-            ("/data/db:rw,size=2g", "/data/configdb"),
+            ("/data/db:rw,size=2g", "/data/configdb:rw,size=64m"),
             id="mongodb",
         ),
     ],

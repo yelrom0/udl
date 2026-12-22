@@ -95,7 +95,7 @@ MONGODB: Final = Server(
         "--tmpfs",
         "/data/db:rw,size=2g",
         "--tmpfs",
-        "/data/configdb",
+        "/data/configdb:rw,size=64m",
     ),
     # Its cache is half the machine's memory by default, and one server holds every worker's
     # databases: a test's data needs a fraction of it (it grew to 1.6 GiB in a suite, 28 Nov).
