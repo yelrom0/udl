@@ -11,6 +11,7 @@ import copy
 import logging
 from collections.abc import Awaitable, Callable, Collection, Hashable, Iterable, Sequence
 from datetime import datetime, timedelta
+from enum import StrEnum
 from itertools import chain
 from types import TracebackType
 from typing import NoReturn, Self
@@ -36,6 +37,15 @@ from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 
 log = logging.getLogger(__name__)
+
+
+class DBRole(StrEnum):
+    """What a manager's databases are: a standalone node's (every kind), the hub's (hub-level
+    records only) or a workspace's (everything but hub-level records)."""
+
+    STANDALONE = "standalone"
+    HUB = "hub"
+    WORKSPACE = "workspace"
 
 
 def _first_of_each[T](items: Iterable[T], key: Callable[[T], Hashable]) -> list[T]:
@@ -79,12 +89,10 @@ class DBManager:
         registry: PluginRegistry,
         *,
         clock: Clock | None = None,
-        scope: RecordScope | None = None,
+        role: DBRole = DBRole.STANDALONE,
     ) -> None:
         self._clock: Clock = clock or SystemClock()
-        # None: a standalone node (every kind); RecordScope.HUB: the hub's database (HUB kinds
-        # only); RecordScope.CONFIG: a workspace's databases (every kind but HUB).
-        self._scope = scope
+        self._role = role
         self._read_policy = settings.read_policy
         self._connections = sorted(settings.connections, key=lambda c: c.priority)
         self._databases = {c.name: registry.get(DATABASES, c.plugin)(c) for c in self._connections}
@@ -190,13 +198,13 @@ class DBManager:
     def _check_scope(self, kind: type[Record]) -> None:
         """Refuse a kind that does not belong in this manager's database: a workspace's database
         keeps no hub-level records, and the hub's keeps no workspace ones. A standalone node
-        (no scope) keeps both."""
-        if self._scope is RecordScope.HUB and kind.scope is not RecordScope.HUB:
+        keeps both."""
+        if self._role is DBRole.HUB and kind.scope is not RecordScope.HUB:
             raise DatabaseError(
                 f"{kind.kind} records belong to a workspace, not the hub's database",
                 hint="Store workspace records in the workspace's database.",
             )
-        if self._scope is RecordScope.CONFIG and kind.scope is RecordScope.HUB:
+        if self._role is DBRole.WORKSPACE and kind.scope is RecordScope.HUB:
             raise DatabaseError(
                 f"{kind.kind} records are the hub's, not a workspace's",
                 hint="Store hub-level records in the hub's database.",
@@ -204,7 +212,7 @@ class DBManager:
 
     def _check_workspace_data(self, what: str) -> None:
         """Refuse workspace data (sites, strategies, downloads) in the hub's database."""
-        if self._scope is RecordScope.HUB:
+        if self._role is DBRole.HUB:
             raise DatabaseError(
                 f"{what} belong to a workspace, not the hub's database",
                 hint="Store workspace data in the workspace's database.",

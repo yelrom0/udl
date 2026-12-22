@@ -14,8 +14,7 @@ from sqlalchemy.exc import ArgumentError
 # Local Imports
 from udl.clock import Clock
 from udl.config import DBConnectionConfig, DBSettings
-from udl.db.manager import DBManager
-from udl.db.records import RecordScope
+from udl.db.manager import DBManager, DBRole
 from udl.errors import ConfigError
 from udl.plugins.registry import PluginRegistry
 
@@ -28,7 +27,7 @@ def hub_manager(
     hub: HubSettings, registry: PluginRegistry, *, clock: Clock | None = None
 ) -> DBManager:
     """The hub's own databases: they keep hub-level records (RecordScope.HUB) only."""
-    return DBManager(DBSettings(connections=hub.db), registry, clock=clock, scope=RecordScope.HUB)
+    return DBManager(DBSettings(connections=hub.db), registry, clock=clock, role=DBRole.HUB)
 
 
 def plugin_for_url(url: str) -> str:
@@ -60,5 +59,5 @@ def workspace_manager(
         DBSettings(connections=workspace_connections(hub, workspace)),
         registry,
         clock=clock,
-        scope=RecordScope.CONFIG,
+        role=DBRole.WORKSPACE,
     )
