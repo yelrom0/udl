@@ -21,7 +21,7 @@ import pytest
 # Local Imports
 from support.clock import FakeClock
 from support.engine import registry, settings
-from udl.core.operations import OperationHints
+from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
 from udl.plugins.apps.base import AppRecords
@@ -98,11 +98,17 @@ def test_orch_offers_the_queue_s_operations() -> None:
     assert list(offered)[: len(QUEUE_OPERATIONS)] == QUEUE_OPERATIONS
     # (Reading a queue changes nothing; the ones that move a task are idempotent, and a task
     # that leaves one is not destructive: it is open again.)
-    assert offered["get_queue"].hints == OperationHints(read_only=True)
-    assert offered["my_task"].hints == OperationHints(read_only=True)
-    assert offered["assign"].hints == OperationHints(idempotent=True)
-    assert offered["reorder_queue"].hints == OperationHints(idempotent=True)
-    assert offered["unassign"].hints == OperationHints()
+    assert offered["get_queue"].hints == OperationHints(read_only=True, resource=project_resource)
+    assert offered["my_task"].hints == OperationHints(read_only=True, resource=project_resource)
+    assert offered["assign"].hints == OperationHints(
+        idempotent=True, permission="decide.assign", resource=project_resource
+    )
+    assert offered["reorder_queue"].hints == OperationHints(
+        idempotent=True, permission="decide.assign", resource=project_resource
+    )
+    assert offered["unassign"].hints == OperationHints(
+        permission="decide.assign", resource=project_resource
+    )
     # (Every operation's request and answer are its own models, so the API and MCP have schemas.)
     assert offered["assign"].request is AssignTaskRequest
     assert offered["assign"].response is TaskQueue

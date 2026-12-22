@@ -39,7 +39,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final, Literal, Self, cast
 
 # Package Imports
-from pydantic import BaseModel, ConfigDict, JsonValue, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaValue
 from pydantic_core import CoreSchema
 
@@ -48,6 +48,7 @@ from udl.errors import DoesNotExist, NotAllowed, PluginError
 
 if TYPE_CHECKING:
     from udl.core.service import UDLService
+    from udl.people.permissions import PermissionInfo
     from udl.plugins.registry import PluginRegistry
 
 log = logging.getLogger(__name__)
@@ -287,6 +288,13 @@ def resolved_view(op: Operation) -> Literal["list", "detail", "form", "action"]:
     return "form"
 
 
+def project_resource(request: BaseModel) -> str:
+    """What a request with a `project` field touches: `project:<name>` when it names one, else
+    `workspace` (the only one, or none)."""
+    project = getattr(request, "project", None)
+    return f"project:{project}" if isinstance(project, str) and project else "workspace"
+
+
 class OperationHints(BaseModel):
     """What an operation does to the world, for an agent (its MCP tool's annotations) and its
     user to decide when to call it, and for udl to keep it from where it does not belong."""
@@ -309,6 +317,12 @@ class OperationHints(BaseModel):
     mcp: bool = True
     """It is an MCP tool (False: a merge, or a power command, is the person's own: no tool, and
     it refuses an MCP or automation caller itself)."""
+    permission: str | None = None
+    """The permission it needs, when the area's own (`<area>.read`, `.write` or `.admin`) is not
+    the right one (e.g. `sessions.read` for reading a transcript)."""
+    resource: Callable[[BaseModel], str] | None = Field(default=None, exclude=True)
+    """What a request touches, for the permission check: `project:<name>` or `workspace`; None
+    means `workspace`."""
 
 
 @dataclass(frozen=True)
@@ -397,6 +411,8 @@ class Operation:
                 "response, both annotated as Pydantic models"
             )
         given = hints or OperationHints()
+        if given.resource is None and "project" in request.model_fields:
+            given = given.model_copy(update={"resource": project_resource})
         _check_specs(what, request, cli, api)
         _check_ui(what, request, ui, given)
         return cls(
@@ -622,6 +638,9 @@ class OperationRegistry:
 
     def __init__(self, ops: Iterable[Operation] = ()) -> None:
         self._ops: dict[str, Operation] = {}
+        self.plugin_titles: dict[str, str] = {}
+        self.plugin_summaries: dict[str, str] = {}
+        self.permissions: dict[str, PermissionInfo] = {}
         for op in ops:
             self.add(op)
 
@@ -635,7 +654,11 @@ class OperationRegistry:
         """udl's own operations, then those each plugin in `plugins` adds (by kind and name). A
         plugin's operation that cannot be added (named like another, or not an operation) is
         left out and reported as one of the plugins' problems."""
+        from udl.people.permissions import catalogue
+
         found = cls.core()
+        # (A mistake in udl's own operations raises here, before any plugin is checked or blamed.)
+        found.permissions = catalogue(found)
         for info, plugin in plugins.entries():
             provide = getattr(plugin, "operations", None)
             if not callable(provide):
@@ -645,15 +668,28 @@ class OperationRegistry:
             except Exception as e:  # noqa: BLE001 - a broken plugin must never stop udl
                 plugins.report(info.kind, info.origin, e)
                 continue
+            accepted: list[Operation] = []
             for op in added:
                 try:
                     if not isinstance(op, Operation):
                         raise PluginError(
                             f"{info.name}'s operations() gave {op!r}, not an Operation"
                         )
-                    found.add(op.in_namespace(info.name, kind=info.kind))
+                    namespaced = op.in_namespace(info.name, kind=info.kind)
+                    found.add(namespaced)
+                    accepted.append(namespaced)
                 except PluginError as e:
                     plugins.report(info.kind, info.origin, e)
+            found.plugin_titles[info.name] = str(getattr(plugin, "title", info.name))
+            found.plugin_summaries[info.name] = str(getattr(plugin, "summary", ""))
+            try:
+                found.permissions = catalogue(found)
+            except PluginError as e:
+                for op in accepted:
+                    found._ops.pop(op.name, None)
+                found.plugin_titles.pop(info.name, None)
+                found.plugin_summaries.pop(info.name, None)
+                plugins.report(info.kind, info.origin, e)
         return found
 
     def add(self, op: Operation) -> None:

@@ -17,7 +17,7 @@ import pytest
 
 # Local Imports
 from support.engine import registry, settings
-from udl.core.operations import OperationHints
+from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist
 from udl.plugins.apps.base import AppRecords
@@ -51,7 +51,7 @@ def orch_registry() -> PluginRegistry:
 def test_orch_offers_suggest_as_a_read_only_operation() -> None:
     (found,) = [op for op in Orch.operations() if op.name == "suggest"]
 
-    assert found.hints == OperationHints(read_only=True)
+    assert found.hints == OperationHints(read_only=True, resource=project_resource)
     assert found.request is SuggestRequest
     assert found.response is Suggestions
 
