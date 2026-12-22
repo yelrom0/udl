@@ -14,6 +14,7 @@ import base64
 import hashlib
 import hmac
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Literal
@@ -21,7 +22,7 @@ from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
 # Package Imports
-from pydantic import TypeAdapter
+from pydantic import SecretStr, TypeAdapter
 from webauthn import (
     generate_authentication_options,
     generate_registration_options,
@@ -51,6 +52,7 @@ from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import DuplicateKey, NotAllowed, Unauthorized
 from udl.people.records import PasskeyCredential, PasswordCredential, User, UserHandle, UserStatus
+from udl.plugins.secrets.base import SecretRef, SecretStore
 
 CHALLENGE_LIFETIME: Final = timedelta(minutes=5)
 """How long a passkey challenge works."""
@@ -59,7 +61,7 @@ MAX_CHALLENGES: Final = 1024
 """The most sign-in and registration challenges kept at once (the oldest goes first)."""
 
 _JSON: Final = TypeAdapter(JsonObject)
-_FAKE_KEY: Final = secrets.token_bytes(32)
+_FAKE_KEY_REF: Final = SecretRef.of("hub", "passkeys", "fake_key")
 
 Kind = Literal["registration", "authentication"]
 
@@ -119,11 +121,15 @@ class Passkeys:
         settings: Settings,
         *,
         clock: Clock | None = None,
+        secrets: Callable[[], SecretStore],
     ) -> None:
         self._hub = hub
         self._settings = settings
         self._clock = clock or SystemClock()
+        self._secrets = secrets
         self._challenges: dict[str, _Pending] = {}
+        self._fake_key_value: bytes | None = None
+        self._fake_key_lock = asyncio.Lock()
 
     def _database_key(self) -> tuple[tuple[str, str, str], ...]:
         """What identifies the hub's database across managers and Passkeys."""
@@ -316,10 +322,26 @@ class Passkeys:
         )
         return await self._hub.upsert_record(record)
 
-    @staticmethod
-    def _fake_credential_id(user: str) -> str:
+    async def _fake_key(self) -> bytes:
+        """The hub's own fake-credential key, kept in its secret store so it survives a restart."""
+        if self._fake_key_value is not None:
+            return self._fake_key_value
+        async with self._fake_key_lock:
+            if self._fake_key_value is None:
+                store = self._secrets()
+                stored = await store.get(_FAKE_KEY_REF)
+                if stored is None:
+                    raw = secrets.token_bytes(32)
+                    await store.set(_FAKE_KEY_REF, SecretStr(b64url(raw)))
+                    self._fake_key_value = raw
+                else:
+                    self._fake_key_value = unb64url(stored.get_secret_value())
+        return self._fake_key_value
+
+    async def _fake_credential_id(self, user: str) -> str:
         """A stable made-up credential ID for a handle with no passkey (an HMAC of the handle)."""
-        return b64url(hmac.new(_FAKE_KEY, user.encode("utf-8"), hashlib.sha256).digest())
+        key = await self._fake_key()
+        return b64url(hmac.new(key, user.encode("utf-8"), hashlib.sha256).digest())
 
     async def authentication_options(self, user: UserHandle | None = None) -> JsonObject:
         """The WebAuthn sign-in options, offering only the current host's passkeys.
@@ -336,7 +358,12 @@ class Passkeys:
             if existing:
                 allow = [self._descriptor(credential) for credential in existing]
             else:
-                allow = [PublicKeyCredentialDescriptor(id=unb64url(self._fake_credential_id(user)))]
+                allow = [
+                    PublicKeyCredentialDescriptor(
+                        id=unb64url(await self._fake_credential_id(user)),
+                        transports=[AuthenticatorTransport.INTERNAL],
+                    )
+                ]
         options = generate_authentication_options(
             rp_id=self.rp_id,
             challenge=challenge,

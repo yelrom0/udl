@@ -11,6 +11,7 @@ refused, and sign-in offers only credentials of the current host.
 
 # System Imports
 import asyncio
+import importlib
 from pathlib import Path
 
 # Package Imports
@@ -29,6 +30,8 @@ from udl.errors import NotAllowed, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.records import PasskeyCredential, PasswordCredential, User, UserStatus
+from udl.plugins.secrets.base import SecretStore
+from udl.plugins.secrets.memory import MemorySecretStore
 
 
 def hub_settings(public_url: str | None = "https://hub.example.com") -> HubSettings:
@@ -50,12 +53,14 @@ async def make_passkeys(
     *,
     public_url: str | None = "https://hub.example.com",
     clock: FakeClock | None = None,
+    secrets: SecretStore | None = None,
 ) -> tuple[Passkeys, DBManager, FakeClock]:
     clock = clock or FakeClock()
     config = settings_for(public_url)
     hub = hub_manager(config.hub, registry(), clock=clock)
     await hub.connect()
-    passkeys = Passkeys(hub, config, clock=clock)
+    store = secrets or MemorySecretStore(config.secrets)
+    passkeys = Passkeys(hub, config, clock=clock, secrets=lambda: store)
     return passkeys, hub, clock
 
 
@@ -95,6 +100,11 @@ def _object(value: JsonValue | None) -> JsonObject:
 def _allow_ids(options: JsonObject) -> list[str]:
     raw = options.get("allowCredentials", [])
     return [_TEXT.validate_python(_object(item).get("id")) for item in _LIST.validate_python(raw)]
+
+
+def _allow_entries(options: JsonObject) -> list[JsonObject]:
+    raw = options.get("allowCredentials", [])
+    return [_object(item) for item in _LIST.validate_python(raw)]
 
 
 def test_the_rp_id_is_public_urls_host_or_localhost() -> None:
@@ -223,10 +233,11 @@ async def test_sign_in_only_offers_passkeys_of_the_current_host(tmp_path: Path) 
     _, hub, _ = await make_passkeys(tmp_path)
     await add_user(hub)
     old = SoftAuthenticator(origin="https://old.example.com", rp_id="old.example.com")
-    old_passkeys = Passkeys(hub, settings_for("https://old.example.com"))
+    store = MemorySecretStore(settings_for().secrets)
+    old_passkeys = Passkeys(hub, settings_for("https://old.example.com"), secrets=lambda: store)
     old_record = await register(old_passkeys, old)
 
-    moved = Passkeys(hub, settings_for("https://new.example.com"))
+    moved = Passkeys(hub, settings_for("https://new.example.com"), secrets=lambda: store)
     sign_in = await moved.authentication_options("alice")
     assert len(_allow_ids(sign_in)) == 1
     fake = _allow_ids(sign_in)[0]
@@ -284,7 +295,11 @@ async def test_two_concurrent_removals_cannot_remove_the_last_passkeys(tmp_path:
     second = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
     one = await register(passkeys, first, name="Laptop")
     two = await register(passkeys, second, name="Phone")
-    other = Passkeys(hub, settings_for())
+    other = Passkeys(
+        hub,
+        settings_for(),
+        secrets=lambda: MemorySecretStore(settings_for().secrets),
+    )
 
     outcomes = await asyncio.gather(
         passkeys.remove("alice", one.credential_id),
@@ -295,6 +310,37 @@ async def test_two_concurrent_removals_cannot_remove_the_last_passkeys(tmp_path:
     assert sum(outcome is True for outcome in outcomes) == 1
     assert any(isinstance(outcome, NotAllowed) for outcome in outcomes)
     assert len(await passkeys.for_user("alice")) == 1
+
+
+async def test_an_unknown_handle_s_credential_has_the_same_transports_as_a_real_one(
+    tmp_path: Path,
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    await register(passkeys, authenticator)
+
+    real = _allow_entries(await passkeys.authentication_options("alice"))
+    fake = _allow_entries(await passkeys.authentication_options("ghost"))
+
+    assert real[0].get("transports") == ["internal"]
+    assert fake[0].get("transports") == real[0].get("transports")
+
+
+async def test_made_up_credential_is_stable_across_restarts(tmp_path: Path) -> None:
+    store = MemorySecretStore(settings_for().secrets)
+    passkeys, hub, _ = await make_passkeys(tmp_path, secrets=store)
+    before = _allow_ids(await passkeys.authentication_options("alice"))
+
+    import udl.auth.passkeys as passkey_module
+
+    importlib.reload(passkey_module)
+    restarted = passkey_module.Passkeys(
+        hub, settings_for(), clock=FakeClock(), secrets=lambda: store
+    )
+    after = _allow_ids(await restarted.authentication_options("alice"))
+
+    assert after == before
 
 
 async def test_unknown_or_passkeyless_handles_get_a_stable_made_up_credential(

@@ -77,7 +77,12 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
     services = app.state.workspace_services
     if services is None:
         return
-    passkeys = Passkeys(services.hub, settings, clock=app.state.service.clock)
+    passkeys = Passkeys(
+        services.hub,
+        settings,
+        clock=app.state.service.clock,
+        secrets=lambda: app.state.service.secrets,
+    )
     store: SessionStore = app.state.sessions
     secure = is_https(settings)
 

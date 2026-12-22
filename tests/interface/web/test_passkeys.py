@@ -26,6 +26,7 @@ from udl.config import APISettings, WebSettings
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
+from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import SESSION_COOKIE
 from udl.people.records import PasskeyCredential, User, UserStatus
@@ -66,6 +67,7 @@ async def hub_client(
         httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
     ):
         hub = app.state.workspace_services.hub
+        await hub.upsert_record(Workspace(name="default"))
         await hub.upsert_record(User(handle="alice", status=UserStatus.ACTIVE, hub_admin=True))
         yield client, hub
 
