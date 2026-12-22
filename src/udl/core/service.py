@@ -319,6 +319,7 @@ class UDLService:
         )
         # (Known as soon as the service is made, so the interfaces can offer them before it starts.)
         self.operations = OperationRegistry.discover(registry)
+        self.permissions = self.operations.permissions
         self.event_types = EventTypes.discover(registry)
         self.http: HttpClientFactory = http or api_client
         """What makes the HTTP clients integrations talk to their services with."""
@@ -1955,7 +1956,9 @@ class UDLService:
     @operation(
         "pair_browser",
         title="Pair a browser",
-        hints=OperationHints(admin=True, mcp=False),
+        hints=OperationHints(
+            admin=True, mcp=False, permission="hub.admin", resource=lambda _: "hub"
+        ),
         api=APISpec(method="POST", path="/web/pairing"),
     )
     async def pair_browser(self, request: PairBrowserRequest) -> PairBrowserInfo:
@@ -1970,7 +1973,13 @@ class UDLService:
     @operation(
         "list_browsers",
         title="List paired browsers",
-        hints=OperationHints(read_only=True, admin=True, mcp=False),
+        hints=OperationHints(
+            read_only=True,
+            admin=True,
+            mcp=False,
+            permission="hub.admin",
+            resource=lambda _: "hub",
+        ),
         api=APISpec(method="GET", path="/web/browsers"),
     )
     async def list_browsers(self, request: ListBrowsersRequest) -> BrowserList:
@@ -1992,7 +2001,14 @@ class UDLService:
     @operation(
         "forget_browser",
         title="Forget a paired browser",
-        hints=OperationHints(destructive=True, idempotent=True, admin=True, mcp=False),
+        hints=OperationHints(
+            destructive=True,
+            idempotent=True,
+            admin=True,
+            mcp=False,
+            permission="hub.admin",
+            resource=lambda _: "hub",
+        ),
         api=APISpec(method="DELETE", path="/web/browsers/{id}"),
     )
     async def forget_browser(self, request: ForgetBrowserRequest) -> Deleted:

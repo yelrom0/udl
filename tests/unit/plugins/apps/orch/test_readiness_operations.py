@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 # Local Imports
 from support.engine import registry, settings
-from udl.core.operations import OperationHints
+from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
 from udl.plugins.apps.base import AppPlugin, AppRecords, AppSettings
@@ -144,10 +144,12 @@ def _only(notes: list[Note], kind: str) -> Note:
 def test_readiness_is_read_only_and_ready_changes_things() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
-    assert offered["readiness"].hints == OperationHints(read_only=True, open_world=True)
+    assert offered["readiness"].hints == OperationHints(
+        read_only=True, open_world=True, resource=project_resource
+    )
     assert offered["readiness"].request is ReadinessRequest
     assert offered["readiness"].response is Readiness
-    assert offered["ready"].hints == OperationHints(open_world=True)
+    assert offered["ready"].hints == OperationHints(open_world=True, resource=project_resource)
     assert offered["ready"].request is ReadyRequest
     assert offered["ready"].response is Readiness
 

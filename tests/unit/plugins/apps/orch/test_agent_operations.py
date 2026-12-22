@@ -31,7 +31,7 @@ from support.engine import registry, settings
 from support.runners import SharedRunner
 from udl.automations.events import EventRecord
 from udl.core.models import Deleted
-from udl.core.operations import OperationHints
+from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, InUse, NotAllowed, PluginFailed
@@ -146,9 +146,11 @@ def test_orch_offers_the_agents_operations() -> None:
     assert [name for name in offered if name in AGENT_OPERATIONS] == AGENT_OPERATIONS
     # (Reading is reading; setting an agent and deleting one are the owner's, and a pause is
     # idempotent: pausing a paused agent is not an error.)
-    assert offered["list_agents"].hints == OperationHints(read_only=True)
+    assert offered["list_agents"].hints == OperationHints(read_only=True, resource=project_resource)
     assert offered["get_agent"].hints == OperationHints(read_only=True)
-    assert offered["get_session"].hints == OperationHints(admin=True, read_only=True)
+    assert offered["get_session"].hints == OperationHints(
+        admin=True, read_only=True, permission="sessions.read"
+    )
     assert offered["set_agent"].hints == OperationHints(admin=True, idempotent=True)
     assert offered["delete_agent"].hints == OperationHints(
         admin=True, destructive=True, idempotent=True

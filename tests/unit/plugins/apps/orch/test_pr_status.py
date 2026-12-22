@@ -23,7 +23,7 @@ from pydantic import BaseModel
 # Local Imports
 from support.clock import FakeClock
 from support.engine import registry, settings
-from udl.core.operations import OperationHints
+from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.plugins.apps.base import AppPlugin, AppRecords, AppSettings
@@ -134,7 +134,9 @@ def orch_registry() -> PluginRegistry:
 def test_pr_status_is_read_only_and_waits() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
-    assert offered["pr_status"].hints == OperationHints(read_only=True, open_world=True)
+    assert offered["pr_status"].hints == OperationHints(
+        read_only=True, open_world=True, resource=project_resource
+    )
     assert offered["pr_status"].request is PrStatusRequest
     assert offered["pr_status"].response is Readiness
 
