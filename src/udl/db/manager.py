@@ -202,6 +202,14 @@ class DBManager:
                 hint="Store hub-level records in the hub's database.",
             )
 
+    def _check_workspace_data(self, what: str) -> None:
+        """Refuse workspace data (sites, strategies, downloads) in the hub's database."""
+        if self._scope is RecordScope.HUB:
+            raise DatabaseError(
+                f"{what} belong to a workspace, not the hub's database",
+                hint="Store workspace data in the workspace's database.",
+            )
+
     # -----------------------------------------------------------------------------------------
     # Reads
     # -----------------------------------------------------------------------------------------
@@ -229,15 +237,19 @@ class DBManager:
         return answers
 
     async def get_site(self, key: str) -> Site | None:
+        self._check_workspace_data("Sites")
         answers = await self._read(lambda db: db.get_site(key), until=lambda s: s is not None)
         return next((site for site in answers if site is not None), None)
 
     async def list_sites(self, query: SiteQuery) -> list[Site]:
+        self._check_workspace_data("Sites")
         answers = await self._read(lambda db: db.list_sites(_from_start(query)))
         sites = _first_of_each(chain.from_iterable(answers), key=lambda site: site.key)
         return query.page(sorted(sites, key=lambda site: site.key))
 
     async def strategies_for(self, site_key: str) -> list[Strategy]:
+        self._check_workspace_data("Strategies")
+
         def read(db: DatabasePlugin) -> Awaitable[list[Strategy]]:
             return db.strategies_for(site_key)
 
@@ -252,12 +264,14 @@ class DBManager:
         return sorted(strategies, key=strategy_order)
 
     async def get_download(self, download_id: UUID) -> DownloadRecord | None:
+        self._check_workspace_data("Downloads")
         answers = await self._read(
             lambda db: db.get_download(download_id), until=lambda r: r is not None
         )
         return next((record for record in answers if record is not None), None)
 
     async def list_downloads(self, query: DownloadQuery) -> list[DownloadRecord]:
+        self._check_workspace_data("Downloads")
         answers = await self._read(lambda db: db.list_downloads(_from_start(query)))
         records = _first_of_each(chain.from_iterable(answers), key=lambda record: record.id)
         return query.page(sorted(records, key=download_order, reverse=True))
@@ -317,21 +331,27 @@ class DBManager:
         return answer
 
     async def upsert_site(self, site: Site) -> Site:
+        self._check_workspace_data("Sites")
         return await self._write(lambda db: db.upsert_site(site))
 
     async def delete_site(self, key: str) -> bool:
+        self._check_workspace_data("Sites")
         return await self._write(lambda db: db.delete_site(key))
 
     async def upsert_strategy(self, strategy: Strategy) -> Strategy:
+        self._check_workspace_data("Strategies")
         return await self._write(lambda db: db.upsert_strategy(strategy))
 
     async def record_outcome(self, strategy_id: UUID, outcome: Outcome) -> Strategy | None:
+        self._check_workspace_data("Strategies")
         return await self._write(lambda db: db.record_outcome(strategy_id, outcome))
 
     async def add_download(self, record: DownloadRecord) -> None:
+        self._check_workspace_data("Downloads")
         await self._write(lambda db: db.add_download(record))
 
     async def update_download(self, record: DownloadRecord) -> None:
+        self._check_workspace_data("Downloads")
         await self._write(lambda db: db.update_download(record))
 
     async def upsert_record[R: Record](self, record: R) -> R:
