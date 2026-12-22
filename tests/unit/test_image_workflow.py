@@ -54,17 +54,18 @@ class _Step(BaseModel):
     condition: str | None = Field(default=None, alias="if")
 
 
+class _Concurrency(BaseModel):
+    group: str
+    cancel_in_progress: bool | str = Field(alias="cancel-in-progress")
+
+
 class _Job(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     condition: str | None = Field(default=None, alias="if")
     permissions: dict[str, str] = {}
     steps: list[_Step] = []
-
-
-class _Concurrency(BaseModel):
-    group: str
-    cancel_in_progress: str = Field(alias="cancel-in-progress")
+    concurrency: _Concurrency | None = None
 
 
 class _Workflow(BaseModel):
@@ -134,6 +135,24 @@ def test_publishing_runs_use_their_ref_as_the_concurrency_group() -> None:
     )
 
 
+def test_publishing_runs_for_the_same_commit_are_serialised() -> None:
+    workflow = _workflow()
+    job = workflow.jobs["publish"]
+    assert job.concurrency is not None
+    assert job.concurrency.group == "image-publish-${{ github.sha }}"
+    assert job.concurrency.cancel_in_progress is False
+
+
+def test_the_build_stops_if_the_tag_list_fails() -> None:
+    workflow = _workflow()
+    runs = [
+        step.run for step in workflow.jobs["publish"].steps if "publish-image.sh tags" in step.run
+    ]
+    assert runs
+    assert all("tags=$(scripts/publish-image.sh tags)" in run for run in runs)
+    assert all("< <(" not in run for run in runs)
+
+
 def test_the_published_image_revision_is_the_full_commit_sha() -> None:
     workflow = _workflow()
     runs = "\n".join(step.run for step in workflow.jobs["publish"].steps)
@@ -178,6 +197,9 @@ if args[:3] == ["buildx", "imagetools", "inspect"]:
     print(f"ERROR: {ref}: not found", file=sys.stderr)
     sys.exit(1)
 if args[:1] == ["push"]:
+    state.setdefault("published", {})[args[1]] = state.get("push_digest", "sha256:built")
+    with open(os.environ["FAKE_DOCKER_STATE"], "w") as handle:
+        json.dump(state, handle)
     sys.exit(0)
 if args[:3] == ["buildx", "imagetools", "create"]:
     sys.exit(0)
@@ -280,7 +302,10 @@ def test_the_newest_commit_gets_latest(git_repo: tuple[Path, str], tmp_path: Pat
     done = _run(tmp_path, repo, {"published": {}}, "push")
 
     assert done.returncode == 0, done.stderr
-    assert _pushed(tmp_path) == [f"{IMAGE}:{commit}", f"{IMAGE}:latest"]
+    assert _pushed(tmp_path) == [f"{IMAGE}:{commit}"]
+    assert _created(tmp_path) == [
+        ["buildx", "imagetools", "create", "--tag", f"{IMAGE}:latest", f"{IMAGE}:{commit}"]
+    ]
 
 
 def test_an_older_commit_does_not_get_latest(git_repo: tuple[Path, str], tmp_path: Path) -> None:
@@ -314,7 +339,10 @@ def test_a_version_tag_on_an_older_commit_does_not_move_latest(
     done = _run(tmp_path, repo, {"published": {}}, "push", ref=tag_ref, ref_name="v1.0.0")
 
     assert done.returncode == 0, done.stderr
-    assert _pushed(tmp_path) == [f"{IMAGE}:{older}", f"{IMAGE}:v1.0.0"]
+    assert _pushed(tmp_path) == [f"{IMAGE}:{older}"]
+    assert _created(tmp_path) == [
+        ["buildx", "imagetools", "create", "--tag", f"{IMAGE}:v1.0.0", f"{IMAGE}:{older}"]
+    ]
     assert newer != older
 
 
@@ -351,7 +379,46 @@ def test_a_version_tag_adds_its_name(git_repo: tuple[Path, str], tmp_path: Path)
 
     done = _run(tmp_path, repo, {"published": {}}, "push", ref=tag_ref, ref_name="v1.2.3")
     assert done.returncode == 0, done.stderr
-    assert _pushed(tmp_path) == [f"{IMAGE}:{commit}", f"{IMAGE}:v1.2.3"]
+    assert _pushed(tmp_path) == [f"{IMAGE}:{commit}"]
+    assert _created(tmp_path) == [
+        [
+            "buildx",
+            "imagetools",
+            "create",
+            "--tag",
+            f"{IMAGE}:v1.2.3",
+            f"{IMAGE}:{commit}",
+        ]
+    ]
+
+
+def test_a_fresh_version_tag_pointing_at_the_same_digest_is_fine(
+    git_repo: tuple[Path, str], tmp_path: Path
+) -> None:
+    repo, commit = git_repo
+    state = {"published": {f"{IMAGE}:v1.2.3": "sha256:built"}}
+    tag_ref = "refs/tags/v1.2.3"
+
+    done = _run(tmp_path, repo, state, "push", ref=tag_ref, ref_name="v1.2.3")
+
+    assert done.returncode == 0, done.stderr
+    assert _pushed(tmp_path) == [f"{IMAGE}:{commit}"]
+    assert _created(tmp_path) == []
+
+
+def test_a_fresh_version_tag_pointing_at_another_digest_fails_after_pushing_sha(
+    git_repo: tuple[Path, str], tmp_path: Path
+) -> None:
+    repo, commit = git_repo
+    state = {"published": {f"{IMAGE}:v1.2.3": "sha256:other"}}
+    tag_ref = "refs/tags/v1.2.3"
+
+    done = _run(tmp_path, repo, state, "push", ref=tag_ref, ref_name="v1.2.3")
+
+    assert done.returncode != 0
+    assert "different digest" in done.stderr
+    assert _pushed(tmp_path) == [f"{IMAGE}:{commit}"]
+    assert _created(tmp_path) == []
 
 
 def test_a_commit_already_published_is_not_pushed_again_and_moves_latest(

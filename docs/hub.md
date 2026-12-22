@@ -72,10 +72,11 @@ commit already in the registry is not built or pushed again; if it is `main`'s n
 `latest` points elsewhere, `latest` is moved to it. A version tag that already points to a
 different digest fails the run.
 
-One publishing run at a time per branch or tag, and a running publish is never cancelled. GitHub
-keeps only the newest waiting run, so when several merges happen quickly a middle merge may get
-no image of its own: start one by hand on `main` (`gh workflow run image.yml --ref main`), or pin
-a newer commit.
+One publishing run at a time per branch or tag, and runs for the same commit are serialised too,
+so a merge and a tag made for it cannot publish it twice. A running publish is never cancelled.
+GitHub keeps only the newest waiting run, so when several merges happen quickly a middle merge
+may get no image of its own: start one by hand on `main` (`gh workflow run image.yml --ref main`),
+or pin a newer commit.
 
 The image has no browser: the fetcher says plainly if asked to read a page in the browser (it
 needs Playwright, udl's browser extra, which is not in the image).

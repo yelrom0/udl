@@ -6,11 +6,12 @@
 #   prepare  check whether the commit is already in the registry; if so, skip the build, make a
 #            version tag's name from it, and move latest when this is a run on main for main's
 #            newest commit
-#   push     push the immutable tags, then make a version tag's name if needed, and move latest
+#   push     push the commit SHA tag, then make a version tag's name if needed, and move latest
 #            only on a run on main when the commit is main's newest now
 #
 # A registry error other than "<ref>: not found" fails the run. A published commit's tag never
-# changes; a version tag that already points at another digest fails the run.
+# changes; a version tag that already points at another digest fails the run (in a fresh push
+# the SHA tag has already been pushed by then).
 set -euo pipefail
 
 IMAGE=${IMAGE:?IMAGE must be set}
@@ -119,34 +120,11 @@ cmd_prepare() {
 cmd_push() {
 	if image_exists "$IMAGE:$COMMIT"; then
 		echo "publish-image: $IMAGE:$COMMIT is already published; skipping push"
-		ensure_version_tag
-		move_latest_if_needed
-		return 0
+	else
+		docker push "$IMAGE:$COMMIT"
 	fi
-	local name
-	while IFS= read -r name; do
-		if [ "$name" = "$IMAGE:$COMMIT" ]; then
-			docker push "$name"
-		elif image_exists "$name"; then
-			local target current
-			target=$(digest_of "$IMAGE:$COMMIT")
-			current=$(digest_of "$name")
-			if [ "$target" != "$current" ]; then
-				echo "publish-image: $name already points to a different digest than $IMAGE:$COMMIT" >&2
-				exit 1
-			fi
-		else
-			docker push "$name"
-		fi
-	done < <(tag_names)
-	if [[ "$REF" == refs/heads/main ]]; then
-		local main
-		main=$(main_commit)
-		if [ -n "$main" ] && [ "$COMMIT" = "$main" ]; then
-			docker tag "$IMAGE:$COMMIT" "$IMAGE:latest"
-			docker push "$IMAGE:latest"
-		fi
-	fi
+	ensure_version_tag
+	move_latest_if_needed
 }
 
 case "${1:-}" in

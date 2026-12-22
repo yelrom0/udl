@@ -5,9 +5,10 @@ name: Image
 # publishes the full commit SHA (and the version, on a tag); only a run on main moves `latest`,
 # and only when the commit is main's newest at push time. A commit already in the registry is
 # not built or pushed again (a version tag is still made from it). One run at a time per branch
-# or tag; a running publish is never cancelled, so a middle merge of several quick merges may
-# get no image of its own (start one by hand on main, or pin a newer commit). Only the
-# publishing job has packages: write.
+# or tag; the publish job also serialises runs for the same commit (a merge and a tag made at
+# once), so the immutable SHA tag is never pushed twice. A running publish is never cancelled,
+# so a middle merge of several quick merges may get no image of its own (start one by hand on
+# main, or pin a newer commit). Only the publishing job has packages: write.
 on:
   pull_request:
     paths:
@@ -51,6 +52,9 @@ jobs:
 
   publish:
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    concurrency:
+      group: image-publish-${{ github.sha }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -79,7 +83,8 @@ jobs:
         run: |
           set -euo pipefail
           commit=$(git rev-parse HEAD)
-          mapfile -t names < <(scripts/publish-image.sh tags)
+          tags=$(scripts/publish-image.sh tags)
+          mapfile -t names <<<"$tags"
           args=()
           for name in "${names[@]}"; do
             args+=(-t "$name")
