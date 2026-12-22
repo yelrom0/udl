@@ -183,10 +183,7 @@ class AccessTokens:
         updated = found.model_copy(update={"last_used_at": now})
         if await self._hub.swap_record(found, updated):
             return updated
-        again = await self.get(found.id)
-        if again is None:
-            return None
-        return again
+        return await self.verify(token, workspace=workspace, scope=scope)
 
     async def _user_is_active(self, handle: UserHandle) -> bool:
         """Whether `handle` is an active user on the hub."""

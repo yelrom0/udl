@@ -308,6 +308,64 @@ async def test_a_use_that_loses_the_race_with_a_revoke_does_not_bring_the_token_
         assert await tokens.get(issued.access_token.id) is None
 
 
+async def test_a_use_that_loses_the_race_with_a_narrowing_is_refused(
+    registry: PluginRegistry, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        await save_user(hub, "alice")
+        tokens = AccessTokens(hub, clock=clock)
+        issued = await tokens.issue("alice", "laptop", scopes=["read", "admin"])
+        verified = tokens.verify
+        narrowed = False
+
+        async def verify_then_narrow(
+            token: str,
+            *,
+            workspace: WorkspaceName | None = None,
+            scope: TokenScope | None = None,
+        ) -> AccessToken | None:
+            nonlocal narrowed
+            found = await verified(token, workspace=workspace, scope=scope)
+            if found is not None and not narrowed:
+                narrowed = True
+                await hub.upsert_record(found.model_copy(update={"scopes": ["read"]}))
+            return found
+
+        monkeypatch.setattr(tokens, "verify", verify_then_narrow)
+        await clock.advance(timedelta(minutes=5))
+        assert await tokens.use(issued.token, scope="admin") is None
+
+
+async def test_a_use_that_loses_the_race_with_another_use_still_passes(
+    registry: PluginRegistry, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        await save_user(hub, "alice")
+        tokens = AccessTokens(hub, clock=clock)
+        issued = await tokens.issue("alice", "laptop", scopes=["read"])
+        verified = tokens.verify
+        noted = False
+
+        async def verify_then_note(
+            token: str,
+            *,
+            workspace: WorkspaceName | None = None,
+            scope: TokenScope | None = None,
+        ) -> AccessToken | None:
+            nonlocal noted
+            found = await verified(token, workspace=workspace, scope=scope)
+            if found is not None and not noted:
+                noted = True
+                await hub.upsert_record(found.model_copy(update={"last_used_at": clock.now()}))
+            return found
+
+        monkeypatch.setattr(tokens, "verify", verify_then_note)
+        await clock.advance(timedelta(minutes=5))
+        used = await tokens.use(issued.token, scope="read")
+        assert used is not None
+        assert used.last_used_at == clock.now()
+
+
 async def test_issuing_refuses_an_expiry_in_the_past(
     registry: PluginRegistry, clock: FakeClock
 ) -> None:
