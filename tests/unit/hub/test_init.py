@@ -155,6 +155,9 @@ def test_config_lines_print_the_whole_hub_config(tmp_path: Path) -> None:
     assert lines.count("[hub.workspaces.acme-corp]") == 1
     assert "local = true" in lines
     assert "local = false" in lines
+    comment = next(line for line in lines if line.startswith("# local = true"))
+    assert "programs" in comment
+    assert "false" in comment
 
 
 def test_config_lines_use_the_configured_workspaces_when_none_are_given(
@@ -338,7 +341,7 @@ def test_cli_init_fails_on_a_bad_workspace_db(tmp_path: Path) -> None:
     assert "no database plugin" in result.output
 
 
-def test_serve_stops_with_a_hint_when_the_hub_database_is_missing(
+def test_cli_serve_leaves_the_hub_check_to_serve_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     harness = Harness(tmp_path)
@@ -352,9 +355,8 @@ def test_serve_stops_with_a_hint_when_the_hub_database_is_missing(
     monkeypatch.setattr("udl.interfaces.api.serve.serve", fake_serve)
     result = CLI(harness)("--config", config, "serve")
 
-    assert result.exit_code != 0
-    assert "udl hub init" in result.output
-    assert called == []
+    assert result.exit_code == 0, result.output
+    assert len(called) == 1
 
 
 def test_serve_api_refuses_a_missing_hub_database(
