@@ -1197,6 +1197,11 @@ class Dispatcher:
                     now.id, waiting or "ci", at=self._clock.now()
                 )
                 return spoke
+            if kind == "nudge":
+                # (A nudge waits for the next tick or event: a runner whose turns end at once
+                # must not spend every nudge in one step before udl's own view of the task has
+                # had a chance to catch up — a push the GitHub watcher has not polled yet, say.)
+                return spoke
             prompt = next_prompt
 
     async def _answers(

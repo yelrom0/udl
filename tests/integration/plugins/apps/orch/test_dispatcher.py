@@ -704,12 +704,17 @@ async def test_what_the_runner_says_is_the_transcript(service: UDLService) -> No
 async def test_the_session_is_ended_when_its_task_moves_on(service: UDLService) -> None:
     await scripted(service, "F-1.1")
 
-    await ran(service, clock=FakeClock())
+    async def ended() -> bool:
+        sessions = await SessionRecords(AppRecords(service.db)).sessions(AGENT)
+        return any(one.task == "F-1.1" and one.state is SessionState.ENDED for one in sessions)
+
+    await until_there(service, ended)
 
     sessions = await SessionRecords(AppRecords(service.db)).sessions(AGENT)
+    first = next(one for one in sessions if one.task == "F-1.1")
 
-    assert {one.state for one in sessions} == {SessionState.ENDED}
-    assert {one.ref.id for one in sessions} <= STORE.stopped
+    assert first.state is SessionState.ENDED
+    assert first.ref.id in STORE.stopped
 
 
 # ---------------------------------------------------------------------------------------------
@@ -720,7 +725,11 @@ async def test_the_session_is_ended_when_its_task_moves_on(service: UDLService) 
 async def test_a_task_still_going_is_nudged_and_then_blocked_as_stalled(
     service: UDLService,
 ) -> None:
-    await ran(service, clock=FakeClock(), turns=5)
+    async def stalled() -> bool:
+        every = await tasks_of(service)
+        return all(one.state == BLOCKED for one in every.values())
+
+    await until_there(service, stalled)
 
     every = await tasks_of(service)
     assert every["F-1.1"].state == BLOCKED
@@ -749,6 +758,43 @@ async def test_a_turn_says_what_changed_and_then_nudges_when_nothing_did(
     assert "You are still on F-1.1" in PROMPTS[2]
     assert "orch_add_note" in PROMPTS[2]
     assert "orch_ready" in PROMPTS[2]
+
+
+async def test_a_nudge_waits_for_the_next_tick_instead_of_burning_the_rest_at_once(
+    service: UDLService,
+) -> None:
+    """(A runner whose turns end at once — the scripted e2e agent, or a harness that answers
+    nothing — must not spend every nudge in one step before udl's own view of the task has had a
+    chance to catch up. After a turn that leaves nothing new to say, the next nudge waits for
+    the dispatcher's tick or an event.)"""
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(200):
+            if STORE.turns >= 2:
+                break
+            await asyncio.sleep(0)
+        assert STORE.turns == 2, "the first turn and the change"
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert STORE.turns == 2, "the nudge waits for the tick"
+        assert (await tasks_of(service))["F-1.1"].state == IN_PROGRESS
+        assert not await questions_of(service)
+
+        await clock.advance(timedelta(seconds=31))
+        for _ in range(200):
+            if STORE.turns >= 3:
+                break
+            await asyncio.sleep(0)
+        assert STORE.turns == 3, "the next tick sends one nudge"
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert STORE.turns == 3, "and not the next one too"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1675,8 +1721,13 @@ async def test_a_turn_s_live_events_publish(service: UDLService) -> None:
     seen: list[AppEvent] = []
     subscription = AppEvents(service.bus, "orch", Orch.event_types()).subscribe("orch.*")
     taking = asyncio.create_task(collecting(subscription, seen))
+
+    async def ended() -> bool:
+        sessions = await SessionRecords(AppRecords(service.db)).sessions(AGENT)
+        return any(one.state is SessionState.ENDED for one in sessions)
+
     try:
-        await ran(service, clock=FakeClock(), turns=1)
+        await until_there(service, ended)
         for _ in range(20):
             await asyncio.sleep(0)
     finally:
