@@ -138,6 +138,22 @@ async def test_the_hub_database_refuses_workspace_data(registry: PluginRegistry)
             assert "workspace" in caught.value.hint
 
 
+async def test_db_manager_takes_the_database_role_it_serves(registry: PluginRegistry) -> None:
+    from udl.db.manager import DBRole
+
+    async with DBManager(standalone_settings(), registry, role=DBRole.HUB) as hub:
+        assert await hub.upsert_record(HubNote.example())
+        with pytest.raises(DatabaseError, match="hub"):
+            await hub.upsert_record(Note.example())
+    async with DBManager(standalone_settings(), registry, role=DBRole.WORKSPACE) as workspace:
+        assert await workspace.upsert_record(Note.example())
+        with pytest.raises(DatabaseError, match="workspace"):
+            await workspace.upsert_record(HubNote.example())
+    async with DBManager(standalone_settings(), registry, role=DBRole.STANDALONE) as standalone:
+        assert await standalone.upsert_record(HubNote.example())
+        assert await standalone.upsert_record(Note.example())
+
+
 async def test_the_hub_database_stores_hub_level_records(registry: PluginRegistry) -> None:
     async with hub_manager(hub_settings(), registry) as db:
         record = await db.upsert_record(HubNote(name="acme", note="a workspace"))
