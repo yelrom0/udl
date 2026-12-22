@@ -28,7 +28,7 @@ from starlette.routing import Route
 
 # Local Imports
 from udl.auth.passkeys import Passkeys
-from udl.auth.passwords import hash_password, verify_password
+from udl.auth.passwords import PasswordCheck, hash_password, verify_password
 from udl.auth.recovery import generate_recovery_codes, hash_recovery_code
 from udl.auth.totp import generate_secret, verify_totp
 from udl.clock import Clock
@@ -257,7 +257,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         async with argon2_slots:
             return await asyncio.to_thread(hash_password, password)
 
-    async def verify_password_off_loop(password: str, hashed: str):
+    async def verify_password_off_loop(password: str, hashed: str) -> PasswordCheck:
         async with argon2_slots:
             return await asyncio.to_thread(verify_password, password, hashed)
 
