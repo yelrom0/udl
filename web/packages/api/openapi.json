@@ -3092,14 +3092,24 @@
               }
             ],
             "description": "When it stops working (default: 90 days).",
-            "title": "Expires At"
+            "title": "Expires At",
+            "x-udl-ui": {
+              "help": "When it stops working (default: 90 days).",
+              "label": "Expires",
+              "widget": "datetime"
+            }
           },
           "name": {
             "description": "A name for the token.",
             "maxLength": 100,
             "minLength": 1,
             "title": "Name",
-            "type": "string"
+            "type": "string",
+            "x-udl-ui": {
+              "help": "A name for the token.",
+              "label": "Name",
+              "placeholder": "e.g. laptop-cli"
+            }
           },
           "scopes": {
             "description": "What it may do.",
@@ -3107,7 +3117,11 @@
               "$ref": "#/components/schemas/TokenScope"
             },
             "title": "Scopes",
-            "type": "array"
+            "type": "array",
+            "x-udl-ui": {
+              "label": "Scopes",
+              "widget": "multiselect"
+            }
           },
           "user": {
             "anyOf": [
@@ -3118,7 +3132,12 @@
                 "type": "null"
               }
             ],
-            "description": "Another user (a hub admin only; default: yourself)."
+            "description": "Another user (a hub admin only; default: yourself).",
+            "x-udl-ui": {
+              "advanced": true,
+              "help": "Another user (hub admins only; leave empty for yourself).",
+              "label": "User"
+            }
           },
           "workspaces": {
             "anyOf": [
@@ -3133,7 +3152,12 @@
               }
             ],
             "description": "The workspaces it may be used in (None: all of its user's).",
-            "title": "Workspaces"
+            "title": "Workspaces",
+            "x-udl-ui": {
+              "help": "Leave empty for all your workspaces.",
+              "label": "Workspaces",
+              "widget": "multiselect"
+            }
           }
         },
         "required": [
@@ -7496,22 +7520,42 @@
             "maxLength": 320,
             "minLength": 1,
             "title": "Email",
-            "type": "string"
+            "type": "string",
+            "x-udl-ui": {
+              "label": "Email address",
+              "placeholder": "name@example.com"
+            }
           },
           "hub_admin": {
             "default": false,
             "description": "Whether they become a hub admin.",
             "title": "Hub Admin",
-            "type": "boolean"
+            "type": "boolean",
+            "x-udl-ui": {
+              "advanced": true,
+              "help": "Give them admin rights over the whole hub.",
+              "label": "Hub admin",
+              "widget": "switch"
+            }
           },
           "role": {
             "$ref": "#/components/schemas/Role",
             "default": "member",
-            "description": "Their role in the workspace."
+            "description": "Their role in the workspace.",
+            "x-udl-ui": {
+              "label": "Role",
+              "widget": "select"
+            }
           },
           "workspace": {
             "$ref": "#/components/schemas/WorkspaceName",
-            "description": "The workspace to invite them to."
+            "description": "The workspace to invite them to.",
+            "x-udl-ui": {
+              "help": "The workspace they are invited to join.",
+              "label": "Workspace",
+              "placeholder": "default",
+              "widget": "workspace"
+            }
           }
         },
         "required": [
@@ -14718,7 +14762,11 @@
           "hub_admin": {
             "description": "Whether they are a hub admin.",
             "title": "Hub Admin",
-            "type": "boolean"
+            "type": "boolean",
+            "x-udl-ui": {
+              "label": "Hub admin",
+              "widget": "switch"
+            }
           }
         },
         "required": [
@@ -14732,11 +14780,20 @@
         "properties": {
           "role": {
             "$ref": "#/components/schemas/Role",
-            "description": "The role to give them."
+            "description": "The role to give them.",
+            "x-udl-ui": {
+              "label": "Role",
+              "widget": "select"
+            }
           },
           "workspace": {
             "$ref": "#/components/schemas/WorkspaceName",
-            "description": "The workspace."
+            "description": "The workspace.",
+            "x-udl-ui": {
+              "label": "Workspace",
+              "placeholder": "default",
+              "widget": "workspace"
+            }
           }
         },
         "required": [
@@ -14753,14 +14810,22 @@
           "approved": {
             "description": "True to allow the program; False refuses it and deletes its grants.",
             "title": "Approved",
-            "type": "boolean"
+            "type": "boolean",
+            "x-udl-ui": {
+              "help": "Allow the program; turning it off refuses it and deletes its grants.",
+              "label": "Approved",
+              "widget": "switch"
+            }
           },
           "client_id": {
             "description": "The client's id.",
             "maxLength": 2048,
             "minLength": 1,
             "title": "Client Id",
-            "type": "string"
+            "type": "string",
+            "x-udl-ui": {
+              "label": "Client ID"
+            }
           }
         },
         "required": [
@@ -23035,7 +23100,13 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/WorkspaceName",
-              "description": "The workspace to list invitations of."
+              "description": "The workspace to list invitations of.",
+              "x-udl-ui": {
+                "help": "The workspace whose invitations to list.",
+                "label": "Workspace",
+                "placeholder": "default",
+                "widget": "workspace"
+              }
             }
           }
         ],
@@ -23241,7 +23312,12 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/WorkspaceName",
-              "description": "The workspace the invitation is for."
+              "description": "The workspace the invitation is for.",
+              "x-udl-ui": {
+                "label": "Workspace",
+                "placeholder": "default",
+                "widget": "workspace"
+              }
             }
           }
         ],
@@ -23427,7 +23503,12 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/WorkspaceName",
-              "description": "The workspace."
+              "description": "The workspace.",
+              "x-udl-ui": {
+                "label": "Workspace",
+                "placeholder": "default",
+                "widget": "workspace"
+              }
             }
           }
         ],
@@ -23636,7 +23717,10 @@
               "maxLength": 2048,
               "minLength": 1,
               "title": "Client Id",
-              "type": "string"
+              "type": "string",
+              "x-udl-ui": {
+                "label": "Client ID"
+              }
             }
           }
         ],
@@ -24346,7 +24430,12 @@
                 }
               ],
               "description": "Another user (a hub admin only; default: yourself).",
-              "title": "User"
+              "title": "User",
+              "x-udl-ui": {
+                "advanced": true,
+                "help": "Another user (hub admins only; leave empty for yourself).",
+                "label": "User"
+              }
             }
           }
         ],
@@ -24560,7 +24649,11 @@
                 }
               ],
               "description": "The user it belongs to (a hub admin only).",
-              "title": "User"
+              "title": "User",
+              "x-udl-ui": {
+                "advanced": true,
+                "label": "User"
+              }
             }
           }
         ],
@@ -24667,7 +24760,13 @@
                 }
               ],
               "description": "The workspace to list members of (None: every hub user).",
-              "title": "Workspace"
+              "title": "Workspace",
+              "x-udl-ui": {
+                "help": "Leave empty for every user on the hub (hub admins only).",
+                "label": "Workspace",
+                "placeholder": "default",
+                "widget": "workspace"
+              }
             }
           }
         ],
