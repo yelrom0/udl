@@ -14,11 +14,9 @@ import asyncio
 import ipaddress
 import json
 import re
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
-from enum import Enum
+from datetime import UTC, datetime, timedelta
 from typing import Final, TypeGuard, get_args
 from urllib.parse import quote, urlsplit
 from uuid import UUID
@@ -536,13 +534,15 @@ class RemoteService:
                 hint="Run it on the machine that runs udl, without --hub.",
             )
         if isinstance(request, Mapping):
-            request_model = op.request.model_validate(_jsonable(request))
+            request_model = op.request.model_validate(request)
         elif isinstance(request, op.request):
             request_model = request
         else:
-            request_model = op.request.model_validate(_jsonable(request))
+            request_model = op.request.model_validate(
+                request.model_dump(mode="python", by_alias=True)
+            )
         # Validate through the local request model first, as UDLService does.
-        data = _jsonable_mapping(request_model.model_dump(mode="python", by_alias=True))
+        data = _body_with_secrets(request_model)
         timeout = _timeout_for(request_model)
         path, method, details = await self._route(name)
         in_path = re.findall(r"{([^}:]+)(?::[^}]+)?}", path)
@@ -771,39 +771,41 @@ async def open_remote(
         yield remote
 
 
-def _is_string_mapping(value: object) -> TypeGuard[Mapping[str, object]]:
+def _is_object_mapping(value: object) -> TypeGuard[Mapping[str, object]]:
     return isinstance(value, Mapping)
 
 
-def _is_iterable(value: object) -> TypeGuard[Iterable[object]]:
-    return isinstance(value, (list, tuple, set, frozenset))
+def _is_object_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
 
 
-def _jsonable(value: object) -> object:
-    """`value` as JSON can send it, with a SecretStr's real value (never its masked form)."""
-    if isinstance(value, BaseModel):
-        return _jsonable_mapping(value.model_dump(mode="python", by_alias=True))
-    if isinstance(value, SecretStr):
-        return value.get_secret_value()
-    if _is_string_mapping(value):
-        return _jsonable_mapping(value)
-    if _is_iterable(value):
-        return [_jsonable(item) for item in value]
-    if isinstance(value, Enum):
-        return _jsonable(value.value)
-    if isinstance(value, (datetime, date, time)):
-        return value.isoformat()
-    if isinstance(value, UUID):
-        return str(value)
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value
+def _is_object_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
+    return isinstance(value, tuple)
 
 
-def _jsonable_mapping(value: Mapping[str, object]) -> dict[str, object]:
-    return {str(key): _jsonable(item) for key, item in value.items()}
+def _with_secrets(json_value: object, python_value: object) -> object:
+    """`json_value` with each SecretStr the Python value holds put back whole."""
+    if isinstance(python_value, SecretStr):
+        return python_value.get_secret_value()
+    if _is_object_mapping(json_value) and _is_object_mapping(python_value):
+        return {key: _with_secrets(item, python_value.get(key)) for key, item in json_value.items()}
+    if _is_object_list(json_value) and (
+        _is_object_list(python_value) or _is_object_tuple(python_value)
+    ):
+        return [
+            _with_secrets(item, other) for item, other in zip(json_value, python_value, strict=True)
+        ]
+    return json_value
+
+
+def _body_with_secrets(model: BaseModel) -> dict[str, object]:
+    """The request body as pydantic's JSON, with every SecretStr's real value (never its mask)."""
+    raw: object = model.model_dump(mode="json", by_alias=True)
+    python: object = model.model_dump(mode="python", by_alias=True)
+    restored = _with_secrets(raw, python)
+    if not _is_object_mapping(restored):
+        raise TypeError("a request body must be a JSON object")
+    return dict(restored.items())
 
 
 def _timeout_for(request: BaseModel) -> httpx.Timeout:

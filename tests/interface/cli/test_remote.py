@@ -13,9 +13,9 @@ import socket
 import threading
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 # Package Imports
 import httpx
@@ -379,6 +379,18 @@ def test_fetch_solve_is_refused_as_local_over_the_cli(tmp_path: Path) -> None:
     with served(tmp_path) as url:
         assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
         refused = cli("--hub", "prod", "fetch", "solve")
+
+    assert refused.exit_code == 1
+    assert "local" in refused.output
+    assert "Traceback" not in refused.output
+
+
+def test_fetch_get_is_refused_as_local_over_the_cli(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with served(tmp_path) as url:
+        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        refused = cli("--hub", "prod", "fetch", "get", "https://example.com/a")
 
     assert refused.exit_code == 1
     assert "local" in refused.output
@@ -1264,3 +1276,194 @@ async def test_remote_web_open_removes_the_pair_file_when_interrupted(
         with pytest.raises(asyncio.CancelledError):
             await task
     assert await asyncio.to_thread(lambda: list(runtime.rglob("*.html"))) == []
+
+
+def _sample_value(annotation: object, name: str) -> object:
+    """A value for a request field of `annotation`, for the every-field remote test."""
+    import types
+    from datetime import UTC, datetime, timedelta
+    from enum import Enum
+    from pathlib import Path
+    from typing import Annotated, Any, Literal, Union, get_args, get_origin
+    from uuid import UUID
+
+    from pydantic import BaseModel, SecretStr
+    from pydantic.types import AwareDatetime
+
+    alias_value: object = getattr(annotation, "__value__", None)
+    alias_name: object = getattr(annotation, "__name__", None)
+    if alias_value is not None and isinstance(alias_name, str):
+        if alias_name == "JsonValue":
+            return "abc"
+        return _sample_value(alias_value, name)
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+    if origin is Annotated:
+        return _sample_value(args[0], name)
+    if origin in (Union, types.UnionType):
+        options = [arg for arg in args if arg is not type(None)]
+        return _sample_value(options[0], name)
+    if origin in (list, set, frozenset):
+        return [_sample_value(args[0], name)]
+    if origin is tuple:
+        return tuple(_sample_value(arg, name) for arg in args)
+    if origin is dict:
+        return {"key": _sample_value(args[1], name)}
+    if origin is Literal:
+        return args[0]
+    if isinstance(annotation, type) and issubclass(annotation, Enum):
+        return next(iter(annotation))
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        fields: dict[str, Any] = {
+            field_name: _sample_value(info.annotation, field_name)
+            for field_name, info in annotation.model_fields.items()
+        }
+        return annotation.model_construct(**fields)
+    if annotation is str:
+        if name == "email":
+            return "a@example.com"
+        if name == "timezone":
+            return "UTC"
+        if name == "cron":
+            return "* * * * *"
+        return "abc"
+    if annotation is int:
+        return 1
+    if annotation is bool:
+        return True
+    if annotation is float:
+        return 1.5
+    if annotation is UUID:
+        return UUID("00000000-0000-4000-8000-000000000001")
+    if annotation is AwareDatetime or (
+        isinstance(annotation, type) and issubclass(annotation, datetime)
+    ):
+        return datetime(2026, 1, 1, tzinfo=UTC)
+    if isinstance(annotation, type) and issubclass(annotation, timedelta):
+        return timedelta(seconds=90)
+    if annotation is SecretStr:
+        return SecretStr("secret-value")
+    if annotation is Path:
+        return Path("value")
+    if annotation is Any or annotation is object:
+        return "abc"
+    raise AssertionError(f"no sample for {annotation!r} ({name})")
+
+
+def _object_dict(value: object) -> TypeGuard[dict[str, object]]:
+    return isinstance(value, dict)
+
+
+def _object_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
+def _whole_secrets(value: object) -> object:
+    """The JSON value with every masked SecretStr put back whole (the test fills them all
+    with `secret-value`)."""
+    if value == "**********":
+        return "secret-value"
+    if _object_dict(value):
+        return {key: _whole_secrets(item) for key, item in value.items()}
+    if _object_list(value):
+        return [_whole_secrets(item) for item in value]
+    return value
+
+
+def _query_text(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return str(value)
+
+
+async def test_every_nonlocal_operation_sends_every_field_whole(keyed: Harness) -> None:
+    import re
+    from datetime import timedelta
+    from urllib.parse import quote
+
+    from udl.core.operations import operations
+
+    path_aliases = {"key": "site"}
+
+    app = create_app(keyed.settings, make_service=keyed.service)
+    schema: dict[str, Any] = app.openapi()
+    routes: dict[str, tuple[str, str, dict[str, Any]]] = {}
+    for path, methods in schema["paths"].items():
+        for method, details in methods.items():
+            operation_id = details.get("operationId")
+            if isinstance(operation_id, str):
+                routes[operation_id] = (path, method.upper(), details)
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(200, json=schema)
+        requests.append(request)
+        return httpx.Response(200, json={})
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    saw_timedelta = False
+    async with service:
+        for name, op in operations().items():
+            if op.hints.local:
+                continue
+            assert name in routes, name
+            values: dict[str, Any] = {
+                field_name: _sample_value(info.annotation, field_name)
+                for field_name, info in op.request.model_fields.items()
+            }
+            if any(isinstance(value, timedelta) for value in values.values()):
+                saw_timedelta = True
+            request = op.request.model_construct(**values)
+            raw: object = request.model_dump(mode="json", by_alias=True)
+            whole = _whole_secrets(raw)
+            assert _object_dict(whole)
+            expected: dict[str, object] = whole
+            template, method, details = routes[name]
+            parameters: list[dict[str, Any]] = details.get("parameters", [])
+            query_names = {
+                param["name"]
+                for param in parameters
+                if param.get("in") == "query" and isinstance(param.get("name"), str)
+            }
+            path_params = re.findall(r"{([^}:]+)(?::[^}]+)?}", template)
+            path_fields: set[str] = set()
+            expected_path = template
+            for param in path_params:
+                field = param if param in expected else path_aliases.get(param)
+                assert field is not None, (name, param)
+                assert field in expected, (name, param)
+                path_fields.add(field)
+                expected_path = expected_path.replace(
+                    "{" + param + "}", quote(str(expected[field]), safe="")
+                )
+            before = len(requests)
+            with suppress(UDLError):
+                await service.call(name, request)
+            assert len(requests) == before + 1, name
+            sent = requests[-1]
+            sent_path = sent.url.raw_path.decode().split("?", 1)[0]
+            assert sent_path == expected_path, name
+            body: dict[str, Any] = json.loads(sent.content) if sent.content else {}
+            for field, value in expected.items():
+                if field in path_fields:
+                    continue
+                if field in query_names:
+                    if _object_list(value):
+                        assert sent.url.params.get_list(field) == [
+                            _query_text(item) for item in value
+                        ], (name, field)
+                    else:
+                        assert sent.url.params.get(field) == _query_text(value), (name, field)
+                else:
+                    assert field in body, (name, field)
+                    assert body[field] == value, (name, field)
+            assert "**********" not in sent.content.decode(), name
+    assert saw_timedelta
