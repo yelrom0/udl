@@ -552,6 +552,11 @@ async def test_reset_sign_in_makes_a_one_use_link_that_replaces_the_previous(
     assert [one.id for one in resets] == [second.id]
     assert resets[0].token_hash != reset.token_hash
 
+    # (A new link replaces every earlier one, used or not.)
+    await hub.db.upsert_record(resets[0].model_copy(update={"used": True}))
+    third = await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), root)
+    assert [one.id for one in await hub.db.list_records(SignInReset, RecordQuery())] == [third.id]
+
     with pytest.raises(NotAllowed):
         await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), user_who("alice", "a"))
 

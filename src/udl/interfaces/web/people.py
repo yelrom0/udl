@@ -505,15 +505,35 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             raise RuntimeError("the created record is not a user")
         return created_user
 
-    async def apply_reset(reset: SignInReset, user: User, extras: list[Record]) -> None:
+    async def apply_reset(
+        reset: SignInReset,
+        user: User,
+        extras: list[Record],
+        *,
+        new_totp_secret: str | None = None,
+    ) -> None:
         """Claim `reset`, store the new credentials in one write, then remove every old way in.
-        On any failure the link is un-claimed and a new TOTP secret deleted, so it can be tried
-        again."""
+
+        Before the write succeeds, any failure deletes a new TOTP secret and gives the link
+        back. Once it has succeeded the new sign-in is in place, so a failure in the clean-up
+        gives the link back and keeps the pending setup, never deleting the new secret, so
+        using the link again finishes the clean-up."""
         claimed = reset.model_copy(update={"used": True})
         if not await hub.swap_record(reset, claimed):
             raise DoesNotExist(BAD_RESET, hint=BAD_RESET_HINT)
-        new_totp_refs = [extra.secret for extra in extras if isinstance(extra, TotpCredential)]
+        new_totp = next((extra for extra in extras if isinstance(extra, TotpCredential)), None)
+
+        async def unclaim() -> None:
+            current = await hub.get_record(SignInReset, reset.id)
+            if current is not None and current.used:
+                with contextlib.suppress(Exception):
+                    await hub.swap_record(current, reset)
+
         try:
+            if new_totp is not None:
+                if new_totp_secret is None:
+                    raise RuntimeError("a new TOTP credential needs its secret")
+                await app.state.service.secrets.set(new_totp.secret, SecretStr(new_totp_secret))
             passkeys = await hub.list_records(
                 PasskeyCredential, RecordQuery(where={"user_id": user.id})
             )
@@ -538,6 +558,20 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 replaced.append(extra)
             if replaced:
                 await hub.upsert_records(replaced)
+        except Exception:
+            if new_totp is not None:
+                await delete_secret(new_totp.secret)
+            await unclaim()
+            raise
+
+        try:
+            if (
+                has_totp
+                and old_totp is not None
+                and new_totp is not None
+                and old_totp.secret != new_totp.secret
+            ):
+                await delete_secret(old_totp.secret)
             for passkey in passkeys:
                 await hub.delete_record(PasskeyCredential, passkey.id)
             if not has_password:
@@ -547,13 +581,6 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 for totp in totps:
                     await hub.delete_record(TotpCredential, totp.id)
                     await delete_secret(totp.secret)
-            else:
-                new_ref = next(
-                    extra.secret for extra in extras if isinstance(extra, TotpCredential)
-                )
-                for totp in totps:
-                    if totp.secret != new_ref:
-                        await delete_secret(totp.secret)
             await person_sessions().sign_out_everywhere(user.id)
             server = getattr(app.state, "oauth_server", None)
             if server is not None:
@@ -567,15 +594,11 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             ):
                 await hub.delete_record(OAuthGrant, grant.id)
             lockout.succeeded(user.handle, "")
+            await hub.delete_record(SignInReset, reset.id)
             password_resets.pop(reset.id, None)
             passkey_resets.pop(reset.id, None)
         except Exception:
-            current = await hub.get_record(SignInReset, reset.id)
-            if current is not None and current.used:
-                with contextlib.suppress(Exception):
-                    await hub.swap_record(current, reset)
-            for ref in new_totp_refs:
-                await delete_secret(ref)
+            await unclaim()
             raise
 
     async def check_totp(
@@ -913,8 +936,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             last_step=step,
             recovery_hashes=pending.recovery_hashes,
         )
-        await app.state.service.secrets.set(pending.ref, SecretStr(pending.secret))
-        await apply_reset(reset, user, [password, totp])
+        await apply_reset(reset, user, [password, totp], new_totp_secret=pending.secret)
         token = await person_sessions().sign_in(
             user,
             ip=client_of(request),

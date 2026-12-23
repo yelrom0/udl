@@ -692,13 +692,12 @@ class HubOperations:
         token = secrets.token_urlsafe(32)
         digest = hashlib.sha256(token.encode()).hexdigest()
         created_by = who.name if who is not None and who.kind is PrincipalKind.USER else "owner"
-        # (A second reset link for the same person replaces the first.)
+        # (A new reset link replaces every earlier one for the same person, used or not.)
         previous = await self.hub.list_records(
             SignInReset, RecordQuery(where={"user": user.handle})
         )
         for reset in previous:
-            if not reset.used:
-                await self.hub.delete_record(SignInReset, reset.id)
+            await self.hub.delete_record(SignInReset, reset.id)
         stored = await self.hub.upsert_record(
             SignInReset(
                 user=user.handle,

@@ -13,10 +13,11 @@ import asyncio
 import base64
 import hashlib
 import secrets
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from uuid import UUID
 
 # Package Imports
 import httpx
@@ -34,7 +35,7 @@ from udl.auth.recovery import hash_recovery_code
 from udl.auth.totp import totp
 from udl.config import APISettings, WebSettings
 from udl.db.manager import DBManager
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
@@ -334,8 +335,7 @@ async def test_a_reset_link_changes_password_and_second_factor_and_ends_old_ways
         assert totps[0].secret != TOTP_REF
         assert await harness.secrets.get(TOTP_REF) is None
         resets = await hub.list_records(SignInReset, RecordQuery(where={"user": "alice"}))
-        assert len(resets) == 1
-        assert resets[0].used is True
+        assert resets == []
         assert old_passkey_id not in {
             one.credential_id for one in await hub.list_records(PasskeyCredential, RecordQuery())
         }
@@ -649,12 +649,12 @@ async def test_a_failed_reset_write_gives_the_link_back_and_deletes_the_new_secr
         original = hub.upsert_records
         failed = False
 
-        async def fail_once(records: list[object]) -> list[object]:
+        async def fail_once[R: Record](records: Sequence[R]) -> list[R]:
             nonlocal failed
             if not failed:
                 failed = True
                 raise RuntimeError("the write failed")
-            return await original(records)  # type: ignore[arg-type]
+            return await original(records)
 
         monkeypatch.setattr(hub, "upsert_records", fail_once)
         with pytest.raises(RuntimeError, match="write failed"):
@@ -673,6 +673,105 @@ async def test_a_failed_reset_write_gives_the_link_back_and_deletes_the_new_secr
             json={"token": token, "password": NEW_PASSWORD, "code": code},
         )
         assert accepted.status_code == 200, accepted.text
+
+
+async def test_a_failed_reset_cleanup_gives_the_link_back_and_keeps_the_new_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        registered = await client.post(
+            "/auth/passkeys/register/options", json={"user": "alice"}, headers=HEADERS
+        )
+        assert registered.status_code == 200, registered.text
+        verified = await client.post(
+            "/auth/passkeys/register/verify",
+            json={
+                "user": "alice",
+                "credential": auth.register(registered.json()),
+                "name": "Laptop",
+            },
+            headers=HEADERS,
+        )
+        assert verified.status_code == 200, verified.text
+        token = await make_reset(client)
+        options = await client.post("/auth/reset/password/options", json={"token": token})
+        assert options.status_code == 200, options.text
+        new_secret = options.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        code = totp(new_secret, at=clock.now())
+        original = hub.delete_record
+        failed = False
+
+        async def fail_passkey_delete[R: Record](kind: type[R], record_id: UUID) -> bool:
+            nonlocal failed
+            if kind is PasskeyCredential and not failed:
+                failed = True
+                raise RuntimeError("passkey delete failed")
+            return await original(kind, record_id)
+
+        monkeypatch.setattr(hub, "delete_record", fail_passkey_delete)
+        with pytest.raises(RuntimeError, match="passkey delete failed"):
+            await client.post(
+                "/auth/reset/password/accept",
+                json={"token": token, "password": NEW_PASSWORD, "code": code},
+            )
+        monkeypatch.setattr(hub, "delete_record", original)
+        resets = await hub.list_records(SignInReset, RecordQuery())
+        assert len(resets) == 1
+        assert resets[0].used is False
+        assert (await client.post("/auth/reset/lookup", json={"token": token})).status_code == 200
+        assert await harness.secrets.get(TOTP_REF) is None
+        new_ref = (await hub.list_records(TotpCredential, RecordQuery()))[0].secret
+        assert await harness.secrets.get(new_ref) is not None
+
+        # (The new password works meanwhile, and the link finishes the cleanup.)
+        await clock.advance(timedelta(seconds=30))
+        signed_in = await sign_in(client, clock, password=NEW_PASSWORD, secret=new_secret)
+        assert signed_in.status_code == 200, signed_in.text
+        await clock.advance(timedelta(seconds=30))
+        accepted = await client.post(
+            "/auth/reset/password/accept",
+            json={
+                "token": token,
+                "password": NEW_PASSWORD,
+                "code": totp(new_secret, at=clock.now()),
+            },
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert await hub.list_records(PasskeyCredential, RecordQuery()) == []
+        assert await hub.list_records(SignInReset, RecordQuery()) == []
+        assert await harness.secrets.get(new_ref) is not None
+
+
+async def test_a_lost_reset_claim_stores_no_new_totp_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        token = await make_reset(client)
+        options = await client.post("/auth/reset/password/options", json={"token": token})
+        assert options.status_code == 200, options.text
+        new_secret = options.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        code = totp(new_secret, at=clock.now())
+        before = set(await harness.secrets.list())
+        original = hub.swap_record
+
+        async def lose_claim[R: Record](old: R, new: R) -> bool:
+            if isinstance(old, SignInReset):
+                return False
+            return await original(old, new)
+
+        monkeypatch.setattr(hub, "swap_record", lose_claim)
+        refused = await client.post(
+            "/auth/reset/password/accept",
+            json={"token": token, "password": NEW_PASSWORD, "code": code},
+        )
+        assert refused.status_code == 404, refused.text
+        assert set(await harness.secrets.list()) == before
+        resets = await hub.list_records(SignInReset, RecordQuery())
+        assert len(resets) == 1
+        assert resets[0].used is False
 
 
 async def test_pruning_an_expired_password_reset_deletes_no_secret(
