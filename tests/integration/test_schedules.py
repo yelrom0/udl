@@ -194,7 +194,7 @@ async def test_a_runtime_stopped_over_a_due_time_follows_the_misfire_policy(
 
         due = MONDAY + DAY + HOUR
         await clock.asleep(when=due, within=timedelta(minutes=2))
-        await clock.advance(due + timedelta(minutes=1) - clock.now())
+        await clock.jump(due + timedelta(minutes=1) - clock.now())
         await until_recorded(service, clock, out, 3)
 
     assert [(data["schedule"], data["scheduled_for"], data["late"]) for data in recorded(out)] == [

@@ -873,7 +873,7 @@ async def test_caller_known_changes_nothing(tmp_path: Path) -> None:
         signed = await client.post("/session", json={"api_key": KEY})
         assert signed.status_code == 204
         server_cookie = _cookie_from(signed)
-        await clock.advance(timedelta(hours=2))
+        await clock.jump(timedelta(hours=2))
         [before_person] = await PersonSessions(hub, clock=clock).for_user(alice.id)
         before_server = await app.state.sessions.record(server_cookie)
         assert before_server is not None

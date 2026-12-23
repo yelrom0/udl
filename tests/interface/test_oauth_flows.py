@@ -341,7 +341,7 @@ async def test_authorization_code_flow_reaches_mcp_and_the_token_is_bound(tmp_pa
         assert grant.scopes == ["read"]
         assert grant.client_id == client_id
         assert access not in grant.access_hash
-        await clock.advance(timedelta(hours=1, seconds=1))
+        await clock.jump(timedelta(hours=1, seconds=1))
         assert (
             await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
         ).status_code == 401
@@ -1218,7 +1218,7 @@ async def test_a_registered_client_unused_for_a_day_is_swept(tmp_path: Path) -> 
     async with hub_client(tmp_path) as (client, clock, app):
         hub = _hub(app)
         first = await _register(client, name="Old client")
-        await clock.advance(timedelta(hours=24, seconds=1))
+        await clock.jump(timedelta(hours=24, seconds=1))
         second = await _register(client, name="New client")
         stored = await hub.list_records(OAuthClient, RecordQuery())
         assert {one.client_id for one in stored} == {second}
@@ -1617,7 +1617,7 @@ async def test_a_client_with_a_grant_survives_the_sweep_and_expired_grants_are_s
         )
         exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
         assert exchanged.status_code == 200, exchanged.text
-        await clock.advance(timedelta(hours=60))
+        await clock.jump(timedelta(hours=60))
         await _register(client, name="somebody else")
         stored = await hub.list_records(OAuthClient, RecordQuery())
         assert client_id in {one.client_id for one in stored}
@@ -1630,7 +1630,7 @@ async def test_a_client_with_a_grant_survives_the_sweep_and_expired_grants_are_s
             },
         )
         assert refreshed.status_code == 200, refreshed.text
-        await clock.advance(timedelta(days=31))
+        await clock.jump(timedelta(days=31))
         server: OAuthServer = app.state.oauth_server
         await server.sweep_unused_clients()
         assert await hub.list_records(OAuthGrant, RecordQuery()) == []

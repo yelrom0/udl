@@ -14,6 +14,7 @@ import asyncio
 import inspect
 import re
 import secrets
+import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -34,7 +35,7 @@ from starlette.requests import Request as StarletteRequest
 
 # Local Imports
 from support.api import BASE_URL
-from support.clock import FakeClock
+from support.clock import T0, FakeClock
 from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
 from udl.core.operations import Caller, Operation, OperationRegistry, operations
@@ -475,7 +476,7 @@ async def test_revoked_expired_unknown_malformed_and_disabled_are_refused(
             scopes=["read"],
             expires_at=clock.now() + timedelta(hours=1),
         )
-        await clock.advance(timedelta(minutes=61))
+        await clock.jump(timedelta(minutes=61))
         assert (
             await client.get("/status", headers={"Authorization": f"Bearer {expired.token}"})
         ).status_code == 401
@@ -496,6 +497,15 @@ async def test_revoked_expired_unknown_malformed_and_disabled_are_refused(
         assert (
             await client.get("/status", headers={"Authorization": f"Bearer {token.token}"})
         ).status_code == 401
+
+
+async def test_a_long_jump_with_the_hubs_services_running_is_quick(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, _hub, _harness, clock, _app):
+        await clock.asleep(1)
+        started = time.monotonic()
+        await clock.jump(timedelta(days=91))
+        assert time.monotonic() - started < 1.0
+        assert clock.now() > T0 + timedelta(days=90)
 
 
 async def test_an_agent_token_is_its_own_caller(
