@@ -60,11 +60,12 @@ udl finds plugins in two places:
   Install the package into udl's environment from udl's checkout:
 
   ```sh
-  uv export --locked --all-extras --no-dev --no-hashes --no-emit-project -o constraints.txt && uv tool install --editable '.[browser]' --constraints constraints.txt --with ../udl-example
+  scripts/install-tool.sh browser --with ../udl-example
   ```
 
-  The constraints are the versions udl is tested with; see
-  [the README](../README.md#install).
+  It installs offline, on the versions udl is tested with (see
+  [the README](../README.md#install)). Add `--no-offline` when your package needs others that udl
+  doesn't lock: those are downloaded without a hash to check them against.
 
 - **Local plugin files**: every `*.py` file in the plugin dirs (`plugin_dirs`, by default
   `~/.config/udl/plugins`). There is nothing to package or install. udl registers each class in
@@ -86,7 +87,7 @@ from udl.plugins.requirements import Requirement
 
 requires = (
     Requirement.binary("ffmpeg", hint="Install ffmpeg, e.g. `sudo pacman -S ffmpeg`."),
-    Requirement.module("mutagen", hint="`uv tool install ... --with mutagen`"),
+    Requirement.module("mutagen", hint="`scripts/install-tool.sh browser --with mutagen --no-offline`"),
 )
 ```
 
@@ -325,7 +326,8 @@ Only failures that are the strategy's fault (`UnsupportedURL`, `ExtractionFailed
   can read. Write them to a file in a `tempfile.TemporaryDirectory()`.
 
 The built-in downloaders are the fuller examples: `http.py` (three backends), `scraper.py` and
-`browser.py` (handoffs), `ytdlp.py` and `gallerydl.py` (blocking libraries in worker threads).
+`browser.py` (handoffs), `ytdlp.py` and `gallerydl.py` (blocking libraries in worker processes of
+their own, with a memory limit and a chosen environment).
 
 ## Database plugins
 

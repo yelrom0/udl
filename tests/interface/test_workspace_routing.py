@@ -146,12 +146,14 @@ class Hub:
             made.router.lifespan_context(made),
             httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
         ):
+            if self.api_key is not None:
+                client.headers["X-API-Key"] = self.api_key
             yield client
 
 
 @pytest.fixture
 async def hub(tmp_path: Path) -> Hub:
-    found = Hub(tmp_path)
+    found = Hub(tmp_path, api_key="s3cret")
     await found.seed()
     return found
 
@@ -447,7 +449,9 @@ async def test_an_agent_token_reaches_only_its_own_workspace_over_the_api(
             assert refused.status_code == 401, (workspace, refused.text)
 
         before = hub.calls
+        client.headers.pop("X-API-Key", None)
         assert (await client.get("/schedules")).status_code == 401
+        client.headers["X-API-Key"] = "s3cret"
         assert (await names("wrong")).status_code == 401
         assert hub.calls == before
 

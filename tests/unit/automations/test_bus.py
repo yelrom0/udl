@@ -332,6 +332,36 @@ async def test_pending_events_are_dispatched_in_batches(
     assert pending == []
 
 
+async def test_subscriptions_changed_while_configuring_neither_raises_nor_keeps_the_old_list(
+    bus: EventBus, db: DBManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await action(db, "old")
+    await subscribe(db, "old", actions=["old"])
+    first = await bus.publish(hello(dedupe_key="1"))
+    assert first is not None
+    original = db.list_records
+    once = True
+
+    async def read(record_type: type[Any], query: RecordQuery) -> list[Any]:
+        nonlocal once
+        found = await original(record_type, query)
+        if record_type is Action and once:
+            once = False
+            bus.subscriptions_changed()
+        return found
+
+    monkeypatch.setattr(db, "list_records", read)
+
+    queued = await bus.dispatch(first)
+
+    assert [run.action for run in queued] == ["old"]
+    await action(db, "new")
+    await subscribe(db, "new", events=["custom.hello"], actions=["new"])
+    second = await bus.publish(hello(dedupe_key="2"))
+    assert second is not None
+    assert sorted(run.action for run in await bus.dispatch(second)) == ["new", "old"]
+
+
 async def test_a_change_to_the_subscriptions_is_seen(bus: EventBus, db: DBManager) -> None:
     await action(db)
     first = await bus.publish(hello(dedupe_key="1"))

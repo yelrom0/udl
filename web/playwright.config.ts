@@ -41,6 +41,21 @@ const controls = process.env.UDL_E2E_CONTROLS
 	: await freePort();
 process.env.UDL_E2E_CONTROLS = String(controls);
 
+// A second udl for the people pages (32.4): the same harness with `--hub`, so sign-in, invitations
+// and accounts have a hub to answer them. It has ports of its own, and its own fake GitHub file,
+// since the main harness writes that file too.
+const hubPort = process.env.UDL_E2E_HUB_PORT
+	? Number(process.env.UDL_E2E_HUB_PORT)
+	: await freePort();
+process.env.UDL_E2E_HUB_PORT = String(hubPort);
+const hubControls = process.env.UDL_E2E_HUB_CONTROLS
+	? Number(process.env.UDL_E2E_HUB_CONTROLS)
+	: await freePort();
+process.env.UDL_E2E_HUB_CONTROLS = String(hubControls);
+const hubGithubFile =
+	process.env.UDL_E2E_HUB_GITHUB ?? join(tmpdir(), `udl-e2e-hub-github-${hubPort}.json`);
+process.env.UDL_E2E_HUB_GITHUB = hubGithubFile;
+
 // Playwright's version is pinned to the Python Playwright's (uv.lock: 1.63.0), so both use the
 // one Chromium in ~/.cache/ms-playwright.
 export default defineConfig({
@@ -66,21 +81,32 @@ export default defineConfig({
 			dependencies: ["setup"],
 		},
 	],
-	webServer: {
-		// (The venv's Python, not `uv run`: Playwright's webServer stops it with SIGTERM, and
-		// it must reach the server itself, not the `uv` in front of it. An absolute path, since
-		// the venv compares its `sys.prefix` against it; `cwd` is the repo root, where the
-		// server's udl runs.)
-		command: `PYTHONPATH=tests ${resolve(repo, ".venv/bin/python")} -u -m support.e2e --port ${port} --controls ${controls}`,
-		url: `${url}/docs`,
-		cwd: repo,
-		// (Always: a server Playwright did not start is not the one under test. The harness's
-		// own is isolated in a temp dir; a stray one on this port could be the developer's udl,
-		// with their own data.)
-		reuseExistingServer: false,
-		// (A graceful stop: the server's own SIGTERM handler runs, so its `with` removes the
-		// run's temporary home — a SIGKILL leaves 277 files behind, and /tmp's inodes filled.)
-		gracefulShutdown: { signal: "SIGTERM", timeout: 5000 },
-		timeout: 120_000,
-	},
+	webServer: [
+		{
+			// (The venv's Python, not `uv run`: Playwright's webServer stops it with SIGTERM, and
+			// it must reach the server itself, not the `uv` in front of it. An absolute path, since
+			// the venv compares its `sys.prefix` against it; `cwd` is the repo root, where the
+			// server's udl runs.)
+			command: `PYTHONPATH=tests ${resolve(repo, ".venv/bin/python")} -u -m support.e2e --port ${port} --controls ${controls}`,
+			url: `${url}/docs`,
+			cwd: repo,
+			// (Always: a server Playwright did not start is not the one under test. The harness's
+			// own is isolated in a temp dir; a stray one on this port could be the developer's udl,
+			// with their own data.)
+			reuseExistingServer: false,
+			// (A graceful stop: the server's own SIGTERM handler runs, so its `with` removes the
+			// run's temporary home — a SIGKILL leaves 277 files behind, and /tmp's inodes filled.)
+			gracefulShutdown: { signal: "SIGTERM", timeout: 5000 },
+			timeout: 120_000,
+		},
+		{
+			command: `PYTHONPATH=tests ${resolve(repo, ".venv/bin/python")} -u -m support.e2e --port ${hubPort} --controls ${hubControls} --hub`,
+			url: `http://127.0.0.1:${hubPort}/docs`,
+			cwd: repo,
+			env: { ...process.env, UDL_E2E_GITHUB: hubGithubFile },
+			reuseExistingServer: false,
+			gracefulShutdown: { signal: "SIGTERM", timeout: 5000 },
+			timeout: 120_000,
+		},
+	],
 });

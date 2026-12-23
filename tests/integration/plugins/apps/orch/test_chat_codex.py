@@ -25,7 +25,7 @@ from support.engine import registry, settings
 from udl.config import APISettings, Settings
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
-from udl.interfaces.security import Principal, PrincipalKind, current_principal
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.chat import ChatInfo, ChatList

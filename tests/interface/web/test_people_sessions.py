@@ -11,7 +11,6 @@ closed-by-default rule for a plain person's session.
 # System Imports
 import asyncio
 import hashlib
-import re
 import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -35,6 +34,7 @@ from udl.auth.totp import totp
 from udl.config import APISettings, WebSettings
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
+from udl.errors import DuplicateKey
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
@@ -375,7 +375,7 @@ async def test_invitation_lookup_and_password_acceptance(tmp_path: Path) -> None
         sites = await client.get("/sites")
 
     assert account.status_code == 200
-    assert sites.status_code == 403
+    assert sites.status_code == 200
 
 
 async def test_two_invitation_accepts_at_once_make_one_user(tmp_path: Path) -> None:
@@ -454,7 +454,7 @@ async def test_passkey_invitation_acceptance_and_sign_in(tmp_path: Path) -> None
     assert account.status_code == 200, account.text
     assert account.json()["user"]["handle"] == "carol"
     assert account.json()["passkeys"][0]["name"] == "Laptop"
-    assert sites.status_code == 403
+    assert sites.status_code == 200
 
 
 async def test_a_changed_password_ends_other_sessions(tmp_path: Path) -> None:
@@ -654,6 +654,43 @@ async def test_setting_up_a_second_factor_twice_before_confirming_replaces_the_f
     assert first_secret != second_secret
 
 
+async def test_a_failed_first_second_factor_write_leaves_no_new_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        alice = (await hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+        existing = await hub.list_records(TotpCredential, RecordQuery(where={"user_id": alice.id}))
+        await hub.delete_record(TotpCredential, existing[0].id)
+        before = set(await harness.secrets.list())
+        original = hub.upsert_record
+
+        async def failing_upsert(record: Record) -> Record:
+            if isinstance(record, TotpCredential):
+                raise DuplicateKey("already set up")
+            return await original(record)
+
+        monkeypatch.setattr(hub, "upsert_record", failing_upsert)
+        setup = await client.post("/auth/account/totp/setup", json={}, headers=headers)
+        after = set(await harness.secrets.list())
+
+    assert setup.status_code == 409, setup.text
+    assert after == before
+
+
+async def test_people_routes_refuse_a_hub_without_people_sessions(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, app):
+        app.state.person_sessions = None
+        answer = await sign_in(client, clock)
+        stored = await hub.list_records(PersonSession, RecordQuery())
+
+    assert answer.status_code == 403, answer.text
+    assert "no people sessions" in answer.text.lower()
+    assert stored == []
+
+
 async def test_a_second_factor_can_be_set_up_confirmed_and_replaced(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
         answer = await sign_in(client, clock)
@@ -809,7 +846,7 @@ async def test_a_disabled_user_loses_their_session_and_a_demoted_admin_loses_adm
         sites = await client.get("/sites", headers=write_headers(cookie))
         hub_ops = await client.get("/hub/workspaces", headers=write_headers(cookie))
         account = await client.get("/auth/account", headers=write_headers(cookie))
-        assert sites.status_code == 403
+        assert sites.status_code == 200
         assert hub_ops.status_code == 403
         assert account.status_code == 200
         assert account.json()["user"]["hub_admin"] is False
@@ -895,58 +932,15 @@ async def test_a_signed_in_person_may_register_passkeys_only_for_themselves(
         assert verified.status_code == 200, verified.text
 
 
-async def test_a_plain_person_reaches_only_the_people_routes(tmp_path: Path) -> None:
-    async with hub_client(tmp_path, admin=False) as (client, _hub, _harness, clock, app):
+async def test_a_plain_person_reaches_workspace_routes_but_not_the_hub(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, admin=False) as (client, _hub, _harness, clock, _app):
         answer = await sign_in(client, clock)
         assert answer.status_code == 200, answer.text
         cookie = session_cookie(answer)
         assert (await client.get("/auth/account", headers=write_headers(cookie))).status_code == 200
-        for mcp_path in ("/mcp", "/w/default/mcp"):
-            refused = await client.post(
-                mcp_path,
-                headers=write_headers(cookie),
-                json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            )
-            assert refused.status_code in (401, 403), (mcp_path, refused.status_code)
-        public = (
-            "/healthz",
-            "/readyz",
-            "/accounts/callback",
-            "/session",
-            "/auth/sign-in",
-            "/auth/invite",
-            "/auth/methods",
-            "/auth/passkeys/sign-in",
-            "/ui/",
-            "/ui/assets/",
-            "/ui/plugins",
-            "/mcp",
-            "/w/",
-            "/openapi.json",
-            "/docs",
-            "/redoc",
-        )
-        allowed = ("/auth/account", "/auth/passkeys/register", "/auth/invite", "/session")
-        checked = 0
-        for route in app.routes:
-            path = getattr(route, "path", None)
-            if not isinstance(path, str) or path == "/" or path.startswith(public):
-                continue
-            if any(path == prefix or path.startswith(f"{prefix}/") for prefix in allowed):
-                continue
-            methods = getattr(route, "methods", None) or {"GET"}
-            method = "GET" if "GET" in methods else sorted(methods)[0]
-            concrete = re.sub(r"\{[^}]+\}", "x", path)
-            response = await client.request(
-                method,
-                concrete,
-                headers=write_headers(cookie),
-                json={} if method != "GET" else None,
-            )
-            assert response.status_code == 403, (method, path, response.status_code, response.text)
-            checked += 1
-
-    assert checked > 10
+        assert (await client.get("/sites", headers=write_headers(cookie))).status_code == 200
+        hub_ops = await client.get("/hub/workspaces", headers=write_headers(cookie))
+        assert hub_ops.status_code == 403, hub_ops.text
 
 
 async def test_a_cancelled_passkey_prompt_leaves_the_invitation_unused(tmp_path: Path) -> None:
@@ -1274,3 +1268,33 @@ async def test_argon2_checking_does_not_block_another_request(
 
     assert max_active <= 4
     assert [answer.status_code for answer in answers] == [401] * 5
+
+
+async def test_an_invited_person_cannot_take_the_handle_owner(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        token = "invite-owner-token"  # noqa: S105
+        await hub.upsert_record(
+            Invite(
+                workspace="default",
+                role=Role.MEMBER,
+                email="owner@example.com",
+                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                created_by="alice",
+            )
+        )
+        options = await client.post("/auth/invite/password/options", json={"token": token})
+        assert options.status_code == 200, options.text
+        secret = options.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        accepted = await client.post(
+            "/auth/invite/accept",
+            json={
+                "token": token,
+                "handle": "owner",
+                "display_name": "Owner",
+                "password": "owners password",
+                "code": totp(secret, at=clock.now()),
+            },
+        )
+        assert accepted.status_code == 403, accepted.text
+        assert await hub.list_records(User, RecordQuery(where={"handle": "owner"})) == []

@@ -9,10 +9,10 @@ filename templates, options and headers reaching gallery-dl, its log and running
 
 # System Imports
 import asyncio
-import importlib
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import Protocol
 
 # Package Imports
 import pytest
@@ -22,8 +22,21 @@ from pytest_httpserver import HTTPServer
 from support.fixture_site import FixtureSite, Page
 from support.gallerydl_extractors import udltest_options
 from udl.errors import AuthRequired, Cancelled, ErrorCode, ExtractionFailed
+from udl.plugins.downloaders import gallerydl
 from udl.plugins.downloaders.base import CancelToken, DownloadContext, ProbeContext
-from udl.plugins.downloaders.gallerydl import GalleryDlDownloader, GalleryDlMode, GalleryDlOptions
+from udl.plugins.downloaders.gallerydl import (
+    GalleryDlDownloader,
+    GalleryDlMode,
+    GalleryDlOptions,
+)
+from udl.plugins.downloaders.worker import WorkerApiFailed
+from udl.process import ProcessResult
+
+
+class _NewFilesLike(Protocol):
+    def __init__(self, folder: Path) -> None: ...
+
+    def size(self) -> int: ...
 
 
 @pytest.fixture(params=list(GalleryDlMode))
@@ -183,6 +196,55 @@ async def test_gallery_dl_logs_into_udls_log_only(
     assert not {"download", "downloader.http", "directlink"} & names
 
 
+def test_the_size_ignores_a_file_gone_before_it_is_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = tmp_path / "kept.mp4"
+    gone = tmp_path / "gone.mp4.part"
+    new_files: type[_NewFilesLike] = vars(gallerydl)["_NewFiles"]
+    written = new_files(tmp_path)
+    kept.write_bytes(b"12345")
+    monkeypatch.setattr(written, "_files", lambda: [kept, gone])
+
+    assert written.size() == 5
+
+
+async def test_a_tick_that_meets_a_file_gone_before_its_size_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sample = tmp_path / "sample.mp4"
+    gone = tmp_path / "sample.mp4.part"
+    calls = 0
+
+    def files(_self: _NewFilesLike) -> list[Path]:
+        nonlocal calls
+        calls += 1
+        return [] if calls == 1 else [sample, gone]
+
+    async def fake_run_process(
+        args: Sequence[str],
+        *,
+        cancel: CancelToken,
+        on_tick: Callable[[], None] | None = None,
+        env: Mapping[str, str] | None = None,
+        max_output: int | None = None,
+    ) -> ProcessResult:
+        sample.write_bytes(b"sample")
+        assert on_tick is not None
+        on_tick()
+        return ProcessResult(returncode=0, stdout=f"{sample}\n", stderr="")
+
+    monkeypatch.setattr("udl.plugins.downloaders.gallerydl._NewFiles._files", files)
+    monkeypatch.setattr("udl.plugins.downloaders.gallerydl.run_process", fake_run_process)
+    ctx = DownloadContext(url="https://example.com/x", output_dir=tmp_path)
+
+    result = await GalleryDlDownloader(GalleryDlOptions(mode=GalleryDlMode.SUBPROCESS)).download(
+        ctx
+    )
+
+    assert result.files == [sample]
+
+
 async def test_jobs_at_the_same_time_all_succeed(
     fixture_site: FixtureSite, tmp_path: Path, mode: GalleryDlMode
 ) -> None:
@@ -320,14 +382,11 @@ async def test_when_its_python_api_breaks_its_command_line_is_used(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # As if a gallery-dl upgrade changed the parts of its API that udl uses.
-    def broken(*_: object, **__: object) -> None:
-        raise AttributeError("'DownloadJob' object has no attribute 'out'")
+    # As if a gallery-dl upgrade changed the parts of its API that udl uses (in its worker).
+    async def broken(*_: object, **__: object) -> object:
+        raise WorkerApiFailed("'DownloadJob' object has no attribute 'out'")
 
-    monkeypatch.setattr(importlib.import_module("gallery_dl.job"), "DownloadJob", broken)
-    monkeypatch.setattr(
-        importlib.import_module("gallery_dl.extractor.common").Extractor, "initialize", broken
-    )
+    monkeypatch.setattr(gallerydl, "run_worker", broken)
     downloader = GalleryDlDownloader()
     url = fixture_site.url(Page.DIRECT_FILE)
 
@@ -338,3 +397,30 @@ async def test_when_its_python_api_breaks_its_command_line_is_used(
     assert probed.ok is True
     assert [file.read_bytes() for file in result.files] == [fixture_site.content(Page.DIRECT_FILE)]
     assert caplog.text.count("command line instead") == 2
+
+
+async def test_missing_module_source_warns_in_udls_log(
+    fixture_site: FixtureSite, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    options = GalleryDlOptions(
+        config={"extractor": {"module-sources": [str(tmp_path / "missing")]}}
+    )
+    with caplog.at_level(logging.WARNING):
+        result = await GalleryDlDownloader(options).probe(
+            ProbeContext(url=fixture_site.url(Page.DIRECT_FILE))
+        )
+    assert result.ok
+    assert "Unable to load modules" in caplog.text
+
+
+async def test_module_sources_dict_loads_its_imports(fixture_site: FixtureSite) -> None:
+    from support.gallerydl_extractors import EXTRACTORS
+
+    options = GalleryDlOptions(
+        config={"extractor": {"module-sources": [{"from": str(EXTRACTORS), "import": ["udltest"]}]}}
+    )
+    result = await GalleryDlDownloader(options).probe(
+        ProbeContext(url=fixture_site.url("/udltest/env"))
+    )
+    assert result.ok
+    assert result.title == "missing"

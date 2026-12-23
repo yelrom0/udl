@@ -10,7 +10,7 @@ doing the same work. Each test runs once per plugin in conftest.py's CONNECTIONS
 
 # System Imports
 import asyncio
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 # Package Imports
@@ -18,7 +18,7 @@ import pytest
 
 # Local Imports
 from support.records import Detail, HubNote, Note, NoteStatus, Tally
-from udl.db.records import Lease, Record, RecordQuery, record_kinds
+from udl.db.records import RECORD_KINDS, Lease, Record, RecordQuery, record_kinds
 from udl.errors import DuplicateKey
 from udl.people.records import (
     AccessToken,
@@ -26,10 +26,12 @@ from udl.people.records import (
     Membership,
     PasskeyCredential,
     PasswordCredential,
+    ProjectRole,
     Role,
     TotpCredential,
     User,
 )
+from udl.plugins.apps.orch.records import ProjectMember
 from udl.plugins.databases.base import DatabasePlugin
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
@@ -399,6 +401,21 @@ async def test_records_are_listed_before_an_indexed_time(db: DatabasePlugin) -> 
         await db.list_records(Note, RecordQuery(before={"topic": T0}))
 
 
+def test_before_refuses_an_indexed_field_that_is_not_a_datetime() -> None:
+    class DayNote(Record):
+        day: date
+
+        @classmethod
+        def example(cls) -> DayNote:
+            return cls(day=date(2026, 1, 2))
+
+    DayNote.kind = "test_day_note"
+    DayNote.indexed = ("day",)
+
+    with pytest.raises(ValueError, match="is not a time"):
+        DayNote.before({"day": datetime(2026, 1, 2, tzinfo=UTC)})
+
+
 async def test_records_are_listed_a_page_at_a_time(db: DatabasePlugin) -> None:
     records = await stored(db, *(note(created_at=T0 - timedelta(seconds=n)) for n in range(5)))
 
@@ -529,11 +546,15 @@ async def test_a_kind_defined_after_connecting_is_stored_too(db: DatabasePlugin)
         def example(cls) -> Later:
             return cls(name="example")
 
-    record = await db.upsert_record(Later(name="late"))
+    try:
+        record = await db.upsert_record(Later(name="late"))
 
-    assert await db.list_records(Later, RecordQuery(where={"name": "late"})) == [record]
-    with pytest.raises(DuplicateKey):
-        await db.upsert_record(Later(name="late"))
+        assert await db.list_records(Later, RecordQuery(where={"name": "late"})) == [record]
+        with pytest.raises(DuplicateKey):
+            await db.upsert_record(Later(name="late"))
+    finally:
+        # (The class registered itself globally; leave the registry as the test found it.)
+        RECORD_KINDS.pop(fresh, None)
 
 
 async def test_migrate_keeps_records(db: DatabasePlugin) -> None:
@@ -616,6 +637,16 @@ async def test_a_membership_is_unique_on_user_and_workspace(db: DatabasePlugin) 
     with pytest.raises(DuplicateKey):
         await db.upsert_record(Membership(user="alice", workspace="acme", role=Role.MEMBER))
     await db.upsert_record(Membership(user="alice", workspace="other", role=Role.MEMBER))
+
+
+async def test_a_project_member_is_unique_on_project_and_user(db: DatabasePlugin) -> None:
+    await db.upsert_record(ProjectMember(project="udl", user="alice", role=ProjectRole.VIEWER))
+
+    with pytest.raises(DuplicateKey):
+        await db.upsert_record(
+            ProjectMember(project="udl", user="alice", role=ProjectRole.MAINTAINER)
+        )
+    await db.upsert_record(ProjectMember(project="other", user="alice", role=ProjectRole.VIEWER))
 
 
 async def test_an_invite_s_token_hash_is_unique(db: DatabasePlugin) -> None:

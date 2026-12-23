@@ -120,6 +120,14 @@ class OperationAction(ActionPlugin[OperationOptions]):
         except ValidationError as e:
             raise ActionFailed(f"{op.name}'s arguments are not valid: {_problems(e)}") from e
         called = current_caller.set(Caller.AUTOMATION)  # (the task below runs as it)
+        from udl.people.principals import OWNER, Principal, current_principal
+
+        # (The runner sets who the automation runs for; without one, as the owner as before.)
+        principal = None
+        if current_principal.get() is None:
+            principal = current_principal.set(
+                Principal(kind=OWNER.kind, name=OWNER.name, via=Caller.AUTOMATION)
+            )
         try:
             response = await cancellable(
                 self.service.call(op.name, request), ctx.cancel, message=_CANCELLED
@@ -136,6 +144,8 @@ class OperationAction(ActionPlugin[OperationOptions]):
             raise ActionFailed(f"{op.name} failed: {type(e).__name__}: {e}") from e
         finally:
             current_caller.reset(called)
+            if principal is not None:
+                current_principal.reset(principal)
         return ActionOutput(output=response.model_dump(mode="json"), summary=op.title)
 
 

@@ -172,6 +172,7 @@ class EventBus:
         self._subscriptions: list[Subscription] | None = None
         self._actions: dict[str, Action] | None = None
         self._accounts: dict[UUID, str] = {}
+        self._version = 0
         self.published = asyncio.Event()
         """Set when this bus stores an event (the runtime's dispatcher waits for it)."""
 
@@ -223,6 +224,7 @@ class EventBus:
         process changed them: another's changes are read at each dispatch_pending())."""
         self._subscriptions = None
         self._actions = None
+        self._version += 1
 
     async def dispatch(
         self, event: EventRecord, *, replay: bool = False, subscription: str | None = None
@@ -239,8 +241,8 @@ class EventBus:
             log.warning("Dropped the %s event %s: %s", event.type, event.id, reason)
             await self._mark(event, EventStatus.DROPPED, reason)
             return []
-        subscriptions, actions = await self._configured()
-        account = None if event.account_id is None else self._accounts.get(event.account_id)
+        subscriptions, actions, accounts = await self._configured()
+        account = None if event.account_id is None else accounts.get(event.account_id)
         dispatch = uuid4() if replay else event.id
         queued: list[ActionRun] = []
         for found in subscriptions:
@@ -297,15 +299,21 @@ class EventBus:
             if len(pending) <= BATCH:
                 return dispatched
 
-    async def _configured(self) -> tuple[list[Subscription], dict[str, Action]]:
-        if self._subscriptions is None or self._actions is None:
-            every = await self.db.list_records(Subscription, RecordQuery(where={"enabled": True}))
-            self._subscriptions = list(reversed(every))  # (oldest first)
-            self._actions = {
-                action.name: action for action in await self.db.list_records(Action, RecordQuery())
-            }
-            self._accounts = await self._account_names()
-        return self._subscriptions, self._actions
+    async def _configured(self) -> tuple[list[Subscription], dict[str, Action], dict[UUID, str]]:
+        if self._subscriptions is not None and self._actions is not None:
+            return self._subscriptions, self._actions, self._accounts
+        version = self._version
+        every = await self.db.list_records(Subscription, RecordQuery(where={"enabled": True}))
+        subscriptions = list(reversed(every))  # (oldest first)
+        actions = {
+            action.name: action for action in await self.db.list_records(Action, RecordQuery())
+        }
+        accounts = await self._account_names()
+        if self._version == version:
+            self._subscriptions = subscriptions
+            self._actions = actions
+            self._accounts = accounts
+        return subscriptions, actions, accounts
 
     async def _passes_source_filter(self, subscription: Subscription, event: EventRecord) -> bool:
         key = (event.id, subscription.id)
@@ -354,6 +362,7 @@ class EventBus:
             event_type=event.type,
             subscription_id=subscription.id,
             subscription=subscription.name,
+            saved_by=subscription.saved_by,
             dispatch=dispatch,
             depth=event.depth,
             status=RunStatus.QUEUED if skipped is None else RunStatus.SKIPPED,

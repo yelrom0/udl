@@ -41,23 +41,23 @@ from starlette.routing import Route
 # Local Imports
 from udl.clock import Clock, SystemClock
 from udl.config import Settings, normalise_public_url
+from udl.core.operations import Caller
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed, RateLimited, Unauthorized
+from udl.errors import DoesNotExist, NotAllowed, RateLimited, Unauthorized
 from udl.interfaces.security import (
     API_KEY_HEADER,
-    OWNER,
     AgentTokens,
-    Principal,
-    PrincipalKind,
-    current_principal,
+    header_value,
+    is_token_credential,
+    refuse_token_headers,
 )
-from udl.interfaces.security import (
-    authenticate as authenticate_request,
-)
+from udl.interfaces.security import authenticate as authenticate_request
 from udl.interfaces.web.records import WebPairing, WebSession
-from udl.people.records import User, UserStatus
+from udl.people.principals import Principal, PrincipalKind, current_principal
+from udl.people.records import TOKEN_PREFIX, Membership, User, UserStatus
 from udl.people.sessions import PERSON_SESSION_IDLE, PersonSessions
+from udl.people.tokens import AccessTokens
 
 # The cookie the browser keeps, and the header a script must add to a write that uses it.
 SESSION_COOKIE: Final = "udl_session"
@@ -203,6 +203,10 @@ class SessionStore:
     async def is_live(self, token: str | None) -> bool:
         """Whether `token` is a session that has not expired (dropping it when it has)."""
         return (await self.check(token)).live
+
+    async def record(self, token: str | None) -> WebSession | None:
+        """The session record `token` names, or None."""
+        return await self._find_session(token)
 
     async def check(self, token: str | None, *, slide: bool = True) -> SessionCheck:
         """Whether `token` is live, and slide it when it is used after an hour (if `slide`; a
@@ -449,22 +453,6 @@ def renew_session_cookie(request: Request, answer: Response, settings: Settings)
         set_session_cookie(answer, owner, settings, request.app.state.sessions)
 
 
-PERSON_ALLOWED_PREFIXES: Final = (
-    "/auth/account",
-    "/auth/passkeys/register",
-    "/auth/invite",
-    "/session",
-)
-"""The routes a non-admin person's session may reach (32.4): their account and sign-out."""
-
-
-def person_allowed(path: str) -> bool:
-    """Whether a signed-in person who is not a hub admin may reach `path` (closed by default)."""
-    return any(
-        path == prefix or path.startswith(f"{prefix}/") for prefix in PERSON_ALLOWED_PREFIXES
-    )
-
-
 def add_session_routes(app: FastAPI, settings: Settings) -> None:
     """`POST /session` (sign in, or pair) and `DELETE /session` (sign out) on `app`.
 
@@ -475,6 +463,7 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
     attempts = Attempts()
 
     async def sign_in(request: Request) -> Response:
+        refuse_token_headers(request.headers)
         check_write_origin(settings, request.method, request.headers)
         client = client_of(request)
         if not attempts.allowed(client):
@@ -513,6 +502,7 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
         return answer
 
     async def sign_out(request: Request) -> Response:
+        refuse_token_headers(request.headers)
         check_write_origin(settings, request.method, request.headers)
         token = request.cookies.get(SESSION_COOKIE)
         await store.sign_out(token)
@@ -537,83 +527,383 @@ def _is_stream(request: Request) -> bool:
     return getattr(route, "response_class", None) is EventSourceResponse
 
 
+@dataclass(frozen=True)
+class PeopleAuth:
+    """The hub's people stores, used to resolve sessions and personal tokens."""
+
+    hub: DBManager
+    sessions: PersonSessions
+    clock: Clock
+
+
+def _people_auth(request: Request, people: PeopleAuth | None) -> PeopleAuth | None:
+    if people is not None:
+        return people
+    state = getattr(request.app, "state", None)
+    found = getattr(state, "people", None)
+    if isinstance(found, PeopleAuth):
+        return found
+    workspaces = getattr(state, "workspace_services", None)
+    store = getattr(state, "person_sessions", None)
+    if workspaces is None or store is None:
+        return None
+    service = getattr(state, "service", None)
+    clock = getattr(service, "clock", None) or SystemClock()
+    return PeopleAuth(workspaces.hub, store, clock)
+
+
+def _same_principal(one: Principal, other: Principal) -> bool:
+    return (
+        one.kind is other.kind
+        and one.name == other.name
+        and one.user_id == other.user_id
+        and one.chat == other.chat
+    )
+
+
+def tokens_for_request(request: Request) -> AgentTokens:
+    """The agent and chat tokens of the workspace `request` names (the node's own on a
+    standalone udl)."""
+
+    class _RequestTokens:
+        async def principal_for(self, token: str, *, touch: bool = True) -> Principal | None:
+            from udl.core.operations import current_workspace
+            from udl.core.service import UDLService
+            from udl.plugins.apps.orch.tokens import tokens_for
+
+            state = getattr(request.app, "state", None)
+            found = getattr(state, "service", None)
+            if not isinstance(found, UDLService):
+                return None
+            service = found
+            workspaces = getattr(state, "workspace_services", None)
+            if workspaces is not None:
+                try:
+                    service = await workspaces.get(current_workspace.get() or "default")
+                except DoesNotExist, NotAllowed:
+                    return None
+            return await tokens_for(service).principal_for(token, touch=touch)
+
+    return _RequestTokens()
+
+
 async def authenticate(
     settings: Settings,
     request: Request,
     *,
-    given: str | None = None,
     tokens: AgentTokens | None = None,
+    allow_cookie: bool = True,
+    via: Caller | None = None,
+    people: PeopleAuth | None = None,
 ) -> Principal:
-    """Who a request is: the API key or an agent's token, or a live session's cookie — and a
-    write needs the CSRF header with the cookie. A write from another origin is refused, whoever
-    it is. Who it is is set in current_principal, for the operations it runs."""
+    """Who a request is: a session cookie, a personal token, an agent's or a chat's token, or
+    the server's API key. Two credentials that disagree are refused, never one quietly winning.
+    A write from another origin is refused, whoever it is. Who it is is set in
+    current_principal, for the operations it runs."""
+    current_principal.set(None)
     check_write_origin(settings, request.method, request.headers)
-    given = given if given is not None else request.headers.get(API_KEY_HEADER)
-    if given is not None:
-        principal = await authenticate_request(settings, given, tokens)
+    if via is None:
+        via = Caller.API
+    people_auth = _people_auth(request, people)
+    workspace = current_workspace_name()
+    hub = settings.hub.enabled
+
+    auth_header = header_value(request.headers, "Authorization")
+    bearer: str | None = None
+    if auth_header is not None:
+        scheme, _, rest = auth_header.partition(" ")
+        token = rest.strip()
+        if scheme.lower() == "bearer":
+            if not token:
+                raise Unauthorized(
+                    "The Authorization header must be a Bearer token",
+                    hint="Send `Authorization: Bearer <token>`, or use X-API-Key.",
+                )
+            bearer = token
+        # (Another scheme, such as Basic from a proxy in front of udl, is not udl's credential:
+        # it is ignored, as if it were not there.)
+    key_header = header_value(request.headers, API_KEY_HEADER)
+    if (
+        bearer is not None
+        and key_header is not None
+        and not hmac.compare_digest(bearer.encode(), key_header.encode())
+    ):
+        raise Unauthorized(
+            "Two credentials were sent and they disagree",
+            hint="Send one: Authorization: Bearer, or X-API-Key, not two different ones.",
+        )
+    header_token = key_header if key_header is not None else bearer
+    if (
+        header_token is not None
+        and is_token_credential(header_token)
+        and not _token_route_allowed(request)
+    ):
+        raise NotAllowed(
+            "A token may only call operations and their streams",
+            hint="Sign in with your account for the web UI, or use the owner's API key.",
+        )
+
+    cookie_principal: Principal | None = None
+    if allow_cookie:
+        cookie_principal = await _cookie_principal(settings, request, people_auth, via=via)
+
+    if header_token is not None:
+        principal = await _header_principal(
+            settings,
+            request,
+            header_token,
+            tokens=tokens,
+            people=people_auth,
+            via=via,
+            workspace=workspace,
+            hub=hub,
+        )
+        if cookie_principal is not None and not _same_principal(cookie_principal, principal):
+            raise Unauthorized(
+                "Two credentials were sent and they disagree",
+                hint="Sign out, or send only the credential you mean.",
+            )
         current_principal.set(principal)
         return principal
-    if settings.api.api_key is None:
-        current_principal.set(OWNER)  # (no key: the server is open, as it was before the UI)
-        return OWNER
-    token = request.cookies.get(SESSION_COOKIE)
-    person_store: PersonSessions | None = getattr(request.app.state, "person_sessions", None)
-    if person_store is not None:
-        person, person_slid = await person_store.check_and_slide(
-            token, slide=not _is_stream(request)
-        )
-        if person is not None:
-            user = await request.app.state.workspace_services.hub.get_record(User, person.user_id)
-            if user is None or user.handle != person.user or user.status is not UserStatus.ACTIVE:
-                await person_store.revoke(person.id)
-                raise Unauthorized(
-                    "This account's session is no longer valid",
-                    hint="Ask a hub admin to activate the account, or sign in again.",
-                )
-            if person_slid:
-                request.state.slid_person_session = token
-            request.state.person_session = person
-            if request.method in WRITES:
-                if request.headers.get(CSRF_HEADER) != CSRF_VALUE:
-                    raise NotAllowed(
-                        f"A write with a session's cookie also needs {CSRF_HEADER}: {CSRF_VALUE}",
-                        hint="The cookie alone is another site's to send: "
-                        "a script says it is udl's own.",
-                    )
-                check_write_origin(settings, request.method, request.headers, required=True)
-            principal = Principal(
-                kind=PrincipalKind.USER,
-                name=user.handle,
-                user_id=user.id,
-                hub_admin=user.hub_admin,
-            )
-            if not user.hub_admin and not person_allowed(request.url.path):
-                raise NotAllowed(
-                    "This account is not a hub admin yet",
-                    hint="A hub admin may do this, or a role you are given (32.6).",
-                )
-            current_principal.set(principal)
-            return principal
-    store: SessionStore = request.app.state.sessions
-    checked = await store.check(token, slide=not _is_stream(request))
-    if not checked.live:
+
+    if cookie_principal is not None:
+        await _enforce_cookie(settings, request, cookie_principal)
+        current_principal.set(cookie_principal)
+        return cookie_principal
+
+    if hub:
         raise Unauthorized(
-            f"This udl server needs its API key, in the {API_KEY_HEADER} header, or a session",
-            hint="Sign in at /ui/login, or send the key as api.api_key has it.",
+            "This hub needs a credential: sign in, or send a token or API key",
+            hint="Sign in at /ui/login, send a personal token or agent token, or the API key.",
         )
-    if checked.slid:
-        request.state.slid_session = token
+    if settings.api.api_key is None:
+        principal = Principal(
+            kind=PrincipalKind.OWNER,
+            name="owner",
+            via=via,
+            workspace=None,
+        )
+        current_principal.set(principal)
+        return principal
+    raise Unauthorized(
+        f"This udl server needs its API key, in the {API_KEY_HEADER} header, or a session",
+        hint="Sign in at /ui/login, or send the key as api.api_key has it.",
+    )
+
+
+async def caller_known(
+    settings: Settings,
+    request: Request,
+    *,
+    tokens: AgentTokens | None = None,
+    people: PeopleAuth | None = None,
+) -> bool:
+    """Whether `request` carries a credential udl knows: the API key, a personal, agent or chat
+    token that resolves, or a cookie of a live session (the server's or a person's). It changes
+    nothing: no session is slid, no token use is noted and current_principal is left alone. A
+    udl without a key and hub knows everybody."""
+    if settings.api.api_key is None and not settings.hub.enabled:
+        return True
+    people_auth = _people_auth(request, people)
+    workspace = current_workspace_name()
+    hub = settings.hub.enabled
+    auth_header = header_value(request.headers, "Authorization")
+    bearer: str | None = None
+    if auth_header is not None:
+        scheme, _, rest = auth_header.partition(" ")
+        token = rest.strip()
+        if scheme.lower() == "bearer":
+            if not token:
+                return False
+            bearer = token
+    key_header = header_value(request.headers, API_KEY_HEADER)
+    if (
+        bearer is not None
+        and key_header is not None
+        and not hmac.compare_digest(bearer.encode(), key_header.encode())
+    ):
+        return False
+    header_token = key_header if key_header is not None else bearer
+    cookie_principal: Principal | None = None
+    try:
+        cookie_principal = await _cookie_principal(
+            settings, request, people_auth, via=Caller.API, note=False
+        )
+    except Unauthorized:
+        cookie_principal = None
+    if header_token is not None:
+        try:
+            principal = await _header_principal(
+                settings,
+                request,
+                header_token,
+                tokens=tokens,
+                people=people_auth,
+                via=Caller.API,
+                workspace=workspace,
+                hub=hub,
+                note=False,
+            )
+        except Unauthorized:
+            return False
+        except NotAllowed:
+            return True  # (the credential resolved; the real check says what it may do)
+        return cookie_principal is None or _same_principal(cookie_principal, principal)
+    return cookie_principal is not None
+
+
+def current_workspace_name() -> str:
+    from udl.core.operations import current_workspace
+
+    return current_workspace.get() or "default"
+
+
+async def _enforce_cookie(settings: Settings, request: Request, principal: Principal) -> None:
     if request.method in WRITES:
         if request.headers.get(CSRF_HEADER) != CSRF_VALUE:
             raise NotAllowed(
                 f"A write with a session's cookie also needs {CSRF_HEADER}: {CSRF_VALUE}",
                 hint="The cookie alone is another site's to send: a script says it is udl's own.",
             )
-        # (A browser sends Origin on every write: a cookie write that names none is not udl's
-        # own page, so it is refused like one from elsewhere.)
         check_write_origin(settings, request.method, request.headers, required=True)
-    current_principal.set(OWNER)  # (a session is the person's own)
-    return OWNER
+
+
+async def _cookie_principal(
+    settings: Settings,
+    request: Request,
+    people: PeopleAuth | None,
+    *,
+    via: Caller,
+    note: bool = True,
+) -> Principal | None:
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return None
+    if people is not None:
+        person, person_slid = await people.sessions.check_and_slide(
+            token, slide=note and not _is_stream(request)
+        )
+        if person is not None:
+            user = await people.hub.get_record(User, person.user_id)
+            if user is None or user.handle != person.user or user.status is not UserStatus.ACTIVE:
+                if note:
+                    await people.sessions.revoke(person.id)
+                raise Unauthorized(
+                    "This account's session is no longer valid",
+                    hint="Ask a hub admin to activate the account, or sign in again.",
+                )
+            if person_slid:
+                request.state.slid_person_session = token
+            if note:
+                request.state.person_session = person
+            workspace = current_workspace_name()
+            role: str | None = None
+            if settings.hub.enabled:
+                found = await people.hub.list_records(
+                    Membership,
+                    RecordQuery(where={"user": user.handle, "workspace": workspace}, limit=1),
+                )
+                if found:
+                    role = str(found[0].role)
+            return Principal(
+                kind=PrincipalKind.USER,
+                name=user.handle,
+                user_id=user.id,
+                hub_admin=user.hub_admin,
+                role=role,
+                workspace=workspace if settings.hub.enabled else None,
+                via=via,
+                credential=str(person.id),
+            )
+    store: SessionStore | None = getattr(request.app.state, "sessions", None)
+    if store is None:
+        return None
+    checked = await store.check(token, slide=note and not _is_stream(request))
+    if not checked.live:
+        return None
+    if checked.slid:
+        request.state.slid_session = token
+    record = await store.record(token)
+    return Principal(
+        kind=PrincipalKind.OWNER,
+        name="owner",
+        workspace=current_workspace_name() if settings.hub.enabled else None,
+        via=via,
+        credential=str(record.id) if record is not None else None,
+    )
+
+
+def _token_route_allowed(request: Request) -> bool:
+    """Whether the matched route is an operation, its stream or MCP: the only things a token
+    calls. (No route context is a direct Python call; nothing is refused there.)"""
+    route = request.scope.get("route")
+    if route is None:
+        return True
+    if isinstance(getattr(route, "operation_id", None), str):
+        return True
+    return bool(getattr(route, "allows_tokens", False))
+
+
+async def _header_principal(
+    settings: Settings,
+    request: Request,
+    token: str,
+    *,
+    tokens: AgentTokens | None,
+    people: PeopleAuth | None,
+    via: Caller,
+    workspace: str,
+    hub: bool,
+    note: bool = True,
+) -> Principal:
+    if token.startswith(TOKEN_PREFIX):
+        if not hub and settings.api.api_key is None:
+            return Principal(kind=PrincipalKind.OWNER, name="owner", via=via, workspace=None)
+        if people is None:
+            raise Unauthorized(
+                "This udl has no people accounts, so a personal token cannot be used",
+                hint="Use the API key, or run a hub with accounts.",
+            )
+        access = AccessTokens(people.hub, clock=people.clock)
+        found = (
+            await access.use(token, workspace=workspace)
+            if note
+            else await access.verify(token, workspace=workspace)
+        )
+        if found is None:
+            raise Unauthorized(
+                "That personal token is unknown, expired or revoked",
+                hint="Issue a new token, or check that it is allowed for this workspace.",
+            )
+        user = await people.hub.get_record(User, found.user_id)
+        if user is None or user.handle != found.user or user.status is not UserStatus.ACTIVE:
+            raise Unauthorized(
+                "This personal token's account is no longer active",
+                hint="Ask a hub admin to activate the account, or issue a token again.",
+            )
+        memberships = await people.hub.list_records(
+            Membership,
+            RecordQuery(where={"user": user.handle, "workspace": workspace}, limit=1),
+        )
+        if not memberships and not user.hub_admin:
+            raise NotAllowed(
+                f"{user.handle} is not a member of workspace {workspace!r}",
+                hint="Ask a workspace admin for an invitation.",
+            )
+        role = str(memberships[0].role) if memberships else None
+        return Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            hub_admin=user.hub_admin,
+            role=role,
+            scopes=frozenset(found.scopes),
+            workspace=workspace if hub else None,
+            via=via,
+            credential=found.prefix,
+        )
+    found = await authenticate_request(settings, token, tokens, touch=note)
+    return found.model_copy(update={"via": via, "workspace": workspace if hub else None})
 
 
 def check_write_origin(

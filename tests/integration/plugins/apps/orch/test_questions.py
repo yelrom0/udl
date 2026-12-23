@@ -30,8 +30,8 @@ from udl.config import APISettings
 from udl.core.service import UDLService
 from udl.db.records import Record
 from udl.errors import DatabaseError, DoesNotExist, InUse, NotAllowed
-from udl.interfaces.security import Principal as Caller
-from udl.interfaces.security import PrincipalKind, current_principal
+from udl.people.principals import Principal as Caller
+from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import transitions

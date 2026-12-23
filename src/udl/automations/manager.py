@@ -97,6 +97,7 @@ from udl.core.operations import current_caller
 from udl.db.models import JsonObject
 from udl.db.records import Record, RecordQuery
 from udl.errors import ConfigError, DoesNotExist, InUse, NotAllowed, UDLError
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.actions.base import Action, ActionPlugin, template_context
 from udl.plugins.registry import ACTIONS
 from udl.plugins.requirements import unmet
@@ -214,7 +215,11 @@ class Automations:
     async def set_subscription(self, request: SetSubscriptionRequest) -> SubscriptionInfo:
         existing = await self._named(Subscription, request.name)
         subscription = Subscription.model_validate(
-            {**request.model_dump(), "id": existing.id if existing else uuid4()}
+            {
+                **request.model_dump(),
+                "id": existing.id if existing else uuid4(),
+                "saved_by": _saved_by(),
+            }
         )
         actions = await self._actions()
         types = self.service.event_types
@@ -333,7 +338,11 @@ class Automations:
         plugin = self._plugin(request.plugin)  # (raises PluginError)
         existing = await self._named(Action, request.name)
         action = Action.model_validate(
-            {**request.model_dump(), "id": existing.id if existing else uuid4()}
+            {
+                **request.model_dump(),
+                "id": existing.id if existing else uuid4(),
+                "saved_by": _saved_by(),
+            }
         )
         users = (await self._users()).get(action.name, [])
         subscriptions = {sub.name: sub for sub in await self._all(Subscription)}
@@ -585,6 +594,7 @@ class Automations:
                 "id": existing.id if existing is not None else uuid4(),
                 "spec": spec,
                 "last_run_at": existing.last_run_at if existing is not None else None,
+                "saved_by": _saved_by(),
             }
         )
         planned = schedule.planned(self.service.clock.now(), self._zone(schedule))
@@ -647,6 +657,7 @@ class Automations:
             events=[FIRED],
             filter=Condition(field="schedule", op=Op.EQ, value=schedule.name),
             actions=actions,
+            saved_by=schedule.saved_by,
         )
         known = await self._actions()
         types = self.service.event_types
@@ -704,6 +715,31 @@ class Automations:
             if len(page) < _SCAN:
                 break
         return found[offset : offset + limit]
+
+
+def _saved_by() -> UUID | None:
+    """The hub user saving an automation now: the person themselves, or the person behind an
+    agent acting for one. None for the server's key and udl's own Python (they run as today)."""
+    who = current_principal.get()
+    return _saved_by_of(who)
+
+
+def _saved_by_of(who: Principal | None) -> UUID | None:
+    if who is None or who.kind is PrincipalKind.OWNER:
+        return None
+    if who.kind is PrincipalKind.USER:
+        if who.user_id is None:
+            raise NotAllowed(
+                "A person saving an automation needs their account id",
+                hint="Sign in again, or save it with the server's key.",
+            )
+        return who.user_id
+    if who.on_behalf_of is not None:
+        return _saved_by_of(who.on_behalf_of)
+    raise NotAllowed(
+        "This caller cannot save an automation: udl does not know who it is for",
+        hint="Save it as a person, or with the server's key.",
+    )
 
 
 def _secrets_of(action: Action) -> SecretRef:

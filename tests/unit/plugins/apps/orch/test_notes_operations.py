@@ -18,7 +18,7 @@ import pytest
 from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
-from udl.interfaces.security import Principal, PrincipalKind, current_principal
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.orch.models import (
     AddNoteRequest,
     FeatureInfo,
@@ -32,7 +32,9 @@ def test_orch_offers_the_notes_operation() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert "add_note" in offered
-    assert offered["add_note"].hints == OperationHints(resource=project_resource)
+    assert offered["add_note"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        resource=project_resource
+    )
     assert offered["add_note"].request is AddNoteRequest
     assert offered["add_note"].response is NoteInfo
     # (Its command is the one the card gives: `udl orch note <key> <text>`.)

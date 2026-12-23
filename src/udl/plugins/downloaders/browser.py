@@ -30,7 +30,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import ClassVar, Final
+from typing import Annotated, ClassVar, Final
 
 # Package Imports
 from playwright.async_api import BrowserContext, Page, Request, Response, async_playwright
@@ -73,6 +73,7 @@ from udl.plugins.downloaders.base import (
     MediaKind,
     ProbeContext,
     ProbeResult,
+    Raw,
     cancellable,
 )
 from udl.plugins.downloaders.errors import chromium_error, http_status_error
@@ -114,7 +115,7 @@ class BrowserOptions(DownloaderOptions):
 
     headless: bool = True
     # The persistent profile, which keeps logins; None: a new, empty profile each time.
-    profile_dir: ExpandedPath | None = Field(default_factory=browser_profile_dir)
+    profile_dir: Annotated[ExpandedPath | None, Raw()] = Field(default_factory=browser_profile_dir)
     user_agent: str | None = None  # None: Chromium's own
     timeout: PositiveFloat = 30.0  # seconds for a page to load
     wait: NonNegativeFloat = 2.0  # seconds to wait, once it has, for it to request media

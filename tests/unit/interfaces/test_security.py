@@ -22,13 +22,8 @@ from udl.config import APISettings, Settings
 from udl.core.operations import Caller, current_caller
 from udl.core.paths import check_output_dir
 from udl.errors import NotAllowed, Unauthorized
-from udl.interfaces.security import (
-    OWNER,
-    Principal,
-    PrincipalKind,
-    api_key_of,
-    authenticate,
-)
+from udl.interfaces.security import api_key_of, authenticate, header_value
+from udl.people.principals import OWNER, Principal, PrincipalKind
 
 
 def roots(*paths: Path) -> Settings:
@@ -148,10 +143,12 @@ class Book:
         self.token = token
         self.principal = principal
         self.asked: list[str] = []
+        self.touched: list[bool] = []
 
-    async def principal_for(self, token: str) -> Principal | None:
+    async def principal_for(self, token: str, *, touch: bool = True) -> Principal | None:
         """The agent whose token this is (it hashes and looks it up, as orch does)."""
         self.asked.append(token)
+        self.touched.append(touch)
         return self.principal if token == self.token else None
 
 
@@ -202,3 +199,10 @@ def test_an_agents_token_is_hashed_the_way_the_book_does_it() -> None:
     assert digest != hash_token(f"{TOKEN} ")
     assert len(digest) == 64
     assert TOKEN not in digest
+
+
+def test_a_header_is_read_in_any_spelling() -> None:
+    assert header_value({"X-API-Key": "s3cret"}, "x-api-key") == "s3cret"
+    assert header_value({"x-api-key": "s3cret"}, "X-API-Key") == "s3cret"
+    assert header_value({}, "X-API-Key") is None
+    assert header_value({"X-API-Key": ""}, "X-API-Key") == ""

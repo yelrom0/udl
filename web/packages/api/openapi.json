@@ -2013,6 +2013,25 @@
           }
         ]
       },
+      "CLISettings": {
+        "additionalProperties": false,
+        "description": "The [cli] table: what the command line does by default.",
+        "properties": {
+          "hub": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hub"
+          }
+        },
+        "title": "CLISettings",
+        "type": "object"
+      },
       "CandidateSource": {
         "description": "Why a downloader was tried on a URL.",
         "enum": [
@@ -3768,7 +3787,9 @@
           "ambiguous_account",
           "challenge_required",
           "provider_unavailable",
-          "login_by_hand"
+          "login_by_hand",
+          "request_too_large",
+          "server_busy"
         ],
         "title": "ErrorCode",
         "type": "string"
@@ -14614,6 +14635,9 @@
           },
           "browser": {
             "$ref": "#/components/schemas/BrowserSettings"
+          },
+          "cli": {
+            "$ref": "#/components/schemas/CLISettings"
           },
           "cookies_from_browser": {
             "anyOf": [
@@ -26944,7 +26968,7 @@
     },
     "/plugins/orch/list_agents": {
       "post": {
-        "description": "Every agent, by name, with what it is doing, its queue and its session (the agents\nthat work `project`, or all of them).",
+        "description": "Every agent, by name, with what it is doing, its queue and its session (the agents\nthat work `project`, or the caller's projects; a guest sees only theirs).",
         "operationId": "orch_list_agents",
         "requestBody": {
           "content": {
@@ -27138,7 +27162,7 @@
     },
     "/plugins/orch/list_projects": {
       "post": {
-        "description": "Every project udl knows, by name.",
+        "description": "Every project udl knows, by name (a guest sees only the projects they are in).",
         "operationId": "orch_list_projects",
         "responses": {
           "200": {
@@ -27207,7 +27231,7 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "Every project udl knows, by name.",
+        "summary": "Every project udl knows, by name (a guest sees only the projects they are in).",
         "tags": [
           "orch"
         ]
