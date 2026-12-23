@@ -261,11 +261,22 @@ async def _add_report(
                 task=target.key,
                 round=1,
             )
+        elif current.task != target.key:
+            named = await TaskRecords(records).task(project, current.task)
+            if named is None or named.state in ("done", "merged"):
+                fingerprint = BugFingerprint(
+                    project=project,
+                    fingerprint=request.fingerprint,
+                    task=target.key,
+                    round=current.round + 1,
+                )
     if fingerprint is not None:
         await records.save_all([report, fingerprint])
     else:
         await records.save(report)
     reports = await bug_records.reports(project, target.key)
+    if target.state == "cancelled":
+        return ReportedBug(task=target.key, new=False, reports=len(reports))
     raised = await _raise_priority(records, project, target.id, rules, now=now, emit=True)
     if raised is not None:
         await _emit(
@@ -292,7 +303,8 @@ async def report(
 ) -> ReportedBug:
     """Report a bug (46.1): attach one report to an open bug, or make one (with a link and a
     note when the bug it was last seen on is finished), raising its priority by the reports in
-    the window. A task or fingerprint that points at a cancelled bug is refused."""
+    the window. An explicit task that is cancelled is refused; a fingerprint of a cancelled bug
+    takes the report quietly, or follows the merge when it was merged into another bug."""
     found_project = await ProjectRecords(records).require(project)
     rules = found_project.bugs
     tasks = TaskRecords(records)
@@ -323,7 +335,14 @@ async def report(
         elif request.fingerprint and current_fp is not None:
             pointed = await tasks.task(project, current_fp.task)
             if pointed is not None:
-                await _require_bug(records, project, pointed)
+                await _require_bug(records, project, pointed, allow_cancelled=True)
+                if pointed.state == "cancelled":
+                    merged_into = await _merged_into(records, project, pointed)
+                    if merged_into is not None:
+                        moved = await tasks.task(project, merged_into)
+                        if moved is not None:
+                            await _require_bug(records, project, moved, allow_cancelled=True)
+                            pointed = moved
                 if pointed.state in ("done", "merged"):
                     previous = pointed
                 else:
@@ -541,13 +560,6 @@ async def merge(
     if source.state != "cancelled":
         moved_source = move_task(source, "cancelled", by=by)
     combined = [*into_reports, *source_reports]
-    raised = bug_rules.priority_after_report(
-        into.priority,
-        priority_by=into.priority_by,
-        reports_in_window=bug_rules.reports_in_window(combined, now=now, rules=rules),
-        rules=rules,
-    )
-    updated_into = into.model_copy(update={"priority": raised}) if raised != into.priority else None
     also: list[Record] = [*moved_reports, *moved_fps]
     if moved_source is not None:
         also.append(move_note(source, moved_source, by))
@@ -565,20 +577,9 @@ async def merge(
                 added_by=by.who,
             )
         )
-    batch_tasks = [one for one in (moved_source, updated_into) if one is not None]
+    batch_tasks = [moved_source] if moved_source is not None else []
     await tasks.save_all(batch_tasks, also=also)
-    if updated_into is not None:
-        await _emit(
-            records,
-            BUG_PRIORITY_CHANGED,
-            BugPriorityChanged(
-                project=project,
-                task=into.key,
-                priority=bug_rules.effective_priority(raised),
-                previous=bug_rules.effective_priority(into.priority),
-            ),
-            key=f"{project}:{into.key}:{raised}:{len(combined)}",
-        )
+    await _raise_priority(records, project, into.id, rules, now=now, emit=True)
     return MergedBugs(
         project=project,
         source=source.key,
@@ -628,7 +629,23 @@ async def move_report(
                 f"{found.id} is already a report of {target.key!r}",
                 hint="Move it to another bug, or leave it where it is.",
             )
-        await records.save(found.model_copy(update={"task": target.key}))
+        notes = [
+            Note(
+                owner_kind=OwnerKind.TASK,
+                owner=old.id,
+                note_kind=NoteKind.SYSTEM,
+                text=f"Report {found.id} moved to {target.key}.",
+                author=by.who,
+            ),
+            Note(
+                owner_kind=OwnerKind.TASK,
+                owner=target.id,
+                note_kind=NoteKind.SYSTEM,
+                text=f"Report {found.id} moved from {old.key}.",
+                author=by.who,
+            ),
+        ]
+        await records.save_all([found.model_copy(update={"task": target.key}), *notes])
         await _raise_priority(
             records, project, target.id, found_project.bugs, now=_now(clock), emit=True
         )
@@ -650,7 +667,23 @@ async def move_report(
         tags=["bug"],
     )
     moved = found.model_copy(update={"task": key})
-    await records.save_all([new_task, moved])
+    notes = [
+        Note(
+            owner_kind=OwnerKind.TASK,
+            owner=old.id,
+            note_kind=NoteKind.SYSTEM,
+            text=f"Report {found.id} moved to new bug {key}.",
+            author=by.who,
+        ),
+        Note(
+            owner_kind=OwnerKind.TASK,
+            owner=new_task.id,
+            note_kind=NoteKind.SYSTEM,
+            text=f"Report {found.id} moved from {old.key}.",
+            author=by.who,
+        ),
+    ]
+    await records.save_all([new_task, moved, *notes])
     raised = await _raise_priority(
         records, project, new_task.id, found_project.bugs, now=_now(clock), emit=True
     )

@@ -1689,6 +1689,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/bug_reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * One bug's reports (46.1), oldest first.
+         * @description One bug's reports (46.1), oldest first.
+         */
+        post: operations["orch_bug_reports"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/bugs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A project's bugs (46.1), each with its report counts and when it was first and last
+         * @description A project's bugs (46.1), each with its report counts and when it was first and last
+         *     seen, narrowed and ordered.
+         */
+        post: operations["orch_bugs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/chat_ask_permission": {
         parameters: {
             query?: never;
@@ -2486,6 +2527,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/merge_bugs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Merge one bug into another (46.1): its reports and fingerprints move, and it is
+         * @description Merge one bug into another (46.1): its reports and fingerprints move, and it is
+         *     cancelled with a link to the bug it went into.
+         */
+        post: operations["orch_merge_bugs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/merge_list": {
         parameters: {
             query?: never;
@@ -2502,6 +2564,26 @@ export interface paths {
          *     with what followed each. It reads: nothing changes.
          */
         post: operations["orch_merge_list"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/move_report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move one report to another bug, or to a new one (46.1).
+         * @description Move one report to another bug, or to a new one (46.1).
+         */
+        post: operations["orch_move_report"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2794,6 +2876,28 @@ export interface paths {
          *     An agent says its piece only on a question it asked or one asked of it.
          */
         post: operations["orch_reply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/report_bug": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report a bug (46.1): attach one report to an open bug, or make one (with a link and a
+         * @description Report a bug (46.1): attach one report to an open bug, or make one (with a link and a
+         *     note when the bug it was last seen on is finished), raising its priority by the reports
+         *     in the project's window. The report's own text and reporter stay in the report record.
+         */
+        post: operations["orch_report_bug"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5087,6 +5191,279 @@ export interface components {
              */
             headless: boolean;
             profile_dir?: components["schemas"]["ExpandedPath"];
+        };
+        /**
+         * Bug
+         * @description A bug, as `orch_bugs` answers with it (46.1): a task tagged `bug`, with its reports.
+         */
+        Bug: {
+            /**
+             * Assignee
+             * @description An agent's name, or `user:<handle>`; None while it is nobody's.
+             */
+            assignee?: string | null;
+            /**
+             * Blocked On
+             * @description The question's key or free text it waits on, while it is blocked.
+             */
+            blocked_on?: string | null;
+            /**
+             * Branch
+             * @description The branch it is done on (its repo's branch pattern), once it has one.
+             */
+            branch?: string | null;
+            /**
+             * Feature
+             * @description The feature it is part of (its key: a task always links back).
+             */
+            feature: string;
+            /**
+             * First Seen
+             * @description When its first report was received.
+             */
+            first_seen?: string | null;
+            /**
+             * Hold
+             * @description Why it is held (built now, merged later), or None.
+             */
+            hold?: string | null;
+            /**
+             * Key
+             * @description Its key within the project (`<feature key>.<n>`, or the key it was given).
+             */
+            key: string;
+            /**
+             * Last Seen
+             * @description When its latest report was received.
+             */
+            last_seen?: string | null;
+            /**
+             * Needs
+             * @description The tasks that must be done first, by key.
+             */
+            needs?: string[];
+            /**
+             * Points
+             * @description What its size is worth (None while it has no size).
+             */
+            readonly points: number | null;
+            /**
+             * Position
+             * @description Its place in its assignee's queue.
+             */
+            position?: number | null;
+            /** @description How urgent it is (None reads as normal, 46.1). */
+            priority?: components["schemas"]["Priority"] | null;
+            /**
+             * @description Who set its priority: a person (never overwritten by reports), or its reports (46.1).
+             * @default reports
+             */
+            priority_by: components["schemas"]["PriorityBy"];
+            /** @description The project it belongs to. */
+            project: components["schemas"]["Name"];
+            /**
+             * Repo
+             * @description The repo it is done in (a repo of its project), or None.
+             */
+            repo?: string | null;
+            /**
+             * Reports
+             * @description How many reports it has.
+             * @default 0
+             */
+            reports: number;
+            /**
+             * Reports In Window
+             * @description How many of them were received in the project's window.
+             * @default 0
+             */
+            reports_in_window: number;
+            /**
+             * Size
+             * @description How big it is (None: not sized yet).
+             */
+            size?: ("S" | "M" | "L" | "XL") | null;
+            /**
+             * Spec
+             * @description Its spec, as markdown (its card, when it was imported).
+             * @default
+             */
+            spec: string;
+            /**
+             * @description Where it is (the Concepts table); set only by move() (orch.transitions).
+             * @default open
+             */
+            state: components["schemas"]["State"];
+            /**
+             * Tags
+             * @description What it is, for finding it again (29.15): lowercase slugs, sorted and without repeats, so
+             *     two tasks with the same tags read the same. A set in meaning; a list in storage, as `needs`
+             *     is, because every database plugin keeps a record as JSON.
+             */
+            tags?: string[];
+            /**
+             * @description What kind of work it is: a build, a person's, or a review's. (Not `kind`: a record's
+             *     `kind` is the name of its kind, and a field may not shadow it.)
+             * @default build
+             */
+            task_kind: components["schemas"]["TaskKind"];
+            /**
+             * Title
+             * @description What it is, in a line.
+             */
+            title: string;
+            /**
+             * Updated By
+             * @description Who last moved it (a role, or an agent's name).
+             * @default
+             */
+            updated_by: string;
+            /**
+             * Worktree
+             * @description The worktree it is done in, once the dispatcher has made one.
+             */
+            worktree?: string | null;
+        };
+        /** @enum {string} */
+        BugOrder: "reports" | "last_seen" | "priority";
+        /**
+         * BugReportInfo
+         * @description One report of a bug, as `orch_bug_reports` answers with it (46.1).
+         */
+        BugReportInfo: {
+            /**
+             * Excerpt
+             * @description A short excerpt (personal data).
+             * @default
+             */
+            excerpt: string;
+            /**
+             * External Id
+             * @description The source's own id for it.
+             */
+            external_id?: string | null;
+            /** @description The fields read from it (personal data). */
+            fields?: components["schemas"]["JsonObject"];
+            /**
+             * Fingerprint
+             * @description The fault's fingerprint.
+             * @default
+             */
+            fingerprint: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The report's id.
+             */
+            id: string;
+            /**
+             * Received At
+             * Format: date-time
+             * @description When it was received.
+             */
+            received_at: string;
+            /**
+             * Reporter
+             * @description Who reported it (personal data: never in an event or a log).
+             * @default
+             */
+            reporter: string;
+            /** @description Where it came from. */
+            source: components["schemas"]["BugSource"];
+            /**
+             * Summary
+             * @description What happened, in at most 200 characters (personal data).
+             * @default
+             */
+            summary: string;
+        };
+        /**
+         * BugReports
+         * @description One bug's reports, oldest first (46.1).
+         */
+        BugReports: {
+            /**
+             * Project
+             * @description The project it is of.
+             */
+            project: string;
+            /**
+             * Reports
+             * @description Its reports.
+             */
+            reports?: components["schemas"]["BugReportInfo"][];
+            /**
+             * Task
+             * @description The bug's key.
+             */
+            task: string;
+        };
+        /**
+         * BugReportsRequest
+         * @description Asking for one bug's reports (46.1).
+         */
+        BugReportsRequest: {
+            /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Task
+             * @description The bug's key.
+             */
+            task: string;
+        };
+        /**
+         * BugRules
+         * @description Where a project's bugs go and when reports make one high or urgent (46.1).
+         */
+        BugRules: {
+            /**
+             * Feature
+             * @description The feature bugs go in (made when the first bug arrives).
+             * @default bugs
+             */
+            feature: string;
+            /**
+             * High At
+             * @description How many reports in the window make a bug high.
+             * @default 3
+             */
+            high_at: number;
+            /**
+             * Urgent At
+             * @description How many reports in the window make a bug urgent.
+             * @default 10
+             */
+            urgent_at: number;
+            /**
+             * Window Days
+             * @description How many days of reports count.
+             * @default 30
+             */
+            window_days: number;
+        };
+        /**
+         * BugSource
+         * @description Where a bug report came from (46.1): a person, an agent, or an email.
+         * @enum {string}
+         */
+        BugSource: "email" | "person" | "agent";
+        /** @enum {string} */
+        BugStart: "open" | "held";
+        /**
+         * Bugs
+         * @description A project's bugs, in the order asked for (46.1).
+         */
+        Bugs: {
+            /**
+             * Bugs
+             * @description The bugs themselves.
+             */
+            bugs?: components["schemas"]["Bug"][];
+            /**
+             * Project
+             * @description The project they are of.
+             */
+            project: string;
         };
         ByteSize: number | string;
         /**
@@ -8453,6 +8830,28 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
         };
         /**
+         * ListBugsRequest
+         * @description Asking for a project's bugs (46.1), narrowed and ordered.
+         */
+        ListBugsRequest: {
+            /**
+             * @description How to order them: most reports, last seen, or priority first.
+             * @default reports
+             */
+            order: components["schemas"]["BugOrder"];
+            /** @description Only the bugs of this priority (None reads as normal). */
+            priority?: components["schemas"]["Priority"] | null;
+            /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description Only the bugs in this state. */
+            state?: components["schemas"]["State"] | null;
+            /**
+             * Text
+             * @description Only the bugs whose title or spec holds this text.
+             */
+            text?: string | null;
+        };
+        /**
          * ListChatsRequest
          * @description The caller's chats.
          */
@@ -8763,6 +9162,24 @@ export interface components {
             workspace: components["schemas"]["WorkspaceName"];
         };
         /**
+         * MergeBugsRequest
+         * @description Merging one bug into another (46.1): its reports move, and it is cancelled.
+         */
+        MergeBugsRequest: {
+            /**
+             * Into
+             * @description The bug they move into.
+             */
+            into: string;
+            /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Source
+             * @description The bug whose reports move.
+             */
+            source: string;
+        };
+        /**
          * MergeList
          * @description What there is to merge (28.3), as a person reads it: the ready ones in merge order (grouped
          *     by repo), the ones still coming (with what they wait on), the held ones, and what merged
@@ -8981,6 +9398,32 @@ export interface components {
             url: string;
         };
         /**
+         * MergedBugs
+         * @description What merging two bugs answered (46.1).
+         */
+        MergedBugs: {
+            /**
+             * Into
+             * @description The bug that took its reports.
+             */
+            into: string;
+            /**
+             * Project
+             * @description The project they are of.
+             */
+            project: string;
+            /**
+             * Reports
+             * @description How many reports `into` has now.
+             */
+            reports: number;
+            /**
+             * Source
+             * @description The bug that was cancelled.
+             */
+            source: string;
+        };
+        /**
          * MergerState
          * @description What a merger is doing with a row (28.7): the one it is reviewing, the ones next in its
          *     queue, and one it asked changes of.
@@ -9074,6 +9517,36 @@ export interface components {
              * @description How many merged, sized tasks it is learned from.
              */
             tasks: number;
+        };
+        /**
+         * MoveReportRequest
+         * @description Moving one report to another bug, or to a new one (46.1).
+         */
+        MoveReportRequest: {
+            /**
+             * External Id
+             * @description The report's source id, when its id is not given.
+             */
+            external_id?: string | null;
+            /**
+             * Into
+             * @description The bug it moves to (None: a new bug).
+             */
+            into?: string | null;
+            /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Report
+             * @description The report's id.
+             */
+            report?: string | null;
+            /** @description The report's source, with `external_id`. */
+            source?: components["schemas"]["BugSource"] | null;
+            /**
+             * Title
+             * @description The new bug's title (None: the old bug's title).
+             */
+            title?: string | null;
         };
         /**
          * MoveTaskRequest
@@ -9726,6 +10199,14 @@ export interface components {
          * @enum {string}
          */
         PrincipalKind: "owner" | "user" | "agent" | "chat" | "device" | "public" | "system";
+        /**
+         * Priority
+         * @description How urgent a task is (46.1): a person's choice, or raised by its bug reports.
+         * @enum {string}
+         */
+        Priority: "urgent" | "high" | "normal" | "low";
+        /** @enum {string} */
+        PriorityBy: "person" | "reports";
         /** ProbeReport */
         ProbeReport: {
             /**
@@ -9868,6 +10349,8 @@ export interface components {
              * @default false
              */
             auto_merge: boolean;
+            /** @description Where bugs go and when their reports make one high or urgent (46.1). */
+            bugs?: components["schemas"]["BugRules"];
             /**
              * Description
              * @description What it is, in a line or two.
@@ -10699,6 +11182,91 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
+        };
+        /**
+         * ReportBugRequest
+         * @description Reporting a bug (46.1): one report of a fault, attached to a bug or making one.
+         */
+        ReportBugRequest: {
+            /**
+             * Excerpt
+             * @description A short excerpt, at most 4 KiB.
+             * @default
+             */
+            excerpt: string;
+            /**
+             * External Id
+             * @description The source's own id for it (one report per project and source).
+             */
+            external_id?: string | null;
+            /** @description The fields read from the report, at most 16 KiB of JSON. */
+            fields?: components["schemas"]["JsonObject"];
+            /**
+             * Fingerprint
+             * @description The fault's fingerprint, grouping reports of the same bug.
+             * @default
+             */
+            fingerprint: string;
+            /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Received At
+             * @description When it was received (None: now).
+             */
+            received_at?: string | null;
+            /**
+             * Reporter
+             * @description Who reported it (free text; personal data: never in an event, log, error, note or repr).
+             * @default
+             */
+            reporter: string;
+            /**
+             * @description Where the report came from.
+             * @default person
+             */
+            source: components["schemas"]["BugSource"];
+            /**
+             * @description Whether a new bug starts open or held for triage.
+             * @default open
+             */
+            start: components["schemas"]["BugStart"];
+            /**
+             * Summary
+             * @description What happened, in at most 200 characters.
+             * @default
+             */
+            summary: string;
+            /**
+             * Task
+             * @description The bug it is about, when it is known.
+             */
+            task?: string | null;
+            /**
+             * Title
+             * @description What the bug is, in a line (the new bug's title).
+             */
+            title: string;
+        };
+        /**
+         * ReportedBug
+         * @description What reporting a bug answered (46.1).
+         */
+        ReportedBug: {
+            /**
+             * New
+             * @description Whether this report made a new bug.
+             */
+            new: boolean;
+            /**
+             * Reports
+             * @description How many reports the bug has now.
+             */
+            reports: number;
+            /**
+             * Task
+             * @description The bug's key.
+             */
+            task: string;
         };
         RequestURL: string;
         /**
@@ -12386,6 +12954,8 @@ export interface components {
              *     refused — `orch_set_auto_merge` is its only writer.
              */
             auto_merge?: boolean | null;
+            /** @description Where bugs go and when their reports make one high or urgent (46.1). */
+            bugs?: components["schemas"]["BugRules"] | null;
             /**
              * Description
              * @description What it is, in a line or two.
@@ -12593,6 +13163,8 @@ export interface components {
              * @description The tasks that must be done first, by key.
              */
             needs?: string[] | null;
+            /** @description How urgent it is (46.1); setting it marks it a person's choice (`priority_by = "person"`). */
+            priority?: components["schemas"]["Priority"] | null;
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
             /**
@@ -13492,6 +14064,13 @@ export interface components {
              * @description Its place in its assignee's queue.
              */
             position?: number | null;
+            /** @description How urgent it is (None reads as normal, 46.1). */
+            priority?: components["schemas"]["Priority"] | null;
+            /**
+             * @description Who set its priority: a person (never overwritten by reports), or its reports (46.1).
+             * @default reports
+             */
+            priority_by: components["schemas"]["PriorityBy"];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
             /**
@@ -20898,6 +21477,162 @@ export interface operations {
             };
         };
     };
+    orch_bug_reports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BugReportsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BugReports"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_bugs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListBugsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Bugs"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_chat_ask_permission: {
         parameters: {
             query?: never;
@@ -23771,6 +24506,84 @@ export interface operations {
             };
         };
     };
+    orch_merge_bugs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MergeBugsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergedBugs"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_merge_list: {
         parameters: {
             query?: never;
@@ -23791,6 +24604,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MergeList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_move_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedBug"];
                 };
             };
             /** @description Bad Request */
@@ -24805,6 +25696,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Message"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_report_bug: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportBugRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedBug"];
                 };
             };
             /** @description Bad Request */

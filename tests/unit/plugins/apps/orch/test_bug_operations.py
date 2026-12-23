@@ -356,7 +356,7 @@ async def test_a_held_bug_is_not_suggested_and_a_person_clears_its_hold(
     assert cleared.hold is None
 
 
-async def test_cancelled_bug_is_refused_for_an_explicit_task_and_fingerprint(
+async def test_a_fingerprint_of_a_cancelled_bug_takes_the_report_quietly(
     service: UDLService,
 ) -> None:
     first = await service.call("orch_report_bug", {"title": "c", "fingerprint": "c-fp"})
@@ -364,14 +364,149 @@ async def test_cancelled_bug_is_refused_for_an_explicit_task_and_fingerprint(
     task = await tasks.task("udl", first.task)
     assert task is not None
     await tasks.move(task, "cancelled", by=Principal(kind="human", name="user:owner"))
-    with pytest.raises(NotAllowed, match="cancelled"):
-        await service.call(
-            "orch_report_bug", {"title": "c", "fingerprint": "c-fp", "external_id": "new"}
-        )
+    before = len(
+        (await service.call("list_events", {"type": "orch.bug.reported", "limit": 50})).events
+    )
+    quiet = await service.call(
+        "orch_report_bug", {"title": "c", "fingerprint": "c-fp", "external_id": "new"}
+    )
+    assert quiet.task == first.task
+    assert quiet.new is False
+    assert quiet.reports == 2
+    after = await service.call("orch_bug_reports", {"task": first.task})
+    assert len(after.reports) == 2
+    unchanged = await tasks.task("udl", first.task)
+    assert unchanged is not None
+    assert unchanged.priority is None
+    events_after = len(
+        (await service.call("list_events", {"type": "orch.bug.reported", "limit": 50})).events
+    )
+    assert events_after == before
     with pytest.raises(NotAllowed, match="cancelled"):
         await service.call(
             "orch_report_bug", {"title": "c", "task": first.task, "external_id": "new-2"}
         )
+
+
+async def test_a_fingerprint_of_a_merged_bug_goes_to_the_bug_it_was_merged_into(
+    service: UDLService,
+) -> None:
+    one = await service.call("orch_report_bug", {"title": "one", "fingerprint": "merged-fp"})
+    two = await service.call("orch_report_bug", {"title": "two", "fingerprint": "other-fp"})
+    await service.call("orch_merge_bugs", {"source": one.task, "into": two.task})
+    again = await service.call(
+        "orch_report_bug", {"title": "again", "fingerprint": "merged-fp", "external_id": "new"}
+    )
+    assert again.task == two.task
+    assert again.new is False
+    assert again.reports == 3
+
+
+async def test_merge_raises_priority_by_swapping_the_bug_as_it_is_now(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch.records import Task
+
+    one = await service.call("orch_report_bug", {"title": "one", "fingerprint": "one"})
+    await service.call(
+        "orch_report_bug", {"title": "one", "fingerprint": "one", "external_id": "one-2"}
+    )
+    two = await service.call("orch_report_bug", {"title": "two", "fingerprint": "two"})
+    tasks = TaskRecords(AppRecords(service.db))
+    into = await tasks.task("udl", two.task)
+    assert into is not None
+    original_swap = AppRecords.swap
+    edits = 0
+
+    async def swap(self, old, new):
+        nonlocal edits
+        if edits == 0 and isinstance(old, Task) and old.id == into.id:
+            edits += 1
+            current = await self.get(Task, old.id)
+            assert current is not None
+            await self.save(
+                current.model_copy(update={"state": "in_progress", "title": "edited meanwhile"})
+            )
+        return await original_swap(self, old, new)
+
+    monkeypatch.setattr(AppRecords, "swap", swap)
+    merged = await service.call("orch_merge_bugs", {"source": one.task, "into": two.task})
+    assert merged.reports == 3
+    assert edits == 1
+    result = await tasks.task("udl", two.task)
+    assert result is not None
+    assert result.priority == "high"
+    assert result.state == "in_progress"
+    assert result.title == "edited meanwhile"
+
+
+async def test_an_explicit_task_and_a_stale_fingerprint_write_the_next_round(
+    service: UDLService,
+) -> None:
+    one = await service.call("orch_report_bug", {"title": "one", "fingerprint": "stale-fp"})
+    two = await service.call("orch_report_bug", {"title": "two", "fingerprint": "two-fp"})
+    await _finish(service, one.task)
+    added = await service.call(
+        "orch_report_bug", {"title": "two", "fingerprint": "stale-fp", "task": two.task}
+    )
+    assert added.task == two.task
+    assert added.reports == 2
+    again = await service.call("orch_report_bug", {"title": "two", "fingerprint": "stale-fp"})
+    assert again.task == two.task
+    assert again.new is False
+    assert again.reports == 3
+    from udl.plugins.apps.orch.records import BugRecords
+
+    newest = await BugRecords(AppRecords(service.db)).fingerprint("udl", "stale-fp")
+    assert newest is not None
+    assert newest.task == two.task
+    assert newest.round == 2
+
+
+async def test_a_missing_fingerprint_target_also_writes_the_next_round(
+    service: UDLService,
+) -> None:
+    from udl.plugins.apps.orch.records import BugFingerprint
+
+    two = await service.call("orch_report_bug", {"title": "two", "fingerprint": "two-fp"})
+    records = AppRecords(service.db)
+    await records.save(
+        BugFingerprint(project="udl", fingerprint="gone-fp", task="bugs.999", round=1)
+    )
+    added = await service.call(
+        "orch_report_bug", {"title": "two", "fingerprint": "gone-fp", "task": two.task}
+    )
+    assert added.task == two.task
+    assert added.reports == 2
+    again = await service.call("orch_report_bug", {"title": "two", "fingerprint": "gone-fp"})
+    assert again.task == two.task
+    assert again.reports == 3
+
+
+async def test_set_project_keeps_high_at_at_or_below_urgent(service: UDLService) -> None:
+    with pytest.raises((ValidationError, UDLError)):
+        await service.call(
+            "orch_set_project",
+            {
+                "name": "udl",
+                "title": "udl",
+                "bugs": {"high_at": 5, "urgent_at": 4},
+            },
+        )
+    set_up = await service.call(
+        "orch_set_project",
+        {
+            "name": "udl",
+            "title": "udl",
+            "bugs": {"high_at": 2, "urgent_at": 4, "window_days": 7},
+        },
+    )
+    assert set_up.bugs.high_at == 2
+    assert set_up.bugs.urgent_at == 4
+    assert set_up.bugs.window_days == 7
+    shown = await service.call("orch_get_project", {"name": "udl"})
+    assert shown.project.bugs.high_at == 2
+    assert shown.project.bugs.urgent_at == 4
 
 
 def test_bug_reports_need_write_but_the_bug_list_stays_readable() -> None:

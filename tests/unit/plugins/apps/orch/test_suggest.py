@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from udl.plugins.apps.orch.models import FeatureStatus, State, TaskKind
+from udl.plugins.apps.orch.models import FeatureStatus, Priority, State, TaskKind
 from udl.plugins.apps.orch.records import Agent, Feature, Task
 from udl.plugins.apps.orch.suggest import suggest
 
@@ -335,3 +335,16 @@ def test_the_repo_rule_needs_a_repo_on_both_tasks() -> None:
 
     assert found.score == 0
     assert found.reasons == []
+
+
+def test_priority_reasons_name_the_priority() -> None:
+    tasks = [
+        task("F-1.1").model_copy(update={"priority": Priority.HIGH}),
+        task("F-1.2").model_copy(update={"priority": Priority.URGENT}),
+    ]
+
+    found = suggest(tasks, [feature(status="planned")], [agent()], agent="fake-a")
+
+    assert found[0].task == "F-1.2"
+    assert found[0].reasons == ["its priority is urgent"]
+    assert found[1].reasons == ["its priority is high"]

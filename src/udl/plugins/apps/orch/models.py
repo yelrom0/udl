@@ -33,6 +33,7 @@ from pydantic import (
     StringConstraints,
     computed_field,
     field_validator,
+    model_validator,
 )
 
 # Local Imports
@@ -576,6 +577,12 @@ class BugRules(_Model):
     """How many reports in the window make a bug urgent."""
     window_days: PositiveInt = 30
     """How many days of reports count."""
+
+    @model_validator(mode="after")
+    def _high_at_at_or_below_urgent(self) -> Self:
+        if self.high_at > self.urgent_at:
+            raise ValueError("high_at must be at or below urgent_at")
+        return self
 
 
 class Project(_Model):

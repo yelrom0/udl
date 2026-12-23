@@ -2376,6 +2376,8 @@ class Orch(AppPlugin[OrchSettings]):
         projects = stored.ProjectRecords(self.records)
         found = await projects.project(request.name)
         given = request.model_dump(exclude={"name"}, exclude_none=True)
+        if request.bugs is not None:
+            given["bugs"] = request.bugs
         # (Auto merge and its merger have one writer, `orch_set_auto_merge`: otherwise a chat's
         # owner-level token could turn it on through here, 28.7.)
         for field, unset in (("auto_merge", False), ("merger", None)):

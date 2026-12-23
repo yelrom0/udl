@@ -91,6 +91,11 @@ CATALOGUE: Final[dict[str, tuple[str, ...]]] = {
     "orch_reorder_queue": ("orch", "queue", "set"),
     "orch_unassign": ("orch", "queue", "rm"),
     "orch_suggest": ("orch", "suggest"),
+    "orch_report_bug": ("orch", "bugs", "report"),
+    "orch_bugs": ("orch", "bugs"),
+    "orch_bug_reports": ("orch", "bugs", "reports"),
+    "orch_merge_bugs": ("orch", "bugs", "merge"),
+    "orch_move_report": ("orch", "bugs", "move"),
     "orch_chat_start": ("orch", "chats", "start"),
     "orch_chat_send": ("orch", "chats", "send"),
     "orch_chat_list": ("orch", "chats"),
@@ -552,6 +557,130 @@ async def test_the_owner_asks_what_to_do_next_over_mcp(with_a_project: Harness) 
     [found] = answer.content
     assert isinstance(found, TextContent)
     assert [one["task"] for one in json.loads(found.text)["suggestions"]] == ["26.1"]
+
+
+# ---------------------------------------------------------------------------------------------
+# 46.1: bugs and their reports, through each interface
+# ---------------------------------------------------------------------------------------------
+
+
+def test_reporting_a_bug_twice_makes_one_bug_and_the_tenth_makes_it_urgent(
+    with_a_project: Harness,
+) -> None:
+    """46.1's Done when, on the CLI."""
+    first = CLI(with_a_project)(
+        "orch", "bugs", "report", "--title", "Saving fails", "--fingerprint", "x", "--json"
+    )
+    assert first.exit_code == 0, first.output
+    one = json.loads(first.stdout)
+    assert one["new"] is True
+    assert one["reports"] == 1
+    second = CLI(with_a_project)(
+        "orch", "bugs", "report", "--title", "Saving fails", "--fingerprint", "x", "--json"
+    )
+    assert second.exit_code == 0, second.output
+    two = json.loads(second.stdout)
+    assert two["task"] == one["task"]
+    assert two["new"] is False
+    assert two["reports"] == 2
+    for number in range(3, 11):
+        made = CLI(with_a_project)(
+            "orch", "bugs", "report", "--title", "Saving fails", "--fingerprint", "x", "--json"
+        )
+        assert made.exit_code == 0, made.output
+        assert json.loads(made.stdout)["reports"] == number
+    listed = CLI(with_a_project)("orch", "bugs", "--json")
+    assert listed.exit_code == 0, listed.output
+    bugs = json.loads(listed.stdout)["bugs"]
+    assert len(bugs) == 1
+    assert bugs[0]["key"] == one["task"]
+    assert bugs[0]["reports"] == 10
+    assert bugs[0]["priority"] == "urgent"
+
+
+async def test_the_owner_reports_lists_merges_and_moves_bugs_over_the_api(
+    with_a_project: Harness,
+) -> None:
+    async with api_client_for(with_a_project) as client:
+        first = await client.post(
+            "/plugins/orch/report_bug",
+            json={"title": "one", "fingerprint": "api-fp"},
+        )
+        second = await client.post(
+            "/plugins/orch/report_bug",
+            json={"title": "one", "fingerprint": "api-fp", "external_id": "api-2"},
+        )
+        assert first.status_code == 200, first.text
+        assert second.status_code == 200, second.text
+        key = first.json()["task"]
+        assert second.json()["task"] == key
+        assert second.json()["reports"] == 2
+        other = await client.post(
+            "/plugins/orch/report_bug",
+            json={"title": "two", "fingerprint": "api-other"},
+        )
+        assert other.status_code == 200, other.text
+        other_key = other.json()["task"]
+        listed = await client.post("/plugins/orch/bugs", json={})
+        assert listed.status_code == 200, listed.text
+        assert len(listed.json()["bugs"]) == 2
+        reports = await client.post("/plugins/orch/bug_reports", json={"task": key})
+        assert reports.status_code == 200, reports.text
+        assert len(reports.json()["reports"]) == 2
+        report_id = reports.json()["reports"][0]["id"]
+        moved = await client.post(
+            "/plugins/orch/move_report", json={"report": report_id, "into": other_key}
+        )
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["task"] == other_key
+        merged = await client.post(
+            "/plugins/orch/merge_bugs", json={"source": key, "into": other_key}
+        )
+        assert merged.status_code == 200, merged.text
+        assert merged.json()["reports"] == 3
+
+
+async def test_the_owner_reports_lists_merges_and_moves_bugs_over_mcp(
+    with_a_project: Harness,
+) -> None:
+    async with mcp_client_for(with_a_project) as client:
+        first = await client.call_tool("orch_report_bug", {"title": "one", "fingerprint": "mcp-fp"})
+        second = await client.call_tool(
+            "orch_report_bug",
+            {"title": "one", "fingerprint": "mcp-fp", "external_id": "mcp-2"},
+        )
+        assert not first.is_error
+        assert not second.is_error
+        [one_content] = first.content
+        [two_content] = second.content
+        assert isinstance(one_content, TextContent)
+        assert isinstance(two_content, TextContent)
+        one = json.loads(one_content.text)
+        two = json.loads(two_content.text)
+        assert two["task"] == one["task"]
+        other = await client.call_tool(
+            "orch_report_bug", {"title": "two", "fingerprint": "mcp-other"}
+        )
+        [other_content] = other.content
+        assert isinstance(other_content, TextContent)
+        other_key = json.loads(other_content.text)["task"]
+        listed = await client.call_tool("orch_bugs", {})
+        [listed_content] = listed.content
+        assert isinstance(listed_content, TextContent)
+        assert len(json.loads(listed_content.text)["bugs"]) == 2
+        reports = await client.call_tool("orch_bug_reports", {"task": one["task"]})
+        [reports_content] = reports.content
+        assert isinstance(reports_content, TextContent)
+        report_id = json.loads(reports_content.text)["reports"][0]["id"]
+        moved = await client.call_tool("orch_move_report", {"report": report_id, "into": other_key})
+        assert not moved.is_error
+        merged = await client.call_tool(
+            "orch_merge_bugs", {"source": one["task"], "into": other_key}
+        )
+        assert not merged.is_error
+        [merged_content] = merged.content
+        assert isinstance(merged_content, TextContent)
+        assert json.loads(merged_content.text)["reports"] == 3
 
 
 # ---------------------------------------------------------------------------------------------

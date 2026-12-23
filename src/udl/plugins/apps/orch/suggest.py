@@ -175,10 +175,10 @@ def _rank(
     priority = effective_priority(task.priority)
     if priority is Priority.URGENT:
         score += 2
-        reasons.append("it is urgent")
+        reasons.append("its priority is urgent")
     elif priority is Priority.HIGH:
         score += 1
-        reasons.append("it is high")
+        reasons.append("its priority is high")
     counted = unblocks[task.key]
     if counted:
         score += min(counted, UNBLOCKS)
