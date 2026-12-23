@@ -48,6 +48,7 @@ from udl.errors import DoesNotExist, NotAllowed, RateLimited, Unauthorized
 from udl.interfaces.security import (
     API_KEY_HEADER,
     AgentTokens,
+    header_value,
     is_token_credential,
     refuse_token_headers,
 )
@@ -567,13 +568,6 @@ def _people_auth(request: Request, people: PeopleAuth | None) -> PeopleAuth | No
     return PeopleAuth(workspaces.hub, store, clock)
 
 
-def _header_value(headers: Mapping[str, str], name: str) -> str | None:
-    for key, value in headers.items():
-        if key.lower() == name.lower():
-            return value
-    return None
-
-
 def _same_principal(one: Principal, other: Principal) -> bool:
     return (
         one.kind is other.kind
@@ -630,7 +624,7 @@ async def authenticate(
     workspace = current_workspace_name()
     hub = settings.hub.enabled
 
-    auth_header = _header_value(request.headers, "Authorization")
+    auth_header = header_value(request.headers, "Authorization")
     bearer: str | None = None
     if auth_header is not None:
         scheme, _, rest = auth_header.partition(" ")
@@ -644,7 +638,7 @@ async def authenticate(
             bearer = token
         # (Another scheme, such as Basic from a proxy in front of udl, is not udl's credential:
         # it is ignored, as if it were not there.)
-    key_header = _header_value(request.headers, API_KEY_HEADER)
+    key_header = header_value(request.headers, API_KEY_HEADER)
     if (
         bearer is not None
         and key_header is not None

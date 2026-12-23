@@ -23,7 +23,7 @@ import pytest
 from pydantic import SecretStr
 
 # Local Imports
-from support.accounts import Fakes, connected, issued, with_fake_integration
+from support.accounts import Fakes, callback_query, connected, issued, with_fake_integration
 from support.actions import FakeAction, FakeActionOptions
 from support.clock import FakeClock
 from support.integrations import FakeAccountOptions, FakeSettings, FakeTokens
@@ -43,11 +43,16 @@ from udl.errors import (
     DuplicateKey,
     ReauthRequired,
     SecretStoreError,
+    UDLError,
 )
 from udl.integrations.accounts import AccountRef
 from udl.integrations.models import ConnectAccountRequest
 from udl.plugins.actions.base import Action
-from udl.plugins.integrations.base import Account, AccountStatus, ConnectMethod
+from udl.plugins.integrations.base import (
+    Account,
+    AccountStatus,
+    ConnectMethod,
+)
 from udl.plugins.registry import ACTIONS
 from udl.plugins.secrets.base import SecretRef
 from udl.plugins.secrets.memory import MemorySecretStore
@@ -559,6 +564,115 @@ async def test_missing_credentials_are_as_good_as_refused(service: UDLService) -
     assert len(await needs_reauth_events(service)) == 1
 
 
+async def test_a_connected_account_is_never_saved_without_its_credentials(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[SecretRef | None, SecretStr | None]] = []
+    original = service.accounts.save
+
+    async def spy(account: Account) -> Account:
+        saved = await original(account)
+        if saved.status is AccountStatus.CONNECTED:
+            kept = None if saved.secret_ref is None else await service.secrets.get(saved.secret_ref)
+            seen.append((saved.secret_ref, kept))
+        return saved
+
+    monkeypatch.setattr(service.accounts, "save", spy)
+
+    await service.connect_account(
+        ConnectAccountRequest.model_validate(
+            {"integration": "fake", "name": "bot", "tokens": {"api_key": "key-1234"}}
+        )
+    )
+
+    assert seen
+    assert all(ref is not None and kept is not None for ref, kept in seen)
+
+
+async def test_credentials_just_stored_are_deleted_when_the_account_save_is_refused(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored_id = None
+    original = service.accounts.save
+
+    async def refuse(account: Account) -> Account:
+        nonlocal stored_id
+        if account.secret_ref is not None:
+            stored_id = account.id
+            raise DuplicateKey("taken meanwhile")
+        return await original(account)
+
+    monkeypatch.setattr(service.accounts, "save", refuse)
+
+    with pytest.raises(UDLError):
+        await service.connect_account(
+            ConnectAccountRequest.model_validate(
+                {"integration": "fake", "name": "bot", "tokens": {"api_key": "key-1234"}}
+            )
+        )
+
+    assert stored_id is not None
+    assert await service.secrets.get(SecretRef.of("accounts", stored_id, "credentials")) is None
+
+
+async def test_a_failed_reconnect_keeps_the_old_credentials(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = FakeTokens(api_key=SecretStr("old-key"))
+    await connected(service, "bot", method=ConnectMethod.TOKENS, credentials=old)
+    original = service.accounts.save
+    original_set = service.secrets.set
+    stored = False
+
+    async def store(ref: SecretRef, value: SecretStr) -> None:
+        nonlocal stored
+        await original_set(ref, value)
+        stored = True
+
+    async def refuse(account: Account) -> Account:
+        if stored and account.secret_ref is not None:
+            raise DuplicateKey("taken meanwhile")
+        return await original(account)
+
+    monkeypatch.setattr(service.secrets, "set", store)
+    monkeypatch.setattr(service.accounts, "save", refuse)
+
+    with pytest.raises(UDLError):
+        await service.connect_account(
+            ConnectAccountRequest.model_validate(
+                {
+                    "integration": "fake",
+                    "name": "bot",
+                    "tokens": {"api_key": "new-key"},
+                    "reconnect": True,
+                }
+            )
+        )
+
+    found = await service.accounts.get("fake:bot")
+    assert await (await service.accounts.handle(found)).credentials() == old
+
+
+async def test_a_stale_needs_reauth_does_not_mark_an_account_connected_again(
+    service: UDLService, fakes: Fakes, clock: FakeClock
+) -> None:
+    await connected(service, "work", credentials=issued(fakes.server, clock))
+    stale = await service.accounts.get("fake:work")
+    await clock.advance(timedelta(seconds=1))
+    fresh = issued(fakes.server, clock)
+    await service.accounts.keep_credentials(
+        stale.model_copy(update={"connected_at": clock.now()}), fresh
+    )
+
+    await service.accounts.needs_reauth(stale, ReauthRequired("Refused"))
+
+    found = await service.accounts.get("fake:work")
+    assert found.status is AccountStatus.CONNECTED
+    assert found.last_error is None
+    assert await needs_reauth_events(service) == []
+    assert await (await service.accounts.handle(found)).credentials() == fresh
+
+
 async def test_an_account_connected_again_starts_a_new_streak(
     service: UDLService, fakes: Fakes, clock: FakeClock
 ) -> None:
@@ -593,6 +707,129 @@ async def test_an_integration_that_finds_the_credentials_refused_marks_the_accou
     assert found.last_error is not None
     assert found.last_error.message == "Refused"
     assert len(await needs_reauth_events(service)) == 1
+
+
+async def test_credentials_in_the_middle_of_a_connection_never_mark_it(
+    service: UDLService, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service.accounts.callback_url = "http://localhost/accounts/callback"
+    connection = await service.connect_account(
+        ConnectAccountRequest(integration="fake", name="work", method=ConnectMethod.OAUTH)
+    )
+    assert connection.authorization_url is not None
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_set = service.secrets.set
+
+    async def wait_in_set(ref: SecretRef, value: SecretStr) -> None:
+        entered.set()
+        await release.wait()
+        await original_set(ref, value)
+
+    monkeypatch.setattr(service.secrets, "set", wait_in_set)
+    completing = asyncio.create_task(
+        service.accounts.complete(
+            callback_query(fakes.server.approve(connection.authorization_url))
+        )
+    )
+    await entered.wait()
+    pending = await service.accounts.get("fake:work")
+    assert pending.status is AccountStatus.PENDING
+    middle = asyncio.create_task((await service.accounts.handle(pending)).credentials())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not middle.done()
+    assert await needs_reauth_events(service) == []
+    release.set()
+    done = await completing
+    credentials = await middle
+
+    assert done.account.status is AccountStatus.CONNECTED
+    assert credentials is not None
+    found = await service.accounts.get("fake:work")
+    assert found.status is AccountStatus.CONNECTED
+    assert found.last_error is None
+    assert await needs_reauth_events(service) == []
+
+
+async def test_credentials_in_the_middle_of_a_reconnection_give_the_new_credentials(
+    service: UDLService, fakes: Fakes, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service.accounts.callback_url = "http://localhost/accounts/callback"
+    old = issued(fakes.server, clock)
+    before = await connected(service, "work", credentials=old)
+    assert before.connected_at is not None
+    handle = await service.accounts.handle(before)
+    await clock.advance(timedelta(seconds=1))
+    connection = await service.connect_account(
+        ConnectAccountRequest(
+            integration="fake", name="work", method=ConnectMethod.OAUTH, reconnect=True
+        )
+    )
+    assert connection.authorization_url is not None
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_set = service.secrets.set
+
+    async def wait_in_set(ref: SecretRef, value: SecretStr) -> None:
+        entered.set()
+        await release.wait()
+        await original_set(ref, value)
+
+    monkeypatch.setattr(service.secrets, "set", wait_in_set)
+    completing = asyncio.create_task(
+        service.accounts.complete(
+            callback_query(fakes.server.approve(connection.authorization_url))
+        )
+    )
+    await entered.wait()
+    middle = asyncio.create_task(handle.credentials())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not middle.done()
+    assert await needs_reauth_events(service) == []
+    release.set()
+    done = await completing
+    credentials = await middle
+
+    assert done.account.status is AccountStatus.CONNECTED
+    assert credentials is not None
+    assert credentials != old
+    found = await service.accounts.get("fake:work")
+    assert found.status is AccountStatus.CONNECTED
+    assert found.last_error is None
+    assert found.connected_at is not None
+    assert found.connected_at > before.connected_at
+    assert credentials == await (await service.accounts.handle(found)).credentials()
+    assert await needs_reauth_events(service) == []
+
+
+async def test_checking_an_account_still_being_connected_does_not_mark_it(
+    service: UDLService,
+) -> None:
+    await connected(service, "work", method=ConnectMethod.OAUTH, status=AccountStatus.PENDING)
+
+    health = await service.accounts.check("fake:work")
+
+    assert not health.ok
+    assert "still being connected" in health.problems[0]
+    found = await service.accounts.get("fake:work")
+    assert found.status is AccountStatus.PENDING
+    assert found.last_error is None
+    assert await needs_reauth_events(service) == []
+
+
+async def test_needs_reauth_does_not_mark_an_account_still_being_connected(
+    service: UDLService,
+) -> None:
+    account = await connected(
+        service, "work", method=ConnectMethod.OAUTH, status=AccountStatus.PENDING
+    )
+
+    await service.accounts.needs_reauth(account, ReauthRequired("Refused"))
+
+    found = await service.accounts.get("fake:work")
+    assert found.status is AccountStatus.PENDING
+    assert found.last_error is None
+    assert await needs_reauth_events(service) == []
 
 
 async def test_a_handle_on_an_account_that_is_gone_is_refused(service: UDLService) -> None:

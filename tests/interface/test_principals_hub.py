@@ -11,7 +11,6 @@ disagree are refused; and current_principal does not leak from one request to th
 
 # System Imports
 import asyncio
-import inspect
 import re
 import secrets
 from collections.abc import AsyncGenerator
@@ -25,6 +24,9 @@ from typing import Any, Final
 import httpx
 import pytest
 from fastapi import FastAPI, Request
+from mcp.server.context import ServerRequestContext
+from mcp.server.mcpserver import Context
+from mcp.server.session import ServerSession
 from pydantic import SecretStr
 from starlette.requests import Request as StarletteRequest
 
@@ -33,10 +35,10 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
-from udl.core.operations import Operation, OperationRegistry, operations
+from udl.core.operations import Caller, Operation, OperationRegistry, operations
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed
+from udl.errors import NotAllowed, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.records import Workspace
@@ -45,8 +47,8 @@ from udl.interfaces.mcp.server import _as_caller  # pyright: ignore[reportPrivat
 from udl.interfaces.web import sessions as sessions_module
 from udl.interfaces.web.sessions import (
     SESSION_COOKIE,
+    _header_principal,  # pyright: ignore[reportPrivateUsage]
     _token_route_allowed,  # pyright: ignore[reportPrivateUsage]
-    authenticate,
 )
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import AccessToken, Membership, Role, User, UserStatus
@@ -822,56 +824,59 @@ async def test_a_hub_admin_without_a_membership_is_still_a_hub_admin(tmp_path: P
         ).status_code == 403
 
 
-def test_header_principal_uses_the_shared_authenticate_function() -> None:
-    assert "given" not in inspect.signature(authenticate).parameters
-
-
-async def test_header_principal_delegates_api_keys_to_authenticate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_the_api_key_is_the_same_principal_and_401_through_header_and_session(
+    tmp_path: Path,
 ) -> None:
-    async def sentinel(*args: Any, **kwargs: Any) -> Principal:
-        return Principal(kind=PrincipalKind.USER, name="sentinel", workspace="default")
-
-    monkeypatch.setattr(sessions_module, "authenticate_request", sentinel)
-    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+    async with hub_client(tmp_path) as (client, hub, harness, _clock, _app):
         await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
-        who = await client.get("/_whoami", headers={"X-API-Key": KEY})
+        request = StarletteRequest({"type": "http", "method": "POST", "path": "/session"})
+        direct = await _header_principal(
+            harness.settings,
+            request,
+            KEY,
+            tokens=None,
+            people=None,
+            via=Caller.API,
+            workspace="default",
+            hub=True,
+        )
+        signed = await client.post("/session", json={"api_key": KEY})
+        assert signed.status_code == 204, signed.text
+        cookie = next(
+            header.split(";", 1)[0].split("=", 1)[1]
+            for header in signed.headers.get_list("set-cookie")
+            if header.startswith(f"{SESSION_COOKIE}=")
+        )
+        who = await client.get("/_whoami", headers={"Cookie": f"{SESSION_COOKIE}={cookie}"})
         assert who.status_code == 200, who.text
-        assert who.json()["name"] == "sentinel"
+        body = who.json()
+        assert body["kind"] == str(direct.kind)
+        assert body["name"] == direct.name
+        assert body["workspace"] == direct.workspace
 
-
-def _http_request(path: str, route: object | None = None) -> StarletteRequest:
-    scope: dict[str, Any] = {
-        "type": "http",
-        "method": "GET",
-        "path": path,
-        "root_path": "",
-        "scheme": "http",
-        "server": ("test", 80),
-        "client": ("test", 1),
-        "headers": [],
-        "query_string": b"",
-    }
-    if route is not None:
-        scope["route"] = route
-    return StarletteRequest(scope)
+        with pytest.raises(Unauthorized) as direct_error:
+            await _header_principal(
+                harness.settings,
+                request,
+                "wrong",
+                tokens=None,
+                people=None,
+                via=Caller.API,
+                workspace="default",
+                hub=True,
+            )
+        refused = await client.post("/session", json={"api_key": "wrong"})
+        assert refused.status_code == 401
+        assert refused.json()["message"] == str(direct_error.value)
 
 
 def test_token_routes_are_marked_on_mcp_routes_not_matched_by_path_text() -> None:
     marked = SimpleNamespace(path="/w/x/mcp", operation_id=None, allows_tokens=True)
     unmarked = SimpleNamespace(path="/w/x/mcp/", operation_id=None)
-    assert _token_route_allowed(_http_request("/w/x/mcp", marked))
-    assert not _token_route_allowed(_http_request("/w/x/mcp/", unmarked))
-
-
-class _RequestContext:
-    def __init__(self, request: StarletteRequest) -> None:
-        self.request = request
-
-
-class _FakeContext:
-    def __init__(self, request: StarletteRequest) -> None:
-        self.request_context = _RequestContext(request)
+    request = StarletteRequest({"type": "http", "route": marked})
+    assert _token_route_allowed(request)
+    request = StarletteRequest({"type": "http", "route": unmarked})
+    assert not _token_route_allowed(request)
 
 
 async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> None:
@@ -895,7 +900,15 @@ async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> N
                 "app": fake_app,
             }
         )
-        ctx = _FakeContext(request)
+        ctx: Context[dict[str, Any], Request] = Context(
+            request_context=ServerRequestContext(
+                session=ServerSession.__new__(ServerSession),
+                lifespan_context={},
+                protocol_version="2025-06-18",
+                method="tools/call",
+                request=request,
+            )
+        )
         with pytest.raises(RuntimeError, match="workspace lookup broke"):
             await _as_caller(ctx, app.state.service)
 
