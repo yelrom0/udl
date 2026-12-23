@@ -1517,6 +1517,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/clear_outage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try a model again after an outage (44.2): clear its outage, so the next turn or tick
+         * @description Try a model again after an outage (44.2): clear its outage, so the next turn or tick
+         *     chooses it as usual. A person's action only (an agent's or chat's token is refused).
+         */
+        post: operations["orch_clear_outage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/close_question": {
         parameters: {
             query?: never;
@@ -4073,6 +4094,17 @@ export interface components {
             /** @description The agent. */
             agent: components["schemas"]["Agent"];
             /**
+             * Current Model
+             * @description The model it is on now: its session's, or its first choice when it has none (44.2).
+             * @default
+             */
+            current_model: string;
+            /**
+             * Outages
+             * @description The models that are out for it now, earliest back first (44.2).
+             */
+            outages?: components["schemas"]["ModelOutageShape"][];
+            /**
              * Queue
              * @description Its tasks, in the order it will work them.
              */
@@ -4090,6 +4122,12 @@ export interface components {
             /** @description What it is doing now (derived: never stored). */
             status: components["schemas"]["AgentStatus"];
             /**
+             * Switched From
+             * @description The model it switched from, when its session is on another model (44.2).
+             * @default
+             */
+            switched_from: string;
+            /**
              * Usage
              * @description What it has left, in one line (27.14: `$3.36 of $8 left`, or `412 of 1,000 requests
              *     left, resets 11:00`); empty for an agent with nothing to measure.
@@ -4104,14 +4142,31 @@ export interface components {
          */
         AgentLine: {
             /**
+             * Current Model
+             * @description The model it is on now: its session's, or its first choice when it has none (44.2).
+             * @default
+             */
+            current_model: string;
+            /**
              * Line
              * @description It, in a line: `deepseek-a — implementing 27.10`, or `claude — idle` (what the inbox
              *     strip shows; the app writes it, so the API and MCP answer it too).
              * @default
              */
             line: string;
+            /**
+             * Models Out Until
+             * @description When every model it may use is out, the earliest time one is back (44.2); None when at
+             *     least one is usable.
+             */
+            models_out_until?: string | null;
             /** @description Its name. */
             name: components["schemas"]["Name"];
+            /**
+             * Outages
+             * @description The models that are out for it now, earliest back first (44.2).
+             */
+            outages?: components["schemas"]["ModelOutageShape"][];
             /** @description What it does: implements, manages, or reviews. */
             role: components["schemas"]["AgentRole"];
             /**
@@ -4121,6 +4176,12 @@ export interface components {
             since?: string | null;
             /** @description What it is doing now, from its session. */
             state: components["schemas"]["AgentStatus"];
+            /**
+             * Switched From
+             * @description The model it switched from, when its session is on another model (44.2).
+             * @default
+             */
+            switched_from: string;
             /**
              * Task
              * @description The task it is on, when it is on one (None: it has none, or its manager has no task).
@@ -5068,6 +5129,20 @@ export interface components {
              * @description Where it is: queued, in_progress or completed.
              */
             status: string;
+        };
+        /**
+         * ClearOutageRequest
+         * @description Trying a model again after an outage (44.2): the first choice unless `model` names one.
+         */
+        ClearOutageRequest: {
+            /**
+             * Model
+             * @description The model to try again (empty: its first choice).
+             * @default
+             */
+            model: string;
+            /** @description The agent whose outage is cleared. */
+            name: components["schemas"]["Name"];
         };
         /**
          * ClickStep
@@ -8377,6 +8452,35 @@ export interface components {
          * @enum {string}
          */
         Misfire: "skip" | "once";
+        /**
+         * ModelOutageShape
+         * @description One model an agent cannot use now (44.1): what is out, and when it may be back.
+         */
+        ModelOutageShape: {
+            /**
+             * Model
+             * @description The model that is out.
+             */
+            model: string;
+            /**
+             * Since
+             * Format: date-time
+             * @description When the outage began.
+             */
+            since: string;
+            /**
+             * Until
+             * Format: date-time
+             * @description When it may be used again.
+             */
+            until: string;
+            /**
+             * Why
+             * @description What the harness said was wrong.
+             * @default
+             */
+            why: string;
+        };
         /**
          * ModelRow
          * @description One model's work, as the progress page shows it.
@@ -18780,6 +18884,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChatInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_clear_outage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClearOutageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentInfo"];
                 };
             };
             /** @description Bad Request */

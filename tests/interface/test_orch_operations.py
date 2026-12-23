@@ -42,7 +42,13 @@ from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.models import Actions
 from udl.plugins.apps.orch.plugin import Orch
-from udl.plugins.apps.orch.records import Agent, AgentRecords, AgentSession, SessionRecords
+from udl.plugins.apps.orch.records import (
+    Agent,
+    AgentRecords,
+    AgentSession,
+    ModelOutage,
+    SessionRecords,
+)
 from udl.plugins.registry import AI, APPS, RUNNERS
 from udl.plugins.runners.base import SessionSpec
 
@@ -153,6 +159,44 @@ async def test_the_mcp_tool_is_there(harness: Harness, name: str) -> None:
         tools = {tool.name for tool in (await client.list_tools()).tools}
 
     assert name in tools
+
+
+def test_the_cli_clears_an_outage(with_a_project: Harness) -> None:
+    """(44.2: `udl orch agents clear-outage` tries a model again.)"""
+
+    async def seed(db: DBManager) -> object:
+        until = datetime.now(UTC) + timedelta(hours=2)
+        await db.upsert_record(Agent(name="boss", title="Boss", runner="fake", model="one"))
+        return await db.upsert_record(
+            ModelOutage(agent="boss", model="one", until=until, why="out", since=datetime.now(UTC))
+        )
+
+    with_a_project.seed(seed)
+    result = CLI(with_a_project)("orch", "agents", "clear-outage", "boss", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["outages"] == []
+
+
+async def test_the_api_clears_an_outage_and_mcp_does_not_offer_it(
+    harness: Harness,
+) -> None:
+    """(44.2: the API has the route; MCP has no `orch_clear_outage` tool.)"""
+    async with harness.service() as service:
+        await service.call("orch_set_project", {"name": "udl", "title": "udl"})
+        await service.call("orch_set_agent", {"name": "boss", "title": "Boss", "runner": "fake"})
+        until = datetime.now(UTC) + timedelta(hours=2)
+        await service.db.upsert_record(
+            ModelOutage(agent="boss", model="", until=until, why="out", since=datetime.now(UTC))
+        )
+    async with api_client_for(harness) as client:
+        answer = await client.post("/plugins/orch/clear_outage", json={"name": "boss"})
+    async with mcp_client_for(harness) as client:
+        tools = {tool.name for tool in (await client.list_tools()).tools}
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["outages"] == []
+    assert "orch_clear_outage" not in tools
 
 
 # ---------------------------------------------------------------------------------------------

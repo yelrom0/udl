@@ -18,6 +18,7 @@ const NEW: AgentDetail = {
 	title: "",
 	runner: "",
 	model: "",
+	fallbacks: [],
 	host: "local",
 	role: "implementer",
 	manager: null,
@@ -59,6 +60,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 	const [runner, setRunner] = useState(agent?.runner ?? NEW.runner);
 	const [host, setHost] = useState(agent?.host ?? NEW.host);
 	const [model, setModel] = useState(agent?.model ?? NEW.model);
+	const [fallbacks, setFallbacks] = useState((agent?.fallbacks ?? NEW.fallbacks).join("\n"));
 	const [role, setRole] = useState(agent?.role ?? NEW.role);
 	const [brief, setBrief] = useState(agent?.brief ?? NEW.brief);
 	const [powers, setPowers] = useState<Powers>(agent?.manages ?? NEW.manages);
@@ -79,6 +81,10 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 				runner,
 				host,
 				model,
+				fallbacks: fallbacks
+					.split(/[\n,]+/)
+					.map((one) => one.trim())
+					.filter((one) => one !== ""),
 				role,
 				brief,
 				manages: {
@@ -222,6 +228,19 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 							<option value={model}>{model}</option>
 						)}
 					</select>
+				</label>
+				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-fallbacks`}>
+					Fallback models
+					<textarea
+						aria-label="Fallback models"
+						className="textarea textarea-bordered textarea-sm min-h-20 font-mono"
+						id={`${id}-fallbacks`}
+						onChange={(event) => {
+							setFallbacks(event.target.value);
+						}}
+						placeholder="One model id per line, in the order to try them"
+						value={fallbacks}
+					/>
 				</label>
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-role`}>
 					Role

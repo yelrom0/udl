@@ -45,7 +45,14 @@ from udl.config import Duration
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Name
 from udl.plugins.apps.orch import names
-from udl.plugins.apps.orch.models import AgentRole, AgentStatus, HostName, QueueEntry, Title
+from udl.plugins.apps.orch.models import (
+    AgentRole,
+    AgentStatus,
+    HostName,
+    ModelOutageShape,
+    QueueEntry,
+    Title,
+)
 from udl.plugins.runners.base import (
     AgentEvent,
     RunnerFailed,
@@ -66,6 +73,7 @@ __all__ = [
     "AgentStatus",
     "Agents",
     "AnAgentEvent",
+    "ClearOutageRequest",
     "DeleteAgentRequest",
     "GetAgentRequest",
     "GetSessionRequest",
@@ -351,6 +359,21 @@ class AgentInfo(_Model):
     usage: str = ""
     """What it has left, in one line (27.14: `$3.36 of $8 left`, or `412 of 1,000 requests
     left, resets 11:00`); empty for an agent with nothing to measure."""
+    current_model: str = ""
+    """The model it is on now: its session's, or its first choice when it has none (44.2)."""
+    switched_from: str = ""
+    """The model it switched from, when its session is on another model (44.2)."""
+    outages: list[ModelOutageShape] = Field(default_factory=list[ModelOutageShape])
+    """The models that are out for it now, earliest back first (44.2)."""
+
+
+class ClearOutageRequest(_Model):
+    """Trying a model again after an outage (44.2): the first choice unless `model` names one."""
+
+    name: Name
+    """The agent whose outage is cleared."""
+    model: str = ""
+    """The model to try again (empty: its first choice)."""
 
 
 class ListAgentsRequest(_Model):

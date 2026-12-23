@@ -619,6 +619,49 @@ describe("an agent's page: the rest of what a person may do (29.6)", () => {
 		expect(screen.queryByText("New token")).toBeNull();
 	});
 
+	it("says its current model, what it switched from, and its outages, and clears one", async () => {
+		let cleared = false;
+		const until = "2026-12-24T08:00:00Z";
+		const fake = fakeCtx((name) => {
+			if (name === "orch_clear_outage") {
+				cleared = true;
+				return {};
+			}
+			if (name === "orch_get_agent") {
+				const base = ANSWERS.orch_get_agent as Record<string, unknown>;
+				return {
+					...base,
+					current_model: "two",
+					switched_from: "one",
+					outages: cleared
+						? []
+						: [{ model: "one", until, why: "model not found", since: "2026-12-24T01:00:00Z" }],
+				} as never;
+			}
+			return ANSWERS[name] as never;
+		});
+		render(
+			<AgentPage ctx={fake.ctx} params={{ name: "deepseek-a" }} path="agents/$name" search={{}} />,
+		);
+		await read();
+
+		expect(screen.getByText("opencode · two · local")).toBeTruthy();
+		expect(screen.getByText("switched from one")).toBeTruthy();
+		expect(screen.getByText("Models out")).toBeTruthy();
+		expect(screen.getByText("one")).toBeTruthy();
+		expect(screen.getByText(`back ${new Date(until).toLocaleString()}`)).toBeTruthy();
+		expect(screen.getByText("model not found")).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+		await settle();
+
+		expect(fake.calls.find((one) => one.name === "orch_clear_outage")?.request).toEqual({
+			name: "deepseek-a",
+			model: "one",
+		});
+		expect(screen.queryByText("Models out")).toBeNull();
+	});
+
 	it("says nothing to it when the box is empty", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 		render(

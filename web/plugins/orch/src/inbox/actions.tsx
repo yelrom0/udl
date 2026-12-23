@@ -9,12 +9,22 @@ const GROUPS: readonly { readonly when: string; readonly title: string }[] = [
 	{ when: "later", title: "Later" },
 ];
 
+/** Whether an action is one udl raises itself (44.2's model ask) rather than a task's own:
+ * it has no task page to link to, so it is its title alone. */
+function isModelAsk(action: Action): boolean {
+	return action.key.startsWith("model-");
+}
+
 /** One thing only a person can do: its key, what it is, and what it waits on. */
 function Row({ action }: { readonly action: Action }) {
 	return (
 		<li className="flex flex-wrap items-center gap-2 border-base-content/10 border-b py-2 text-sm last:border-b-0">
 			<span className="min-w-0 flex-1">
-				<KeyLink kind="task" label={action.key} title={action.title} />
+				{isModelAsk(action) ? (
+					<span>{action.title}</span>
+				) : (
+					<KeyLink kind="task" label={action.key} title={action.title} />
+				)}
 			</span>
 			{action.after !== null && (
 				<span className="flex items-center gap-1 text-xs opacity-70">

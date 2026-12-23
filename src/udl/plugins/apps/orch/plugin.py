@@ -15,6 +15,7 @@ module does.
 # System Imports
 import asyncio
 import contextlib
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, replace
@@ -74,6 +75,7 @@ from udl.plugins.apps.orch.agents import (
     AgentInfo,
     AgentRole,
     Agents,
+    ClearOutageRequest,
     DeleteAgentRequest,
     GetAgentRequest,
     GetSessionRequest,
@@ -203,6 +205,7 @@ from udl.plugins.apps.orch.models import (
     MergeRow,
     MergerState,
     Message,
+    ModelOutageShape,
     MoveTaskRequest,
     MyTaskNote,
     MyTaskRequest,
@@ -772,6 +775,7 @@ _WORKSPACE_OPERATIONS: Final = (
     "usage",
     "get_agent",
     "set_agent",
+    "clear_outage",
     "delete_agent",
     "pause_agent",
     "resume_agent",
@@ -1346,6 +1350,16 @@ class Orch(AppPlugin[OrchSettings]):
                 title="Create or edit an agent",
                 hints=OperationHints(admin=True, idempotent=True),
                 cli=CLISpec(path=(*_AGENTS, "set")),
+            ),
+            cls.operation(
+                "clear_outage",
+                title="Try a model again after an outage",
+                hints=OperationHints(idempotent=True, mcp=False),
+                cli=CLISpec(
+                    path=(*_AGENTS, "clear-outage"),
+                    arguments=("name",),
+                    options={"model": "--model"},
+                ),
             ),
             cls.operation(
                 "delete_agent",
@@ -2111,11 +2125,14 @@ class Orch(AppPlugin[OrchSettings]):
             (one for one in assigned if one.state in (QUEUED, IN_PROGRESS)),
             key=lambda one: (one.position is None, one.position or 0, one.key),
         )
+        now = self.clock.now()
+        live = _live_outages(await stored.ModelOutageRecords(self.records).outages(agent.name), now)
         return AgentInfo(
             agent=as_shape(Agent, agent),
             status=as_shape(Agent, agent).status(
                 None if session is None else as_shape(AgentSessionShape, session),
                 offline=agent.offline,
+                now=now,
             ),
             session=None if session is None else as_shape(AgentSessionShape, session),
             queue=[_entry(one) for one in queue],
@@ -2123,7 +2140,29 @@ class Orch(AppPlugin[OrchSettings]):
                 one.name for one in await stored.AgentRecords(self.records).reports(agent.name)
             ],
             usage=line,
+            current_model=(session.model if session is not None and session.model else agent.model),
+            switched_from=session.switched_from if session is not None else "",
+            outages=[_outage_shape(one) for one in live],
         )
+
+    async def clear_outage(self, request: ClearOutageRequest) -> AgentInfo:
+        """Try a model again after an outage (44.2): clear its outage, so the next turn or tick
+        chooses it as usual. A person's action only (an agent's or chat's token is refused)."""
+        who = _behind(_caller())
+        if who is not None and who.kind in (
+            principals.PrincipalKind.AGENT,
+            principals.PrincipalKind.CHAT,
+        ):
+            raise NotAllowed(
+                "only a person tries a model again",
+                hint="A model's outage is cleared by a person on the agent's page.",
+            )
+        found = await self._require_agent(request.name)
+        await self._may_control_agent(found)
+        model = request.model or found.model
+        await stored.ModelOutageRecords(self.records).clear(found.name, model)
+        await self._agent_changed(found.name)
+        return await self._agent_info(found)
 
     async def _session_info(
         self, session: stored.AgentSession, *, offset: int = 0, limit: int = 50
@@ -3557,6 +3596,16 @@ class Orch(AppPlugin[OrchSettings]):
             )
         ]
         to_do = await self.list_actions(ListActionsRequest(project=project))
+        agents = await self._agent_lines(self.service, visibility)
+        now = self.clock.now()
+        actions = list(to_do.actions)
+        for line in agents:
+            if (
+                line.models_out_until is not None
+                and line.models_out_until - now > MODEL_OUT_ASK_AFTER
+            ):
+                actions.append(_model_action(project, line, line.models_out_until))
+        to_do = to_do.model_copy(update={"actions": actions})
         resource = f"project:{escape_glob(project)}"
 
         def allows(permission: str) -> bool:
@@ -3623,7 +3672,6 @@ class Orch(AppPlugin[OrchSettings]):
                     ):
                         kept.append(one)
                 to_do = to_do.model_copy(update={"actions": kept})
-        agents = await self._agent_lines(self.service, visibility)
         return Inbox(
             project=project,
             who=who,
@@ -3743,6 +3791,10 @@ class Orch(AppPlugin[OrchSettings]):
             task = current.task or None if current is not None else None
             if task is not None and current is not None and not visibility.reads(current.project):
                 task = None
+            now = self.clock.now()
+            live = _live_outages(
+                await stored.ModelOutageRecords(self.records).outages(stored_agent.name), now
+            )
             line = AgentLine(
                 name=agent.name,
                 title=agent.title,
@@ -3750,7 +3802,7 @@ class Orch(AppPlugin[OrchSettings]):
                 state=agent.status(
                     None if current is None else as_shape(agents_shape.AgentSession, current),
                     offline=stored_agent.offline,
-                    now=self.clock.now(),
+                    now=now,
                 ),
                 task=task,
                 since=current.updated_at if current is not None else None,
@@ -3759,6 +3811,12 @@ class Orch(AppPlugin[OrchSettings]):
                     if rows.get(agent.name) is None or rows[agent.name].line == "nothing to measure"
                     else rows[agent.name].line
                 ),
+                current_model=(
+                    current.model if current is not None and current.model else agent.model
+                ),
+                switched_from=current.switched_from if current is not None else "",
+                outages=[_outage_shape(one) for one in live],
+                models_out_until=_models_out_until(agent.model, agent.fallbacks, live),
             )
             lines.append(
                 line.model_copy(
@@ -4760,6 +4818,53 @@ def pick_connection(
         if wanted and one.plugin == wanted:
             return one
     return enabled[0] if enabled else None
+
+
+MODEL_OUT_ASK_AFTER: Final = timedelta(hours=6)
+"""When every model of an agent is out for longer than this, the inbox asks a person to pick
+another model (44.2)."""
+
+
+def _live_outages(outages: Sequence[stored.ModelOutage], now: datetime) -> list[stored.ModelOutage]:
+    """The outages still live at `now`, earliest back first (44.2)."""
+    return sorted(
+        (one for one in outages if one.until > now), key=lambda one: (one.until, one.model)
+    )
+
+
+def _outage_shape(one: stored.ModelOutage) -> ModelOutageShape:
+    """An outage as `AgentInfo` and `AgentLine` answer with it (44.2)."""
+    return ModelOutageShape(model=one.model, until=one.until, why=one.why, since=one.since)
+
+
+def _models_out_until(
+    model: str, fallbacks: Sequence[str], live: Sequence[stored.ModelOutage]
+) -> datetime | None:
+    """When every model the agent may use is out: the earliest time one is back; None when at
+    least one has no live outage (44.2)."""
+    candidates = list(dict.fromkeys([model, *fallbacks]))
+    if not candidates:
+        return None
+    by_model = {one.model: one for one in live}
+    if any(one not in by_model for one in candidates):
+        return None
+    return min(by_model[one].until for one in candidates)
+
+
+def _model_action(project: str, line: AgentLine, until: datetime) -> Action:
+    """The To action asking for another model when every model of `line` is out for a long
+    while (44.2). Its key is stable for the agent, so a page's refresh keeps the same row."""
+    digest = hashlib.sha256(line.name.encode()).hexdigest()[:12]
+    return Action(
+        key=f"model-{digest}",
+        project=project,
+        title=f"Choose another model for {line.name}",
+        text=(
+            f"Every model {line.name} can use is out until {until.isoformat()}. "
+            "Set another model or a fallback on its page."
+        ),
+        when=ActionWhen.NOW,
+    )
 
 
 def _entry(task: stored.Task) -> QueueEntry:

@@ -35,6 +35,7 @@ const ANSWERS: Record<string, unknown> = {
 					manager: "boss",
 					runner: "opencode",
 					model: "deepseek-v4.1",
+					fallbacks: ["two", "three"],
 					host: "local",
 					projects: ["udl"],
 					brief: "You build udl.",
@@ -290,6 +291,7 @@ describe("the agents' page (29.6)", () => {
 			runner: "opencode",
 			host: "local",
 			model: "deepseek-v4.1",
+			fallbacks: [],
 			role: "implementer",
 			brief: "You build udl.",
 			manages: { assign: false, answer: false, review: false, plan: false },
@@ -337,6 +339,28 @@ describe("the agents' page (29.6)", () => {
 			name: "deepseek-a",
 			title: "DeepSeek A!",
 			role: "implementer",
+		});
+	});
+
+	it("edits fallback models, one per line or comma-separated, in the order written", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+
+		fireEvent.click(
+			within(screen.getByLabelText("deepseek-a")).getByRole("button", { name: "Edit" }),
+		);
+		await settle();
+		const form = within(screen.getByRole("form", { name: "Edit deepseek-a" }));
+		const field = form.getByLabelText("Fallback models") as HTMLTextAreaElement;
+		expect(field.value).toBe("two\nthree");
+		fireEvent.change(field, { target: { value: " four\nfive, six " } });
+		fireEvent.click(form.getByRole("button", { name: "Save" }));
+		await settle();
+
+		expect(fake.calls.find((one) => one.name === "orch_set_agent")?.request).toMatchObject({
+			name: "deepseek-a",
+			fallbacks: ["four", "five", "six"],
 		});
 	});
 

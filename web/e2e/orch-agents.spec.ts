@@ -245,6 +245,71 @@ test("a manager takes two reports by a drag, and both are drawn under it (29.6)"
 	).toContainText(`reports to ${manager}`);
 });
 
+test("an agent's fallback models are edited on its page and kept in order (44.2)", async ({
+	page,
+}, testInfo) => {
+	const { agent } = await seed(page, testInfo.project.name);
+	await page.goto(`/ui/p/orch/agents/${agent}`);
+
+	await page.getByRole("button", { name: "Edit" }).click();
+	const form = page.getByRole("form", { name: `Edit ${agent}` });
+	await form.getByLabel("Fallback models").fill("two\nthree");
+	await form.getByRole("button", { name: "Save" }).click();
+	await expect(form).toHaveCount(0, { timeout: 15_000 });
+
+	await expect
+		.poll(
+			async () => {
+				const found = (await call(page, "get_agent", { name: agent })) as {
+					agent: { fallbacks: string[] };
+				};
+				return found.agent.fallbacks;
+			},
+			{ timeout: 15_000 },
+		)
+		.toEqual(["two", "three"]);
+
+	await page.getByRole("button", { name: "Edit" }).click();
+	await expect(
+		page.getByRole("form", { name: `Edit ${agent}` }).getByLabel("Fallback models"),
+	).toHaveValue("two\nthree");
+});
+
+test("an agent's page says its current model, what it switched from, and clears an outage (44.2)", async ({
+	page,
+}, testInfo) => {
+	const { agent } = await seed(page, testInfo.project.name);
+	const until = "2026-12-24T08:00:00Z";
+	let cleared = false;
+	await page.route("**/plugins/orch/get_agent", async (route) => {
+		const response = await route.fetch();
+		const body = (await response.json()) as Record<string, unknown>;
+		body.current_model = "two";
+		body.switched_from = "one";
+		body.outages = cleared
+			? []
+			: [{ model: "one", until, why: "model not found", since: "2026-12-24T01:00:00Z" }];
+		await route.fulfill({ response, json: body });
+	});
+	await page.route("**/plugins/orch/clear_outage", async (route) => {
+		expect(route.request().postDataJSON()).toEqual({ name: agent, model: "one" });
+		cleared = true;
+		await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+	});
+
+	await page.goto(`/ui/p/orch/agents/${agent}`);
+	await expect(page.locator(".udl-plugin-slot")).toContainText("opencode · two · local");
+	await expect(page.locator(".udl-plugin-slot")).toContainText("switched from one");
+	await expect(page.locator(".udl-plugin-slot")).toContainText("Models out");
+	await expect(page.locator(".udl-plugin-slot")).toContainText("one");
+	await expect(page.locator(".udl-plugin-slot")).toContainText("model not found");
+	await page.getByRole("button", { name: "Clear" }).click();
+	await expect(page.locator(".udl-plugin-slot")).not.toContainText("Models out", {
+		timeout: 15_000,
+	});
+	expect(cleared).toBe(true);
+});
+
 test("says what each agent has left, from udl's own usage (29.6-usage)", async ({
 	page,
 }, testInfo) => {

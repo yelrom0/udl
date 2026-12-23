@@ -63,6 +63,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 		name,
 	);
 	const agent = info?.agent ?? null;
+	const currentModel = info?.current_model || agent?.model || "";
 	// (A page opened from a task names the session it came from: a task's session is the one
 	// that ran it, which may not be the agent's current one.)
 	const current = info?.session ?? null;
@@ -118,8 +119,11 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						<span className="text-xs">{info.status === "" ? "idle" : info.status}</span>
 						<span className="badge badge-ghost badge-sm border-base-content/20">{agent.role}</span>
 						<span className="text-xs opacity-70">
-							{[agent.runner, agent.model, agent.host].filter((one) => one !== "").join(" · ")}
+							{[agent.runner, currentModel, agent.host].filter((one) => one !== "").join(" · ")}
 						</span>
+						{info.switched_from !== "" && (
+							<span className="text-xs opacity-70">{`switched from ${info.switched_from}`}</span>
+						)}
 						<span className="text-xs opacity-60">{`reports to ${whereOf(agents, agent.name)}`}</span>
 					</div>
 					<div className="flex flex-wrap gap-2">
@@ -183,6 +187,34 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 							<p>Copy it now: it is shown once.</p>
 							<p className="opacity-70">New token</p>
 							<code className="font-mono break-all">{token}</code>
+						</div>
+					)}
+					{info.outages.length > 0 && (
+						<div className="flex flex-col gap-1 rounded-lg border border-warning/40 bg-warning/10 p-2 text-xs">
+							<p className="font-medium">Models out</p>
+							{info.outages.map((outage) => (
+								<div
+									className="flex flex-wrap items-center gap-2"
+									key={`${outage.model}-${outage.since}`}
+								>
+									<span className="font-mono">{outage.model}</span>
+									<span>{`back ${new Date(outage.until).toLocaleString()}`}</span>
+									{outage.why !== "" && <span className="opacity-70">{outage.why}</span>}
+									<button
+										className="btn btn-xs btn-ghost"
+										disabled={busy}
+										onClick={() => {
+											void write("orch_clear_outage", {
+												name: agent.name,
+												model: outage.model,
+											});
+										}}
+										type="button"
+									>
+										Clear
+									</button>
+								</div>
+							))}
 						</div>
 					)}
 					{editing && (

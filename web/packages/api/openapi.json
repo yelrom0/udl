@@ -1048,6 +1048,20 @@
             "$ref": "#/components/schemas/Agent",
             "description": "The agent."
           },
+          "current_model": {
+            "default": "",
+            "description": "The model it is on now: its session's, or its first choice when it has none (44.2).",
+            "title": "Current Model",
+            "type": "string"
+          },
+          "outages": {
+            "description": "The models that are out for it now, earliest back first (44.2).",
+            "items": {
+              "$ref": "#/components/schemas/ModelOutageShape"
+            },
+            "title": "Outages",
+            "type": "array"
+          },
           "queue": {
             "description": "Its tasks, in the order it will work them.",
             "items": {
@@ -1079,6 +1093,12 @@
             "$ref": "#/components/schemas/AgentStatus",
             "description": "What it is doing now (derived: never stored)."
           },
+          "switched_from": {
+            "default": "",
+            "description": "The model it switched from, when its session is on another model (44.2).",
+            "title": "Switched From",
+            "type": "string"
+          },
           "usage": {
             "default": "",
             "description": "What it has left, in one line (27.14: `$3.36 of $8 left`, or `412 of 1,000 requests\nleft, resets 11:00`); empty for an agent with nothing to measure.",
@@ -1097,15 +1117,42 @@
         "additionalProperties": false,
         "description": "What an agent is doing, in a line (28.4's inbox strip): who it is, what it is, and what it\nis on \u2014 derived from its session, never stored.",
         "properties": {
+          "current_model": {
+            "default": "",
+            "description": "The model it is on now: its session's, or its first choice when it has none (44.2).",
+            "title": "Current Model",
+            "type": "string"
+          },
           "line": {
             "default": "",
             "description": "It, in a line: `deepseek-a \u2014 implementing 27.10`, or `claude \u2014 idle` (what the inbox\nstrip shows; the app writes it, so the API and MCP answer it too).",
             "title": "Line",
             "type": "string"
           },
+          "models_out_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When every model it may use is out, the earliest time one is back (44.2); None when at\nleast one is usable.",
+            "title": "Models Out Until"
+          },
           "name": {
             "$ref": "#/components/schemas/Name",
             "description": "Its name."
+          },
+          "outages": {
+            "description": "The models that are out for it now, earliest back first (44.2).",
+            "items": {
+              "$ref": "#/components/schemas/ModelOutageShape"
+            },
+            "title": "Outages",
+            "type": "array"
           },
           "role": {
             "$ref": "#/components/schemas/AgentRole",
@@ -1127,6 +1174,12 @@
           "state": {
             "$ref": "#/components/schemas/AgentStatus",
             "description": "What it is doing now, from its session."
+          },
+          "switched_from": {
+            "default": "",
+            "description": "The model it switched from, when its session is on another model (44.2).",
+            "title": "Switched From",
+            "type": "string"
           },
           "task": {
             "anyOf": [
@@ -2729,6 +2782,27 @@
           "status"
         ],
         "title": "CheckInfo",
+        "type": "object"
+      },
+      "ClearOutageRequest": {
+        "additionalProperties": false,
+        "description": "Trying a model again after an outage (44.2): the first choice unless `model` names one.",
+        "properties": {
+          "model": {
+            "default": "",
+            "description": "The model to try again (empty: its first choice).",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The agent whose outage is cleared."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ClearOutageRequest",
         "type": "object"
       },
       "ClickStep": {
@@ -8799,6 +8873,42 @@
         ],
         "title": "Misfire",
         "type": "string"
+      },
+      "ModelOutageShape": {
+        "additionalProperties": false,
+        "description": "One model an agent cannot use now (44.1): what is out, and when it may be back.",
+        "properties": {
+          "model": {
+            "description": "The model that is out.",
+            "title": "Model",
+            "type": "string"
+          },
+          "since": {
+            "description": "When the outage began.",
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "until": {
+            "description": "When it may be used again.",
+            "format": "date-time",
+            "title": "Until",
+            "type": "string"
+          },
+          "why": {
+            "default": "",
+            "description": "What the harness said was wrong.",
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "until",
+          "since"
+        ],
+        "title": "ModelOutageShape",
+        "type": "object"
       },
       "ModelRow": {
         "additionalProperties": false,
@@ -25088,6 +25198,103 @@
           }
         ],
         "summary": "End a chat: its harness's session ends, and a turn it was in is ended with it.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/clear_outage": {
+      "post": {
+        "description": "Try a model again after an outage (44.2): clear its outage, so the next turn or tick\nchooses it as usual. A person's action only (an agent's or chat's token is refused).",
+        "operationId": "orch_clear_outage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClearOutageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Try a model again after an outage (44.2): clear its outage, so the next turn or tick",
         "tags": [
           "orch"
         ]
