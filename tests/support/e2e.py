@@ -484,13 +484,87 @@ def stop(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=5)
 
 
+def _listening_inodes(port: int) -> set[str] | None:
+    """The socket inodes listening on `port`, from /proc; None when /proc is not readable."""
+    found: set[str] = set()
+    readable = False
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = Path(name).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        readable = True
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 10 or parts[3] != "0A":
+                continue
+            _, _, port_hex = parts[1].rpartition(":")
+            try:
+                if int(port_hex, 16) != port:
+                    continue
+            except ValueError:
+                continue
+            found.add(parts[9])
+    return found if readable else None
+
+
+def _process_tree(pid: int) -> set[int]:
+    """`pid` and its descendants, from /proc."""
+    children: dict[int, list[int]] = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+            rest = stat.rsplit(")", 1)[1].split()
+            ppid = int(rest[1])
+        except OSError, IndexError, ValueError:
+            continue
+        children.setdefault(ppid, []).append(int(entry.name))
+    found = {pid}
+    stack = [pid]
+    while stack:
+        for child in children.get(stack.pop(), []):
+            if child not in found:
+                found.add(child)
+                stack.append(child)
+    return found
+
+
+def _owns_port(url: str, process: subprocess.Popen[bytes]) -> bool:
+    """Whether `process` (or a worker it started) owns the listening socket `url` names.
+    On systems without /proc, falls back to the process being alive."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    inodes = _listening_inodes(port)
+    if inodes is None:
+        return True
+    if not inodes:
+        return False
+    for pid in _process_tree(process.pid):
+        fd_dir = Path(f"/proc/{pid}/fd")
+        try:
+            for fd in fd_dir.iterdir():
+                try:
+                    target = str(fd.readlink())
+                except OSError:
+                    continue
+                if target.startswith("socket:[") and target[8:-1] in inodes:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def answering(url: str, process: subprocess.Popen[bytes]) -> bool:
-    """Whether udl answers `url` yet (and has not died trying)."""
+    """Whether udl answers `url` yet (and has not died trying), from our own process."""
     if process.poll() is not None:
         raise RuntimeError(f"udl serve stopped with {process.returncode}")
     try:
         with urllib.request.urlopen(url, timeout=1):  # noqa: S310 - a URL we just made
-            return True
+            return _owns_port(url, process)
     except urllib.error.URLError, OSError:
         return False
 
@@ -616,8 +690,8 @@ def main(
                     }
                 )
             )
-            # (udl answers /docs whether or not the UI is built, so it is what says it is up; the
-            # shell's own /ui/ comes with 18.3, and until then a test asks for it and gets a 404.)
+            # (The config and URL are filled in by the first start below; the `launch()` and
+            # `again()` closures read them, so they are bound here first.)
             config = home / "config.toml"
             url = ""
             # (Every process this harness starts, so the one that is running when the harness
@@ -662,26 +736,37 @@ def main(
 
                 control.restart = again
                 tries = MAX_PORT_TRIES if requested is None else 1
+
+                def give_up(candidate: int, attempt: int) -> int | None:
+                    """Print why this port could not be used, or None to try the next one."""
+                    if requested is not None:
+                        print(  # noqa: T201
+                            f"e2e: {candidate} is taken",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        return 1
+                    if attempt == tries - 1:
+                        print(  # noqa: T201
+                            f"e2e: no free port after {tries} tries",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        return 1
+                    return None
+
                 try:
                     for attempt in range(tries):
                         candidate = requested if requested is not None else free_port()
                         if port_taken(candidate):
-                            if requested is not None:
-                                print(  # noqa: T201
-                                    f"e2e: {candidate} is taken",
-                                    file=sys.stderr,
-                                    flush=True,
-                                )
-                                return 1
-                            if attempt == tries - 1:
-                                print(  # noqa: T201
-                                    f"e2e: no free port after {tries} tries",
-                                    file=sys.stderr,
-                                    flush=True,
-                                )
-                                return 1
+                            failed = give_up(candidate, attempt)
+                            if failed is not None:
+                                return failed
                             continue
                         config = write_config(home, candidate)
+                        # (udl answers /docs whether or not the UI is built, so it is what says
+                        # it is up; the shell's own /ui/ comes with 18.3, and until then a test
+                        # asks for it and gets a 404.)
                         url = f"http://127.0.0.1:{candidate}/docs"
                         try:
                             launch()
@@ -695,23 +780,14 @@ def main(
                             if not port_taken(candidate):
                                 raise
                             stop(running[-1])
-                            if requested is not None:
-                                print(  # noqa: T201
-                                    f"e2e: {candidate} is taken",
-                                    file=sys.stderr,
-                                    flush=True,
-                                )
-                                return 1
-                            if attempt == tries - 1:
-                                print(  # noqa: T201
-                                    f"e2e: no free port after {tries} tries",
-                                    file=sys.stderr,
-                                    flush=True,
-                                )
-                                return 1
+                            failed = give_up(candidate, attempt)
+                            if failed is not None:
+                                return failed
                             continue
                         # (Said once it is up: a server that is up must say so even if its /docs
-                        # later goes quiet, or the test would only time out with nothing to read.)
+                        # later goes quiet, or the test would only time out with nothing to read.
+                        # The port is only settled after `launch()`, so the lines are printed
+                        # here; a first start that times out prints none of them.)
                         print(  # noqa: T201
                             f"e2e: udl serve on {url}", file=sys.stdout, flush=True
                         )

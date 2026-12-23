@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -27,7 +28,6 @@ from pathlib import Path
 import pytest
 
 # Local Imports
-import support.e2e
 from support.e2e import (
     E2E_UI_PLUGINS,
     SELF_STOP,
@@ -593,15 +593,28 @@ def test_main_tries_another_port_when_udl_cannot_bind_the_first(
     picks = iter([first, second])
     monkeypatch.setattr("support.e2e.free_port", lambda: next(picks))
     held: list[socket.socket] = []
-    write = support.e2e.write_config
 
     def write_then_bind(root: Path, port: int) -> Path:
-        path = write(root, port)
+        path = write_config(root, port)
         if port == first:
             sock = socket.socket()
             sock.bind(("127.0.0.1", first))
             sock.listen()
             held.append(sock)
+
+            def answer() -> None:
+                while True:
+                    try:
+                        conn, _ = sock.accept()
+                    except OSError:
+                        return
+                    with conn:
+                        conn.recv(4096)
+                        conn.sendall(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        )
+
+            threading.Thread(target=answer, daemon=True).start()
         return path
 
     monkeypatch.setattr("support.e2e.write_config", write_then_bind)
@@ -667,8 +680,8 @@ def test_main_stops_on_sigterm() -> None:
     )
     try:
         assert started.stdout is not None
-        # (The "udl serve on" line is printed before it waits, so it is what says it is up —
-        # and on the port it was given.)
+        # (The "udl serve on" line is printed after launch() settles the port, so it is what
+        # says it is up.)
         line = started.stdout.readline()
         assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
         assert line.endswith("/docs\n"), line
