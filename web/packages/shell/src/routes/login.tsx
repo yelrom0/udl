@@ -9,6 +9,7 @@ import { useState } from "react";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
+import { navigate as goTo } from "../plugins/navigation";
 import { SignInError, session, signIn } from "../stores/session";
 
 /** A `next` path the login page may return to: only inside `/ui/` on this same origin. */
@@ -25,7 +26,7 @@ export function safeNext(next: string | undefined): string | null {
 		if (url.pathname !== "/ui" && !url.pathname.startsWith("/ui/")) {
 			return null;
 		}
-		return `${url.pathname}${url.search}${url.hash}`;
+		return `${url.pathname}${url.search}`;
 	} catch {
 		return null;
 	}
@@ -108,10 +109,19 @@ function ApiKeyForm({ onDone }: { onDone: () => void }) {
 	);
 }
 
-function goOnAfter(navigate: ReturnType<typeof useNavigate>, next: string | undefined): void {
+function nextPath(next: string | undefined): string | null {
 	const target = safeNext(next);
+	if (target === null) {
+		return null;
+	}
+	const path = target === "/ui" ? "/" : target.slice("/ui".length);
+	return path.startsWith("/") ? path : `/${path}`;
+}
+
+function goOnAfter(navigate: ReturnType<typeof useNavigate>, next: string | undefined): void {
+	const target = nextPath(next);
 	if (target !== null) {
-		window.location.assign(target);
+		goTo(target);
 		return;
 	}
 	void navigate({ to: "/" });
@@ -153,9 +163,9 @@ function HubLogin({ next }: { next: string | undefined }) {
 	const [busy, setBusy] = useState(false);
 
 	const goOn = async () => {
-		const target = safeNext(next);
+		const target = nextPath(next);
 		if (target !== null) {
-			window.location.assign(target);
+			goTo(target);
 			return;
 		}
 		const viewer = await usePeople.getState().identify();

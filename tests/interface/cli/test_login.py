@@ -151,8 +151,54 @@ def _stored(local: Harness) -> tuple[bool, bool]:
     return asyncio.run(check())
 
 
-def _code_from(address: str) -> str:
-    return address.split("#", 1)[1]
+def _schedule_approval(
+    url: str,
+    cookie: str,
+    clock: FakeClock,
+    code: str,
+    done: list[bool] | None = None,
+) -> None:
+    async def approve() -> None:
+        async with httpx.AsyncClient(base_url=url) as client:
+            page = await client.get(
+                "/auth/oauth/device",
+                params={"user_code": code},
+                headers={"Cookie": f"{SESSION_COOKIE}={cookie}"},
+            )
+            assert page.status_code == 200, page.text
+            answer = await client.post(
+                "/auth/oauth/device",
+                json={
+                    "user_code": code,
+                    "allow": True,
+                    "workspace": "default",
+                    "scopes": ["read", "write"],
+                },
+                headers={
+                    "Cookie": f"{SESSION_COOKIE}={cookie}",
+                    "Origin": url,
+                    CSRF_HEADER: "1",
+                },
+            )
+            assert answer.status_code == 200, answer.text
+        await clock.advance(timedelta(seconds=20))
+        if done is not None:
+            done.append(True)
+
+    asyncio.get_running_loop().create_task(approve())
+
+
+def _capture_echo(
+    seen: list[str], url: str, cookie: str, clock: FakeClock, done: list[bool] | None = None
+) -> Callable[..., None]:
+    def echo(text: object = "", *args: object, **kwargs: object) -> None:
+        line = str(text)
+        seen.append(line)
+        match = re.search(r"code:\s*([A-Z0-9-]+)", line)
+        if match is not None:
+            _schedule_approval(url, cookie, clock, match.group(1), done)
+
+    return echo
 
 
 def test_login_with_the_browser_approves_and_stores_the_hub(
@@ -162,51 +208,85 @@ def test_login_with_the_browser_approves_and_stores_the_hub(
     cli = CLI(local)
     with hub_served(tmp_path) as (url, cookie, clock, _token):
         opened: list[str] = []
-        done = False
+        opened_event = threading.Event()
+        seen: list[str] = []
+        done: list[bool] = []
+        monkeypatch.setattr("udl.interfaces.cli.commands.remote.sys.platform", "linux")
+        monkeypatch.setenv("DISPLAY", ":99")
+        monkeypatch.setattr(
+            "udl.interfaces.cli.commands.remote.typer.echo",
+            _capture_echo(seen, url, cookie, clock, done),
+        )
 
         def open_browser(address: str) -> bool:
             opened.append(address)
-            assert address.startswith(f"{url}/ui/device#")
-            code = _code_from(address)
-            assert code != ""
-
-            async def approve() -> None:
-                nonlocal done
-                async with httpx.AsyncClient(base_url=url) as client:
-                    page = await client.get(
-                        "/auth/oauth/device",
-                        params={"user_code": code},
-                        headers={"Cookie": f"{SESSION_COOKIE}={cookie}"},
-                    )
-                    assert page.status_code == 200, page.text
-                    answer = await client.post(
-                        "/auth/oauth/device",
-                        json={
-                            "user_code": code,
-                            "allow": True,
-                            "workspace": "default",
-                            "scopes": ["read", "write"],
-                        },
-                        headers={
-                            "Cookie": f"{SESSION_COOKIE}={cookie}",
-                            "Origin": url,
-                            CSRF_HEADER: "1",
-                        },
-                    )
-                    assert answer.status_code == 200, answer.text
-                await clock.advance(timedelta(seconds=20))
-                done = True
-
-            asyncio.get_running_loop().create_task(approve())
+            opened_event.set()
             return True
 
         monkeypatch.setattr(webbrowser, "open", open_browser)
         result = cli("login", url, "--name", "prod")
         assert result.exit_code == 0, result.output
-        assert done
-        assert opened
-        assert f"{url}/ui/device" in result.output
-        assert _code_from(opened[0]) in result.output
+        assert done == [True]
+        assert opened_event.wait(timeout=2)
+        assert opened == [f"{url}/ui/device"]
+        assert any(f"{url}/ui/device" in line for line in seen)
+        assert any(re.search(r"code:\s*[A-Z0-9-]+", line) for line in seen)
+        assert _stored(local) == (True, True)
+
+
+def test_login_opens_the_browser_in_a_thread_when_there_is_a_display(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path) as (url, cookie, clock, _token):
+        seen: list[str] = []
+        called: list[tuple[str, bool]] = []
+        opened_event = threading.Event()
+        monkeypatch.setattr("udl.interfaces.cli.commands.remote.sys.platform", "linux")
+        monkeypatch.setenv("DISPLAY", ":99")
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.setattr(
+            "udl.interfaces.cli.commands.remote.typer.echo",
+            _capture_echo(seen, url, cookie, clock),
+        )
+
+        def open_browser(address: str) -> bool:
+            called.append((address, threading.current_thread() is threading.main_thread()))
+            opened_event.set()
+            return False
+
+        monkeypatch.setattr(webbrowser, "open", open_browser)
+        result = cli("login", url, "--name", "prod")
+        assert result.exit_code == 0, result.output
+        assert opened_event.wait(timeout=2)
+        assert called == [(f"{url}/ui/device", False)]
+        assert _stored(local) == (True, True)
+
+
+def test_login_does_not_open_a_browser_without_a_display(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path) as (url, cookie, clock, _token):
+        seen: list[str] = []
+        monkeypatch.setattr("udl.interfaces.cli.commands.remote.sys.platform", "linux")
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.setattr(
+            "udl.interfaces.cli.commands.remote.typer.echo",
+            _capture_echo(seen, url, cookie, clock),
+        )
+
+        def open_browser(_address: str) -> bool:
+            raise AssertionError("webbrowser.open must not be called without a display")
+
+        monkeypatch.setattr(webbrowser, "open", open_browser)
+        result = cli("login", url, "--name", "prod")
+        assert result.exit_code == 0, result.output
+        assert any(f"{url}/ui/device" in line for line in seen)
+        assert any(re.search(r"code:\s*[A-Z0-9-]+", line) for line in seen)
         assert _stored(local) == (True, True)
 
 
@@ -280,10 +360,10 @@ def test_ctrl_c_leaves_nothing_behind(tmp_path: Path, monkeypatch: pytest.Monkey
     cli = CLI(local)
     with hub_served(tmp_path) as (url, _cookie, _clock, _token):
 
-        def open_interrupted(_address: str) -> bool:
+        def interrupted(_address: str) -> None:
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(webbrowser, "open", open_interrupted)
+        monkeypatch.setattr("udl.interfaces.cli.commands.remote._open_browser", interrupted)
         result = cli("login", url, "--name", "prod")
         assert result.exit_code == 130, result.output
         assert _stored(local) == (False, False)
@@ -336,4 +416,6 @@ def test_login_refuses_a_browser_sign_in_address_on_another_host(tmp_path: Path)
         result = cli("login", url, "--name", "prod")
     assert result.exit_code == 1
     assert "unexpected browser sign-in address" in result.output
+    assert "https://evil.example" in result.output
+    assert "log in with that address" in result.output.lower()
     assert _stored(local) == (False, False)

@@ -8,13 +8,15 @@ access token in the secret store (32.6).
 """
 
 # System Imports
+import os
 import socket
 import sys
+import threading
 import webbrowser
 from contextlib import suppress
 from datetime import timedelta
 from typing import Annotated
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 # Package Imports
 import httpx
@@ -48,7 +50,6 @@ class _DeviceStart(BaseModel):
     device_code: str = Field(min_length=1)
     user_code: str = Field(min_length=1)
     verification_uri: str = Field(min_length=1)
-    verification_uri_complete: str | None = None
     expires_in: int = Field(gt=0)
     interval: float = Field(gt=0)
 
@@ -68,11 +69,35 @@ def _same_origin(candidate: str, hub_url: str, hub_name: str, what: str) -> str:
         or given.scheme != base.scheme
         or given.netloc != base.netloc
     ):
+        shown = (
+            f"{given.scheme}://{given.netloc}"
+            if given.scheme in ("http", "https") and given.netloc
+            else candidate
+        )
         raise UDLError(
-            f"Hub {hub_name!r} gave an unexpected {what} address",
-            hint="Check the hub's address and version, and try again.",
+            f"Hub {hub_name!r} gave an unexpected {what} address: {candidate}",
+            hint=f"The hub gives itself the address {shown}; log in with that address instead.",
         )
     return candidate
+
+
+def _can_open_browser() -> bool:
+    """Whether a browser can be opened here (never a terminal browser over SSH)."""
+    if sys.platform in ("darwin", "win32"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _open_browser(address: str) -> None:
+    """Open the hub's page in a browser, in the background when this machine has a display."""
+    if not _can_open_browser():
+        return
+
+    def open_it() -> None:
+        with suppress(Exception):
+            webbrowser.open(address)
+
+    threading.Thread(target=open_it, daemon=True).start()
 
 
 def _oauth_error(response: httpx.Response) -> str | None:
@@ -126,11 +151,8 @@ async def _device_login(hub: RemoteHub, url: str, clock: Clock) -> str:
                 hint="Check the hub's address and version, and try again.",
             ) from e
         address = _same_origin(start.verification_uri, url, hub.name, "browser sign-in")
-        complete = start.verification_uri_complete or f"{address}#{quote(start.user_code)}"
-        complete = _same_origin(complete, url, hub.name, "browser sign-in")
         typer.echo(f"Open {address} and enter this code: {start.user_code}")
-        with suppress(Exception):
-            webbrowser.open(complete)
+        _open_browser(address)
         deadline = clock.now() + timedelta(seconds=start.expires_in)
         interval = float(start.interval)
         while True:

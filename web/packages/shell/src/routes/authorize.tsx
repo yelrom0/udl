@@ -6,9 +6,15 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { answerOAuthRequest, getOAuthRequest, type OAuthRequestInfo, said } from "../people/api";
-import { scopeLabel } from "../people/oauth";
-import { usePeople } from "../people/store";
+import { ScopeChoice } from "../components/ScopeChoice";
+import {
+	answerOAuthRequest,
+	getOAuthRequest,
+	type OAuthRequestInfo,
+	PeopleError,
+	said,
+} from "../people/api";
+import { takeAuthorizeRequest, usePeople } from "../people/store";
 
 export const Route = createFileRoute("/authorize")({
 	component: AuthorizePage,
@@ -32,19 +38,10 @@ function AuthorizePage() {
 			return;
 		}
 		started.current = true;
-		const raw = window.location.hash.replace(/^#/, "");
-		// (The request id is taken out of the address bar at once: no reload, history or copy leaks it.)
 		window.history.replaceState(null, "", window.location.pathname + window.location.search);
-		if (raw === "") {
-			setProblem("This link has no authorization request.");
-			setStage("error");
-			return;
-		}
-		let id: string;
-		try {
-			id = decodeURIComponent(raw);
-		} catch {
-			setProblem("This link has no authorization request.");
+		const id = takeAuthorizeRequest();
+		if (id === null) {
+			setProblem("This request has to be started again from the program.");
 			setStage("error");
 			return;
 		}
@@ -62,12 +59,6 @@ function AuthorizePage() {
 			});
 	}, []);
 
-	const toggle = (scope: string) => {
-		setChosen((current) =>
-			current.includes(scope) ? current.filter((item) => item !== scope) : [...current, scope],
-		);
-	};
-
 	const answer = (allow: boolean) => {
 		if (requestId === null || info === null) {
 			return;
@@ -82,7 +73,12 @@ function AuthorizePage() {
 				setStage("answered");
 				window.location.assign(redirectTo);
 			})
-			.catch((error: unknown) => setProblem(said(error)))
+			.catch((error: unknown) => {
+				setProblem(said(error));
+				if (error instanceof PeopleError && error.code === "does_not_exist") {
+					setStage("error");
+				}
+			})
 			.finally(() => setBusy(false));
 	};
 
@@ -113,7 +109,7 @@ function AuthorizePage() {
 				<div className="card w-full max-w-md bg-base-200 p-6 shadow">
 					<h1 className="card-title text-xl">Authorization request</h1>
 					<p role="alert" className="mt-3 text-error">
-						{problem ?? "This authorization request could not be read."}
+						{problem ?? "This request has to be started again from the program."}
 					</p>
 				</div>
 			</div>
@@ -175,22 +171,7 @@ function AuthorizePage() {
 						</select>
 					</div>
 				)}
-				<fieldset className="mt-3">
-					<legend className="label">Permissions</legend>
-					<div className="flex flex-wrap gap-4">
-						{info.scopes.map((scope) => (
-							<label key={scope} className="flex items-center gap-2 text-sm">
-								<input
-									type="checkbox"
-									className="checkbox checkbox-sm"
-									checked={chosen.includes(scope)}
-									onChange={() => toggle(scope)}
-								/>
-								{scopeLabel(scope)}
-							</label>
-						))}
-					</div>
-				</fieldset>
+				<ScopeChoice scopes={info.scopes} chosen={chosen} onChange={setChosen} name="oauth-scope" />
 				<p className="mt-3 text-sm opacity-80">
 					You can disconnect this program later on your account page.
 				</p>

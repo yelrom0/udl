@@ -1,13 +1,13 @@
 /**
  * The device-code page (32.9-pages): `udl login` prints an address and a code; the person opens
- * the page (the code may already be in the address's fragment, taken out at once) and allows
- * or denies the program for a workspace.
+ * the page, types the code from the terminal, and allows or denies the program for a workspace.
+ * A fragment in the address is never used as a code: it is cleared at once.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { answerDevice, type DevicePageInfo, getDevicePage, said } from "../people/api";
-import { scopeLabel } from "../people/oauth";
+import { ScopeChoice } from "../components/ScopeChoice";
+import { answerDevice, type DevicePageInfo, getDevicePage, PeopleError, said } from "../people/api";
 import { usePeople } from "../people/store";
 
 export const Route = createFileRoute("/device")({
@@ -55,28 +55,9 @@ function DevicePage() {
 			return;
 		}
 		started.current = true;
-		const raw = window.location.hash.replace(/^#/, "");
-		// (The code is taken out of the address bar at once: no reload, history or copy leaks it.)
+		// (Any fragment is taken out of the address bar at once; the code is never read from it.)
 		window.history.replaceState(null, "", window.location.pathname + window.location.search);
-		if (raw !== "") {
-			let given = raw;
-			try {
-				given = decodeURIComponent(raw);
-			} catch {
-				given = raw;
-			}
-			if (given !== "") {
-				setCodeInput(given);
-				lookup(given);
-			}
-		}
-	}, [lookup]);
-
-	const toggle = (scope: string) => {
-		setChosen((current) =>
-			current.includes(scope) ? current.filter((item) => item !== scope) : [...current, scope],
-		);
-	};
+	}, []);
 
 	const answer = (allow: boolean) => {
 		if (activeCode === "" || info === null) {
@@ -92,7 +73,12 @@ function DevicePage() {
 				setOutcome(status === "approved" ? "approved" : "denied");
 				setStage("done");
 			})
-			.catch((error: unknown) => setProblem(said(error)))
+			.catch((error: unknown) => {
+				setProblem(said(error));
+				if (error instanceof PeopleError && error.code === "does_not_exist") {
+					setStage("error");
+				}
+			})
 			.finally(() => setBusy(false));
 	};
 
@@ -213,24 +199,9 @@ function DevicePage() {
 						</select>
 					</div>
 				)}
-				<fieldset className="mt-3">
-					<legend className="label">Permissions</legend>
-					<div className="flex flex-wrap gap-4">
-						{info.scopes.map((scope) => (
-							<label key={scope} className="flex items-center gap-2 text-sm">
-								<input
-									type="checkbox"
-									className="checkbox checkbox-sm"
-									checked={chosen.includes(scope)}
-									onChange={() => toggle(scope)}
-								/>
-								{scopeLabel(scope)}
-							</label>
-						))}
-					</div>
-				</fieldset>
+				<ScopeChoice scopes={info.scopes} chosen={chosen} onChange={setChosen} name="oauth-scope" />
 				<p className="mt-3 text-sm opacity-80">
-					You can disconnect this program later on your account page.
+					You can end this access later on your account page, under personal tokens.
 				</p>
 				{problem === null ? null : (
 					<p role="alert" className="mt-3 text-sm text-error">

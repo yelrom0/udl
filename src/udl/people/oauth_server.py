@@ -1305,7 +1305,6 @@ class OAuthServer:
             "device_code": device_code,
             "user_code": user_code,
             "verification_uri": base,
-            "verification_uri_complete": f"{base}#{user_code}",
             "expires_in": int(DEVICE_LIFETIME.total_seconds()),
             "interval": int(DEVICE_INTERVAL),
         }

@@ -207,6 +207,7 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 	await page.setViewportSize({ width: 360, height: 800 });
 	await page.goto(`${url}/ui/authorize#${requestId}`);
 	await expect(page).toHaveURL(/\/ui\/login\?next=/);
+	expect(page.url()).not.toContain(requestId);
 	await signIn(page, handle, password, codes[0] ?? "");
 	await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
 	await expect(page).toHaveURL(/\/ui\/authorize$/);
@@ -331,6 +332,11 @@ test("device page approves and refuses codes from signed out at 360px by keyboar
 		const denied = await start("other-box");
 		await page.goto(`${url}/ui/account`);
 		await page.goto(`${url}/ui/device#${denied.user_code}`);
+		await expect(page.getByRole("heading", { name: "Connect a program" })).toBeVisible();
+		await expect(page.getByLabel("Code")).toHaveValue("");
+		expect(page.url()).not.toContain(denied.user_code);
+		await page.getByLabel("Code").fill(denied.user_code);
+		await page.getByRole("button", { name: "Continue" }).click();
 		await expect(page.getByRole("heading", { name: "Allow other-box to sign in?" })).toBeVisible();
 		await pressByKeyboard(page, "Don't allow");
 		await expect(page.getByText("Denied. The program was not allowed in.")).toBeVisible();

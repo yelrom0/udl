@@ -124,7 +124,15 @@ describe("people API answers", () => {
 
 	it("describes errors as the server said them", () => {
 		expect(api.said(new PeopleError("Nope"))).toBe("Nope");
+		expect(api.said(new PeopleError("Gone (Try again)", 400, null, "does_not_exist"))).toBe("Gone");
 		expect(api.said("just text")).toBe("just text");
+	});
+
+	it("reads methods strictly and requires oauth", async () => {
+		serve(200, { people: true, oauth: false });
+		await expect(api.getMethods()).resolves.toEqual({ people: true, oauth: false });
+		serve(200, { people: true });
+		await expect(api.getMethods()).rejects.toThrow("udl gave an unexpected answer (oauth)");
 	});
 
 	it("sends GET without a body and POST with JSON and the CSRF header", async () => {

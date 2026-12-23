@@ -7,12 +7,19 @@
 export class PeopleError extends Error {
 	readonly status: number;
 	readonly retryAfter: number | null;
+	readonly code: string | null;
 
-	constructor(message: string, status = 0, retryAfter: number | null = null) {
+	constructor(
+		message: string,
+		status = 0,
+		retryAfter: number | null = null,
+		code: string | null = null,
+	) {
 		super(message);
 		this.name = "PeopleError";
 		this.status = status;
 		this.retryAfter = retryAfter;
+		this.code = code;
 	}
 }
 
@@ -178,7 +185,10 @@ function strings(value: unknown, what: string): string[] {
 	return list(value, what).map((item) => text(item, what));
 }
 
-function refusal(body: unknown, status: number): { message: string; retryAfter: number | null } {
+function refusal(
+	body: unknown,
+	status: number,
+): { message: string; retryAfter: number | null; code: string | null } {
 	if (isObject(body)) {
 		const message =
 			typeof body.message === "string"
@@ -188,6 +198,7 @@ function refusal(body: unknown, status: number): { message: string; retryAfter: 
 					: null;
 		const hint = typeof body.hint === "string" ? body.hint : null;
 		const retryAfter = typeof body.retry_after === "number" ? body.retry_after : null;
+		const code = typeof body.code === "string" ? body.code : null;
 		if (message !== null) {
 			let said = message;
 			if (hint !== null && hint !== "") {
@@ -196,7 +207,7 @@ function refusal(body: unknown, status: number): { message: string; retryAfter: 
 			if (retryAfter !== null && retryAfter > 0) {
 				said += ` Try again in ${Math.ceil(retryAfter)} seconds.`;
 			}
-			return { message: said, retryAfter };
+			return { message: said, retryAfter, code };
 		}
 	}
 	return {
@@ -205,6 +216,7 @@ function refusal(body: unknown, status: number): { message: string; retryAfter: 
 				? "Too many attempts; try again later."
 				: `udl answered ${status} without a message.`,
 		retryAfter: null,
+		code: null,
 	};
 }
 
@@ -238,13 +250,16 @@ async function request(
 		body = null;
 	}
 	if (!answer.ok) {
-		const { message, retryAfter } = refusal(body, answer.status);
-		throw new PeopleError(message, answer.status, retryAfter);
+		const { message, retryAfter, code } = refusal(body, answer.status);
+		throw new PeopleError(message, answer.status, retryAfter, code);
 	}
 	return body;
 }
 
 export function said(error: unknown): string {
+	if (error instanceof PeopleError && error.code === "does_not_exist") {
+		return error.message.replace(/ \([^()]*\)$/, "");
+	}
 	if (error instanceof Error) {
 		return error.message;
 	}
@@ -253,10 +268,9 @@ export function said(error: unknown): string {
 
 export async function getMethods(): Promise<{ people: boolean; oauth: boolean }> {
 	const body = object(await request("/auth/methods"), "methods");
-	const people = flag(body.people, "people");
 	return {
-		people,
-		oauth: "oauth" in body ? flag(body.oauth, "oauth") : people,
+		people: flag(body.people, "people"),
+		oauth: flag(body.oauth, "oauth"),
 	};
 }
 

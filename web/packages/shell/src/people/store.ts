@@ -8,6 +8,23 @@ import * as peopleApi from "./api";
  */
 export type Viewer = "unknown" | "key" | "person";
 
+/** The authorization request id, kept in memory only between leaving and returning from login. */
+let pendingAuthorize: string | null = null;
+
+export function rememberAuthorizeRequest(id: string): void {
+	pendingAuthorize = id;
+}
+
+export function takeAuthorizeRequest(): string | null {
+	const id = pendingAuthorize;
+	pendingAuthorize = null;
+	return id;
+}
+
+export function forgetAuthorizeRequest(): void {
+	pendingAuthorize = null;
+}
+
 interface PeopleStore {
 	available: boolean | null;
 	oauthAvailable: boolean | null;
@@ -91,6 +108,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 	},
 
 	resetPeople: () => {
+		pendingAuthorize = null;
 		set({
 			available: null,
 			oauthAvailable: null,

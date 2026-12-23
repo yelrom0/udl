@@ -749,7 +749,7 @@ async def test_device_grant_gives_a_personal_token_and_polls(tmp_path: Path) -> 
         assert not set(user_code.replace("-", "")) & set("AEIOU")
         device_code = body["device_code"]
         assert body["verification_uri"] == f"{ORIGIN}/ui/device"
-        assert body["verification_uri_complete"] == f"{ORIGIN}/ui/device#{user_code}"
+        assert "verification_uri_complete" not in body
         pending = await client.post(
             "/oauth/token",
             data={
@@ -811,6 +811,48 @@ async def test_device_grant_gives_a_personal_token_and_polls(tmp_path: Path) -> 
         )
         assert again.status_code == 400
         assert again.json()["error"] == "expired_token"
+
+
+@pytest.mark.parametrize("role", [Role.MEMBER, Role.GUEST])
+async def test_a_member_and_a_guest_can_use_both_pages(tmp_path: Path, role: Role) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=role, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client, client_id=client_id, verifier=verifier, challenge=challenge
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == ["acme"]
+        answered = await client.post(
+            f"/auth/oauth/requests/{request_id}",
+            json={"allow": True, "workspace": "acme", "scopes": ["read"]},
+            headers=_page_headers(cookie),
+        )
+        assert answered.status_code == 200, answered.text
+
+        started = await client.post(
+            "/oauth/device_authorization",
+            data={"client_id": "udl-cli", "scope": "read write", "name": "laptop"},
+        )
+        assert started.status_code == 200, started.text
+        code = started.json()["user_code"]
+        device = await client.get("/auth/oauth/device", params={"user_code": code}, headers=cookie)
+        assert device.status_code == 200, device.text
+        assert device.json()["workspaces"] == ["acme"]
+        allowed = await client.post(
+            "/auth/oauth/device",
+            params={"user_code": code},
+            json={"allow": True, "workspace": "acme", "scopes": ["read"]},
+            headers=_page_headers(cookie),
+        )
+        assert allowed.status_code == 200, allowed.text
+        assert allowed.json()["status"] == "approved"
 
 
 async def test_device_grant_is_only_for_the_cli_and_wrong_codes_are_limited(
