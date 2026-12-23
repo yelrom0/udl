@@ -1984,7 +1984,7 @@ export interface paths {
         /**
          * Every agent, by name, with what it is doing, its queue and its session (the agents
          * @description Every agent, by name, with what it is doing, its queue and its session (the agents
-         *     that work `project`, or all of them).
+         *     that work `project`, or the caller's projects; a guest sees only theirs).
          */
         post: operations["orch_list_agents"];
         delete?: never;
@@ -2023,8 +2023,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Every project udl knows, by name.
-         * @description Every project udl knows, by name.
+         * Every project udl knows, by name (a guest sees only the projects they are in).
+         * @description Every project udl knows, by name (a guest sees only the projects they are in).
          */
         post: operations["orch_list_projects"];
         delete?: never;

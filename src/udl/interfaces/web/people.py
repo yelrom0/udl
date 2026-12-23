@@ -5,8 +5,7 @@
 
 People's web sign-in and account routes (32.4): password + TOTP (or a recovery code) sign-in,
 invitation acceptance, the account's password, second factor, sessions, personal tokens and
-passkeys. They are hub-only Starlette routes (the sign-in routes cannot need the API key), and
-a signed-in person who is not a hub admin may reach only these (closed by default).
+passkeys. They are hub-only Starlette routes (the sign-in routes cannot need the API key).
 """
 
 # System Imports
@@ -377,6 +376,8 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 await delete_secret(pending.ref)
 
     async def check_invite_available(invite: Invite, handle: str) -> None:
+        if handle.casefold() == "owner":
+            raise NotAllowed("That handle is reserved", hint="Choose another handle.")
         existing_handle = await hub.list_records(
             User, RecordQuery(where={"handle": handle}, limit=1)
         )

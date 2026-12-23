@@ -11,9 +11,10 @@ disagree are refused; and current_principal does not leak from one request to th
 
 # System Imports
 import asyncio
+import inspect
 import re
 import secrets
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -24,10 +25,11 @@ from typing import Any, Final
 import httpx
 import pytest
 from fastapi import FastAPI, Request
+from fastapi.routing import APIRoute
 from mcp.server.context import ServerRequestContext
 from mcp.server.mcpserver import Context
 from mcp.server.session import ServerSession
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 from starlette.requests import Request as StarletteRequest
 
 # Local Imports
@@ -42,6 +44,7 @@ from udl.errors import NotAllowed, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.records import Workspace
+from udl.interfaces import adapters
 from udl.interfaces.api.app import create_app
 from udl.interfaces.mcp.server import _as_caller  # pyright: ignore[reportPrivateUsage]
 from udl.interfaces.web.sessions import (
@@ -50,21 +53,28 @@ from udl.interfaces.web.sessions import (
     _token_route_allowed,  # pyright: ignore[reportPrivateUsage]
 )
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
-from udl.people.records import AccessToken, Membership, Role, User, UserStatus
+from udl.people.records import AccessToken, Membership, ProjectRole, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole
+from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import Agent as AgentRecord
 from udl.plugins.apps.orch.records import (
     AgentRecords,
+    AgentSession,
     AgentTokenRecords,
     Chat,
     ChatTokenRecords,
+    Project,
+    ProjectMember,
+    SessionRecords,
 )
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
-from udl.plugins.registry import DATABASES
+from udl.plugins.downloaders.ytdlp import YtDlpDownloader
+from udl.plugins.registry import APPS, DATABASES, DOWNLOADERS
+from udl.plugins.runners.base import SessionRef
 
 KEY = "s3cret"
 ORIGIN = "http://localhost:8765"
@@ -81,15 +91,16 @@ INITIALIZE: Final = {
 }
 
 
-def hub_settings(tmp_path: Path) -> HubSettings:
-    return HubSettings.model_validate(
-        {
-            "enabled": True,
-            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
-            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
-            "public_url": ORIGIN,
-        }
-    )
+def hub_settings(tmp_path: Path, *, local: bool = False) -> HubSettings:
+    data: dict[str, Any] = {
+        "enabled": True,
+        "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+        "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        "public_url": ORIGIN,
+    }
+    if local:
+        data["workspaces"] = {"default": {"local": True}}
+    return HubSettings.model_validate(data)
 
 
 async def add_user(
@@ -119,6 +130,8 @@ async def hub_client(
     tmp_path: Path,
     *,
     api_key: str | None = KEY,
+    orch: bool = False,
+    local: bool = False,
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, FastAPI]]:
     clock = FakeClock()
     api = APISettings(api_key=SecretStr(api_key)) if api_key is not None else APISettings()
@@ -126,10 +139,14 @@ async def hub_client(
         tmp_path,
         clock=clock,
         api=api,
-        hub=hub_settings(tmp_path),
+        hub=hub_settings(tmp_path, local=local),
         web=WebSettings(enabled=True),
     )
     harness.registry.register(DATABASES, SQLitePlugin)
+    if local:
+        harness.registry.register(DOWNLOADERS, YtDlpDownloader)
+    if orch:
+        harness.registry.register(APPS, Orch)
     app = create_app(harness.settings, make_service=harness.service)
 
     @app.get("/_whoami", operation_id="whoami_test")
@@ -243,12 +260,48 @@ def filled_path(path: str) -> str:
     return re.sub(r"{([^}:]+)(?::[^}]+)?}", replace, path)
 
 
+ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
+    ("DELETE", "/hub/workspaces/{name}"): {"params": {"confirm": "x"}},
+    ("POST", "/accounts"): {"json": {"integration": "gmail", "name": "work"}},
+    ("POST", "/chains/import"): {"json": {"yaml": ""}},
+    ("POST", "/chains/suggest"): {"json": {"url": "https://example.com"}},
+    ("POST", "/chains/test"): {"json": {"url": "https://example.com", "chain": "video@src"}},
+    ("POST", "/databases/sync"): {"json": {"source": "a", "targets": ["b"]}},
+    ("POST", "/downloads"): {"json": {"urls": ["https://example.com"]}},
+    ("POST", "/events"): {"json": {"type": "custom.test"}},
+    ("POST", "/fetches"): {"json": {"urls": ["https://example.com"]}},
+    ("POST", "/hub/workspaces"): {"json": {"name": "x"}},
+    ("POST", "/hub/workspaces/import"): {"json": {"file": "/work/x.sqlite", "name": "x"}},
+    ("POST", "/hub/workspaces/{name}/export"): {"json": {"file": "/work/x.sqlite"}},
+    ("POST", "/probe"): {"json": {"url": "https://example.com"}},
+    ("POST", "/schedules/preview"): {"json": {"spec": "every 15m"}},
+    ("PUT", "/actions/{name}"): {"json": {"plugin": "script"}},
+    ("PUT", "/ai/providers"): {"json": {"name": "x", "plugin": "openrouter"}},
+    ("PUT", "/hosts"): {
+        "json": {
+            "host": {
+                "name": "other",
+                "transport": "ssh",
+                "ssh": "other",
+                "work_dir": "/work",
+            }
+        }
+    },
+    ("PUT", "/schedules/{name}"): {"json": {"cron": "0 8 * * *"}},
+    ("PUT", "/secrets/onepassword"): {"json": {"token": "x"}},
+    ("PUT", "/sites/{key}/chain"): {"json": {"chain": "video@src"}},
+    ("PUT", "/sites/{key}/strategies"): {"json": {"tool": "http"}},
+    ("PUT", "/subscriptions/{name}"): {"json": {"events": ["custom.test"], "actions": ["a"]}},
+}
+
+
 async def call_route(
     client: httpx.AsyncClient, method: str, path: str, headers: dict[str, str]
 ) -> httpx.Response:
     kwargs: dict[str, Any] = {}
     if method in ("POST", "PUT", "PATCH"):
         kwargs["json"] = {}
+    kwargs.update(ROUTE_CALLS.get((method, path), {}))
     return await client.request(method, filled_path(path), headers=headers, **kwargs)
 
 
@@ -339,16 +392,18 @@ async def test_a_personal_token_is_its_user_with_role_and_scopes(tmp_path: Path)
         assert stored.last_used_at is not None
 
 
-async def test_a_plain_users_token_reaches_only_people_routes_until_policy(tmp_path: Path) -> None:
+async def test_a_member_token_reaches_their_workspace_routes_and_mcp(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
         await add_user(hub, "bob", hub_admin=False, role=Role.MEMBER)
         token = await token_for(hub, "bob")
         headers = {"Authorization": f"Bearer {token}"}
-        assert (await client.get("/_whoami", headers=headers)).status_code == 403
-        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 403
+        who = await client.get("/_whoami", headers=headers)
+        assert who.status_code == 200, who.text
+        assert who.json()["role"] == "member"
+        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
         assert (
             await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
-        ).status_code == 403
+        ).status_code == 200
 
 
 async def test_a_role_changed_between_requests_counts_at_once(tmp_path: Path) -> None:
@@ -555,24 +610,19 @@ async def test_a_read_principal_is_refused_every_write_operation(tmp_path: Path)
         assert checked > 20
 
 
-async def test_streams_refuse_a_read_token_of_another_workspace_and_a_plain_member(
-    tmp_path: Path,
-) -> None:
+async def test_streams_refuse_a_read_token_of_another_workspace(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
         await hub.upsert_record(Workspace(name="other"))
         await add_user(hub, "alice", hub_admin=True, role=Role.ADMIN, workspace="other")
         other_token = await token_for(hub, "alice", scopes=("read",), workspaces=["other"])
-        await add_user(hub, "bob", hub_admin=False, role=Role.MEMBER)
-        member_token = await token_for(hub, "bob", scopes=("read", "write", "admin"))
         streams = stream_routes(app)
         assert len(streams) == 4
         for path in streams:
-            for token in (other_token, member_token):
-                answer = await asyncio.wait_for(
-                    client.get(filled_path(path), headers={"Authorization": f"Bearer {token}"}),
-                    timeout=5,
-                )
-                assert answer.status_code in {401, 403}, (path, answer.status_code, answer.text)
+            answer = await asyncio.wait_for(
+                client.get(filled_path(path), headers={"Authorization": f"Bearer {other_token}"}),
+                timeout=5,
+            )
+            assert answer.status_code in {401, 403}, (path, answer.status_code, answer.text)
 
 
 async def test_a_hub_admin_read_token_is_refused_every_mcp_write_tool(
@@ -606,42 +656,191 @@ async def test_a_hub_admin_read_token_is_refused_every_mcp_write_tool(
         assert "not allowed" not in read.text.lower()
 
 
-async def test_a_plain_members_token_reaches_nothing_on_any_route_or_mcp_tool(
+async def test_local_run_on_a_hub_limits_local_work_to_owners_and_admins(
     tmp_path: Path,
 ) -> None:
-    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
-        await add_user(hub, "bob", hub_admin=False, role=Role.MEMBER)
-        token = await token_for(hub, "bob", scopes=("read", "write", "admin"))
-        headers = {"Authorization": f"Bearer {token}"}
-        ops = all_operations(app)
-        routes = http_routes(app)
-        assert len(routes) > 50
-        for method, path, op_id in routes:
-            if path in ("/mcp", "/w/{workspace}/mcp"):
-                continue
-            if method in ("GET", "HEAD"):
-                anonymous = await call_route(client, method, path, {})
-                if anonymous.status_code in {200, 201, 202, 204}:
-                    continue  # (a public page or file, which no credential is asked for)
-            answer = await call_route(client, method, path, headers)
-            assert answer.status_code not in {200, 201, 202, 204}, (
-                method,
-                path,
-                op_id,
-                answer.status_code,
-                answer.text,
-            )
-        for path in ("/mcp", "/w/default/mcp"):
-            assert (
-                await client.post(path, json=INITIALIZE, headers={**MCP_HEADERS, **headers})
-            ).status_code == 403
-        tools = [
-            op for op in [*app.state.service.operations, *hub_operations().values()] if op.hints.mcp
+    async with hub_client(tmp_path, local=True) as (client, hub, _harness, _clock, _app):
+        member = await add_user(hub, "mem", hub_admin=False, role=Role.MEMBER)
+        admin = await add_user(hub, "adm", hub_admin=False, role=Role.ADMIN)
+        url = "https://example.com/a"
+
+        async def both(user: User) -> list[dict[str, str]]:
+            session = await PersonSessions(hub).sign_in(user)
+            token = await token_for(hub, user.handle, scopes=("read", "write"))
+            return [
+                {"Cookie": f"{SESSION_COOKIE}={session}", "X-UDL-CSRF": "1", "Origin": ORIGIN},
+                {"Authorization": f"Bearer {token}"},
+            ]
+
+        local_calls = [
+            ("POST", "/downloads", {"urls": [url], "tool": "http"}),
+            ("POST", "/probe", {"url": url, "tool": "http"}),
+            ("POST", "/fetches", {"urls": ["http://127.0.0.1:1/a"], "wait": False}),
+            (
+                "PUT",
+                "/sites/example.com/strategies",
+                {
+                    "tool": "yt-dlp",
+                    "options": {"params": {"postprocessors": [{"key": "Exec", "exec_cmd": "id"}]}},
+                },
+            ),
         ]
-        for op in tools[:10]:
-            answer = await call_mcp_tool(client, headers, op.name, {})
-            assert answer.status_code == 403, (op.name, answer.status_code, answer.text)
-        assert ops
+
+        for headers in await both(member):
+            for method, path, body in local_calls:
+                answer = await client.request(method, path, json=body, headers=headers)
+                assert answer.status_code == 403, (method, path, answer.status_code, answer.text)
+                assert "programs on the hub's machine" in answer.text
+            plain = await client.put(
+                "/sites/example.com/strategies",
+                json={"tool": "yt-dlp", "options": {"format": "bv*+ba/b"}},
+                headers=headers,
+            )
+            assert plain.status_code == 200, plain.text
+
+        for headers in await both(admin):
+            for method, path, body in local_calls:
+                answer = await client.request(method, path, json=body, headers=headers)
+                assert answer.status_code in (200, 202), (
+                    method,
+                    path,
+                    answer.status_code,
+                    answer.text,
+                )
+            plain = await client.put(
+                "/sites/example.com/strategies",
+                json={"tool": "yt-dlp", "options": {"format": "bv*+ba/b"}},
+                headers=headers,
+            )
+            assert plain.status_code == 200, plain.text
+
+
+async def test_each_role_reaches_what_its_permissions_allow_over_http(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
+        owner = await add_user(hub, "own", hub_admin=False, role=Role.OWNER)
+        admin = await add_user(hub, "adm", hub_admin=False, role=Role.ADMIN)
+        member = await add_user(hub, "mem", hub_admin=False, role=Role.MEMBER)
+        guest_proj = await add_user(hub, "guestproj", hub_admin=False, role=Role.GUEST)
+        guest_none = await add_user(hub, "guestnone", hub_admin=False, role=Role.GUEST)
+        nomem = await hub.upsert_record(
+            User(
+                handle="nomem",
+                display_name="Nomem",
+                email="nomem@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=False,
+            )
+        )
+        records = AppRecords(app.state.service.db)
+        await records.save(Project(name="udl", title="udl"))
+        await records.save(ProjectMember(project="udl", user="guestproj", role=ProjectRole.GUEST))
+
+        async def both(user: User) -> tuple[dict[str, str], dict[str, str]]:
+            session = await PersonSessions(hub).sign_in(user)
+            token = await token_for(hub, user.handle, scopes=("read", "write", "admin"))
+            return (
+                {"Cookie": f"{SESSION_COOKIE}={session}", "X-UDL-CSRF": "1", "Origin": ORIGIN},
+                {"Authorization": f"Bearer {token}"},
+            )
+
+        # (Workspace owners and admins reach workspace operations, never the hub's.)
+        for user in (owner, admin):
+            cookie, token = await both(user)
+            for headers in (cookie, token):
+                answer = await client.post("/plugins/orch/list_projects", json={}, headers=headers)
+                assert answer.status_code == 200, (user.handle, answer.status_code, answer.text)
+                refused = await client.post(
+                    "/hub/workspaces", json={"name": "made"}, headers=headers
+                )
+                assert refused.status_code == 403, (user.handle, refused.status_code, refused.text)
+
+        # (A member reads and writes in the workspace, but may not administer it.)
+        cookie, token = await both(member)
+        for headers in (cookie, token):
+            answer = await client.post("/plugins/orch/list_projects", json={}, headers=headers)
+            assert answer.status_code == 200, (answer.status_code, answer.text)
+            refused = await client.post(
+                "/plugins/orch/set_project",
+                json={"name": "other", "title": "Other"},
+                headers=headers,
+            )
+            assert refused.status_code == 403, (refused.status_code, refused.text)
+
+        # (A guest with a project reads that project; a guest without one reaches no operation.)
+        cookie, token = await both(guest_proj)
+        for headers in (cookie, token):
+            answer = await client.post("/plugins/orch/list_projects", json={}, headers=headers)
+            assert answer.status_code == 200, (answer.status_code, answer.text)
+            refused = await client.post("/plugins/orch/set_task", json={}, headers=headers)
+            assert refused.status_code == 403, (refused.status_code, refused.text)
+
+        cookie, token = await both(guest_none)
+        for headers in (cookie, token):
+            assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
+            refused = await client.post("/plugins/orch/list_projects", json={}, headers=headers)
+            assert refused.status_code == 403, (refused.status_code, refused.text)
+
+        # (A person without a membership may use their account page, never an operation; their
+        # personal token is refused at authentication.)
+        cookie, token = await both(nomem)
+        assert (await client.get("/auth/account", headers=cookie)).status_code == 200
+        refused = await client.post("/plugins/orch/list_projects", json={}, headers=cookie)
+        assert refused.status_code == 403, (refused.status_code, refused.text)
+        refused = await client.get("/ui/generated.json", headers=token)
+        assert refused.status_code == 403, (refused.status_code, refused.text)
+        refused = await client.post("/plugins/orch/list_projects", json={}, headers=token)
+        assert refused.status_code == 403, (refused.status_code, refused.text)
+
+
+async def test_a_removed_members_session_is_refused_at_the_next_request(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, _app):
+        member = await add_user(hub, "mem", hub_admin=False, role=Role.MEMBER)
+        session = await PersonSessions(hub).sign_in(member)
+        cookie = {"Cookie": f"{SESSION_COOKIE}={session}", "X-UDL-CSRF": "1", "Origin": ORIGIN}
+        assert (
+            await client.post("/plugins/orch/list_projects", json={}, headers=cookie)
+        ).status_code == 200
+        [membership] = await hub.list_records(
+            Membership, RecordQuery(where={"user": "mem", "workspace": "default"})
+        )
+        await hub.delete_record(Membership, membership.id)
+        refused = await client.post("/plugins/orch/list_projects", json={}, headers=cookie)
+        assert refused.status_code == 403, (refused.status_code, refused.text)
+        assert (await client.get("/auth/account", headers=cookie)).status_code == 200
+
+
+async def test_a_non_hub_admin_gets_only_enabled_and_public_url_of_hub_settings(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.ADMIN)
+        await add_user(hub, "bob", hub_admin=False, role=Role.MEMBER)
+        admin_token = await token_for(hub, "alice")
+        member_token = await token_for(hub, "bob")
+        full = await client.get("/config", headers={"Authorization": f"Bearer {admin_token}"})
+        assert full.status_code == 200, full.text
+        assert str(tmp_path / "workspaces") in full.text
+        limited = await client.get("/config", headers={"Authorization": f"Bearer {member_token}"})
+        assert limited.status_code == 200, limited.text
+        defaults = HubSettings()
+        hub_data = limited.json()["settings"]["hub"]
+        assert hub_data["enabled"] is True
+        assert hub_data["public_url"] == full.json()["settings"]["hub"]["public_url"]
+        assert hub_data["db"] == defaults.model_dump(mode="json")["db"]
+        assert hub_data["workspace_db"] == defaults.workspace_db
+        assert hub_data["trusted_proxies"] == defaults.trusted_proxies
+        assert hub_data["max_active_runtimes"] == defaults.max_active_runtimes
+        assert hub_data["workspaces"] == {}
+        assert hub_data["auth"] == defaults.model_dump(mode="json")["auth"]
+        assert str(tmp_path / "workspaces") not in limited.text
+
+        session = await mcp_session(client, {"Authorization": f"Bearer {member_token}"})
+        answer = await call_mcp_tool(client, session, "get_config", {})
+        assert answer.status_code == 200, answer.text
+        assert str(tmp_path / "workspaces") not in answer.text
+        assert defaults.workspace_db in answer.text
 
 
 async def test_account_and_sign_in_routes_refuse_tokens(tmp_path: Path) -> None:
@@ -871,3 +1070,126 @@ async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> N
         )
         with pytest.raises(RuntimeError, match="workspace lookup broke"):
             await _as_caller(ctx, app.state.service)
+
+
+class _Recorder:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def call(self, name: str, request: BaseModel) -> BaseModel:
+        self.calls.append(name)
+        return request
+
+
+async def test_every_route_is_public_own_account_or_refused_to_a_guest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "guest", hub_admin=False, role=Role.GUEST)
+        token = await token_for(hub, "guest", scopes=("read", "write", "admin"))
+        headers = {"Authorization": f"Bearer {token}"}
+        own = ("/auth/account", "/auth/passkeys/register", "/auth/invite", "/session")
+        ops = all_operations(app)
+        plugin_routes: list[tuple[Callable[..., Awaitable[BaseModel]], Operation]] = []
+        for route in app.router.routes:
+            if not isinstance(route, APIRoute):
+                continue
+            op_id = route.operation_id
+            op = ops.get(op_id) if isinstance(op_id, str) else None
+            if op is None or op.namespace is None:
+                continue
+            endpoint = route.endpoint
+            assert endpoint.__module__ == adapters.__name__
+            assert "_endpoint" in endpoint.__qualname__
+            plugin_routes.append((endpoint, op))
+        plugin_ops = {op.name for op in app.state.service.operations if op.namespace is not None}
+        assert len(plugin_routes) > 50
+        assert {op.name for _, op in plugin_routes} == plugin_ops
+
+        # (Every plugin route is made by adapters.add_routes and goes through service.call.)
+        recorder = _Recorder()
+        for endpoint, op in plugin_routes:
+            parameters = inspect.signature(endpoint).parameters
+            given: dict[str, object] = {name: None for name in parameters if name != "udl_service"}
+            given["udl_service"] = recorder
+
+            def construct(_data: object, *, _op: Operation = op) -> BaseModel:
+                return _op.request.model_construct()
+
+            with monkeypatch.context() as patch:
+                patch.setattr(op.request, "model_validate", construct)
+                await endpoint(**given)
+            assert recorder.calls[-1] == op.name
+
+        for method, path, _op_id in http_routes(app):
+            if path in ("/mcp", "/w/{workspace}/mcp", "/_whoami"):
+                continue
+            if path.startswith("/plugins/"):
+                continue  # (checked above, and with valid bodies below)
+            if path == "/" or path.startswith("/ui/") or path.startswith(own):
+                continue
+            if method in ("GET", "HEAD"):
+                anonymous = await call_route(client, method, path, {})
+                if anonymous.status_code in {200, 201, 202, 204}:
+                    continue  # (a public page or file)
+            answer = await call_route(client, method, path, headers)
+            assert answer.status_code == 403, (
+                method,
+                path,
+                answer.status_code,
+                answer.text,
+            )
+
+        for path, body in (
+            ("/plugins/orch/list_projects", {}),
+            ("/plugins/orch/set_task", {}),
+            ("/plugins/orch/set_project", {"name": "other"}),
+        ):
+            answer = await client.post(path, json=body, headers=headers)
+            assert answer.status_code == 403, (path, answer.status_code, answer.text)
+
+
+async def test_the_four_streams_refuse_a_caller_without_the_permission_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "guest", hub_admin=False, role=Role.GUEST)
+        token = await token_for(hub, "guest", scopes=("read",))
+        headers = {"Authorization": f"Bearer {token}"}
+        service = app.state.service
+        session = await SessionRecords(AppRecords(service.db)).save_session(
+            AgentSession(
+                agent="boss",
+                project="udl",
+                ref=SessionRef(runner="fake", id="one", cwd="/work/udl", host="local"),
+            )
+        )
+        chat = await AppRecords(service.db).save(Chat(owner="human:admin", runner="fake"))
+        for path in (
+            "/events/stream",
+            "/downloads/00000000-0000-0000-0000-000000000001/events",
+            f"/orch/sessions/{session.id}/stream",
+            f"/orch/chats/{chat.id}/stream",
+        ):
+            answer = await asyncio.wait_for(client.get(path, headers=headers), timeout=5)
+            assert answer.status_code == 403, (path, answer.status_code, answer.text)
+
+
+async def test_a_members_stream_of_someone_elses_chat_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", hub_admin=False, role=Role.MEMBER)
+        await add_user(hub, "owner", hub_admin=False, role=Role.MEMBER)
+        service = app.state.service
+        chat = await AppRecords(service.db).save(Chat(owner="human:owner", runner="fake"))
+        for handle in ("alice", "owner"):
+            token = await token_for(hub, handle, scopes=("read",))
+            answer = await asyncio.wait_for(
+                client.get(
+                    f"/orch/chats/{chat.id}/stream",
+                    headers={"Authorization": f"Bearer {token}"},
+                ),
+                timeout=5,
+            )
+            assert answer.status_code == 404, (handle, answer.status_code, answer.text)

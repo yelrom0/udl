@@ -68,6 +68,7 @@ class ActionRun(Record):
     event_type: str | None = None
     subscription_id: UUID | None = None
     subscription: str | None = None
+    saved_by: UUID | None = None
     dispatch: UUID | None = None
     status: RunStatus = RunStatus.QUEUED
     attempt: NonNegativeInt = 0

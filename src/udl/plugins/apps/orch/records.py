@@ -32,11 +32,12 @@ import logging
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
+from enum import StrEnum
 from typing import Final, Literal, Self
 from uuid import UUID
 
 # Package Imports
-from pydantic import AwareDatetime, Field, JsonValue, NonNegativeInt, PositiveInt
+from pydantic import AwareDatetime, Field, JsonValue, NonNegativeInt, PositiveInt, model_validator
 
 from udl.clock import Clock
 
@@ -51,6 +52,7 @@ from udl.errors import (
     InUse,
     NotAllowed,
 )
+from udl.people.records import ProjectRole, UserHandle
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import (
     AgentRole,
@@ -105,6 +107,20 @@ from udl.plugins.apps.orch.models import (
 from udl.plugins.runners.base import SessionRef, TextDelta
 
 
+class DecisionKind(StrEnum):
+    """A decision a project role may make (32.7)."""
+
+    ANSWER = "answer"
+    ASSIGN = "assign"
+    MERGE = "merge"
+    DONE = "done"
+    ACCEPT_PROPOSAL = "accept_proposal"
+
+
+def _default_decisions() -> dict[DecisionKind, list[ProjectRole]]:
+    return {kind: [ProjectRole.MAINTAINER] for kind in DecisionKind}
+
+
 class Project(Record):
     """A project: a body of work, its repos (Repo) and its merge policy.
 
@@ -131,6 +147,15 @@ class Project(Record):
     """Whether a merger merges this project's ready pulls by itself (28.7)."""
     merger: str | None = None
     """The agent that merges them (28.7)."""
+    decisions: dict[DecisionKind, list[ProjectRole]] = Field(default_factory=_default_decisions)
+    """Which project roles may make each decision (32.7): default maintainers."""
+
+    @model_validator(mode="after")
+    def _fill_decisions(self) -> Self:
+        """Every decision has its roles: one left out keeps the default maintainers."""
+        for kind in DecisionKind:
+            self.decisions.setdefault(kind, [ProjectRole.MAINTAINER])
+        return self
 
     @classmethod
     def example(cls) -> Self:
@@ -142,6 +167,22 @@ class Project(Record):
             review_bot="claude[bot]",
             rules="Never push to main.",
         )
+
+
+class ProjectMember(Record):
+    """A person's role in one orch project (32.7): a workspace record."""
+
+    kind = "orch_project_member"
+    indexed = ("project", "user")
+    unique = (("project", "user"),)
+
+    project: Name
+    user: UserHandle
+    role: ProjectRole
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(project="udl", user="alice", role=ProjectRole.CONTRIBUTOR)
 
 
 class Repo(Record):
