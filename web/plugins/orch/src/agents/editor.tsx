@@ -3,13 +3,15 @@ import { useId, useState } from "react";
 import { useRunners } from "../hooks";
 import { messageOf } from "../json";
 import type { AgentDetail, Powers } from "../model";
+import { FallbackList } from "./fallbacks";
 
 /** What the editor is given: the agent it changes (null: a new one), and what to do when it is
  * saved or put away. The harnesses it offers are its own read (`orch_list_runners`). */
 export interface AgentEditorProps {
 	readonly ctx: UIContext;
 	readonly agent: AgentDetail | null;
-	readonly onDone: () => void;
+	readonly onDone: () => void | Promise<void>;
+	readonly onCancel: () => void;
 }
 
 /** What a new agent is: an implementer on the local host, with every power off. */
@@ -18,6 +20,7 @@ const NEW: AgentDetail = {
 	title: "",
 	runner: "",
 	model: "",
+	fallbacks: [],
 	host: "local",
 	role: "implementer",
 	manager: null,
@@ -50,7 +53,7 @@ function once(values: readonly string[]): string[] {
  * a manager, the four powers its reports may be given. Who it reports to is the tree's drag,
  * not a field: a form would let it name a loop.
  */
-export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
+export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) {
 	const id = useId();
 	const { items: runners, problems, answered, loaded } = useRunners(ctx);
 	const editing = agent !== null;
@@ -59,6 +62,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 	const [runner, setRunner] = useState(agent?.runner ?? NEW.runner);
 	const [host, setHost] = useState(agent?.host ?? NEW.host);
 	const [model, setModel] = useState(agent?.model ?? NEW.model);
+	const [fallbacks, setFallbacks] = useState<readonly string[]>(agent?.fallbacks ?? NEW.fallbacks);
 	const [role, setRole] = useState(agent?.role ?? NEW.role);
 	const [brief, setBrief] = useState(agent?.brief ?? NEW.brief);
 	const [powers, setPowers] = useState<Powers>(agent?.manages ?? NEW.manages);
@@ -79,6 +83,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 				runner,
 				host,
 				model,
+				fallbacks: fallbacks.filter((one) => one !== model),
 				role,
 				brief,
 				manages: {
@@ -88,7 +93,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 					plan: powers.plan,
 				},
 			});
-			onDone();
+			await onDone();
 		} catch (failure) {
 			ctx.toast(messageOf(failure), "error");
 		} finally {
@@ -157,6 +162,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 							onChange={(event) => {
 								setRunner(event.target.value);
 								setModel("");
+								setFallbacks([]);
 							}}
 							placeholder="claude-code"
 							value={runner}
@@ -169,6 +175,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 							onChange={(event) => {
 								setRunner(event.target.value);
 								setModel("");
+								setFallbacks([]);
 							}}
 							value={runner}
 						>
@@ -206,7 +213,9 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 						className="select select-bordered select-sm"
 						id={`${id}-model`}
 						onChange={(event) => {
-							setModel(event.target.value);
+							const next = event.target.value;
+							setModel(next);
+							setFallbacks((current) => current.filter((one) => one !== next));
 						}}
 						value={model}
 					>
@@ -223,6 +232,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 						)}
 					</select>
 				</label>
+				<FallbackList models={models} onChange={setFallbacks} primary={model} value={fallbacks} />
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-role`}>
 					Role
 					<select
@@ -285,7 +295,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 				>
 					Save
 				</button>
-				<button className="btn btn-sm btn-ghost" onClick={onDone} type="button">
+				<button className="btn btn-sm btn-ghost" onClick={onCancel} type="button">
 					Cancel
 				</button>
 			</div>

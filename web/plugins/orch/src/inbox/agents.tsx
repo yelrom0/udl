@@ -26,6 +26,11 @@ function Agent({ line }: { readonly line: AgentLine }) {
 				{line.task !== null && <KeyLink kind="task" label={line.task} />}
 			</div>
 			<p className="truncate text-xs opacity-70">{line.line !== "" ? line.line : line.title}</p>
+			{line.models_out_until !== null && (
+				<p className="text-warning text-xs">
+					{`All models out until ${new Date(line.models_out_until).toLocaleString()}`}
+				</p>
+			)}
 		</div>
 	);
 }

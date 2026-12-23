@@ -490,6 +490,7 @@ const ACTION = {
 	when: "now",
 	after: null,
 	task: "29.3",
+	agent: null,
 	assignee: "human",
 };
 

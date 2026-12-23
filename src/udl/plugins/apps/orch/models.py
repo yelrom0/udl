@@ -126,6 +126,7 @@ __all__ = [
     "MergePolicy",
     "MergerState",
     "Message",
+    "ModelOutageShape",
     "ModelRow",
     "MoveTaskRequest",
     "MyTaskNote",
@@ -827,6 +828,8 @@ class Action(_Model):
     """The task it waits for, while `when` is `after` (it becomes `now` when that one merges)."""
     task: Key | None = None
     """The task it is about, when it is about one (the result is written there)."""
+    agent: Name | None = None
+    """The agent it is about, when it is about one (44.2's model ask)."""
     assignee: str | None = None
     """The person it is for (`user:<handle>`), or None for whoever picks it up."""
     state: ActionState = ActionState.OPEN
@@ -1625,6 +1628,19 @@ class MergeList(_Model):
     """The agent that merges them (28.7)."""
 
 
+class ModelOutageShape(_Model):
+    """One model an agent cannot use now (44.1): what is out, and when it may be back."""
+
+    model: str
+    """The model that is out."""
+    until: AwareDatetime
+    """When it may be used again."""
+    why: str = ""
+    """What the harness said was wrong."""
+    since: AwareDatetime
+    """When the outage began."""
+
+
 class AgentLine(_Model):
     """What an agent is doing, in a line (28.4's inbox strip): who it is, what it is, and what it
     is on — derived from its session, never stored."""
@@ -1647,6 +1663,15 @@ class AgentLine(_Model):
     usage: str = ""
     """What it has left, in a line (27.15: `$3.36 of $8 left`, or `412 of 1,000 requests left,
     resets …`); empty when it has nothing to measure."""
+    current_model: str = ""
+    """The model it is on now: its session's, or its first choice when it has none (44.2)."""
+    switched_from: str = ""
+    """The model it switched from, when its session is on another model (44.2)."""
+    outages: list[ModelOutageShape] = Field(default_factory=list[ModelOutageShape])
+    """The models that are out for it now, earliest back first (44.2)."""
+    models_out_until: AwareDatetime | None = None
+    """When every model it may use is out, the earliest time one is back (44.2); None when at
+    least one is usable."""
 
 
 def agent_line(name: str, role: AgentRole, state: AgentStatus, task: str | None) -> str:
