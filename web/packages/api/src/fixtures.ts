@@ -170,6 +170,7 @@ export const fixtures = {
 				"hub_admin": false,
 				"id": "text",
 				"role": "owner",
+				"stands": false,
 				"workspace": "text"
 			}
 		]

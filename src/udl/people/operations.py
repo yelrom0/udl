@@ -165,6 +165,11 @@ class InviteSummary(_Frozen):
     created_by: UserHandle = Field(description="Who made the invitation.")
     used_by: UserHandle | None = Field(default=None, description="Who accepted it, if used.")
     expires_at: AwareDatetime = Field(description="When the invitation stops working.")
+    stands: bool = Field(
+        description=(
+            "Whether the link still works: not used, not expired, and its sender may still make it."
+        )
+    )
 
 
 class InviteList(_Frozen):
