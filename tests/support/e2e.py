@@ -50,6 +50,7 @@ from support.e2e_tmp import reap, record
 from support.fixture_site import FixtureSite
 from support.git import git
 from support.github import FakeGitHub
+from support.ports import free_port
 
 # The repo root (web/e2e runs from it, with PYTHONPATH=tests).
 ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -769,14 +770,6 @@ def port_for(argv: list[str] | None, flag: str, default: int | None) -> int | No
 def port_from(argv: list[str] | None, default: int | None) -> int | None:
     """The port the command line asks for (`--port N`), else `default`."""
     return port_for(argv, "--port", default)
-
-
-def free_port() -> int:
-    """A port nothing is listening on: the OS picks it, and it is free again by the time this
-    returns, so the caller binds that one and no other."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def port_taken(port: int) -> bool:

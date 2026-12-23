@@ -17,7 +17,6 @@ pulls are real HTTP to the fake's API.
 # System Imports
 import asyncio
 import json
-import socket
 import subprocess
 import sys
 import threading
@@ -35,6 +34,7 @@ import uvicorn
 # Local Imports
 from support.git import git
 from support.github import TOKEN, FakeGitHub, comment_body, repo_body
+from support.ports import free_port
 from udl.config import Settings
 from udl.core.service import UDLService
 from udl.hub.manager import hub_manager
@@ -113,13 +113,6 @@ plugin = "sqlite"
 url = "sqlite:///{root}/hub.db"
 primary = true
 """
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-        return port
 
 
 @dataclass
