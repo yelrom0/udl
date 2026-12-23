@@ -53,6 +53,8 @@ SMOKE_HOME = "tests/smoke/test_home.py"
 """A smoke test, marked `network` by tests/conftest.py as it is collected, that checks the home."""
 LEAVES_TEMP = "tests/unit/support/probes/leaves_temp.py"
 """A test that makes temporary folders, itself and in a child process, and leaves them."""
+SLOW = "tests/unit/support/probes/slow_test.py"
+"""Tests that stand still, for the watchdog that names a slow test and its asyncio tasks."""
 
 
 def child_pytest(
@@ -247,3 +249,56 @@ def test_a_test_s_temporary_folders_stay_in_the_run_s_own_folder(tmp_path: Path)
         for one in shared.glob("pytest-of-*/pytest-[0-9]*/**/udl-probe-left-*")
     )
     assert len(kept) == 2, f"both are in the run's numbered folder, which pytest prunes: {kept}"
+
+
+def test_a_slow_test_names_itself_and_its_asyncio_tasks_on_stderr() -> None:
+    """(23.17: GitHub's checks sometimes stand still for minutes, and faulthandler's stack had no
+    test name. A test past the limit writes its node id, how long it has run, and every asyncio
+    task of its loop with its stack to the real stderr, again every interval until it ends.)"""
+    env = {
+        **os.environ,
+        "PYTEST_SLOW_TEST_AFTER": "0.15",
+        "PYTEST_SLOW_TEST_EVERY": "0.2",
+        "PROBE_SLEEP": "0.75",
+    }
+    done = child_pytest(f"{SLOW}::test_an_async_test_that_stands_still", env=env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stderr.count("slow test") >= 2, done.stderr
+    assert f"{SLOW}::test_an_async_test_that_stands_still" in done.stderr
+    assert "standstill-task" in done.stderr
+    assert "_forever" in done.stderr
+
+
+def test_a_slow_test_is_named_under_xdist_too() -> None:
+    """(A worker's real stderr is what CI sees; its pytest capture is not.)"""
+    env = {
+        **os.environ,
+        "PYTEST_SLOW_TEST_AFTER": "0.15",
+        "PYTEST_SLOW_TEST_EVERY": "0.2",
+        "PROBE_SLEEP": "0.75",
+    }
+    done = child_pytest(f"{SLOW}::test_an_async_test_that_stands_still", "-n", "2", env=env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert f"{SLOW}::test_an_async_test_that_stands_still" in done.stderr
+    assert "standstill-task" in done.stderr
+    assert "_forever" in done.stderr
+
+
+def test_a_quick_test_writes_nothing_for_the_watchdog() -> None:
+    env = {
+        **os.environ,
+        "PYTEST_SLOW_TEST_AFTER": "5",
+        "PYTEST_SLOW_TEST_EVERY": "0.1",
+        "PROBE_SLEEP": "0",
+    }
+    done = child_pytest(
+        f"{SLOW}::test_a_quick_test",
+        f"{SLOW}::test_a_sync_test_that_stands_still",
+        env=env,
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "slow test" not in done.stderr
+    assert f"{SLOW}::test_a_quick_test" not in done.stderr
