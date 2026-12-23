@@ -202,6 +202,28 @@ async def test_the_mark_is_not_a_counter_of_a_project_called_udl(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+async def test_a_membership_without_an_account_is_not_an_active_member(tmp_path: Path) -> None:
+    db = _orch_db(tmp_path)
+    hub = databases(settings(tmp_path / "hub"), registry())
+    await db.connect()
+    await hub.connect()
+    try:
+        await hub.upsert_record(Membership(user="ghost", workspace="acme", role=Role.MEMBER))
+        assert await name_rewrite.is_active_member(hub, "acme", "ghost") is False
+
+        user = await hub.upsert_record(
+            User(handle="ghost", email="ghost@example.com", status=UserStatus.DISABLED)
+        )
+        assert await name_rewrite.is_active_member(hub, "acme", "ghost") is False
+
+        await hub.upsert_record(user.model_copy(update={"status": UserStatus.ACTIVE}))
+        assert await name_rewrite.is_active_member(hub, "acme", "ghost") is True
+    finally:
+        await _close(db)
+        await _close(hub)
+
+
+@pytest.mark.asyncio
 async def test_a_chat_that_was_over_before_the_rewrite_is_not_revived(tmp_path: Path) -> None:
     clock = FakeClock(datetime(2026, 1, 1, tzinfo=UTC))
     db = _orch_db(tmp_path, clock=clock)

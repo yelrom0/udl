@@ -105,9 +105,7 @@ async def is_active_member(hub: DBManager, workspace: str, handle: str) -> bool:
     if not await has_membership(hub, workspace, handle):
         return False
     users = await hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
-    if not users:
-        return True  # (a membership without an account row is still a membership)
-    return users[0].status is UserStatus.ACTIVE
+    return bool(users) and users[0].status is UserStatus.ACTIVE
 
 
 async def rewrite(
