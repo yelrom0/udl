@@ -1,8 +1,10 @@
 """Remote MCP authorization (32.9): pure rules for redirects, addresses and client documents."""
 
 # System Imports
+import asyncio
 import socket
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from typing import Any
 
 # Package Imports
@@ -89,6 +91,9 @@ def test_public_address_looks_inside_mapped_and_nat64_addresses() -> None:
         "::ffff:10.0.0.1",
         "64:ff9b::7f00:1",
         "64:ff9b::a00:1",
+        "224.0.0.1",
+        "ff02::1",
+        "192.88.99.1",
         "not-an-address",
     ):
         assert not is_public_address(private), private
@@ -145,8 +150,9 @@ class _FakePool:
     def __init__(self, response: _FakeResponse, **_kwargs: Any) -> None:
         self._response = response
 
-    async def request(self, *_args: Any, **_kwargs: Any) -> _FakeResponse:
-        return self._response
+    @asynccontextmanager
+    async def stream(self, *_args: Any, **_kwargs: Any) -> AsyncGenerator[_FakeResponse]:
+        yield self._response
 
     async def aclose(self) -> None:
         pass
@@ -199,8 +205,10 @@ async def test_http_fetcher_combines_repeated_headers_and_wraps_network_errors(
     assert headers["x-note"] == "a, b"
 
     class BadPool(_FakePool):
-        async def request(self, *_args: Any, **_kwargs: Any) -> _FakeResponse:
+        @asynccontextmanager
+        async def stream(self, *_args: Any, **_kwargs: Any) -> AsyncGenerator[_FakeResponse]:
             raise httpcore.ConnectError("no route")
+            yield self._response
 
     async def addresses(host: str, port: int) -> list[str]:
         return ["8.8.8.8"]
@@ -213,3 +221,137 @@ async def test_http_fetcher_combines_repeated_headers_and_wraps_network_errors(
     monkeypatch.setattr(httpcore, "AsyncConnectionPool", make_bad_pool)
     with pytest.raises(OAuthFetchError, match="could not be loaded"):
         await HttpDocumentFetcher().fetch("https://client.example/meta.json")
+
+
+async def _serve(handler: Any) -> tuple[asyncio.Server, int]:
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    return server, port
+
+
+async def test_the_real_fetcher_reads_a_small_document_from_a_local_server() -> None:
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 300\r\n\r\n"
+            + b"x" * 300
+        )
+        await writer.drain()
+        writer.close()
+
+    server, port = await _serve(serve)
+    try:
+        body, headers = await HttpDocumentFetcher()._fetch_at(  # pyright: ignore[reportPrivateUsage]
+            "127.0.0.1", "client.example", port, f"http://client.example:{port}/m.json"
+        )
+        assert body == b"x" * 300
+        assert headers["content-type"] == "application/json"
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_the_real_fetcher_ignores_proxy_settings_in_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+        )
+        await writer.drain()
+        writer.close()
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    server, port = await _serve(serve)
+    try:
+        body, _headers = await HttpDocumentFetcher()._fetch_at(  # pyright: ignore[reportPrivateUsage]
+            "127.0.0.1", "client.example", port, f"http://client.example:{port}/m.json"
+        )
+        assert body == b"{}"
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_the_real_fetcher_stops_reading_a_large_document() -> None:
+    sent = 0
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal sent
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        try:
+            for _ in range(30000):
+                writer.write(b"x" * 100)
+                await writer.drain()
+                sent += 100
+        except ConnectionError, OSError:
+            pass
+        writer.close()
+
+    server, port = await _serve(serve)
+    try:
+        with pytest.raises(OAuthFetchError, match="larger than 10 KB"):
+            await HttpDocumentFetcher()._fetch_at(  # pyright: ignore[reportPrivateUsage]
+                "127.0.0.1", "client.example", port, f"http://client.example:{port}/m.json"
+            )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_the_real_fetcher_stops_an_endless_document() -> None:
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        try:
+            while True:
+                writer.write(b"x" * 1000)
+                await writer.drain()
+        except ConnectionError, OSError:
+            pass
+        writer.close()
+
+    server, port = await _serve(serve)
+    try:
+        with pytest.raises(OAuthFetchError, match="larger than 10 KB"):
+            await asyncio.wait_for(
+                HttpDocumentFetcher()._fetch_at(  # pyright: ignore[reportPrivateUsage]
+                    "127.0.0.1", "client.example", port, f"http://client.example:{port}/m.json"
+                ),
+                timeout=2,
+            )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_the_real_fetcher_gives_up_on_a_slow_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import udl.people.oauth_server as module
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n"
+        )
+        await writer.drain()
+        await asyncio.sleep(5)
+        writer.close()
+
+    monkeypatch.setattr(module, "FETCH_TIMEOUT", 0.1)
+    server, port = await _serve(serve)
+    try:
+        with pytest.raises((TimeoutError, OSError)):
+            await asyncio.wait_for(
+                HttpDocumentFetcher()._fetch_at(  # pyright: ignore[reportPrivateUsage]
+                    "127.0.0.1", "client.example", port, f"http://client.example:{port}/m.json"
+                ),
+                timeout=2,
+            )
+    finally:
+        server.close()
+        await server.wait_closed()

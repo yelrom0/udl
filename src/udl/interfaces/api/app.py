@@ -24,7 +24,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 # Package Imports
 from fastapi import FastAPI, Request, Response, Security
@@ -425,7 +425,7 @@ class KeyRequired:
             or settings.hub.public_url is None
         ):
             return API_KEY_HEADER
-        path = str(scope.get("path", ""))
+        path = quote(str(scope.get("path", "")), safe="/")
         base = str(settings.hub.public_url).rstrip("/")
         metadata = f"{base}/.well-known/oauth-protected-resource{path}"
         return f'Bearer resource_metadata="{metadata}", scope="read write"'

@@ -74,6 +74,12 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
     registration_by_address = Attempts(
         limit=20, window=timedelta(minutes=1), now=app.state.service.clock.now
     )
+    authorize_by_address = Attempts(
+        limit=30, window=timedelta(minutes=1), now=app.state.service.clock.now
+    )
+    device_start_by_address = Attempts(
+        limit=30, window=timedelta(minutes=1), now=app.state.service.clock.now
+    )
 
     async def protected_resource(request: Request) -> Response:
         path = request.path_params.get("rest", "")
@@ -109,30 +115,50 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
         return JSONResponse(answer, 201, headers=_NO_STORE)
 
     async def authorize(request: Request) -> Response:
+        address = client_of(request)
+        if not authorize_by_address.allowed(address):
+            raise RateLimited("Too many authorization requests: try again in a minute")
+        authorize_by_address.record(address)
         params = {key: str(value) for key, value in request.query_params.items()}
         try:
-            start = await server.authorize(params)
+            start = await server.authorize(params, address=address)
         except OAuthClientError as error:
             return HTMLResponse(
                 f"<!doctype html><html><body><p>{error.message}</p></body></html>",
                 400,
                 headers=_NO_STORE,
             )
+        except OAuthError as error:
+            return _oauth_error(error)
         return RedirectResponse(start.redirect_url, 302)
 
-    def _request_id(request: Request) -> UUID:
-        return UUID(request.path_params["request_id"])
+    def _request_id(request: Request) -> UUID | None:
+        raw = request.path_params.get("request_id", "")
+        try:
+            return UUID(raw)
+        except ValueError:
+            return None
 
     async def page_request(request: Request) -> Response:
         user = await _person(request)
+        request_id = _request_id(request)
+        if request_id is None:
+            return JSONResponse({"detail": "Not Found"}, 404, headers=_NO_STORE)
         try:
-            answer = await server.page_request(_request_id(request), user)
+            answer = await server.page_request(request_id, user, address=client_of(request))
+        except OAuthClientError as error:
+            return JSONResponse({"detail": error.message}, 400, headers=_NO_STORE)
+        except OAuthError as error:
+            return _oauth_error(error)
         except UDLError as error:
             return JSONResponse(error.to_info().model_dump(mode="json"), 404, headers=_NO_STORE)
         return JSONResponse(answer, headers=_NO_STORE)
 
     async def answer_request(request: Request) -> Response:
         user = await _person(request)
+        request_id = _request_id(request)
+        if request_id is None:
+            return JSONResponse({"detail": "Not Found"}, 404, headers=_NO_STORE)
         try:
             body = _JSON_OBJECT.validate_json(await request.body())
         except ValidationError:
@@ -152,8 +178,17 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
                 return JSONResponse({"detail": "scopes must be a list of strings"}, 400)
         try:
             redirect_to = await server.answer_request(
-                _request_id(request), user, allow=allow, workspace=workspace, scopes=scopes
+                request_id,
+                user,
+                allow=allow,
+                workspace=workspace,
+                scopes=scopes,
+                address=client_of(request),
             )
+        except OAuthClientError as error:
+            return JSONResponse({"detail": error.message}, 400, headers=_NO_STORE)
+        except OAuthError as error:
+            return _oauth_error(error)
         except UDLError as error:
             return JSONResponse(error.to_info().model_dump(mode="json"), 400, headers=_NO_STORE)
         return JSONResponse({"redirect_to": redirect_to}, headers=_NO_STORE)
@@ -170,12 +205,14 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
                     redirect_uri=data.get("redirect_uri", ""),
                     code_verifier=data.get("code_verifier", ""),
                     resource=data.get("resource"),
+                    address=client_of(request),
                 )
             elif grant_type == "refresh_token":
                 result = await server.refresh_grant(
                     refresh_token=data.get("refresh_token", ""),
                     client_id=data.get("client_id", ""),
                     resource=data.get("resource"),
+                    address=client_of(request),
                 )
             elif grant_type == "urn:ietf:params:oauth:grant-type:device_code":
                 result = await server.device_token(
@@ -195,12 +232,17 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
         return JSONResponse({}, headers=_NO_STORE)
 
     async def device_authorization(request: Request) -> Response:
+        address = client_of(request)
+        if not device_start_by_address.allowed(address):
+            raise RateLimited("Too many device authorization requests: try again in a minute")
+        device_start_by_address.record(address)
         form = await request.form()
         try:
             answer = await server.device_authorization(
                 client_id=str(form.get("client_id", "")),
                 scope=str(form["scope"]) if "scope" in form else None,
                 name=str(form["name"]) if "name" in form else None,
+                address=address,
             )
         except OAuthError as error:
             return _oauth_error(error)

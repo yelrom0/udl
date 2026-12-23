@@ -19,7 +19,7 @@ from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import httpcore
-from httpcore._backends.anyio import AnyIOBackend
+from httpcore import SOCKET_OPTION, AnyIOBackend, AsyncNetworkStream
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from udl.clock import Clock, SystemClock
@@ -52,6 +52,13 @@ DEVICE_INTERVAL: Final = 5.0
 DOCUMENT_LIMIT: Final = 10 * 1024
 DOCUMENT_TTL: Final = timedelta(minutes=5)
 DOCUMENT_MAX_TTL: Final = timedelta(hours=24)
+DOCUMENT_CACHE_MAX: Final = 256
+DOCUMENT_FETCH_LIMIT: Final = 10
+DOCUMENT_FETCH_WINDOW: Final = timedelta(minutes=1)
+DOCUMENT_CONCURRENCY: Final = 5
+FETCH_TIMEOUT: Final = 5.0
+REQUEST_CAPACITY: Final = 1024
+PER_ADDRESS_REQUESTS: Final = 20
 CLIENT_SWEEP: Final = timedelta(hours=24)
 DEVICE_CLIENT: Final = "udl-cli"
 PUBLIC_AUTH_METHOD: Final = "none"
@@ -59,6 +66,7 @@ ALLOWED_SCOPES: Final[tuple[TokenScope, ...]] = ("read", "write")
 NAME_LENGTH: Final = 80
 NAT64: Final = ipaddress.ip_network("64:ff9b::/96")
 LOCAL_NAT64: Final = ipaddress.ip_network("64:ff9b:1::/48")
+RELAY_ANYCAST: Final = ipaddress.ip_network("192.88.99.0/24")
 _WORKSPACE_PATH = re.compile(r"^/w/([^/]+)/mcp$")
 
 
@@ -106,6 +114,7 @@ class AuthorizationRequest:
     resource: str
     scopes: tuple[TokenScope, ...]
     expires_at: datetime
+    address: str = ""
     answered: bool = False
 
 
@@ -122,6 +131,7 @@ class AuthorizationCode:
     code_challenge: str
     expires_at: datetime
     used: bool = False
+    reused: bool = False
     grant_id: UUID | None = None
 
 
@@ -133,6 +143,7 @@ class DevicePending:
     name: str
     scopes: tuple[TokenScope, ...]
     expires_at: datetime
+    address: str = ""
     interval: float = DEVICE_INTERVAL
     last_poll: datetime | None = None
     approved: bool = False
@@ -165,6 +176,10 @@ def _is_public_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
             return _is_public_ip(address.ipv4_mapped)
         if address in NAT64 or address in LOCAL_NAT64:
             return _is_public_ip(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
+    if address.is_multicast:
+        return False
+    if isinstance(address, ipaddress.IPv4Address) and address in RELAY_ANYCAST:
+        return False
     return address.is_global
 
 
@@ -207,11 +222,6 @@ async def resolve_public_addresses(host: str, port: int) -> list[str]:
     return addresses
 
 
-SocketOption = (
-    tuple[int, int, int] | tuple[int, int, bytes | bytearray] | tuple[int, int, None, int]
-)
-
-
 class _PinnedBackend(AnyIOBackend):
     """Connects to one address that was already checked, never resolving the host again."""
 
@@ -224,9 +234,10 @@ class _PinnedBackend(AnyIOBackend):
         port: int,
         timeout: float | None = None,  # noqa: ASYNC109 - (httpcore's signature)
         local_address: str | None = None,
-        socket_options: Iterable[SocketOption] | None = None,
-    ) -> httpcore.AsyncNetworkStream:
-        return await super().connect_tcp(
+        socket_options: Iterable[SOCKET_OPTION] | None = None,
+    ) -> AsyncNetworkStream:
+        return await AnyIOBackend.connect_tcp(
+            self,
             self._address,
             port,
             timeout=timeout,
@@ -241,13 +252,16 @@ class HttpDocumentFetcher:
     settings in the environment, and stops reading after 10 KB."""
 
     async def fetch(self, url: str) -> tuple[bytes, Mapping[str, str]]:
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+            port = parts.port or 443
+        except ValueError as error:
+            raise OAuthFetchError("A client document must be an HTTPS URL") from error
         if parts.scheme != "https" or not parts.hostname:
             raise OAuthFetchError("A client document must be an HTTPS URL")
         if parts.username or parts.password or parts.fragment:
             raise OAuthFetchError("A client document URL has a credential or fragment")
         host = parts.hostname
-        port = parts.port or 443
         addresses = await resolve_public_addresses(host, port)
         last: OAuthFetchError | None = None
         for address in addresses:
@@ -268,8 +282,8 @@ class HttpDocumentFetcher:
             network_backend=_PinnedBackend(address),
         )
         try:
-            async with asyncio.timeout(5.0):
-                response = await pool.request(
+            async with asyncio.timeout(FETCH_TIMEOUT):
+                async with pool.stream(
                     "GET",
                     url,
                     headers={
@@ -277,22 +291,27 @@ class HttpDocumentFetcher:
                         "User-Agent": "udl-oauth/1",
                     },
                     extensions={
-                        "timeout": {"connect": 5.0, "read": 5.0, "write": 5.0, "pool": 5.0}
+                        "timeout": {
+                            "connect": FETCH_TIMEOUT,
+                            "read": FETCH_TIMEOUT,
+                            "write": FETCH_TIMEOUT,
+                            "pool": FETCH_TIMEOUT,
+                        }
                     },
-                )
-                if response.status != 200:
-                    raise OAuthFetchError("The client document answered with an error")
-                body = b""
-                async for chunk in response.aiter_stream():
-                    if len(body) + len(chunk) > DOCUMENT_LIMIT:
-                        raise OAuthFetchError("The client document is larger than 10 KB")
-                    body += chunk
-            headers: dict[str, str] = {}
-            for name, value in response.headers:
-                key = name.decode("latin-1").lower()
-                text = value.decode("latin-1")
-                headers[key] = f"{headers[key]}, {text}" if key in headers else text
-            return body, headers
+                ) as response:
+                    if response.status != 200:
+                        raise OAuthFetchError("The client document answered with an error")
+                    body = bytearray()
+                    async for chunk in response.aiter_stream():
+                        if len(body) + len(chunk) > DOCUMENT_LIMIT:
+                            raise OAuthFetchError("The client document is larger than 10 KB")
+                        body.extend(chunk)
+                    headers: dict[str, str] = {}
+                    for name, value in response.headers:
+                        key = name.decode("latin-1").lower()
+                        text = value.decode("latin-1")
+                        headers[key] = f"{headers[key]}, {text}" if key in headers else text
+                    return bytes(body), headers
         except (httpcore.NetworkError, httpcore.TimeoutException) as error:
             raise OAuthFetchError("The client document could not be loaded") from error
         finally:
@@ -315,7 +334,10 @@ def _valid_name(name: object) -> TypeGuard[str]:
 
 
 def _host_of(url: str) -> str:
-    return urlsplit(url).hostname or ""
+    try:
+        return urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
 
 
 def is_loopback_host(host: str) -> bool:
@@ -334,7 +356,11 @@ def redirect_uri_problem(value: object) -> str | None:
     plain HTTP on a loopback host, with a host, no fragment, and no embedded credentials."""
     if not isinstance(value, str) or not value:
         return "A redirect address must be a non-empty string"
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+        _ = parts.port
+    except ValueError:
+        return "A redirect address is not a valid URL"
     if parts.fragment:
         return "A redirect address cannot have a fragment"
     if parts.username or parts.password:
@@ -349,8 +375,12 @@ def redirect_uri_problem(value: object) -> str | None:
 
 
 def _effective_port(parts: SplitResult) -> int | None:
-    if parts.port is not None:
-        return parts.port
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is not None:
+        return port
     return 443 if parts.scheme == "https" else 80 if parts.scheme == "http" else None
 
 
@@ -359,8 +389,11 @@ def redirect_matches(registered: str, requested: str) -> bool:
     address, the same path and query on another port)."""
     if registered == requested:
         return True
-    reg = urlsplit(registered)
-    req = urlsplit(requested)
+    try:
+        reg = urlsplit(registered)
+        req = urlsplit(requested)
+    except ValueError:
+        return False
     if not (reg.scheme == "http" and req.scheme == "http"):
         return False
     if not is_loopback_host(reg.hostname or "") or not is_loopback_host(req.hostname or ""):
@@ -390,6 +423,8 @@ class OAuthServer:
         self._devices: dict[str, DevicePending] = {}
         self._device_codes: dict[str, str] = {}
         self._documents: dict[str, _CachedDocument] = {}
+        self._document_fetch_times: dict[str, list[datetime]] = {}
+        self._document_in_flight = 0
         self._registration = settings.hub.oauth.registration
 
     # -- metadata -----------------------------------------------------------------------------
@@ -446,8 +481,11 @@ class OAuthServer:
         of this hub's MCP endpoints."""
         if not value:
             return None
-        parts = urlsplit(value)
-        issuer = urlsplit(self.issuer)
+        try:
+            parts = urlsplit(value)
+            issuer = urlsplit(self.issuer)
+        except ValueError:
+            return None
         if parts.scheme.lower() != issuer.scheme.lower():
             return None
         if (parts.hostname or "").lower() != (issuer.hostname or "").lower():
@@ -485,9 +523,13 @@ class OAuthServer:
     def _now(self) -> datetime:
         return self._clock.now()
 
-    async def resolve_client(self, client_id: str) -> OAuthClient:
+    async def resolve_client(
+        self, client_id: str, *, address: str = "", persist: bool = True
+    ) -> OAuthClient:
         if _is_cimd_url(client_id):
-            return await self._document_client(client_id)
+            return await self._document_client(client_id, address=address, persist=persist)
+        if not 1 <= len(client_id) <= 2048:
+            raise OAuthError("invalid_client", "Unknown client", 401)
         found = await self._hub.list_records(
             OAuthClient, RecordQuery(where={"client_id": client_id}, limit=1)
         )
@@ -495,13 +537,41 @@ class OAuthServer:
             raise OAuthError("invalid_client", "Unknown client", 401)
         return found[0]
 
-    async def _document_client(self, url: str) -> OAuthClient:
+    def _document_fetch_allowed(self, address: str) -> bool:
+        now = self._now()
+        since = now - DOCUMENT_FETCH_WINDOW
+        recent = [at for at in self._document_fetch_times.get(address, []) if at > since]
+        if recent:
+            self._document_fetch_times[address] = recent
+        else:
+            self._document_fetch_times.pop(address, None)
+        if len(recent) >= DOCUMENT_FETCH_LIMIT:
+            return False
+        self._document_fetch_times.setdefault(address, []).append(now)
+        return True
+
+    async def _document_client(
+        self, url: str, *, address: str = "", persist: bool = True
+    ) -> OAuthClient:
         problem = _cimd_problem(url)
         if problem is not None:
             raise OAuthError("invalid_client", problem, 401)
         now = self._now()
         cached = self._documents.get(url)
         if cached is None or cached.expires_at <= now:
+            if self._document_in_flight >= DOCUMENT_CONCURRENCY:
+                raise OAuthError(
+                    "temporarily_unavailable",
+                    "Too many client document fetches at once",
+                    429,
+                )
+            if not self._document_fetch_allowed(address):
+                raise OAuthError(
+                    "temporarily_unavailable",
+                    "Too many client document fetches: try again in a minute",
+                    429,
+                )
+            self._document_in_flight += 1
             try:
                 body, headers = await self._fetcher.fetch(url)
                 metadata = _parse_document(body, url, headers, now)
@@ -509,6 +579,11 @@ class OAuthServer:
                 raise OAuthError(
                     "invalid_client", "The client document could not be loaded", 401
                 ) from error
+            finally:
+                self._document_in_flight -= 1
+            if url not in self._documents and len(self._documents) >= DOCUMENT_CACHE_MAX:
+                oldest = min(self._documents, key=lambda key: self._documents[key].expires_at)
+                del self._documents[oldest]
             self._documents[url] = metadata
             cached = metadata
         found = await self._hub.list_records(
@@ -543,6 +618,8 @@ class OAuthServer:
                         return again[0]
                     return await self._hub.upsert_record(record)
             return await self._hub.get_record(OAuthClient, record.id) or record
+        if not persist:
+            return record
         return await self._hub.upsert_record(record)
 
     async def note_client_used(self, client: OAuthClient) -> OAuthClient:
@@ -556,14 +633,26 @@ class OAuthServer:
         return client
 
     async def sweep_unused_clients(self) -> int:
-        """Delete registered clients nobody has used within 24 hours."""
-        cutoff = self._now() - CLIENT_SWEEP
+        """Delete expired grants, and registered clients nobody has used within 24 hours unless
+        a grant still uses them."""
+        now = self._now()
+        cutoff = now - CLIENT_SWEEP
+        for grant in await self._hub.list_records(OAuthGrant, RecordQuery()):
+            if grant.refresh_expires_at <= now:
+                await self._hub.delete_record(OAuthGrant, grant.id)
+        granted = {
+            grant.client_id for grant in await self._hub.list_records(OAuthGrant, RecordQuery())
+        }
         removed = 0
         for client in await self._hub.list_records(
             OAuthClient, RecordQuery(where={"source": OAuthClientSource.REGISTERED})
         ):
             last = client.last_used_at or client.created_at
-            if last <= cutoff and await self._hub.delete_record(OAuthClient, client.id):
+            if (
+                client.client_id not in granted
+                and last <= cutoff
+                and await self._hub.delete_record(OAuthClient, client.id)
+            ):
                 removed += 1
         return removed
 
@@ -626,13 +715,15 @@ class OAuthServer:
 
     # -- authorization code flow --------------------------------------------------------------
 
-    async def authorize(self, params: Mapping[str, str]) -> AuthorizeStart:
+    async def authorize(self, params: Mapping[str, str], *, address: str = "") -> AuthorizeStart:
         client_id = params.get("client_id", "")
         redirect_uri = params.get("redirect_uri", "")
         state = params.get("state")
         try:
-            client = await self.resolve_client(client_id)
+            client = await self.resolve_client(client_id, address=address, persist=False)
         except OAuthError as error:
+            if error.status == 429:
+                raise
             raise OAuthClientError("This application is not known to this hub.") from error
         if not any(redirect_matches(one, redirect_uri) for one in client.redirect_uris):
             raise OAuthClientError("This redirect address is not registered for the application.")
@@ -645,7 +736,8 @@ class OAuthServer:
 
         if params.get("response_type") != "code":
             return fail("invalid_request", "response_type must be code")
-        if params.get("code_challenge_method") != "S256" or not params.get("code_challenge"):
+        challenge = params.get("code_challenge", "")
+        if params.get("code_challenge_method") != "S256" or not _valid_code_challenge(challenge):
             return fail("invalid_request", "PKCE with S256 is required")
         resource = self.canonical_resource(params.get("resource"))
         if resource is None:
@@ -655,19 +747,29 @@ class OAuthServer:
             return fail("invalid_scope", "Unknown scope; use read and/or write")
         now = self._now()
         self._prune()
-        if len(self._requests) >= 1024:
-            oldest = min(self._requests.values(), key=lambda one: one.expires_at)
+        own = [
+            one for one in self._requests.values() if one.address == address and not one.answered
+        ]
+        if len(own) >= PER_ADDRESS_REQUESTS:
+            oldest = min(own, key=lambda one: one.expires_at)
             del self._requests[oldest.id]
+        if len(self._requests) >= REQUEST_CAPACITY:
+            raise OAuthError(
+                "temporarily_unavailable",
+                "Too many waiting authorization requests: try again later",
+                429,
+            )
         request = AuthorizationRequest(
             id=uuid4(),
             client_id=client.client_id,
             client_name=client.name,
             redirect_uri=redirect_uri,
             state=state,
-            code_challenge=params["code_challenge"],
+            code_challenge=challenge,
             resource=resource,
             scopes=scopes,
             expires_at=now + REQUEST_LIFETIME,
+            address=address,
         )
         self._requests[request.id] = request
         client = await self.note_client_used(client)
@@ -712,9 +814,11 @@ class OAuthServer:
             )
         return request
 
-    async def page_request(self, request_id: UUID, user: User) -> dict[str, object]:
+    async def page_request(
+        self, request_id: UUID, user: User, *, address: str = ""
+    ) -> dict[str, object]:
         request = self._request(request_id)
-        client = await self._client(request.client_id)
+        client = await self._client(request.client_id, address=address, persist=True)
         workspaces = await self._active_workspaces(user)
         named = self.workspace_of_resource(request.resource)
         if named is not None:
@@ -729,13 +833,15 @@ class OAuthServer:
             "approved": client.approved,
         }
 
-    async def _client(self, client_id: str) -> OAuthClient:
-        found = await self._hub.list_records(
-            OAuthClient, RecordQuery(where={"client_id": client_id}, limit=1)
-        )
-        if not found:
-            raise OAuthClientError("This application is not known to this hub.")
-        return found[0]
+    async def _client(
+        self, client_id: str, *, address: str = "", persist: bool = False
+    ) -> OAuthClient:
+        try:
+            return await self.resolve_client(client_id, address=address, persist=persist)
+        except OAuthError as error:
+            if error.status == 429:
+                raise
+            raise OAuthClientError("This application is not known to this hub.") from error
 
     async def answer_request(
         self,
@@ -745,9 +851,10 @@ class OAuthServer:
         allow: bool,
         workspace: str | None = None,
         scopes: Sequence[str] | None = None,
+        address: str = "",
     ) -> str:
         request = self._request(request_id)
-        client = await self._client(request.client_id)
+        client = await self._client(request.client_id, address=address, persist=True)
         if not client.approved:
             raise NotAllowed(
                 "An admin must allow this program first",
@@ -755,6 +862,7 @@ class OAuthServer:
             )
         if not allow:
             request.answered = True
+            self._requests.pop(request.id, None)
             return self._error_redirect(
                 request.redirect_uri, "access_denied", request.state, "The request was refused"
             )
@@ -778,6 +886,7 @@ class OAuthServer:
                 hint="Choose one or more of: read, write.",
             )
         request.answered = True
+        self._requests.pop(request.id, None)
         raw_code = secrets.token_urlsafe(32)
         now = self._now()
         self._prune()
@@ -828,11 +937,13 @@ class OAuthServer:
         redirect_uri: str,
         code_verifier: str,
         resource: str | None,
+        address: str = "",
     ) -> dict[str, object]:
         found = self._codes.get(hash_token(code))
         if found is None:
             raise OAuthError("invalid_grant", "Unknown authorization code")
         if found.used:
+            found.reused = True
             if found.grant_id is not None:
                 await self._hub.delete_record(OAuthGrant, found.grant_id)
             raise OAuthError("invalid_grant", "This authorization code was already used")
@@ -846,9 +957,12 @@ class OAuthServer:
             raise OAuthError("invalid_grant", "The resource does not match")
         if not _pkce_matches(code_verifier, found.code_challenge):
             raise OAuthError("invalid_grant", "The PKCE verifier does not match")
+        found.used = True
         try:
-            client = await self.resolve_client(client_id)
+            client = await self.resolve_client(client_id, address=address)
         except OAuthError as error:
+            if error.status == 429:
+                raise
             raise OAuthError("invalid_client", error.description, 401) from error
         if not client.approved:
             raise OAuthError("invalid_client", "An admin must allow this program first", 401)
@@ -862,7 +976,6 @@ class OAuthServer:
         membership = await self._membership(user, str(found.workspace))
         if membership is None:
             raise OAuthError("invalid_grant", "The person is no longer a member of that workspace")
-        found.used = True
         grant, response = await self._new_grant(
             user=user,
             client_id=client_id,
@@ -871,6 +984,9 @@ class OAuthServer:
             resource=found.resource,
         )
         found.grant_id = grant.id
+        if found.reused:
+            await self._hub.delete_record(OAuthGrant, grant.id)
+            raise OAuthError("invalid_grant", "This authorization code was already used")
         client = await self.note_client_used(client)
         return response
 
@@ -911,7 +1027,12 @@ class OAuthServer:
         }
 
     async def refresh_grant(
-        self, *, refresh_token: str, client_id: str, resource: str | None = None
+        self,
+        *,
+        refresh_token: str,
+        client_id: str,
+        resource: str | None = None,
+        address: str = "",
     ) -> dict[str, object]:
         parsed = _parse_refresh(refresh_token)
         if parsed is None:
@@ -927,8 +1048,10 @@ class OAuthServer:
         if grant.client_id != client_id:
             raise OAuthError("invalid_grant", "This refresh token belongs to another client")
         try:
-            client = await self.resolve_client(client_id)
+            client = await self.resolve_client(client_id, address=address)
         except OAuthError as error:
+            if error.status == 429:
+                raise
             raise OAuthError("invalid_client", error.description, 401) from error
         if not client.approved:
             raise OAuthError("invalid_client", "An admin must allow this program first", 401)
@@ -954,28 +1077,39 @@ class OAuthServer:
         access = f"{OAUTH_ACCESS_PREFIX}{secrets.token_urlsafe(32)}"
         secret = secrets.token_urlsafe(32)
         refresh = f"{OAUTH_REFRESH_PREFIX}{family}.{secret}"
-        updated = grant.model_copy(
-            update={
-                "access_hash": hash_token(access),
-                "access_expires_at": now + ACCESS_LIFETIME,
-                "refresh_hash": hash_token(refresh),
-                "refresh_expires_at": now + REFRESH_LIFETIME,
-                "last_used_at": now,
-            }
-        )
-        if not await self._hub.swap_record(grant, updated):
-            await self._hub.delete_record(OAuthGrant, grant.id)
-            raise OAuthError(
-                "invalid_grant", "This refresh token was already used; the grant is revoked"
+        old_hash = grant.refresh_hash
+        for _attempt in range(5):
+            updated = grant.model_copy(
+                update={
+                    "access_hash": hash_token(access),
+                    "access_expires_at": now + ACCESS_LIFETIME,
+                    "refresh_hash": hash_token(refresh),
+                    "refresh_expires_at": now + REFRESH_LIFETIME,
+                    "last_used_at": now,
+                }
             )
-        client = await self.note_client_used(client)
-        return {
-            "access_token": access,
-            "token_type": "Bearer",
-            "expires_in": int(ACCESS_LIFETIME.total_seconds()),
-            "refresh_token": refresh,
-            "scope": " ".join(grant.scopes),
-        }
+            if await self._hub.swap_record(grant, updated):
+                client = await self.note_client_used(client)
+                return {
+                    "access_token": access,
+                    "token_type": "Bearer",
+                    "expires_in": int(ACCESS_LIFETIME.total_seconds()),
+                    "refresh_token": refresh,
+                    "scope": " ".join(grant.scopes),
+                }
+            again = await self._hub.list_records(
+                OAuthGrant, RecordQuery(where={"family_hash": family_hash}, limit=1)
+            )
+            if not again:
+                raise OAuthError("invalid_grant", "This refresh token is no longer valid")
+            current = again[0]
+            if current.refresh_hash != old_hash:
+                await self._hub.delete_record(OAuthGrant, current.id)
+                raise OAuthError(
+                    "invalid_grant", "This refresh token was already used; the grant is revoked"
+                )
+            grant = current
+        raise OAuthError("invalid_grant", "This refresh token could not be rotated; try again")
 
     async def revoke(self, token: str) -> None:
         """Revoke the grant that issued `token` (an access or refresh token); unknown tokens
@@ -1071,7 +1205,7 @@ class OAuthServer:
     # -- device grant -------------------------------------------------------------------------
 
     async def device_authorization(
-        self, *, client_id: str, scope: str | None, name: str | None
+        self, *, client_id: str, scope: str | None, name: str | None, address: str = ""
     ) -> dict[str, object]:
         if client_id != DEVICE_CLIENT:
             raise OAuthError("invalid_client", "Unknown client", 401)
@@ -1083,10 +1217,17 @@ class OAuthServer:
             raise OAuthError("invalid_request", "name must be 1 to 80 printable characters")
         self._prune()
         now = self._now()
-        if len(self._devices) >= 1024:
-            oldest = min(self._devices.values(), key=lambda one: one.expires_at)
-            del self._devices[oldest.device_hash]
+        own = [one for one in self._devices.values() if one.address == address]
+        if len(own) >= PER_ADDRESS_REQUESTS:
+            oldest = min(own, key=lambda one: one.expires_at)
+            self._devices.pop(oldest.device_hash, None)
             self._device_codes.pop(oldest.user_code, None)
+        if len(self._devices) >= REQUEST_CAPACITY:
+            raise OAuthError(
+                "temporarily_unavailable",
+                "Too many waiting device requests: try again later",
+                429,
+            )
         user_code = _new_user_code()
         while user_code in self._device_codes:
             user_code = _new_user_code()
@@ -1099,6 +1240,7 @@ class OAuthServer:
             name=token_name,
             scopes=scopes,
             expires_at=now + DEVICE_LIFETIME,
+            address=address,
         )
         self._devices[digest] = pending
         self._device_codes[user_code] = digest
@@ -1128,6 +1270,7 @@ class OAuthServer:
         pending = self._device(code)
         return {
             "client_name": "udl CLI",
+            "name": pending.name,
             "scopes": list(pending.scopes),
             "workspaces": await self._active_workspaces(user),
         }
@@ -1176,7 +1319,8 @@ class OAuthServer:
         if pending is None:
             raise OAuthError("expired_token", "This device code has expired or is unknown")
         if pending.denied:
-            del self._devices[digest]
+            self._devices.pop(digest, None)
+            self._device_codes.pop(pending.user_code, None)
             raise OAuthError("access_denied", "The request was refused")
         now = self._now()
         if not pending.approved:
@@ -1193,6 +1337,9 @@ class OAuthServer:
             raise OAuthError("expired_token", "This device code was already used")
         if pending.granted_scopes is None:
             raise OAuthError("expired_token", "This device code was already used")
+        pending.issued = True
+        self._devices.pop(digest, None)
+        self._device_codes.pop(pending.user_code, None)
         tokens = AccessTokens(self._hub, clock=self._clock)
         try:
             issued = await tokens.issue(
@@ -1204,8 +1351,6 @@ class OAuthServer:
             )
         except NotAllowed as error:
             raise OAuthError("access_denied", str(error)) from error
-        pending.issued = True
-        del self._devices[digest]
         return {
             "access_token": issued.token,
             "token_type": "Bearer",
@@ -1228,7 +1373,11 @@ def _is_cimd_url(value: str) -> bool:
 
 
 def _cimd_problem(url: str) -> str | None:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        _ = parts.port
+    except ValueError:
+        return "A client metadata address must be a valid HTTPS URL"
     if parts.scheme != "https" or not parts.hostname:
         return "A client metadata address must be HTTPS"
     if parts.username or parts.password or parts.fragment:
@@ -1307,10 +1456,14 @@ def _parse_scopes(value: str | None) -> tuple[TokenScope, ...] | None:
     return tuple(scopes) if scopes else None
 
 
+def _valid_code_challenge(challenge: str) -> bool:
+    return len(challenge) == 43 and re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge) is not None
+
+
 def _pkce_matches(verifier: str, challenge: str) -> bool:
     if not 43 <= len(verifier) <= 128:
         return False
-    if not re.fullmatch(r"[A-Za-z0-9\-._~]+", verifier):
+    if not verifier.isascii() or not re.fullmatch(r"[A-Za-z0-9\-._~]+", verifier):
         return False
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
