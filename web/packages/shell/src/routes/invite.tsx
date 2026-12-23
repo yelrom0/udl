@@ -177,7 +177,7 @@ function InvitePage() {
 			}
 			await finishPasskeyInvite(token, result.credential, "Passkey");
 			heldAccepted = true;
-			usePeople.getState().setPerson(false);
+			usePeople.getState().resetViewer();
 			session.setState({ state: "signed-in" });
 			void navigate({ to: "/account" }).then(() => {
 				heldToken = null;
@@ -217,7 +217,7 @@ function InvitePage() {
 					codes={codes}
 					onDone={() => {
 						heldAccepted = true;
-						usePeople.getState().setPerson(false);
+						usePeople.getState().resetViewer();
 						session.setState({ state: "signed-in" });
 						void navigate({ to: "/account" }).then(() => {
 							heldToken = null;

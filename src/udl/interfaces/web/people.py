@@ -50,13 +50,16 @@ from udl.interfaces.web.sessions import (
     browser_label,
     check_write_origin,
     client_of,
+    current_workspace_name,
     renew_session_cookie,
     set_person_session_cookie,
     tokens_for_request,
 )
 from udl.people.credentials import consume_recovery_code, consume_totp
+from udl.people.grants import readable_areas, statements_for
 from udl.people.lockout import Lockout
 from udl.people.oauth_server import OAuthServer
+from udl.people.principals import current_principal
 from udl.people.records import (
     AccessToken,
     Invite,
@@ -688,6 +691,23 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         totp = await totp_credential(user)
         sessions = await person_sessions().for_user(user.id)
         tokens = await user_tokens(user)
+        principal = current_principal.get()
+        workspace_name = current_workspace_name()
+        try:
+            workspace_service = await services.get(workspace_name)
+        except DoesNotExist, NotAllowed:
+            workspace_service = None
+        statements = (
+            await statements_for(
+                principal,
+                workspace_name,
+                hub=hub,
+                db=workspace_service.db,
+                registry=workspace_service.registry,
+            )
+            if principal is not None and workspace_service is not None
+            else ()
+        )
         return answer(
             request,
             {
@@ -709,6 +729,12 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 },
                 "sessions": [_session_json(item, session.id) for item in sessions],
                 "tokens": [_token_json(item) for item in tokens],
+                "reads": readable_areas(
+                    statements,
+                    workspace_service.operations
+                    if workspace_service is not None
+                    else app.state.service.operations,
+                ),
             },
         )
 

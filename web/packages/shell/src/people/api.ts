@@ -85,6 +85,7 @@ export interface Account {
 	readonly totp: { readonly configured: boolean; readonly confirmed: boolean };
 	readonly sessions: readonly SessionInfo[];
 	readonly tokens: readonly TokenInfo[];
+	readonly reads: readonly string[];
 }
 
 export interface TokenIssued {
@@ -435,6 +436,7 @@ export async function getAccount(): Promise<Account> {
 		},
 		sessions: list(body.sessions, "sessions").map(parseSession),
 		tokens: list(body.tokens, "tokens").map(parseToken),
+		reads: strings(body.reads, "reads"),
 	};
 }
 

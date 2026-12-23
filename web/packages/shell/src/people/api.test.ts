@@ -69,6 +69,7 @@ const account = {
 			last_used_at: null,
 		},
 	],
+	reads: ["downloads", "events"],
 };
 
 describe("people API answers", () => {

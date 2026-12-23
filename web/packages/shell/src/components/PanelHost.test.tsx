@@ -5,13 +5,26 @@
  * closes.
  */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Mount, PanelProps, PluginIdentity } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { usePeople } from "../people/store";
 import { type Contribution, Registry } from "../plugins/registry";
 import { DEFAULT_WIDTH, isOpen, openPanel, panels } from "../stores/panels";
+import { plugins, setPlugins, type UIPluginInfo } from "../stores/plugins";
 import { startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import { PanelButtons, PanelHost } from "./PanelHost";
+
+const ORCH_INFO: UIPluginInfo = {
+	name: "orch",
+	version: "0.1.0",
+	base_url: "/ui/plugins/orch/",
+	entry_url: "/ui/plugins/orch/index.js",
+	styles: [],
+	isolation: "shadow",
+	contributes: {},
+	plugin: "orch",
+};
 
 const ORCH: PluginIdentity = { name: "orch", version: "0.1.0", baseUrl: "/ui/plugins/orch/" };
 const HELP: PluginIdentity = { name: "help", version: "1.0.0", baseUrl: "/ui/plugins/help/" };
@@ -60,6 +73,8 @@ beforeEach(() => {
 	startFakingMatchMedia();
 	localStorage.clear();
 	panels.setState({ open: [], width: DEFAULT_WIDTH });
+	usePeople.setState({ viewer: "unknown", hubAdmin: false, reads: [] });
+	plugins.setState({ manifests: [], problems: [], errors: [], loaded: false });
 	vi.restoreAllMocks();
 });
 
@@ -184,6 +199,21 @@ describe("the panel host", () => {
 		expect(panels.getState().width).toBe(DEFAULT_WIDTH + 60);
 	});
 
+	it("draws an open panel only when the person may read its plugin's area", async () => {
+		setPlugins([ORCH_INFO], []);
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [] });
+		const { registry } = registryWith("orch/chat", ORCH, "Chat", "Ctrl+J");
+		openPanel("orch/chat");
+
+		render(<PanelHost registry={registry} />);
+		expect(screen.queryByRole("complementary", { name: "Chat" })).toBeNull();
+
+		act(() => {
+			usePeople.setState({ reads: ["orch"] });
+		});
+		await screen.findByRole("complementary", { name: "Chat" });
+	});
+
 	it("stops listening to the pointer when a panel goes in the middle of a drag", () => {
 		// (Ctrl+J closes it while the edge is held: the page must not keep resizing a panel that
 		// is gone, nor leave a listener on `document` for the next move.)
@@ -236,5 +266,19 @@ describe("the navbar's panel buttons", () => {
 		render(<PanelButtons registry={new Registry()} />);
 
 		expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
+	});
+
+	it("draws a panel's button only when the person may read its plugin's area", async () => {
+		setPlugins([ORCH_INFO], []);
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [] });
+		const { registry } = registryWith("orch/chat", ORCH, "Chat", "Ctrl+J");
+
+		render(<PanelButtons registry={registry} />);
+		expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
+
+		act(() => {
+			usePeople.setState({ reads: ["orch"] });
+		});
+		await screen.findByRole("button", { name: "Chat" });
 	});
 });
