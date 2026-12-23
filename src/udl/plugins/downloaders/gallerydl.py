@@ -366,7 +366,15 @@ class _NewFiles:
         return [path for path in self.folder.rglob("*") if path.is_file()]
 
     def size(self) -> int:
-        return sum(path.stat().st_size for path in self._files() if path not in self.before)
+        total = 0
+        for path in self._files():
+            if path in self.before:
+                continue
+            try:
+                total += path.stat().st_size
+            except FileNotFoundError:
+                continue
+        return total
 
 
 # ---------------------------------------------------------------------------------------------
