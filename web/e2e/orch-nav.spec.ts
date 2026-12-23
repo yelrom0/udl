@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { holdInbox, inbox } from "./helpers";
 
 /**
  * The drawer's question count (29.7's follow-up): the Q&A entry carries how many questions are
@@ -61,18 +62,17 @@ async function ask(page: Page, title: string): Promise<string> {
 test("the nav counts the open questions, up when one is asked and down when it is answered", async ({
 	page,
 }) => {
+	const held = await holdInbox(page);
 	await page.goto("/ui/");
 	await seeded(page);
+	await held.held;
 
-	// (The count comes from the inbox's own read: the open questions in the response are what
+	// (The count comes from the new page's own read: the open questions in the response are what
 	// the badge must show, and the badge is read with a poll that can fail — the nav link is
 	// static, so a single read after it races the page's fetch and its re-render.)
-	const read = page.waitForResponse(
-		(one) => one.url().includes("/plugins/orch/inbox") && one.request().method() === "POST",
-		{ timeout: 30_000 },
-	);
 	await page.goto("/ui/p/orch/inbox");
-	const said = (await (await read).json()) as { questions?: { state: string }[] };
+	const said = await inbox(page);
+	held.release();
 	const open = (said.questions ?? []).filter((one) => one.state === "open").length;
 	await expect(page.getByRole("link", { name: /^Q&A/ })).toBeVisible();
 	await expect.poll(async () => await badge(page)).toBe(open);

@@ -32,6 +32,7 @@ from udl.automations.subscriptions import Subscription
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.errors import DatabaseError, NetworkError, ReauthRequired
+from udl.integrations.models import ConnectAccountRequest
 from udl.integrations.watchers import (
     MAX_BACKOFF,
     PluginState,
@@ -492,6 +493,79 @@ async def test_refused_credentials_stop_the_watcher_until_the_account_is_connect
     await settle(clock)
 
     assert [event.account_id for event in await events(service)] == [work.id]
+
+
+async def test_a_watcher_runs_with_the_new_record_after_a_reconnection(
+    service: UDLService,
+    fakes: Fakes,
+    clock: FakeClock,
+    watching: asyncio.Event,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = await source(service, "work")
+    await subscribe(service)
+    seen: list[datetime | None] = []
+    original = fakes.plugin.watch
+
+    async def watch(
+        self: FakeIntegration,
+        account: AccountHandle[FakeAccountOptions],
+        events: EventSink,
+        state: StateStore[Any],
+    ) -> None:
+        seen.append(account.account.connected_at)
+        await original(self, account, events, state)
+
+    monkeypatch.setattr(fakes.plugin, "watch", watch)
+    await settle(clock)
+    assert seen == [work.connected_at]
+
+    await clock.advance(timedelta(seconds=1))
+    await service.connect_account(
+        ConnectAccountRequest.model_validate(
+            {
+                "integration": "fake",
+                "name": "work",
+                "method": "tokens",
+                "tokens": {"api_key": "key-1234"},
+                "reconnect": True,
+            }
+        )
+    )
+    await settle(clock)
+
+    found = await service.accounts.get("fake:work")
+    assert found.connected_at != work.connected_at
+    assert seen == [work.connected_at, found.connected_at]
+
+
+async def test_refused_credentials_after_a_reconnection_mark_the_account_and_tell_once(
+    service: UDLService, fakes: Fakes, clock: FakeClock, watching: asyncio.Event
+) -> None:
+    await source(service, "work")
+    await subscribe(service)
+    await settle(clock)
+
+    await clock.advance(timedelta(seconds=1))
+    await service.connect_account(
+        ConnectAccountRequest.model_validate(
+            {
+                "integration": "fake",
+                "name": "work",
+                "method": "tokens",
+                "tokens": {"api_key": "key-1234"},
+                "reconnect": True,
+            }
+        )
+    )
+    await settle(clock)
+    fakes.plugin.feed("work").fail(ReauthRequired("The token was revoked"))
+    await settle(clock)
+
+    found = await service.accounts.get("fake:work")
+    assert found.status is AccountStatus.NEEDS_REAUTH
+    assert len(await events(service, "udl.account.needs_reauth")) == 1
+    assert await states(service) == {"fake:work": WatcherState.STOPPED}
 
 
 # ---------------------------------------------------------------------------------------------
