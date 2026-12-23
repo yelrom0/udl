@@ -49,6 +49,7 @@ from udl.errors import DoesNotExist, NotAllowed, PluginError
 if TYPE_CHECKING:
     from udl.core.service import UDLService
     from udl.people.permissions import PermissionInfo
+    from udl.people.principals import Principal
     from udl.plugins.registry import PluginRegistry
 
 log = logging.getLogger(__name__)
@@ -317,6 +318,8 @@ class OperationHints(BaseModel):
     mcp: bool = True
     """It is an MCP tool (False: a merge, or a power command, is the person's own: no tool, and
     it refuses an MCP or automation caller itself)."""
+    owner_only: bool = False
+    """Only the server's owner (the API key, or a request with no key set) may call it."""
     permission: str | None = None
     """The permission it needs, when the area's own (`<area>.read`, `.write` or `.admin`) is not
     the right one (e.g. `sessions.read` for reading a transcript)."""
@@ -457,6 +460,45 @@ class Operation:
         return replace(self, name=f"{namespace}_{self.name}", namespace=namespace, kind=kind)
 
 
+_SCOPE_RANK: Final = {"read": 0, "write": 1, "admin": 2}
+"""A personal token's scope ladder: a wider scope includes the narrower ones."""
+
+
+def required_scope(hints: OperationHints) -> str:
+    """The narrowest scope a personal token needs to call an operation with these hints."""
+    if hints.read_only:
+        return "read"
+    if hints.admin:
+        return "admin"
+    return "write"
+
+
+def scope_allows(scopes: frozenset[str] | None, needed: str) -> bool:
+    """Whether `scopes` (None: not limited) allow a token to use `needed`."""
+    if scopes is None:
+        return True
+    rank = _SCOPE_RANK[needed]
+    return any(_SCOPE_RANK.get(scope, -1) >= rank for scope in scopes)
+
+
+def refuse_scopes(who: Principal, name: str, hints: OperationHints) -> None:
+    """Refuse a principal its scopes or the owner-only rule do not allow for `name`."""
+    from udl.people.principals import PrincipalKind
+
+    if hints.owner_only and who.kind is not PrincipalKind.OWNER:
+        raise NotAllowed(
+            f"Only the server's owner may run {name}",
+            hint="This changes how the browser signs in; the owner's key does it.",
+        )
+    if who.scopes is not None:
+        needed = required_scope(hints)
+        if not scope_allows(who.scopes, needed):
+            raise NotAllowed(
+                f"{name} needs a token with the {needed} scope",
+                hint=f"Issue a token with the {needed} scope for this.",
+            )
+
+
 def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> OperationMethod:
     """`method`, refusing an agent any operation its role does not allow, and refusing local
     operations in a workspace that is not allowed local work. The role table is orch's (27.2);
@@ -471,15 +513,17 @@ def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> Op
 
     @functools.wraps(method)
     async def refuse(service: UDLService, request: BaseModel, **extra: object) -> BaseModel:
-        from udl.interfaces.security import current_principal
+        from udl.people.principals import current_principal
 
         if hints.local:
             service.require_local()
         who = current_principal.get()
-        if who is not None and who.is_agent:
-            from udl.plugins.apps.orch.tokens import refused
+        if who is not None:
+            refuse_scopes(who, name, hints)
+            if who.is_agent:
+                from udl.plugins.apps.orch.tokens import refused
 
-            refused(who, name, admin=hints.admin)
+                refused(who, name, admin=hints.admin)
         return await method(service, request, **extra)
 
     setattr(refuse, "_udl_role_bound", True)  # noqa: B010  (a marker, so it is not wrapped twice)

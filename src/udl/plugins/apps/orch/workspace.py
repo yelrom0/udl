@@ -32,7 +32,7 @@ from udl.db.manager import DBManager
 from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
 from udl.hosts import Host, HostName, HostShell, HostTransport
 from udl.hosts.shell import ResourceLimits, enforces, scope_of, unit_name
-from udl.interfaces.security import current_principal
+from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.links import pull_ref
 from udl.plugins.apps.orch.models import (

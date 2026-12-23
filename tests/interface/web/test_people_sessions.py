@@ -35,6 +35,7 @@ from udl.auth.totp import totp
 from udl.config import APISettings, WebSettings
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
+from udl.errors import DuplicateKey
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
@@ -652,6 +653,43 @@ async def test_setting_up_a_second_factor_twice_before_confirming_replaces_the_f
     assert await harness.secrets.get(first_ref) is None
     assert await harness.secrets.get(records[0].secret) is not None
     assert first_secret != second_secret
+
+
+async def test_a_failed_first_second_factor_write_leaves_no_new_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        alice = (await hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+        existing = await hub.list_records(TotpCredential, RecordQuery(where={"user_id": alice.id}))
+        await hub.delete_record(TotpCredential, existing[0].id)
+        before = set(await harness.secrets.list())
+        original = hub.upsert_record
+
+        async def failing_upsert(record: Record) -> Record:
+            if isinstance(record, TotpCredential):
+                raise DuplicateKey("already set up")
+            return await original(record)
+
+        monkeypatch.setattr(hub, "upsert_record", failing_upsert)
+        setup = await client.post("/auth/account/totp/setup", json={}, headers=headers)
+        after = set(await harness.secrets.list())
+
+    assert setup.status_code == 409, setup.text
+    assert after == before
+
+
+async def test_people_routes_refuse_a_hub_without_people_sessions(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, app):
+        app.state.person_sessions = None
+        answer = await sign_in(client, clock)
+        stored = await hub.list_records(PersonSession, RecordQuery())
+
+    assert answer.status_code == 403, answer.text
+    assert "no people sessions" in answer.text.lower()
+    assert stored == []
 
 
 async def test_a_second_factor_can_be_set_up_confirmed_and_replaced(tmp_path: Path) -> None:

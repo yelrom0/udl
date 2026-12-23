@@ -57,18 +57,23 @@ async def test_the_mcp_route_takes_the_key_as_a_bearer_token(tmp_path: Path) -> 
     assert bearer.status_code != 401  # (past the key: the MCP app answers the request itself)
 
 
-async def test_the_x_api_key_wins_when_both_headers_are_sent(tmp_path: Path) -> None:
-    """A request that sends both is held to `X-API-Key`: the bearer form is the fallback."""
+async def test_two_different_headers_are_refused(tmp_path: Path) -> None:
+    """A request that sends both headers with different credentials is refused, not one quietly
+    winning (32.6). The same credential in both is one credential."""
     async with client_for(keyed(tmp_path)) as client:
-        both = await client.get(
+        different = await client.get(
             "/sites", headers={"X-API-Key": "s3cret", "Authorization": "Bearer nope"}
         )
-        only_header = await client.get(
+        other = await client.get(
             "/sites", headers={"X-API-Key": "nope", "Authorization": "Bearer s3cret"}
         )
+        same = await client.get(
+            "/sites", headers={"X-API-Key": "s3cret", "Authorization": "Bearer s3cret"}
+        )
 
-    assert both.status_code == 200
-    assert only_header.status_code == 401
+    assert different.status_code == 401
+    assert other.status_code == 401
+    assert same.status_code == 200
 
 
 async def test_the_api_key_may_come_as_a_bearer_token(tmp_path: Path) -> None:
