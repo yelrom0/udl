@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { SIGNED_IN } from "./helpers";
 
 /**
@@ -13,6 +13,14 @@ import { SIGNED_IN } from "./helpers";
  */
 
 test.use({ storageState: SIGNED_IN });
+
+/** This run's name: the project's, plus the repeat and retry when they are not the first. */
+function run(testInfo: TestInfo): string {
+	const parts = [testInfo.project.name];
+	if (testInfo.repeatEachIndex !== 0) parts.push(String(testInfo.repeatEachIndex));
+	if (testInfo.retry !== 0) parts.push(String(testInfo.retry));
+	return parts.join("-");
+}
 
 /** The plugin's own element, by its accessible name, in its shadow root. */
 function named(page: Page, name: string) {
@@ -92,7 +100,7 @@ async function seed(page: Page, run: string): Promise<Seeded> {
 test("the tree draws who reports to whom, and a drag gives an agent to a manager (29.6)", async ({
 	page,
 }, testInfo) => {
-	const { manager, agent } = await seed(page, testInfo.project.name);
+	const { manager, agent } = await seed(page, run(testInfo));
 
 	await page.goto("/ui/p/orch/agents");
 
@@ -136,7 +144,7 @@ test("the tree draws who reports to whom, and a drag gives an agent to a manager
 test("an agent's page draws its queue, its sizes and its points (29.6)", async ({
 	page,
 }, testInfo) => {
-	const { agent, task } = await seed(page, testInfo.project.name);
+	const { agent, task } = await seed(page, run(testInfo));
 
 	await page.goto(`/ui/p/orch/agents/${agent}`);
 
@@ -154,9 +162,9 @@ test("an agent's page draws its queue, its sizes and its points (29.6)", async (
 test("an agent is made through the page's own form, and paused from it (29.6)", async ({
 	page,
 }, testInfo) => {
-	const run = testInfo.project.name;
-	const { manager } = await seed(page, run);
-	const made = `made-agents-${run}`;
+	const name = run(testInfo);
+	const { manager } = await seed(page, name);
+	const made = `made-agents-${name}`;
 
 	await page.goto("/ui/p/orch/agents");
 	await page.getByRole("button", { name: "New agent" }).click();
@@ -199,7 +207,7 @@ test("an agent is made through the page's own form, and paused from it (29.6)", 
 test("a manager takes two reports by a drag, and both are drawn under it (29.6)", async ({
 	page,
 }, testInfo) => {
-	const { manager, agent, spare } = await seed(page, testInfo.project.name);
+	const { manager, agent, spare } = await seed(page, run(testInfo));
 
 	await page.goto("/ui/p/orch/agents");
 	// (Both start under the humans; one is given to the manager, and the other follows it.)
@@ -246,7 +254,7 @@ test("a manager takes two reports by a drag, and both are drawn under it (29.6)"
 test("an agent's fallback models are edited on its page and kept in order (44.2)", async ({
 	page,
 }, testInfo) => {
-	const { agent } = await seed(page, testInfo.project.name);
+	const { agent } = await seed(page, run(testInfo));
 	await page.goto(`/ui/p/orch/agents/${agent}`);
 
 	await page.getByRole("button", { name: "Edit" }).click();
@@ -280,7 +288,7 @@ test("an agent's fallback models are edited on its page and kept in order (44.2)
 test("an agent's page says its current model, what it switched from, and clears an outage without a reload (44.2)", async ({
 	page,
 }, testInfo) => {
-	const { agent } = await seed(page, testInfo.project.name);
+	const { agent } = await seed(page, run(testInfo));
 	await call(page, "set_agent", { name: agent, model: "one" });
 	const until = "2026-12-24T08:00:00Z";
 	let switched = false;
@@ -334,7 +342,7 @@ test("an agent's page says its current model, what it switched from, and clears 
 test("says what each agent has left, from udl's own usage (29.6-usage)", async ({
 	page,
 }, testInfo) => {
-	const { agent, spare } = await seed(page, testInfo.project.name);
+	const { agent, spare } = await seed(page, run(testInfo));
 
 	await page.goto("/ui/p/orch/agents");
 	const row = named(page, spare);
