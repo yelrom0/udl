@@ -130,6 +130,22 @@ async def until(
     raise AssertionError("it never happened")
 
 
+async def eventually(
+    check: Callable[[], Awaitable[object] | object], *, limit: float = 5.0
+) -> None:
+    """Wait for `check` without moving the fake clock (so a lease cannot expire while waiting)."""
+    deadline = time.monotonic() + limit
+    while True:
+        found = check()
+        if inspect.isawaitable(found):
+            found = await found
+        if found:
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError("it never happened")
+        await asyncio.sleep(0.005)
+
+
 def fire_events(service: UDLService) -> Callable[[], Awaitable[list[EventRecord]]]:
     async def check() -> list[EventRecord]:
         return await service.db.list_records(
@@ -1233,15 +1249,15 @@ async def test_the_status_reports_each_workspace_runtime_separately(
     await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
     try:
         async with WorkspaceRuntimes(services) as runtimes:
-            await until(lambda: runtimes.runtime("a") is not None, clock)
-            await until(lambda: runtimes.runtime("b") is not None, clock)
+            await eventually(lambda: runtimes.runtime("a") is not None)
+            await eventually(lambda: runtimes.runtime("b") is not None)
 
             def active(name: str) -> bool:
                 runtime = runtimes.runtime(name)
                 return runtime is not None and runtime.active
 
-            await until(lambda: active("a"), clock)
-            await until(lambda: active("b"), clock)
+            await eventually(lambda: active("a"))
+            await eventually(lambda: active("b"))
 
             statuses, error = await runtimes.status_report()
             assert error is None
