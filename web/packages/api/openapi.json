@@ -3768,7 +3768,9 @@
           "ambiguous_account",
           "challenge_required",
           "provider_unavailable",
-          "login_by_hand"
+          "login_by_hand",
+          "request_too_large",
+          "server_busy"
         ],
         "title": "ErrorCode",
         "type": "string"
