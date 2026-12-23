@@ -22,6 +22,7 @@ tests/contract/test_runner_contract.py is the behaviour every runner must have.
 """
 
 # System Imports
+import re
 import shlex
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -71,6 +72,7 @@ __all__ = [
     "TurnReason",
     "Usage",
     "lines",
+    "says_model_gone",
 ]
 
 
@@ -285,6 +287,43 @@ class RunnerFailed(AgentEvent):
     kind: Literal["runner_failed"] = "runner_failed"
     message: str
     """What went wrong."""
+    model_gone: bool = False
+    """Whether the model can't be used with this account: it doesn't exist, isn't available any
+    more, or the account behind it is out of credit (402) (44.1)."""
+
+
+_MODEL_GONE: tuple[str, ...] = (
+    "model not found",
+    "model is not available",
+    "model isn't available",
+    "model unavailable",
+    "unknown model",
+    "no such model",
+    "model does not exist",
+    "no endpoints found",
+    "model is not there",
+    "does not exist or you do not have access",
+    "invalid model",
+    "model not supported",
+    "model is not supported",
+)
+"""Phrases a harness's failure uses when the model itself is gone (44.1)."""
+
+
+def says_model_gone(message: str) -> bool:
+    """Whether a harness's failure message says the model itself is gone (44.1)."""
+    lower = message.lower()
+    if any(phrase in lower for phrase in _MODEL_GONE):
+        return True
+    if "may not exist" in lower and "model" in lower:
+        # (The phrase alone fits "the file may not exist"; a model has to be near it.)
+        return bool(re.search(r"(model.{0,60}may not exist|may not exist.{0,60}model)", lower))
+    if "selected model" in lower:
+        return any(
+            word in lower
+            for word in ("not ", "unavailable", "unknown", "invalid", "gone", "no such")
+        )
+    return False
 
 
 class RunnerHealth(_Model):

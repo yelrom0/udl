@@ -564,6 +564,17 @@
             "description": "The task it waits for, while `when` is `after` (it becomes `now` when that one merges).",
             "title": "After"
           },
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent it is about, when it is about one (44.2's model ask)."
+          },
           "assignee": {
             "anyOf": [
               {
@@ -929,6 +940,24 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "fallback_after": {
+            "$ref": "#/components/schemas/Duration-Output",
+            "default": "PT10M",
+            "description": "How long a limit may be before another model is tried (44.1): a shorter one waits."
+          },
+          "fallback_retry": {
+            "$ref": "#/components/schemas/Duration-Output",
+            "default": "PT1H",
+            "description": "How long an outage lasts when the harness gave no time (44.1)."
+          },
+          "fallbacks": {
+            "description": "Other models to try, in order, when this one is out of quota or gone (44.1).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Fallbacks",
+            "type": "array"
+          },
           "host": {
             "default": "local",
             "description": "The host it runs on (udl.hosts; local is where udl runs).",
@@ -1030,6 +1059,20 @@
             "$ref": "#/components/schemas/Agent",
             "description": "The agent."
           },
+          "current_model": {
+            "default": "",
+            "description": "The model it is on now: its session's, or its first choice when it has none (44.2).",
+            "title": "Current Model",
+            "type": "string"
+          },
+          "outages": {
+            "description": "The models that are out for it now, earliest back first (44.2).",
+            "items": {
+              "$ref": "#/components/schemas/ModelOutageShape"
+            },
+            "title": "Outages",
+            "type": "array"
+          },
           "queue": {
             "description": "Its tasks, in the order it will work them.",
             "items": {
@@ -1061,6 +1104,12 @@
             "$ref": "#/components/schemas/AgentStatus",
             "description": "What it is doing now (derived: never stored)."
           },
+          "switched_from": {
+            "default": "",
+            "description": "The model it switched from, when its session is on another model (44.2).",
+            "title": "Switched From",
+            "type": "string"
+          },
           "usage": {
             "default": "",
             "description": "What it has left, in one line (27.14: `$3.36 of $8 left`, or `412 of 1,000 requests\nleft, resets 11:00`); empty for an agent with nothing to measure.",
@@ -1079,15 +1128,42 @@
         "additionalProperties": false,
         "description": "What an agent is doing, in a line (28.4's inbox strip): who it is, what it is, and what it\nis on \u2014 derived from its session, never stored.",
         "properties": {
+          "current_model": {
+            "default": "",
+            "description": "The model it is on now: its session's, or its first choice when it has none (44.2).",
+            "title": "Current Model",
+            "type": "string"
+          },
           "line": {
             "default": "",
             "description": "It, in a line: `deepseek-a \u2014 implementing 27.10`, or `claude \u2014 idle` (what the inbox\nstrip shows; the app writes it, so the API and MCP answer it too).",
             "title": "Line",
             "type": "string"
           },
+          "models_out_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When every model it may use is out, the earliest time one is back (44.2); None when at\nleast one is usable.",
+            "title": "Models Out Until"
+          },
           "name": {
             "$ref": "#/components/schemas/Name",
             "description": "Its name."
+          },
+          "outages": {
+            "description": "The models that are out for it now, earliest back first (44.2).",
+            "items": {
+              "$ref": "#/components/schemas/ModelOutageShape"
+            },
+            "title": "Outages",
+            "type": "array"
           },
           "role": {
             "$ref": "#/components/schemas/AgentRole",
@@ -1109,6 +1185,12 @@
           "state": {
             "$ref": "#/components/schemas/AgentStatus",
             "description": "What it is doing now, from its session."
+          },
+          "switched_from": {
+            "default": "",
+            "description": "The model it switched from, when its session is on another model (44.2).",
+            "title": "Switched From",
+            "type": "string"
           },
           "task": {
             "anyOf": [
@@ -1201,6 +1283,12 @@
             "description": "When its harness's quota is back, when it said (None: it did not say).",
             "title": "Limited Until"
           },
+          "model": {
+            "default": "",
+            "description": "What model this session was started with (44.1).",
+            "title": "Model",
+            "type": "string"
+          },
           "nudges": {
             "default": 0,
             "description": "How many times it has been nudged towards finishing.",
@@ -1216,6 +1304,25 @@
             "$ref": "#/components/schemas/SessionState",
             "default": "starting",
             "description": "Where it is."
+          },
+          "switched_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it switched (the clock's time, 44.1).",
+            "title": "Switched At"
+          },
+          "switched_from": {
+            "default": "",
+            "description": "The model this session took over from, when it switched (44.1).",
+            "title": "Switched From",
+            "type": "string"
           },
           "task": {
             "default": "",
@@ -2686,6 +2793,27 @@
           "status"
         ],
         "title": "CheckInfo",
+        "type": "object"
+      },
+      "ClearOutageRequest": {
+        "additionalProperties": false,
+        "description": "Trying a model again after an outage (44.2): the first choice unless `model` names one.",
+        "properties": {
+          "model": {
+            "default": "",
+            "description": "The model to try again (empty: its first choice).",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The agent whose outage is cleared."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ClearOutageRequest",
         "type": "object"
       },
       "ClickStep": {
@@ -7521,6 +7649,11 @@
             "$ref": "#/components/schemas/Role",
             "description": "Their role in the workspace."
           },
+          "stands": {
+            "description": "Whether the link still works: not used, not expired, and its sender may still make it.",
+            "title": "Stands",
+            "type": "boolean"
+          },
           "used_by": {
             "anyOf": [
               {
@@ -7543,7 +7676,8 @@
           "email",
           "role",
           "created_by",
-          "expires_at"
+          "expires_at",
+          "stands"
         ],
         "title": "InviteSummary",
         "type": "object"
@@ -9170,6 +9304,42 @@
         ],
         "title": "Misfire",
         "type": "string"
+      },
+      "ModelOutageShape": {
+        "additionalProperties": false,
+        "description": "One model an agent cannot use now (44.1): what is out, and when it may be back.",
+        "properties": {
+          "model": {
+            "description": "The model that is out.",
+            "title": "Model",
+            "type": "string"
+          },
+          "since": {
+            "description": "When the outage began.",
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "until": {
+            "description": "When it may be used again.",
+            "format": "date-time",
+            "title": "Until",
+            "type": "string"
+          },
+          "why": {
+            "default": "",
+            "description": "What the harness said was wrong.",
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "until",
+          "since"
+        ],
+        "title": "ModelOutageShape",
+        "type": "object"
       },
       "ModelRow": {
         "additionalProperties": false,
@@ -12776,6 +12946,12 @@
             "description": "What went wrong.",
             "title": "Message",
             "type": "string"
+          },
+          "model_gone": {
+            "default": false,
+            "description": "Whether the model can't be used with this account: it doesn't exist, isn't available any\nmore, or the account behind it is out of credit (402) (44.1).",
+            "title": "Model Gone",
+            "type": "boolean"
           }
         },
         "required": [
@@ -14008,6 +14184,12 @@
             "description": "When its harness's quota is back, when it said.",
             "title": "Limited Until"
           },
+          "model": {
+            "default": "",
+            "description": "What model this session was started with (44.1).",
+            "title": "Model",
+            "type": "string"
+          },
           "nudges": {
             "default": 0,
             "description": "How many times it has been nudged.",
@@ -14028,6 +14210,25 @@
           "state": {
             "$ref": "#/components/schemas/SessionState",
             "description": "Where it is."
+          },
+          "switched_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it switched (the clock's time, 44.1).",
+            "title": "Switched At"
+          },
+          "switched_from": {
+            "default": "",
+            "description": "The model this session took over from, when it switched (44.1).",
+            "title": "Switched From",
+            "type": "string"
           },
           "task": {
             "default": "",
@@ -14501,6 +14702,43 @@
             ],
             "description": "Whether udl starts sessions for it at all.",
             "title": "Enabled"
+          },
+          "fallback_after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Duration-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long a limit may be before another model is tried (44.1)."
+          },
+          "fallback_retry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Duration-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long an outage lasts when the harness gave no time (44.1)."
+          },
+          "fallbacks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Other models to try, in order, when its own is out of quota or gone (44.1). To clear the\nlist from the CLI, pass an empty list with `--input '{\"fallbacks\": []}'`.",
+            "title": "Fallbacks"
           },
           "host": {
             "anyOf": [
@@ -28190,6 +28428,103 @@
           }
         ],
         "summary": "End a chat: its harness's session ends, and a turn it was in is ended with it.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/clear_outage": {
+      "post": {
+        "description": "Try a model again after an outage (44.2): clear its outage, so the next turn or tick\nchooses it as usual. A session already working on a fallback stays on it until its task\nends (44.1's rule); clearing the outage only lets the next choice pick the model again.\nA person's action only (an agent's or chat's token is refused).",
+        "operationId": "orch_clear_outage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClearOutageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Try a model again after an outage (44.2): clear its outage, so the next turn or tick",
         "tags": [
           "orch"
         ]

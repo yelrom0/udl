@@ -664,6 +664,7 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_usage": False,
         "orch_get_agent": False,
         "orch_set_agent": False,
+        "orch_clear_outage": False,
         "orch_delete_agent": False,
         "orch_pause_agent": False,
         "orch_resume_agent": False,

@@ -56,8 +56,8 @@ from support.ports import free_port
 ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 # Local plugins loaded by the e2e config (the fakes, as plugins).
 E2E_PLUGINS: Final[Path] = Path(__file__).resolve().parent / "e2e_plugins"
-# 28.6's scripted runner, and 29.12's chat: a harness whose turns are a script in a file, so a
-# browser test drives a chat end to end without a model or a harness installed.
+# 28.6's scripted runner, 29.12's chat, and quick stand-ins for the real harnesses (so the agent
+# editor does not wait for their doctors): local plugins of the orchestrator's e2e server.
 ORCH_E2E_PLUGINS: Final[Path] = Path(__file__).resolve().parent / "orch_e2e_plugins"
 # The UI plugins the shell loads in the e2e run: a working one and one that throws (18.9).
 E2E_UI_PLUGINS: Final[Path] = Path(__file__).resolve().parent / "e2e_ui_plugins"

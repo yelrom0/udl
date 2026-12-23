@@ -40,6 +40,7 @@ const WATCHED: readonly string[] = [
 	"orch.session.failed",
 	"orch.agent.idle",
 	"orch.agent.limited",
+	"orch.agent.model_switched",
 	// (A key or allowance that crosses into low or out is the line's news: it is what colours it.)
 	"orch.usage.low",
 	"orch.usage.out",
@@ -120,6 +121,7 @@ const ONE_WATCHED: readonly string[] = [
 	"orch.session.failed",
 	"orch.agent.idle",
 	"orch.agent.limited",
+	"orch.agent.model_switched",
 	"orch.task.changed",
 	"orch.task.blocked",
 	"orch.task.ready",

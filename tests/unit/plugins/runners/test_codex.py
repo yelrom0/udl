@@ -655,6 +655,9 @@ async def test_a_failure_is_a_runner_failed() -> None:
     assert isinstance(events[-1], TurnEnded)
     assert events[-1].reason is TurnReason.ERROR
     assert "the model is not there" in events[-1].text
+    failed = [event for event in events if isinstance(event, RunnerFailed)]
+    assert failed
+    assert failed[0].model_gone is True
 
 
 async def test_a_turn_that_prints_a_plain_error_says_why_it_failed() -> None:

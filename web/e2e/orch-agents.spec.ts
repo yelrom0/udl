@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { SIGNED_IN } from "./helpers";
 
 /**
@@ -13,6 +13,14 @@ import { SIGNED_IN } from "./helpers";
  */
 
 test.use({ storageState: SIGNED_IN });
+
+/** This run's name: the project's, plus the repeat and retry when they are not the first. */
+function run(testInfo: TestInfo): string {
+	const parts = [testInfo.project.name];
+	if (testInfo.repeatEachIndex !== 0) parts.push(String(testInfo.repeatEachIndex));
+	if (testInfo.retry !== 0) parts.push(String(testInfo.retry));
+	return parts.join("-");
+}
 
 /** The plugin's own element, by its accessible name, in its shadow root. */
 function named(page: Page, name: string) {
@@ -92,7 +100,7 @@ async function seed(page: Page, run: string): Promise<Seeded> {
 test("the tree draws who reports to whom, and a drag gives an agent to a manager (29.6)", async ({
 	page,
 }, testInfo) => {
-	const { manager, agent } = await seed(page, testInfo.project.name);
+	const { manager, agent } = await seed(page, run(testInfo));
 
 	await page.goto("/ui/p/orch/agents");
 
@@ -136,7 +144,7 @@ test("the tree draws who reports to whom, and a drag gives an agent to a manager
 test("an agent's page draws its queue, its sizes and its points (29.6)", async ({
 	page,
 }, testInfo) => {
-	const { agent, task } = await seed(page, testInfo.project.name);
+	const { agent, task } = await seed(page, run(testInfo));
 
 	await page.goto(`/ui/p/orch/agents/${agent}`);
 
@@ -154,9 +162,9 @@ test("an agent's page draws its queue, its sizes and its points (29.6)", async (
 test("an agent is made through the page's own form, and paused from it (29.6)", async ({
 	page,
 }, testInfo) => {
-	const run = testInfo.project.name;
-	const { manager } = await seed(page, run);
-	const made = `made-agents-${run}`;
+	const name = run(testInfo);
+	const { manager } = await seed(page, name);
+	const made = `made-agents-${name}`;
 
 	await page.goto("/ui/p/orch/agents");
 	await page.getByRole("button", { name: "New agent" }).click();
@@ -165,11 +173,9 @@ test("an agent is made through the page's own form, and paused from it (29.6)", 
 	await form.getByLabel("Title").fill("Made by hand");
 	// (The editor reads the host's harnesses as it opens and shows the field as loading until
 	// they answer, so the spec waits for it: then it is a select when a host has harnesses, and a
-	// box to type a name in when none has. The wait is a long one: once udl has a host, every
-	// harness's own doctor is asked (each a few seconds when the machine really has them), so the
-	// answer takes 20 seconds, not one.)
+	// box to type a name in when none has. The e2e server's stand-ins answer at once.)
 	const runner = form.getByLabel("Runner", { exact: true });
-	await expect(runner).toBeEnabled({ timeout: 90_000 });
+	await expect(runner).toBeEnabled({ timeout: 15_000 });
 	if ((await runner.evaluate((one) => one.tagName)) === "SELECT") {
 		const offered = await runner
 			.locator("option")
@@ -201,7 +207,7 @@ test("an agent is made through the page's own form, and paused from it (29.6)", 
 test("a manager takes two reports by a drag, and both are drawn under it (29.6)", async ({
 	page,
 }, testInfo) => {
-	const { manager, agent, spare } = await seed(page, testInfo.project.name);
+	const { manager, agent, spare } = await seed(page, run(testInfo));
 
 	await page.goto("/ui/p/orch/agents");
 	// (Both start under the humans; one is given to the manager, and the other follows it.)
@@ -245,10 +251,98 @@ test("a manager takes two reports by a drag, and both are drawn under it (29.6)"
 	).toContainText(`reports to ${manager}`);
 });
 
+test("an agent's fallback models are edited on its page and kept in order (44.2)", async ({
+	page,
+}, testInfo) => {
+	const { agent } = await seed(page, run(testInfo));
+	await page.goto(`/ui/p/orch/agents/${agent}`);
+
+	await page.getByRole("button", { name: "Edit" }).click();
+	const form = page.getByRole("form", { name: `Edit ${agent}` });
+	await form.getByLabel("Fallback models").selectOption("sonnet");
+	await form.getByRole("button", { name: "Add fallback" }).click();
+	await form.getByLabel("Fallback models").selectOption("haiku");
+	await form.getByRole("button", { name: "Add fallback" }).click();
+	await form.getByRole("button", { name: "Save" }).click();
+	await expect(form).toHaveCount(0, { timeout: 15_000 });
+
+	await expect
+		.poll(
+			async () => {
+				const found = (await call(page, "get_agent", { name: agent })) as {
+					agent: { fallbacks: string[] };
+				};
+				return found.agent.fallbacks;
+			},
+			{ timeout: 15_000 },
+		)
+		.toEqual(["sonnet", "haiku"]);
+
+	await page.getByRole("button", { name: "Edit" }).click();
+	const list = page.getByRole("list", { name: "Fallbacks in order" });
+	await expect(list.getByRole("listitem")).toHaveCount(2);
+	await expect(list.getByRole("listitem", { name: "sonnet" })).toBeVisible();
+	await expect(list.getByRole("listitem", { name: "haiku" })).toBeVisible();
+});
+
+test("an agent's page says its current model, what it switched from, and clears an outage without a reload (44.2)", async ({
+	page,
+}, testInfo) => {
+	const { agent } = await seed(page, run(testInfo));
+	await call(page, "set_agent", { name: agent, model: "one" });
+	const until = "2026-12-24T08:00:00Z";
+	let switched = false;
+	let cleared = false;
+	await page.route("**/plugins/orch/get_agent", async (route) => {
+		const response = await route.fetch();
+		const body = (await response.json()) as Record<string, unknown>;
+		body.current_model = switched ? "two" : "one";
+		body.switched_from = switched ? "one" : "";
+		body.outages =
+			switched && !cleared
+				? [{ model: "one", until, why: "model not found", since: "2026-12-24T01:00:00Z" }]
+				: [];
+		await route.fulfill({ response, json: body });
+	});
+	await page.route("**/plugins/orch/clear_outage", async (route) => {
+		expect(route.request().postDataJSON()).toEqual({ name: agent, model: "one" });
+		cleared = true;
+		await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+	});
+
+	let loads = 0;
+	page.on("load", () => {
+		loads += 1;
+	});
+	await page.goto(`/ui/p/orch/agents/${agent}`);
+	const slot = page
+		.locator(".udl-plugin-slot")
+		.filter({ has: page.locator("h1") })
+		.first();
+	await expect(slot).toContainText("claude-code · one · local");
+
+	// (The agent switches on another model: the page re-reads on the event, as a live page does,
+	// and says what it is on instead of.)
+	switched = true;
+	await call(page, "set_agent", { name: agent, title: "Fake" });
+	await expect(slot).toContainText("claude-code · two · local", {
+		timeout: 15_000,
+	});
+	await expect(slot).toContainText(`instead of one until ${new Date(until).toLocaleString()}`);
+	await expect(slot).toContainText("Models out");
+	await expect(slot).toContainText("model not found");
+	await page.getByRole("button", { name: "Try the first choice again" }).click();
+	await expect(slot).not.toContainText("Models out", {
+		timeout: 15_000,
+	});
+	expect(cleared).toBe(true);
+	expect(loads).toBe(1);
+});
+
 test("says what each agent has left, from udl's own usage (29.6-usage)", async ({
 	page,
 }, testInfo) => {
-	const { agent, spare } = await seed(page, testInfo.project.name);
+	const { agent, spare } = await seed(page, run(testInfo));
 
 	await page.goto("/ui/p/orch/agents");
 	const row = named(page, spare);

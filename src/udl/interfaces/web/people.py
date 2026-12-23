@@ -43,6 +43,7 @@ from udl.errors import (
     SecretStoreError,
     Unauthorized,
 )
+from udl.hub.operations import HubOperations
 from udl.hub.records import WorkspaceName
 from udl.interfaces.security import no_tokens
 from udl.interfaces.web.sessions import (
@@ -269,6 +270,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
     if services is None:
         return
     hub: DBManager = services.hub
+    hub_ops = HubOperations(services)
     clock: Clock = app.state.service.clock
     lockout = Lockout(settings.hub.auth, clock)
     app.state.lockout = lockout
@@ -359,7 +361,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         if not found:
             raise DoesNotExist(BAD_INVITE, hint=BAD_INVITE_HINT)
         invite = found[0]
-        if invite.used_by is not None or invite.expires_at <= clock.now():
+        if not await hub_ops.invite_stands(invite):
             raise DoesNotExist(BAD_INVITE, hint=BAD_INVITE_HINT)
         return invite
 
