@@ -38,8 +38,9 @@ from udl.plugins.apps.base import AppContext, AppEvents, AppRecords
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AgentRole, SessionState, an_event
-from udl.plugins.apps.orch.dispatcher import Dispatcher
+from udl.plugins.apps.orch.dispatcher import Dispatcher, choose_model
 from udl.plugins.apps.orch.events import MODEL_SWITCHED
+from udl.plugins.apps.orch.fallback import Wait
 from udl.plugins.apps.orch.models import QUEUED, Principal
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
@@ -59,6 +60,7 @@ from udl.plugins.apps.orch.records import (
     WaitRecords,
 )
 from udl.plugins.apps.orch.settings import OrchSettings
+from udl.plugins.apps.orch.usage import FreeUsage
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import APPS, RUNNERS, PluginRegistry
 from udl.plugins.runners.base import (
@@ -604,6 +606,110 @@ async def test_a_turn_and_the_dispatcher_agree_on_a_spent_free_fallback(
     assert all(model != "openrouter/b/free" for model, _ in PROMPTS)
 
 
+async def test_the_shared_allowance_read_covers_every_agent_s_fallbacks(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    first = await agents.agent(AGENT)
+    assert first is not None
+    first = first.model_copy(update={"model": "one", "fallbacks": ["openrouter/b/free"]})
+    await agents.save_agent(first)
+    other = Agent(
+        name="other", title="other", runner="fake", host="local", model="openrouter/a/free"
+    )
+    await agents.save_agent(other)
+    ref = await FallbackRunner(
+        FakeRunnerOptions(), shell=await service.hosts.shell("local"), clock=FakeClock()
+    ).start(SessionSpec(cwd="/w"))
+    sessions = SessionRecords(records)
+    used = await sessions.save_session(
+        AgentSession(
+            agent="other",
+            task=TASK,
+            ref=ref,
+            state=SessionState.ENDED,
+            turns=1,
+            model="openrouter/a/free",
+        )
+    )
+    await sessions.save_event(
+        SessionEvent(
+            agent="other",
+            session=used.id,
+            turn=1,
+            event=an_event(Usage(input_tokens=1, output_tokens=1)),
+        )
+    )
+    clock = FakeClock()
+    await ModelOutageRecords(records).record(
+        AGENT, "one", until=clock.now() + timedelta(hours=2), why="out", since=clock.now()
+    )
+    settings = OrchSettings(allowances={"openrouter:b/*": 1})
+    cache: dict[str, FreeUsage] = {}
+    await choose_model(records, settings, other, clock, cache=cache)
+    picked = await choose_model(records, settings, first, clock, cache=cache)
+
+    assert isinstance(picked, Wait)
+
+
+async def test_the_allowance_is_read_again_before_each_turn_of_a_step(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    found = await agents.agent(AGENT)
+    assert found is not None
+    await agents.save_agent(
+        found.model_copy(update={"model": "openrouter/a/free", "fallbacks": ["paid/model"]})
+    )
+
+    async def spends_then_fails(
+        runner: FakeRunner, session: SessionRef
+    ) -> AsyncIterator[AgentEvent]:
+        for _spent in range(50):
+            yield Usage(input_tokens=1, output_tokens=1)
+        yield RunnerFailed(message="boom")
+        yield TurnEnded(reason=TurnReason.ERROR, text="boom")
+
+    SCRIPT["openrouter/a/free"] = [spends_then_fails]
+    SCRIPT["paid/model"] = [done_turn("paid work")]
+    clock = FakeClock()
+
+    await run_ticks(service, clock, ticks=2, step=timedelta(seconds=31))
+
+    made = await sessions_of(service)
+    assert [one.model for one in made] == ["openrouter/a/free", "paid/model"]
+    assert [model for model, _ in PROMPTS][:2] == ["openrouter/a/free", "paid/model"]
+    assert all(model != "openrouter/a/free" for model, _ in PROMPTS[1:])
+
+
+async def test_an_answer_carried_by_a_limited_turn_reaches_the_next_model(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    question = await asked.ask(
+        QuestionRecords(records), project="udl", task=TASK, title="Which repo?", asked_by=AGENT
+    )
+    token = current_principal.set(Caller(kind=PrincipalKind.OWNER, name="owner"))
+    try:
+        await service.call(
+            "orch_answer", {"project": "udl", "key": question.key, "answer": "The api one."}
+        )
+    finally:
+        current_principal.reset(token)
+    clock = FakeClock()
+    SCRIPT["one"] = [limit_turn(clock.now() + timedelta(hours=2))]
+    SCRIPT["two"] = [done_turn("continued on two")]
+
+    await run_ticks(service, clock, ticks=6)
+
+    two_prompts = [prompt for model, prompt in PROMPTS if model == "two"]
+    assert two_prompts
+    assert "The api one." in two_prompts[0]
+    assert two_prompts[0].count("Your task is") == 1
+
+
 async def test_no_usage_is_read_when_no_candidate_is_free(
     service: UDLService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -695,6 +801,7 @@ async def test_a_switch_at_the_top_keeps_answers_and_pull_news(
     assert "The api one." in two_prompts[0]
     assert "it has no pull yet" in two_prompts[0]
     assert "Another model began this task" in two_prompts[0]
+    assert two_prompts[0].count("Your task is") == 1
     delivered = await QuestionRecords(records).question("udl", question.key)
     assert delivered is not None
     assert delivered.delivered

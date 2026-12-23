@@ -184,17 +184,23 @@ def answered(questions: Sequence[stored.Question]) -> str:
     return f"While you waited, these were answered:\n\n{told}"
 
 
-def handover(task: stored.Task, last_text: str) -> str:
+def handover(task: stored.Task, last_text: str, *, prompt: str = "") -> str:
     """What a session on another model is told first (44.1): its task's own first prompt, then
     that another model began it and what it must read before changing anything, then the last
-    thing the old session said, fenced."""
+    thing the old session said, fenced. A `prompt` already made for the task is kept too, with
+    the task's own first prompt said only once."""
     said = last_text.strip() or "(it said nothing before it stopped.)"
-    return (
-        f"{first_prompt(task)}\n\n"
+    base = first_prompt(task)
+    parts = (
         "Another model began this task; read `git status`, `git log origin/main..` and the diff "
         "before you change anything.\n\n"
         f"{fenced('previous session', said)}"
     )
+    if not prompt:
+        return f"{base}\n\n{parts}"
+    if base in prompt:
+        return f"{parts}\n\n{prompt}"
+    return f"{base}\n\n{parts}\n\n{prompt}"
 
 
 def nudge(task: stored.Task) -> str:
@@ -308,7 +314,10 @@ async def _allowances_for(
     if not cache:
         found = await stored.AgentRecords(records).agents()
         shapes = [as_shape(AgentShape, one) for one in found]
-        models_for_allowance = {one.model: allowance_of(settings, one.model) for one in shapes}
+        models_for_allowance: dict[str, int | None] = {}
+        for one in shapes:
+            for model in [one.model, *one.fallbacks]:
+                models_for_allowance[model] = allowance_of(settings, model)
         for model in [*candidates, agent.model, *agent.fallbacks]:
             models_for_allowance[model] = allowance_of(settings, model)
         loaded = await usage_of.free_allowances(
@@ -317,7 +326,7 @@ async def _allowances_for(
             allowance_for=models_for_allowance,
             clock=clock,
             sessions=stored.SessionRecords(records),
-            models=[*candidates, agent.model, *agent.fallbacks, *(one.model for one in shapes)],
+            models=list(models_for_allowance),
         )
         cache.update(loaded)
     out: dict[str, models.Allowance] = {}
@@ -781,6 +790,7 @@ class Dispatcher:
         session = await self._session_for(agent, task)
         if session is None:
             return False
+        self._free_usage.clear()
         ran = await self._turn(agent, session, news)
         if ran is None:
             return False  # (another holder had its turn: nothing told, nothing failed)
@@ -1248,12 +1258,6 @@ class Dispatcher:
             ).strip()
             if deltas:
                 return deltas[-4000:]
-            if ended is not None and ended.reason is TurnReason.DONE:
-                continue
-            if ended is not None and ended.reason in (TurnReason.ERROR, TurnReason.LIMITED):
-                continue
-            if ended is not None and ended.reason is TurnReason.STOPPED:
-                continue
         return ""
 
     async def _recent_switches(
@@ -1340,7 +1344,7 @@ class Dispatcher:
             },
             dedupe=f"{made.id}:{old_model}",
         )
-        return made, handover(task, last_text)
+        return made, last_text
 
     async def _ensure_session_model(
         self, agent: stored.Agent, task: stored.Task, session: stored.AgentSession
@@ -1441,7 +1445,7 @@ class Dispatcher:
                 return False
             prompt = manager_prompt(agent, reports, items)
             if note is not None:
-                prompt = f"{note}\n\n{prompt}"
+                prompt = handover(task, note, prompt=prompt)
             ran = await self._turn(agent, session, prompt)
             if ran is None:
                 return False  # (another holder had its turn: nothing told, nothing failed)
@@ -1476,13 +1480,17 @@ class Dispatcher:
                 return True
             prompt = next_prompt
         spoke = False
+        first = True
         while True:
             began = self._clock.now()  # (the wait ended when the turn began, not when it ended)
+            if not first:
+                self._free_usage.clear()
+            first = False
             session, note, usable = await self._ensure_session_model(agent, task, session)
             if not usable:
                 return spoke
             if note is not None:
-                prompt = f"{note}\n\n{prompt}"
+                prompt = handover(task, note, prompt=prompt)
                 kind = "changed"
             ran = await self._turn(agent, session, prompt)
             if ran is None:
@@ -1501,7 +1509,9 @@ class Dispatcher:
                 made, note = await self._switch(agent, task, session)
                 if made is None or note is None:
                     return spoke
-                session, prompt, kind = made, note, "changed"
+                session = made
+                prompt = handover(task, note, prompt=prompt)
+                kind = "changed"
                 continue
             if outcome is Outcome.RETRY:
                 if not await self._retried(agent, session, session.last_error):

@@ -31,7 +31,7 @@ from udl.clock import Clock
 from udl.db.records import Name
 from udl.plugins.ai.base import ProviderHealth
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import Agent
+from udl.plugins.apps.orch.agents import Agent, SessionState
 from udl.plugins.apps.orch.records import SessionRecords
 from udl.plugins.runners.base import Usage
 
@@ -332,6 +332,8 @@ async def free_allowances(
         for session in await sessions.sessions(one.name):
             model = session.model or one.model
             if not _is_free(model):
+                continue
+            if session.state is SessionState.ENDED and session.updated_at < since:
                 continue
             provider = provider_of(model)
             counts.setdefault(provider, 0)
