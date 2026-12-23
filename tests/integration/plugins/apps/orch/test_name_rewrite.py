@@ -26,6 +26,7 @@ from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import Membership, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite
+from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.models import ActionWhen, NoteKind, OwnerKind
 from udl.plugins.apps.orch.plugin import chat_for
 from udl.plugins.apps.orch.records import (
@@ -196,6 +197,30 @@ async def test_the_mark_is_not_a_counter_of_a_project_called_udl(tmp_path: Path)
         assert await ProjectRecords(records).delete_project("udl") is True
 
         assert await name_rewrite.is_rewritten(records) is True
+    finally:
+        await _close(db)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_was_over_before_the_rewrite_is_not_revived(tmp_path: Path) -> None:
+    clock = FakeClock(datetime(2026, 1, 1, tzinfo=UTC))
+    db = _orch_db(tmp_path, clock=clock)
+    await db.connect()
+    try:
+        records = AppRecords(db)
+        chat = await records.save(Chat(owner="human:alice", runner="claude-code"))
+        token = await records.save(ChatToken(chat=chat.id, owner="human:alice", hash="h"))
+        await clock.advance(timedelta(hours=25))
+
+        assert (
+            await name_rewrite.rewrite(records, hub=None, workspace=None, now=clock.now()) is True
+        )
+
+        found = await db.get_record(Chat, chat.id)
+        assert found is not None
+        assert found.state is SessionState.ENDED
+        assert found.owner == "user:alice"
+        assert await db.get_record(ChatToken, token.id) is None
     finally:
         await _close(db)
 

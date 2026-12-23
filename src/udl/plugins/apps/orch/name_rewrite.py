@@ -11,6 +11,7 @@ the old person spelling as `user:<handle>`, while stored records are rewritten o
 # System Imports
 import contextlib
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Final
 from uuid import UUID
 
@@ -21,6 +22,7 @@ from udl.errors import DuplicateKey
 from udl.people.records import Membership, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import names
+from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.models import (
     CANCELLED,
     DONE,
@@ -46,6 +48,31 @@ log = logging.getLogger(__name__)
 
 _CLOSED_TASK_STATES: Final = frozenset({DONE, CANCELLED, MERGED, MOVED})
 """Task states that are no longer open (a note is only left on an open task)."""
+
+CHAT_IDLE: Final = timedelta(hours=24)
+"""How long a chat's token keeps working with its chat untouched, by default (27.11)."""
+
+
+async def _end_stale_chats(records: AppRecords, *, now: datetime, idle: timedelta) -> None:
+    """End chats whose token's life has already run out, before the rewrite saves them: saving
+    stamps `updated_at`, which is what a chat's token's life is counted from, so a chat that
+    was over would otherwise come alive again (32.8)."""
+    for chat in await records.list(Chat, RecordQuery()):
+        if not chat.owner.startswith(names.LEGACY_PREFIX):
+            continue
+        if now - chat.updated_at <= idle or chat.state is SessionState.ENDED:
+            continue
+        ended = chat.model_copy(
+            update={
+                "state": SessionState.ENDED,
+                "last_error": (
+                    f"Untouched for {idle.total_seconds() / 3600:g} hours, so udl ended it."
+                ),
+            }
+        )
+        await records.save(ended)
+        for token in await records.list(ChatToken, RecordQuery(where={"chat": chat.id})):
+            await records.delete(ChatToken, token.id)
 
 
 async def is_rewritten(records: AppRecords) -> bool:
@@ -83,16 +110,26 @@ async def is_active_member(hub: DBManager, workspace: str, handle: str) -> bool:
     return users[0].status is UserStatus.ACTIVE
 
 
-async def rewrite(records: AppRecords, *, hub: DBManager | None, workspace: str | None) -> bool:
+async def rewrite(
+    records: AppRecords,
+    *,
+    hub: DBManager | None,
+    workspace: str | None,
+    idle: timedelta = CHAT_IDLE,
+    now: datetime | None = None,
+) -> bool:
     """Rewrite stored old person names to `user:<handle>` once. Returns whether it did the
     rewrite (False when the mark was already there).
 
     Standalone: every old person name becomes `user:<handle>`. On a hub: the owner becomes
     `user:owner`, a member of the workspace becomes `user:<handle>`, and any other name stays
     as it is. An open task or action with such an unmapped name gets a system note saying so;
-    such a chat goes to `user:owner`. Events and transcripts stay as they are."""
+    such a chat goes to `user:owner`. Events and transcripts stay as they are. A chat whose
+    token's life (`idle`, 24 hours by default) ran out before `now` is ended first, not
+    revived."""
     if await is_rewritten(records):
         return False
+    await _end_stale_chats(records, now=now or datetime.now(UTC), idle=idle)
     resolved: dict[str, str | None] = {}
 
     async def resolve(old: str) -> str | None:

@@ -2756,6 +2756,8 @@ class Orch(AppPlugin[OrchSettings]):
                 ctx.records,
                 hub=getattr(ctx.service, "hub_db", None),
                 workspace=getattr(ctx.service, "workspace", None),
+                idle=timedelta(hours=self.settings.chat_idle),
+                now=self.clock.now(),
             )
         keeping = self._keep_links(ctx.records, ctx.events, ctx.service, ctx.stop)
         if self.service is None:  # (an app made outside a service has no agents to dispatch to)
