@@ -317,6 +317,20 @@ def test_the_cli_me_users_and_tokens_commands_work_on_a_hub(tmp_path: Path) -> N
     assert [one["name"] for one in json.loads(tokens.output)["tokens"]] == ["cli"]
 
 
+def test_the_cli_hub_admin_command_needs_its_flag(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    asyncio.run(Hub(tmp_path).seed())
+    missing = runner.invoke(cli_app, ["--config", str(config), "users", "hub-admin", "alice"])
+    assert missing.exit_code == 2, missing.output
+    changed = runner.invoke(
+        cli_app,
+        ["--config", str(config), "users", "hub-admin", "alice", "--hub-admin", "--json"],
+    )
+    assert changed.exit_code == 0, changed.output
+    assert json.loads(changed.output)["hub_admin"] is True
+
+
 def test_the_cli_says_me_is_not_a_hub_on_standalone(tmp_path: Path) -> None:
     config = tmp_path / "standalone.toml"
     config.write_text("")
