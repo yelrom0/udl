@@ -14,7 +14,7 @@ import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 # Package Imports
 import httpx
@@ -342,7 +342,12 @@ def test_the_cli_says_me_is_not_a_hub_on_standalone(tmp_path: Path) -> None:
 MATRIX_UUID = "00000000-0000-4000-8000-000000000001"
 
 
-def matrix_request(name: str, caller: str) -> tuple[str, str, dict[str, object]]:
+class MatrixKwargs(TypedDict, total=False):
+    json: dict[str, object]
+    params: dict[str, str]
+
+
+def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
     """A valid (method, path, kwargs) for one hub operation, for `caller`."""
     if name == "list_workspaces":
         return "GET", "/hub/workspaces", {}
@@ -561,43 +566,19 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
             "other_workspace": (gina_session, OWN),
             "token_read": (
                 {"Authorization": f"Bearer {alice_read}", "X-UDL-Workspace": "a"},
-                {"get_me", "list_my_sessions", "list_tokens", "list_users", "list_invites"},
+                {"get_me", "list_users", "list_invites"},
             ),
             "token_write": (
                 {"Authorization": f"Bearer {alice_write}", "X-UDL-Workspace": "a"},
-                {
-                    "get_me",
-                    "list_my_sessions",
-                    "list_tokens",
-                    "list_users",
-                    "list_invites",
-                    "revoke_session",
-                    "revoke_token",
-                },
+                {"get_me", "list_users", "list_invites"},
             ),
             "token_admin": (
                 {"Authorization": f"Bearer {alice_admin}", "X-UDL-Workspace": "a"},
-                WORKSPACE_ADMIN
-                | {
-                    "get_me",
-                    "list_my_sessions",
-                    "list_tokens",
-                    "list_users",
-                    "revoke_session",
-                    "revoke_token",
-                },
+                WORKSPACE_ADMIN | {"get_me", "list_users"},
             ),
             "hub_admin_token": (
                 {"Authorization": f"Bearer {hank_admin}", "X-UDL-Workspace": "a"},
-                WORKSPACE_ADMIN
-                | {
-                    "get_me",
-                    "list_my_sessions",
-                    "list_tokens",
-                    "list_users",
-                    "revoke_session",
-                    "revoke_token",
-                },
+                WORKSPACE_ADMIN | {"get_me", "list_users"},
             ),
             "agent": ({"Authorization": f"Bearer {agent_token}"}, {"get_me"}),
             "chat": ({"Authorization": f"Bearer {chat_token}"}, {"get_me"}),
@@ -621,6 +602,38 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
                         response.text,
                     )
 
+        # Point 1: a token limited to `a` cannot make a hub admin, even in its workspace.
+        refused_hub_admin = await client.post(
+            "/hub/invites",
+            headers={"Authorization": f"Bearer {hank_admin}", "X-UDL-Workspace": "a"},
+            json={
+                "workspace": "a",
+                "email": "new-admin@example.com",
+                "role": "member",
+                "hub_admin": True,
+            },
+        )
+        assert refused_hub_admin.status_code == 403, refused_hub_admin.text
+        # (Point 2: a workspace-limited token may only call get_me among the account
+        # operations; it may revoke itself, not another token of its user.)
+        self_token = await tokens.issue("alice", "self", scopes=["write"], workspaces=["a"])
+        other_token = await tokens.issue("alice", "other", scopes=["write"], workspaces=["a"])
+        self_headers = {
+            "Authorization": f"Bearer {self_token.token}",
+            "X-UDL-Workspace": "a",
+        }
+        for path in ("/hub/me",):
+            assert (await client.get(path, headers=self_headers)).status_code == 200
+        for path in ("/hub/sessions", "/hub/tokens"):
+            assert (await client.get(path, headers=self_headers)).status_code == 403
+        refused_other = await client.delete(
+            f"/hub/tokens/{other_token.access_token.id}", headers=self_headers
+        )
+        assert refused_other.status_code == 403, refused_other.text
+        revoked_self = await client.delete(
+            f"/hub/tokens/{self_token.access_token.id}", headers=self_headers
+        )
+        assert revoked_self.status_code == 200, revoked_self.text
         # Point 1: a token limited to `a` cannot act on `b`, nor on hub operations.
         refused_b = await client.post(
             "/hub/invites",

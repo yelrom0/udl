@@ -4,19 +4,18 @@ import { API_KEY, SIGNED_OUT } from "./helpers";
 
 /**
  * 32.4's people pages, on a real hub: a second `udl serve --hub` that the Playwright config
- * starts beside the main harness, with invitations made in its own records through the
- * control API. The tests run in both themes (the light and dark projects).
+ * starts beside the main harness, with invitations made through the hub's own operation.
+ * The tests run in both themes (the light and dark projects).
  */
 
 test.use({ storageState: SIGNED_OUT });
 
-function hub(): { url: string; controls: string } {
+function hub(): { url: string } {
 	const port = process.env.UDL_E2E_HUB_PORT;
-	const controls = process.env.UDL_E2E_HUB_CONTROLS;
-	if (port === undefined || controls === undefined) {
+	if (port === undefined) {
 		throw new Error("the harness did not say where the hub is");
 	}
-	return { url: `http://localhost:${port}`, controls: `http://127.0.0.1:${controls}` };
+	return { url: `http://localhost:${port}` };
 }
 
 function unique(prefix: string): string {
@@ -24,16 +23,20 @@ function unique(prefix: string): string {
 }
 
 async function makeInvite(email: string): Promise<string> {
-	const { controls } = hub();
-	const answer = await fetch(`${controls}/invite`, {
+	const { url } = hub();
+	const answer = await fetch(`${url}/hub/invites`, {
 		method: "POST",
-		headers: { "Content-Type": "application/json" },
+		headers: { "Content-Type": "application/json", "X-API-Key": API_KEY },
 		body: JSON.stringify({ email, workspace: "default", role: "member" }),
 	});
 	const text = await answer.text();
-	expect(answer.status, text).toBe(200);
-	const made = JSON.parse(text) as { token: string };
-	return made.token;
+	expect(answer.status, text).toBe(201);
+	const made = JSON.parse(text) as { link: string };
+	const token = made.link.split("#")[1];
+	if (token === undefined) {
+		throw new Error("the invitation link has no token");
+	}
+	return token;
 }
 
 function base32(secret: string): Buffer {

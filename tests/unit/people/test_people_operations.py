@@ -10,9 +10,10 @@ memberships, your sessions and personal tokens, through HubOperations.call.
 # System Imports
 import asyncio
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal, overload
 from uuid import uuid4
 
 # Package Imports
@@ -26,31 +27,43 @@ from support.orch import orch_registry
 from udl.config import Settings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
+from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import AlreadyExists, ConfigError, DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
-from udl.hub.operations import (
+from udl.hub.operations import DeleteWorkspaceRequest, HubOperations
+from udl.hub.records import Workspace
+from udl.hub.services import WorkspaceServices
+from udl.people.operations import (
     CreateTokenRequest,
-    DeleteWorkspaceRequest,
     DisableUserRequest,
     EnableUserRequest,
     GetMeRequest,
     GetUserRequest,
-    HubOperations,
+    InviteLink,
+    InviteList,
+    InviteRevoked,
     InviteUserRequest,
     ListInvitesRequest,
     ListMySessionsRequest,
     ListTokensRequest,
     ListUsersRequest,
+    Me,
+    MemberRemoved,
     RemoveMemberRequest,
     RevokeInviteRequest,
     RevokeSessionRequest,
     RevokeTokenRequest,
+    SessionList,
+    SessionRevoked,
     SetHubAdminRequest,
     SetMembershipRequest,
+    TokenIssued,
+    TokenList,
+    TokenRevoked,
+    UserList,
+    UserSummary,
 )
-from udl.hub.records import Workspace
-from udl.hub.services import WorkspaceServices
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import (
     AccessToken,
@@ -129,6 +142,11 @@ class Hub:
         self.ops = HubOperations(services)
         return self.ops
 
+    @property
+    def db(self) -> DBManager:
+        assert self.services is not None
+        return self.services.hub
+
     async def close(self) -> None:
         if self.services is not None:
             await self.services.close_all()
@@ -144,7 +162,7 @@ def hub(tmp_path: Path) -> Iterator[Hub]:
 
 
 @contextmanager
-def as_who(who: Principal) -> Iterator[None]:
+def as_who(who: Principal) -> Generator[None]:
     token = current_principal.set(who)
     try:
         yield
@@ -160,7 +178,7 @@ def user_who(name: str, workspace: str | None = "a", **fields: object) -> Princi
 
 async def add_user(hub: Hub, handle: str, role: Role | None = None, **fields: object) -> User:
     assert hub.ops is not None
-    user = await hub.ops.hub.upsert_record(
+    user = await hub.db.upsert_record(
         User.model_validate(
             {
                 "handle": handle,
@@ -171,11 +189,155 @@ async def add_user(hub: Hub, handle: str, role: Role | None = None, **fields: ob
         )
     )
     if role is not None:
-        await hub.ops.hub.upsert_record(Membership(user=handle, workspace="a", role=role))
+        await hub.db.upsert_record(Membership(user=handle, workspace="a", role=role))
     return user
 
 
-async def call(hub: Hub, name: str, request: BaseModel, who: Principal | None = None):
+@overload
+async def call(
+    hub: Hub, name: Literal["get_me"], request: GetMeRequest, who: Principal | None = None
+) -> Me: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["list_users"],
+    request: ListUsersRequest,
+    who: Principal | None = None,
+) -> UserList: ...
+
+
+@overload
+async def call(
+    hub: Hub, name: Literal["get_user"], request: GetUserRequest, who: Principal | None = None
+) -> UserSummary: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["invite_user"],
+    request: InviteUserRequest,
+    who: Principal | None = None,
+) -> InviteLink: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["list_invites"],
+    request: ListInvitesRequest,
+    who: Principal | None = None,
+) -> InviteList: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["revoke_invite"],
+    request: RevokeInviteRequest,
+    who: Principal | None = None,
+) -> InviteRevoked: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["set_membership"],
+    request: SetMembershipRequest,
+    who: Principal | None = None,
+) -> Membership: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["remove_member"],
+    request: RemoveMemberRequest,
+    who: Principal | None = None,
+) -> MemberRemoved: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["disable_user"],
+    request: DisableUserRequest,
+    who: Principal | None = None,
+) -> UserSummary: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["enable_user"],
+    request: EnableUserRequest,
+    who: Principal | None = None,
+) -> UserSummary: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["set_hub_admin"],
+    request: SetHubAdminRequest,
+    who: Principal | None = None,
+) -> UserSummary: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["list_my_sessions"],
+    request: ListMySessionsRequest,
+    who: Principal | None = None,
+) -> SessionList: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["revoke_session"],
+    request: RevokeSessionRequest,
+    who: Principal | None = None,
+) -> SessionRevoked: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["list_tokens"],
+    request: ListTokensRequest,
+    who: Principal | None = None,
+) -> TokenList: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["create_token"],
+    request: CreateTokenRequest,
+    who: Principal | None = None,
+) -> TokenIssued: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["revoke_token"],
+    request: RevokeTokenRequest,
+    who: Principal | None = None,
+) -> TokenRevoked: ...
+
+
+@overload
+async def call(
+    hub: Hub, name: str, request: BaseModel, who: Principal | None = None
+) -> BaseModel: ...
+
+
+async def call(hub: Hub, name: str, request: BaseModel, who: Principal | None = None) -> BaseModel:
     assert hub.ops is not None
     with as_who(who or OWNER):
         return await hub.ops.call(name, request)
@@ -228,7 +390,7 @@ async def test_a_workspace_admin_manages_users_and_invites_in_their_workspace_on
     assert invited.link.startswith("https://hub.example/ui/invite#")
     token = invited.link.split("#", 1)[1]
     assert hub.ops is not None
-    invites = await hub.ops.hub.list_records(Invite, RecordQuery())
+    invites = await hub.db.list_records(Invite, RecordQuery())
     assert len(invites) == 1
     assert invites[0].token_hash == hashlib.sha256(token.encode()).hexdigest()
     assert invites[0].created_by == "alice"
@@ -278,7 +440,7 @@ async def test_only_a_workspace_owner_may_invite_or_change_an_owner(hub: Hub) ->
             SetMembershipRequest(workspace="a", user="carol", role=Role.OWNER),
             alice,
         )
-    with pytest.raises(NotAllowed, match="hub admin"):
+    with pytest.raises(NotAllowed, match=r"hub\.admin"):
         await call(
             hub,
             "invite_user",
@@ -329,7 +491,7 @@ async def test_removing_a_member_forgets_their_project_roles(hub: Hub) -> None:
     assert removed.removed is True
     assert await service.db.list_records(ProjectMember, RecordQuery()) == []
     assert hub.ops is not None
-    assert await hub.ops.hub.list_records(Membership, RecordQuery(where={"user": "alice"})) == []
+    assert await hub.db.list_records(Membership, RecordQuery(where={"user": "alice"})) == []
 
 
 async def test_inviting_an_existing_email_is_refused(hub: Hub) -> None:
@@ -423,7 +585,7 @@ async def test_a_person_creates_lists_and_revokes_their_own_tokens(hub: Hub) -> 
     )
     assert revoked.revoked is True
     assert hub.ops is not None
-    assert await hub.ops.hub.list_records(AccessToken, RecordQuery()) == []
+    assert await hub.db.list_records(AccessToken, RecordQuery()) == []
 
 
 async def test_only_a_hub_admin_manages_another_users_tokens(hub: Hub) -> None:
@@ -485,7 +647,7 @@ async def test_sessions_list_and_revoke_only_the_callers_own(hub: Hub) -> None:
     alice = await add_user(hub, "alice", Role.MEMBER)
     bob = await add_user(hub, "bob", Role.MEMBER)
     assert hub.ops is not None
-    sessions = PersonSessions(hub.ops.hub, clock=hub.clock)
+    sessions = PersonSessions(hub.db, clock=hub.clock)
     first_token = await sessions.sign_in(alice, ip="203.0.113.1", user_agent="Firefox")
     second_token = await sessions.sign_in(alice, ip="203.0.113.2", user_agent="Chrome")
     other_token = await sessions.sign_in(bob, ip="203.0.113.3", user_agent="Safari")
@@ -506,8 +668,8 @@ async def test_sessions_list_and_revoke_only_the_callers_own(hub: Hub) -> None:
     revoked = await call(hub, "revoke_session", RevokeSessionRequest(session_id=second.id), who)
     assert revoked.revoked is True
     assert hub.ops is not None
-    assert await hub.ops.hub.get_record(PersonSession, second.id) is None
-    assert await hub.ops.hub.get_record(PersonSession, first.id) is not None
+    assert await hub.db.get_record(PersonSession, second.id) is None
+    assert await hub.db.get_record(PersonSession, first.id) is not None
 
 
 async def test_the_owner_lists_no_sessions(hub: Hub) -> None:
@@ -556,7 +718,7 @@ async def test_a_workspace_limited_token_cannot_leave_its_workspaces(hub: Hub) -
     await add_user(hub, "bob", Role.MEMBER)
     await add_user(hub, "root", Role.ADMIN, hub_admin=True)
     assert hub.ops is not None
-    await hub.ops.hub.upsert_record(Membership(user="alice", workspace="b", role=Role.ADMIN))
+    await hub.db.upsert_record(Membership(user="alice", workspace="b", role=Role.ADMIN))
     limited = user_who(
         "alice",
         "a",
@@ -583,17 +745,17 @@ async def test_a_workspace_limited_token_cannot_leave_its_workspaces(hub: Hub) -
     with pytest.raises(NotAllowed):
         await call(hub, "list_users", ListUsersRequest(), limited)
     # (A limited token cannot revoke another user's token by its id.)
-    bob_token = await AccessTokens(hub.ops.hub, clock=hub.clock).issue(
+    bob_token = await AccessTokens(hub.db, clock=hub.clock).issue(
         "bob", "bob-laptop", scopes=["read"]
     )
-    with pytest.raises(DoesNotExist):
+    with pytest.raises(NotAllowed):
         await call(
             hub,
             "revoke_token",
             RevokeTokenRequest(token_id=bob_token.access_token.id),
             limited,
         )
-    assert await AccessTokens(hub.ops.hub, clock=hub.clock).verify(bob_token.token) is not None
+    assert await AccessTokens(hub.db, clock=hub.clock).verify(bob_token.token) is not None
     # (Unlimited token can invite into b; limited token can still work in a.)
     allowed = await call(
         hub,
@@ -623,13 +785,32 @@ async def test_invite_replaces_an_earlier_invite_and_needs_a_public_url(
     )
     assert first.link != second.link
     assert hub.ops is not None
-    invites = await hub.ops.hub.list_records(
-        Invite, RecordQuery(where={"email": "new@example.com"})
-    )
+    invites = await hub.db.list_records(Invite, RecordQuery(where={"email": "new@example.com"}))
     assert len(invites) == 1
     assert invites[0].id == second.id
     listed = await call(hub, "list_invites", ListInvitesRequest(workspace="a"), alice)
     assert [one.id for one in listed.invites] == [second.id]
+
+    # (A used invitation is history and stays when another is made.)
+    used = await hub.db.upsert_record(
+        Invite(
+            workspace="a",
+            role=Role.MEMBER,
+            email="old@example.com",
+            token_hash=hashlib.sha256(b"used-invite-hash").hexdigest(),
+            created_by="alice",
+            used_by="bob",
+        )
+    )
+    replaced = await call(
+        hub,
+        "invite_user",
+        InviteUserRequest(workspace="a", email="old@example.com"),
+        alice,
+    )
+    assert replaced.id != used.id
+    found = await hub.db.list_records(Invite, RecordQuery(where={"email": "old@example.com"}))
+    assert {one.id for one in found} == {used.id, replaced.id}
 
     (tmp_path / "bare").mkdir()
     bare = Hub(tmp_path / "bare")
@@ -656,22 +837,20 @@ async def test_disabling_a_user_ends_their_sessions_and_tokens_and_cannot_be_sel
     alice = await add_user(hub, "alice", Role.ADMIN, hub_admin=True)
     bob = await add_user(hub, "bob", Role.MEMBER)
     assert hub.ops is not None
-    sessions = PersonSessions(hub.ops.hub, clock=hub.clock)
+    sessions = PersonSessions(hub.db, clock=hub.clock)
     session_token = await sessions.sign_in(bob)
-    issued = await AccessTokens(hub.ops.hub, clock=hub.clock).issue(
-        "bob", "laptop", scopes=["read"]
-    )
+    issued = await AccessTokens(hub.db, clock=hub.clock).issue("bob", "laptop", scopes=["read"])
     root = user_who("alice", "a", hub_admin=True, user_id=alice.id)
     with pytest.raises(NotAllowed):
         await call(hub, "disable_user", DisableUserRequest(user="alice"), root)
     disabled = await call(hub, "disable_user", DisableUserRequest(user="bob"), root)
     assert disabled.status is UserStatus.DISABLED
     assert await sessions.check(session_token, slide=False) is None
-    assert await AccessTokens(hub.ops.hub).verify(issued.token) is None
+    assert await AccessTokens(hub.db).verify(issued.token) is None
     enabled = await call(hub, "enable_user", EnableUserRequest(user="bob"), root)
     assert enabled.status is UserStatus.ACTIVE
     assert await sessions.check(session_token, slide=False) is None
-    assert await AccessTokens(hub.ops.hub).verify(issued.token) is None
+    assert await AccessTokens(hub.db).verify(issued.token) is None
 
 
 async def test_nobody_changes_their_own_hub_admin_rights(hub: Hub) -> None:

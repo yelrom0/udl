@@ -18,7 +18,7 @@ from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed
 from udl.hub.records import WorkspaceName
-from udl.people.records import AccessToken, Membership, PersonSession, TokenScope, User
+from udl.people.records import AccessToken, Membership, PersonSession, User
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens, IssuedToken
 
@@ -96,7 +96,3 @@ async def revoke_own_token(
     if found is None or found.user_id != user.id:
         raise DoesNotExist("No such personal token")
     return await tokens.revoke(token_id)
-
-
-# (TokenScope is re-exported for the web routes' request model imports.)
-_ = TokenScope

@@ -308,6 +308,19 @@ class HubOperations:
                     and not (who.kind is PrincipalKind.USER and target == who.name)
                 ):
                     await self._require_hub(who, name)
+                if who.workspaces is not None and name != "get_me":
+                    allowed = False
+                    if name == "revoke_token":
+                        token_id = getattr(request, "token_id", None)
+                        if isinstance(token_id, UUID):
+                            token = await self.hub.get_record(AccessToken, token_id)
+                            allowed = token is not None and token.prefix == who.credential
+                    if not allowed:
+                        raise NotAllowed(
+                            f"{name} is about your whole account, and this token is limited to "
+                            f"{', '.join(sorted(who.workspaces))}",
+                            hint="Use a session or a token that is not limited to a workspace.",
+                        )
         if not isinstance(request, op.request):
             request = op.request.model_validate(request.model_dump())
         return await op.method(self, request)
@@ -338,43 +351,11 @@ class HubOperations:
 
     async def _require_on_workspace(self, who: Principal, workspace: str, permission: str) -> None:
         """Refuse `who` unless they hold `permission` on the workspace named in the request."""
-        if who.is_hub_admin:
-            return
-        from udl.people.grants import statements_for
-        from udl.people.policy import evaluate
-
-        record = await self._workspace(workspace)
-        async with self.services.read_database(record) as db:
-            statements = await statements_for(
-                who,
-                workspace,
-                hub=self.services.hub,
-                db=db,
-                registry=self.services.registry,
-            )
-        if not evaluate(statements, permission, "workspace").allowed:
+        if not await self._holds(who, workspace, permission):
             raise NotAllowed(
                 f"{permission} is needed here",
                 hint="Ask a workspace owner or admin for access.",
             )
-
-    async def _authorize(self, name: str) -> None:
-        """Only the hub's owner (its key or its user) runs the hub's operations. An agent's
-        token may not, and neither may a chat's."""
-        from udl.people.principals import current_principal
-
-        who = current_principal.get()
-        if who is None:
-            return
-        if who.is_chat:
-            raise NotAllowed(
-                f"{name} is not one of the operations a chat's token may call",
-                hint="Only the hub's owner runs the hub's workspace operations.",
-            )
-        if who.is_agent:
-            from udl.plugins.apps.orch.tokens import refused
-
-            refused(who, name, admin=True)
 
     async def _workspace(self, name: str) -> Workspace:
         found = await self.hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
@@ -517,11 +498,8 @@ class HubOperations:
         await self._workspace(request.workspace)
         if request.role is Role.OWNER and who is not None:
             await self._require_on_workspace(who, request.workspace, "workspace.owners")
-        if request.hub_admin and who is not None and not who.is_hub_admin:
-            raise NotAllowed(
-                "Only a hub admin may invite another hub admin",
-                hint="Ask a hub admin to send the invitation, or invite them as a workspace user.",
-            )
+        if request.hub_admin and who is not None:
+            await self._require_hub(who, "invite_user")
         email = request.email.strip().lower()
         if not email:
             raise ConfigError(
@@ -549,7 +527,8 @@ class HubOperations:
             Invite, RecordQuery(where={"email": email, "workspace": request.workspace})
         )
         for invite in previous:
-            await self.hub.delete_record(Invite, invite.id)
+            if invite.used_by is None:
+                await self.hub.delete_record(Invite, invite.id)
         stored = await self.hub.upsert_record(
             Invite(
                 workspace=request.workspace,
@@ -795,13 +774,11 @@ class HubOperations:
         )
 
     async def list_workspaces(self, request: ListWorkspacesRequest) -> WorkspaceList:
-        await self._authorize("list_workspaces")
         found = await self.hub.list_records(Workspace, RecordQuery())
         return WorkspaceList(workspaces=sorted(found, key=lambda workspace: workspace.name))
 
     async def get_hub_status(self, request: HubStatusRequest) -> HubStatus:
         """The hub's own status: each workspace's runtime and any hub database error."""
-        await self._authorize("get_hub_status")
         if self.runtimes is not None:
             workspaces, hub_error = await self.runtimes.status_report()
         else:
@@ -809,11 +786,9 @@ class HubOperations:
         return HubStatus(workspaces=workspaces, hub_error=hub_error)
 
     async def get_workspace(self, request: WorkspaceRequest) -> Workspace:
-        await self._authorize("get_workspace")
         return await self._workspace(request.name)
 
     async def create_workspace(self, request: CreateWorkspaceRequest) -> Workspace:
-        await self._authorize("create_workspace")
         _check_name(request.name)
         try:
             await self.hub.upsert_record(Workspace(name=request.name, title=request.title))
@@ -825,7 +800,6 @@ class HubOperations:
         return await self._workspace(request.name)
 
     async def suspend_workspace(self, request: WorkspaceRequest) -> Workspace:
-        await self._authorize("suspend_workspace")
         workspace = await self._workspace(request.name)
         if workspace.status is WorkspaceStatus.SUSPENDED:
             return workspace
@@ -847,7 +821,6 @@ class HubOperations:
         return updated
 
     async def resume_workspace(self, request: WorkspaceRequest) -> Workspace:
-        await self._authorize("resume_workspace")
         workspace = await self._workspace(request.name)
         if workspace.status is WorkspaceStatus.DELETING:
             raise NotAllowed(
@@ -860,7 +833,6 @@ class HubOperations:
         return await self._workspace(request.name)
 
     async def delete_workspace(self, request: DeleteWorkspaceRequest) -> Workspace:
-        await self._authorize("delete_workspace")
         workspace = await self._workspace(request.name)
         if request.confirm != workspace.name:
             raise ConfigError(
@@ -913,7 +885,6 @@ class HubOperations:
             )
 
     async def export_workspace(self, request: ExportWorkspaceRequest) -> ExportWorkspaceResponse:
-        await self._authorize("export_workspace")
         workspace = await self._workspace(request.name)
         if workspace.status is WorkspaceStatus.DELETING:
             raise NotAllowed(
@@ -992,7 +963,6 @@ class HubOperations:
         return ExportWorkspaceResponse(file=path, manifest=manifest)
 
     async def import_workspace(self, request: ImportWorkspaceRequest) -> Workspace:
-        await self._authorize("import_workspace")
         _check_name(request.name)
         existing = await self.hub.list_records(
             Workspace, RecordQuery(where={"name": request.name}, limit=1)
