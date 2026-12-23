@@ -44,6 +44,7 @@ from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaV
 from pydantic_core import CoreSchema
 
 # Local Imports
+from udl.core.contracts import PermissionService
 from udl.errors import DoesNotExist, NotAllowed, PluginError
 
 if TYPE_CHECKING:
@@ -326,6 +327,10 @@ class OperationHints(BaseModel):
     resource: Callable[[BaseModel], str] | None = Field(default=None, exclude=True)
     """What a request touches, for the permission check: `project:<name>` or `workspace`; None
     means `workspace`."""
+    resource_async: Callable[[PermissionService, BaseModel], Awaitable[str]] | None = Field(
+        default=None, exclude=True
+    )
+    """What a request touches when finding it needs the service (e.g. a session's project)."""
 
 
 @dataclass(frozen=True)
@@ -462,6 +467,12 @@ class Operation:
 
 _SCOPE_RANK: Final = {"read": 0, "write": 1, "admin": 2}
 """A personal token's scope ladder: a wider scope includes the narrower ones."""
+
+
+def needs_local_run(op: Operation) -> bool:
+    """Whether `op` needs `local.run` on a hub as well as its own permission: udl's own local
+    operations; a plugin's local operations (orch) keep their own permissions."""
+    return op.hints.local and op.namespace is None
 
 
 def required_scope(hints: OperationHints) -> str:

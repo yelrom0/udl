@@ -34,6 +34,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Final, Self
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Package Imports
@@ -383,6 +384,9 @@ class Schedule(Record):
     """Its next time (without its jitter)."""
     last_run_at: AwareDatetime | None = None
     """When it last fired."""
+    saved_by: UUID | None = None
+    """The hub user who last saved it (None: saved by the server's key, or before there were
+    people: it runs as today)."""
 
     @classmethod
     def example(cls) -> Self:

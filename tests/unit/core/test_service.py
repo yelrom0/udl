@@ -79,6 +79,7 @@ from udl.errors import (
 )
 from udl.fetch.models import BatchStatus, FetchBatch
 from udl.hub.config import HubSettings
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.databases.memory import MemoryDatabase
 from udl.plugins.registry import (
     AI,
@@ -1256,6 +1257,63 @@ async def test_the_config_hides_passwords_in_hub_database_urls(tmp_path: Path, m
     data = json.loads(text)["settings"]
     assert data["hub"]["db"][0]["url"] == "postgresql://udl:***@db/udl"
     assert data["hub"]["workspace_db"] == "postgresql://udl:***@db/udl?udl_schema=ws_{workspace}"
+
+
+async def test_a_member_gets_only_enabled_and_public_url_of_hub_settings(
+    tmp_path: Path, make: Make
+) -> None:
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "public_url": "https://hub.example.com",
+            "trusted_proxies": ["10.0.0.0/8"],
+            "max_active_runtimes": 9,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspace_db": "postgresql://udl:pw@db/udl?udl_schema=ws_{workspace}",
+        }
+    )
+    service = await make(settings(tmp_path, hub=hub))
+    member = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name="mia",
+            workspace="default",
+            role="member",
+            hub_admin=False,
+        )
+    )
+    try:
+        shown = await service.get_config(GetConfigRequest())
+    finally:
+        current_principal.reset(member)
+    defaults = HubSettings()
+    data = json.loads(shown.model_dump_json())["settings"]["hub"]
+    assert data["enabled"] is True
+    assert data["public_url"] == "https://hub.example.com/"
+    assert data["db"] == defaults.model_dump(mode="json")["db"]
+    assert data["workspace_db"] == defaults.workspace_db
+    assert data["trusted_proxies"] == []
+    assert data["max_active_runtimes"] == defaults.max_active_runtimes
+    assert data["workspaces"] == {}
+    assert data["auth"] == defaults.model_dump(mode="json")["auth"]
+
+    admin = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name="ada",
+            workspace="default",
+            role="admin",
+            hub_admin=True,
+        )
+    )
+    try:
+        full = await service.get_config(GetConfigRequest())
+    finally:
+        current_principal.reset(admin)
+    full_data = json.loads(full.model_dump_json())["settings"]["hub"]
+    assert full_data["trusted_proxies"] == ["10.0.0.0/8"]
+    assert full_data["max_active_runtimes"] == 9
+    assert "udl_schema=ws_{workspace}" in full_data["workspace_db"]
 
 
 # ---------------------------------------------------------------------------------------------

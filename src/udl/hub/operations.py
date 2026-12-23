@@ -206,6 +206,21 @@ class HubOperations:
         who = current_principal.get()
         if who is not None:
             refuse_scopes(who, name, op.hints)
+            from udl.people.grants import statements_for
+            from udl.people.policy import evaluate
+
+            statements = await statements_for(
+                who,
+                None,
+                hub=self.services.hub,
+                db=None,
+                registry=self.services.registry,
+            )
+            if not evaluate(statements, "hub.admin", "hub").allowed:
+                raise NotAllowed(
+                    f"{name} needs the hub.admin permission",
+                    hint="Only a hub admin may manage the hub's workspaces.",
+                )
         if not isinstance(request, op.request):
             request = op.request.model_validate(request.model_dump())
         return await op.method(self, request)

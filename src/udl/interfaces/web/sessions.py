@@ -453,22 +453,6 @@ def renew_session_cookie(request: Request, answer: Response, settings: Settings)
         set_session_cookie(answer, owner, settings, request.app.state.sessions)
 
 
-PERSON_ALLOWED_PREFIXES: Final = (
-    "/auth/account",
-    "/auth/passkeys/register",
-    "/auth/invite",
-    "/session",
-)
-"""The routes a non-admin person's session may reach (32.4): their account and sign-out."""
-
-
-def person_allowed(path: str) -> bool:
-    """Whether a signed-in person who is not a hub admin may reach `path` (closed by default)."""
-    return any(
-        path == prefix or path.startswith(f"{prefix}/") for prefix in PERSON_ALLOWED_PREFIXES
-    )
-
-
 def add_session_routes(app: FastAPI, settings: Settings) -> None:
     """`POST /session` (sign in, or pair) and `DELETE /session` (sign out) on `app`.
 
@@ -775,16 +759,6 @@ def current_workspace_name() -> str:
 
 
 async def _enforce_cookie(settings: Settings, request: Request, principal: Principal) -> None:
-    path = getattr(getattr(request, "url", None), "path", "")
-    if (
-        principal.kind is PrincipalKind.USER
-        and not principal.hub_admin
-        and not person_allowed(path)
-    ):
-        raise NotAllowed(
-            "This account is not a hub admin yet",
-            hint="A hub admin may do this, or a role you are given (32.6).",
-        )
     if request.method in WRITES:
         if request.headers.get(CSRF_HEADER) != CSRF_VALUE:
             raise NotAllowed(
@@ -917,7 +891,7 @@ async def _header_principal(
                 hint="Ask a workspace admin for an invitation.",
             )
         role = str(memberships[0].role) if memberships else None
-        principal = Principal(
+        return Principal(
             kind=PrincipalKind.USER,
             name=user.handle,
             user_id=user.id,
@@ -928,13 +902,6 @@ async def _header_principal(
             via=via,
             credential=found.prefix,
         )
-        path = getattr(getattr(request, "url", None), "path", "")
-        if not user.hub_admin and not person_allowed(path):
-            raise NotAllowed(
-                "This account is not a hub admin yet",
-                hint="A hub admin may do this, or a role you are given (32.6).",
-            )
-        return principal
     found = await authenticate_request(settings, token, tokens, touch=note)
     return found.model_copy(update={"via": via, "workspace": workspace if hub else None})
 

@@ -25,7 +25,7 @@ from udl.core.models import (
 )
 from udl.core.urls import SiteKey
 from udl.db.models import SiteQuery, Strategy
-from udl.interfaces.api.deps import ServiceDep, documented
+from udl.interfaces.api.deps import ServiceDep, call_as, documented
 
 router = APIRouter(tags=["sites"])
 
@@ -34,25 +34,25 @@ Key = Annotated[SiteKey, Path(description="The site: its key (e.g. example.com) 
 
 @router.post("/probe", **documented("probe_url", 400))
 async def probe_url(request: ProbeRequest, service: ServiceDep) -> ProbeReport:
-    return await service.probe(request)
+    return await call_as(service, "probe_url", request, ProbeReport)
 
 
 @router.get("/sites", **documented("list_sites"))
 async def list_sites(query: Annotated[SiteQuery, Query()], service: ServiceDep) -> SiteList:
-    return await service.list_sites(query)
+    return await call_as(service, "list_sites", query, SiteList)
 
 
 @router.get("/sites/{key}", **documented("get_site", 404))
 async def get_site(key: Key, service: ServiceDep) -> SiteInfo:
-    return await service.get_site(SiteRequest(site=key))
+    return await call_as(service, "get_site", SiteRequest(site=key), SiteInfo)
 
 
 @router.put("/sites/{key}/strategies", **documented("set_site_strategy", 400))
 async def set_site_strategy(key: Key, spec: StrategySpec, service: ServiceDep) -> Strategy:
     request = SetStrategyRequest.model_validate({**spec.model_dump(), "site": key})
-    return await service.set_site_strategy(request)
+    return await call_as(service, "set_site_strategy", request, Strategy)
 
 
 @router.delete("/sites/{key}", **documented("delete_site"))
 async def delete_site(key: Key, service: ServiceDep) -> Deleted:
-    return await service.delete_site(SiteRequest(site=key))
+    return await call_as(service, "delete_site", SiteRequest(site=key), Deleted)
