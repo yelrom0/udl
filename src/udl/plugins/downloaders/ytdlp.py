@@ -3,8 +3,8 @@
 - ytdlp.py -
 ------------
 
-The yt-dlp downloader: yt-dlp's Python API, run in a worker thread. A new YoutubeDL is made for
-every probe and download; cancelling raises from its progress hook.
+The yt-dlp downloader: yt-dlp's Python API, run in a worker process of its own (61.7). A new
+YoutubeDL is made for every probe and download; cancelling ends the worker.
 """
 
 # System Imports
@@ -14,11 +14,11 @@ import urllib.request
 import weakref
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Final, TypedDict, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, TypedDict, cast
 
 # Package Imports
 import yt_dlp
-from pydantic import Field, JsonValue, NonNegativeInt, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, NonNegativeInt, PositiveInt
 from yt_dlp.extractor import gen_extractor_classes
 from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.networking import Response
@@ -30,22 +30,24 @@ from yt_dlp.utils import DownloadError as YtDlpDownloadError
 from udl.errors import Cancelled, DownloadError
 from udl.plugins.downloaders.base import (
     CancelToken,
+    Cookie,
     DownloadContext,
     Downloader,
     DownloaderOptions,
     DownloadProgress,
     DownloadResult,
+    FilenameTemplate,
+    HttpURL,
     MatchResult,
     MediaCandidate,
     MediaKind,
     ProbeContext,
     ProbeResult,
     ProgressSink,
-    run_blocking,
     template_parts,
-    threadsafe,
 )
 from udl.plugins.downloaders.errors import ytdlp_error
+from udl.plugins.downloaders.worker import run_worker
 from udl.plugins.requirements import Requirement
 
 if TYPE_CHECKING:
@@ -91,16 +93,28 @@ class _Info(TypedDict, total=False):
 
 class YtDlpLogger:
     """Sends yt-dlp's output to udl's log: its warnings as info, the rest as debug (its errors
-    are raised as well)."""
+    are raised as well). In a worker, each line is sent to the parent over the protocol."""
 
-    def __init__(self, ydl: object = None) -> None:  # (the YoutubeDL it logs for)
-        pass
+    def __init__(
+        self,
+        ydl: object = None,  # (the YoutubeDL it logs for)
+        emit: Callable[[str, str], None] | None = None,
+    ) -> None:
+        self._emit = emit
+
+    def _log(self, level: str, message: str) -> None:
+        if self._emit is not None:
+            self._emit(level, message)
+        elif level == "info":
+            log.info("%s", message)
+        else:
+            log.debug("%s", message)
 
     def debug(self, message: str) -> None:
-        log.debug("%s", message)
+        self._log("debug", message)
 
     def warning(self, message: str, *, once: bool = False, only_once: bool = False) -> None:
-        log.info("%s", message)
+        self._log("info", message)
 
     info = error = stdout = stderr = debug
 
@@ -205,7 +219,9 @@ class YtDlpDownloader(Downloader[YtDlpOptions]):
         return None
 
     async def _probe(self, ctx: ProbeContext) -> ProbeResult:
-        info = await run_blocking(lambda: self._extract(ctx, None), cancel=ctx.cancel)
+        request = self._request("probe", ctx)
+        result = await run_worker("yt-dlp", request, cancel=ctx.cancel, logger=log)
+        info = cast(_Info, result)
         media = [
             MediaCandidate(
                 url=_http_url(video.get("url"), video.get("webpage_url")) or ctx.url,
@@ -225,8 +241,11 @@ class YtDlpDownloader(Downloader[YtDlpOptions]):
         )
 
     async def _download(self, ctx: DownloadContext) -> DownloadResult:
-        report = threadsafe(ctx.progress)
-        info = await run_blocking(lambda: self._extract(ctx, report), cancel=ctx.cancel)
+        request = self._request("download", ctx)
+        result = await run_worker(
+            "yt-dlp", request, cancel=ctx.cancel, on_progress=ctx.progress, logger=log
+        )
+        info = cast(_Info, result)
         files = [
             Path(download["filepath"])
             for video in _entries(info)
@@ -235,9 +254,29 @@ class YtDlpDownloader(Downloader[YtDlpOptions]):
         ]
         return DownloadResult(tool=self.name, url=ctx.url, files=files, title=info.get("title"))
 
-    def _extract(self, ctx: ProbeContext, report: ProgressSink | None) -> _Info:
-        """Run yt-dlp (in a worker thread). It downloads when `report` is given."""
-        params = self._params(ctx, report)
+    def _request(
+        self, action: Literal["probe", "download"], ctx: ProbeContext
+    ) -> dict[str, JsonValue]:
+        payload: dict[str, JsonValue] = {
+            "action": action,
+            "url": str(ctx.url),
+            "headers": dict(ctx.headers),
+            "cookies": [_cookie_payload(cookie) for cookie in ctx.cookies],
+            "options": cast(dict[str, JsonValue], self.options.model_dump(mode="json")),
+        }
+        if isinstance(ctx, DownloadContext):
+            payload["output_dir"] = str(ctx.output_dir)
+            payload["filename_template"] = ctx.filename_template
+        return payload
+
+    def extract(
+        self,
+        ctx: ProbeContext,
+        report: ProgressSink | None,
+        emit_log: Callable[[str, str], None] | None = None,
+    ) -> _Info:
+        """Run yt-dlp (in the worker process). It downloads when `report` is given."""
+        params = self._params(ctx, report, emit_log)
         try:
             with _YoutubeDL(params) as ydl:
                 for cookie in ctx.cookies:
@@ -250,10 +289,15 @@ class YtDlpDownloader(Downloader[YtDlpOptions]):
             raise _error(e) from e
         return cast(_Info, info)
 
-    def _params(self, ctx: ProbeContext, report: ProgressSink | None) -> _YoutubeDLOptions:
+    def _params(
+        self,
+        ctx: ProbeContext,
+        report: ProgressSink | None,
+        emit_log: Callable[[str, str], None] | None = None,
+    ) -> _YoutubeDLOptions:
         options = self.options
         params: _YoutubeDLOptions = {
-            "logger": YtDlpLogger(),
+            "logger": YtDlpLogger(emit=emit_log),
             "quiet": True,
             "noprogress": True,
             "color": {"stdout": "never", "stderr": "never"},
@@ -288,3 +332,83 @@ def _hook(report: ProgressSink, cancel: CancelToken) -> Callable[[Mapping[str, A
             report(progress)
 
     return hook
+
+
+def _cookie_payload(cookie: Cookie) -> dict[str, JsonValue]:
+    """A cookie as JSON for the worker (the value goes over stdin, never argv or a log)."""
+    return {
+        "name": cookie.name,
+        "value": cookie.value.get_secret_value(),
+        "domain": cookie.domain,
+        "path": cookie.path,
+        "secure": cookie.secure,
+        "http_only": cookie.http_only,
+        "expires": cookie.expires.isoformat() if cookie.expires is not None else None,
+    }
+
+
+class _WorkerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["probe", "download"]
+    url: HttpURL
+    headers: dict[str, str] = Field(default_factory=dict[str, str])
+    cookies: list[Cookie] = Field(default_factory=list[Cookie])
+    options: YtDlpOptions
+    output_dir: Path | None = None
+    filename_template: FilenameTemplate | None = None
+
+
+def _trim_info(info: _Info) -> dict[str, JsonValue]:
+    """Only the fields udl reads: a worker's answer cannot grow without bound."""
+    trimmed: dict[str, JsonValue] = {}
+    for key in (
+        "id",
+        "title",
+        "ext",
+        "url",
+        "webpage_url",
+        "protocol",
+        "filesize",
+        "filesize_approx",
+    ):
+        if key in info:
+            trimmed[key] = cast(JsonValue, info[key])  # pyright: ignore[reportTypedDictNotRequiredAccess]
+    if "entries" in info:
+        trimmed["entries"] = [
+            None if entry is None else _trim_info(entry) for entry in info["entries"]
+        ]
+    if "requested_downloads" in info:
+        downloads: list[JsonValue] = []
+        for download in info["requested_downloads"]:
+            if "filepath" in download:
+                downloads.append({"filepath": download["filepath"]})
+        trimmed["requested_downloads"] = downloads
+    return trimmed
+
+
+def run_worker_request(
+    payload: Mapping[str, JsonValue],
+    *,
+    emit_progress: Callable[[DownloadProgress], None],
+    emit_log: Callable[[str, str], None],
+) -> dict[str, JsonValue]:
+    """What the worker does for yt-dlp: one probe or download, returning the trimmed info."""
+    request = _WorkerRequest.model_validate(payload)
+    downloader = YtDlpDownloader(request.options)
+    if request.action == "download":
+        if request.output_dir is None:
+            raise DownloadError("the worker request has no output directory", tool="yt-dlp")
+        ctx: ProbeContext = DownloadContext(
+            url=request.url,
+            headers=request.headers,
+            cookies=request.cookies,
+            output_dir=request.output_dir,
+            filename_template=request.filename_template,
+            progress=emit_progress,
+        )
+        report: ProgressSink | None = emit_progress
+    else:
+        ctx = ProbeContext(url=request.url, headers=request.headers, cookies=request.cookies)
+        report = None
+    return _trim_info(downloader.extract(ctx, report, emit_log))

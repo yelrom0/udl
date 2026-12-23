@@ -9,7 +9,6 @@ filename templates, options and headers reaching gallery-dl, its log and running
 
 # System Imports
 import asyncio
-import importlib
 import logging
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
@@ -30,6 +29,7 @@ from udl.plugins.downloaders.gallerydl import (
     GalleryDlMode,
     GalleryDlOptions,
 )
+from udl.plugins.downloaders.worker import WorkerApiFailed
 from udl.process import ProcessResult
 
 
@@ -380,14 +380,11 @@ async def test_when_its_python_api_breaks_its_command_line_is_used(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # As if a gallery-dl upgrade changed the parts of its API that udl uses.
-    def broken(*_: object, **__: object) -> None:
-        raise AttributeError("'DownloadJob' object has no attribute 'out'")
+    # As if a gallery-dl upgrade changed the parts of its API that udl uses (in its worker).
+    async def broken(*_: object, **__: object) -> object:
+        raise WorkerApiFailed("'DownloadJob' object has no attribute 'out'")
 
-    monkeypatch.setattr(importlib.import_module("gallery_dl.job"), "DownloadJob", broken)
-    monkeypatch.setattr(
-        importlib.import_module("gallery_dl.extractor.common").Extractor, "initialize", broken
-    )
+    monkeypatch.setattr(gallerydl, "run_worker", broken)
     downloader = GalleryDlDownloader()
     url = fixture_site.url(Page.DIRECT_FILE)
 

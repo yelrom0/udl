@@ -5,10 +5,10 @@
 
 The gallery-dl downloader, in one of two modes:
 
-- in-process (the default): gallery-dl's extractors and DownloadJob in a worker thread. gallery-dl
-  is untyped and its config is global, so its modules are used as untyped values here and
-  nowhere else, and one job (or probe) runs at a time, each with a fresh config. If its Python API
-  fails (e.g. a gallery-dl upgrade changed it), the command line is used instead.
+- in-process (the default): gallery-dl's extractors and DownloadJob in a worker process of its
+  own (61.7). gallery-dl is untyped and its config is global, so its modules are used as untyped
+  values here and nowhere else. If its Python API fails (e.g. a gallery-dl upgrade changed it),
+  the command line is used instead.
 - subprocess: gallery-dl's command line, one process per probe or download.
 """
 
@@ -21,38 +21,40 @@ import logging
 import sys
 import tempfile
 import threading
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from types import ModuleType
-from typing import Any, ClassVar, Final
+from typing import Any, ClassVar, Final, Literal, cast
 
 # Package Imports
 import httpx
-from pydantic import Field, JsonValue, NonNegativeInt, PositiveFloat
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, NonNegativeInt, PositiveFloat
 
 # Local Imports
 from udl.errors import Cancelled, ExtractionFailed, NetworkError, UDLError, UnsupportedURL
 from udl.http import USER_AGENT, with_user_agent
 from udl.plugins.downloaders.base import (
     CancelToken,
+    Cookie,
     DownloadContext,
     Downloader,
     DownloaderOptions,
     DownloadProgress,
     DownloadResult,
+    FilenameTemplate,
+    HttpURL,
     MatchResult,
     MediaCandidate,
     ProbeContext,
     ProbeResult,
     ProgressSink,
     cookie_header,
-    run_blocking,
     template_parts,
-    threadsafe,
 )
 from udl.plugins.downloaders.errors import gallerydl_error, http_status_error, httpx_error
+from udl.plugins.downloaders.worker import WorkerApiFailed, run_worker
 from udl.plugins.requirements import Requirement
 from udl.process import run_process
 
@@ -180,25 +182,39 @@ class _Log:
     errors as info) instead of to the root logger, and its warnings and errors are kept, to
     explain a failure."""
 
-    def __init__(self, logger: logging.Logger, messages: list[str]) -> None:
+    def __init__(
+        self,
+        logger: logging.Logger,
+        messages: list[str],
+        emit: Callable[[str, str], None] | None = None,
+    ) -> None:
         self.logger = logger
         self.messages = messages
+        self._emit = emit
 
     def _text(self, msg: object, args: tuple[object, ...]) -> str:
         return str(msg) % args if args else str(msg)
 
+    def _send(self, level: str, text: str) -> None:
+        if self._emit is not None:
+            self._emit(level, text)
+        elif level == "info":
+            log.info("%s", text)
+        else:
+            log.debug("%s", text)
+
     def traceback(self, exc: BaseException) -> None:
-        log.debug("%s: %s", self.logger.name, exc, exc_info=exc)
+        self._send("debug", f"{self.logger.name}: {exc}")
 
     def debug(self, msg: object, *args: object, **_: object) -> None:
-        log.debug("%s: %s", self.logger.name, self._text(msg, args))
+        self._send("debug", f"{self.logger.name}: {self._text(msg, args)}")
 
     info = debug
 
     def warning(self, msg: object, *args: object, **_: object) -> None:
         text = self._text(msg, args)
         self.messages.append(text)
-        log.info("%s: %s", self.logger.name, text)
+        self._send("info", f"{self.logger.name}: {text}")
 
     error = warning
 
@@ -250,6 +266,34 @@ def _set_config(path: tuple[str, ...], values: Mapping[str, JsonValue]) -> None:
             _config.set(path, key, value)
 
 
+def _load_module_sources(settings: Mapping[str, JsonValue]) -> None:
+    """Load external extractor modules named in gallery-dl's `extractor.module-sources` config
+    (the Python API does not read that config by itself)."""
+    extractor = settings.get("extractor")
+    if not isinstance(extractor, dict):
+        return
+    sources = extractor.get("module-sources")
+    if not isinstance(sources, list):
+        return
+    for source in sources:
+        modules: list[ModuleType] = []
+        if isinstance(source, str):
+            folder = Path(source).expanduser()
+            try:
+                files = [entry.stem for entry in folder.iterdir() if entry.name.endswith(".py")]
+                modules.extend(_extractor._modules_path(str(folder), files))
+            except OSError as exc:
+                log.warning("Unable to load modules from %s (%s)", folder, exc)
+        elif isinstance(source, dict):
+            folder = source.get("from")
+            imports = source.get("import")
+            if isinstance(folder, str) and isinstance(imports, list):
+                files = [str(name) for name in imports if isinstance(name, str)]
+                modules.extend(_extractor._modules_path(str(Path(folder).expanduser()), files))
+        for module in modules:
+            _extractor.add_module(module)
+
+
 @contextmanager
 def _gallery_dl(settings: Mapping[str, JsonValue], cancel: CancelToken) -> Generator[None]:
     """Hold gallery-dl (waiting for any other job to finish), configured with `settings`."""
@@ -259,6 +303,7 @@ def _gallery_dl(settings: Mapping[str, JsonValue], cancel: CancelToken) -> Gener
         cancel.check()
         _config.clear()
         _set_config((), settings)
+        _load_module_sources(settings)
         yield
     finally:
         _config.clear()
@@ -298,12 +343,17 @@ def _head(extractor: Any, url: str, timeout: float) -> int | None:
         raise NetworkError(f"{type(e).__name__}: {e}", tool=TOOL) from e
 
 
-def _run_job(extractor: Any, output: _Output, messages: list[str]) -> int:
+def _run_job(
+    extractor: Any,
+    output: _Output,
+    messages: list[str],
+    emit: Callable[[str, str], None] | None = None,
+) -> int:
     """Run a gallery-dl DownloadJob; returns its exit status (0 when all went well)."""
     job = _job.DownloadJob(extractor)
 
     def wrap(logger: logging.Logger) -> _Log:
-        return _Log(logger, messages)
+        return _Log(logger, messages, emit)
 
     job._wrap_logger = wrap
     job.log = wrap(job.log.logger)
@@ -399,32 +449,52 @@ class GalleryDlDownloader(Downloader[GalleryDlOptions]):
         confidence = _DIRECT_LINK if category == "directlink" else _SITE_EXTRACTOR
         return MatchResult(confidence=confidence, detail=f"{category}:{extractor.subcategory}")
 
+    def _request(
+        self, action: Literal["probe", "download"], ctx: ProbeContext
+    ) -> dict[str, JsonValue]:
+        payload: dict[str, JsonValue] = {
+            "action": action,
+            "url": str(ctx.url),
+            "headers": dict(ctx.headers),
+            "cookies": [_cookie_payload(cookie) for cookie in ctx.cookies],
+            "options": cast(dict[str, JsonValue], self.options.model_dump(mode="json")),
+        }
+        if isinstance(ctx, DownloadContext):
+            payload["output_dir"] = str(ctx.output_dir)
+            payload["filename_template"] = ctx.filename_template
+        return payload
+
     async def _probe(self, ctx: ProbeContext) -> ProbeResult:
         if self.options.mode is GalleryDlMode.IN_PROCESS:
+            request = self._request("probe", ctx)
             try:
-                return await run_blocking(lambda: self._probe_in_process(ctx), cancel=ctx.cancel)
-            except UDLError:
-                raise
-            except Exception as e:  # noqa: BLE001 - its API failed: use its command line
+                result = await run_worker("gallery-dl", request, cancel=ctx.cancel, logger=log)
+            except WorkerApiFailed as e:
                 _api_failed(e)
+            else:
+                return ProbeResult.model_validate(result)
         return await self._probe_cli(ctx)
 
     async def _download(self, ctx: DownloadContext) -> DownloadResult:
         if self.options.mode is GalleryDlMode.IN_PROCESS:
-            report = threadsafe(ctx.progress)
+            request = self._request("download", ctx)
             try:
-                return await run_blocking(
-                    lambda: self._download_in_process(ctx, report), cancel=ctx.cancel
+                result = await run_worker(
+                    "gallery-dl",
+                    request,
+                    cancel=ctx.cancel,
+                    on_progress=ctx.progress,
+                    logger=log,
                 )
-            except UDLError:
-                raise
-            except Exception as e:  # noqa: BLE001 - its API failed: use its command line
+            except WorkerApiFailed as e:
                 _api_failed(e)
+            else:
+                return DownloadResult.model_validate(result)
         return await self._download_cli(ctx)
 
     # -- in-process --------------------------------------------------------------------------
 
-    def _probe_in_process(self, ctx: ProbeContext) -> ProbeResult:
+    def probe_in_process(self, ctx: ProbeContext) -> ProbeResult:
         with _gallery_dl(_settings(self.options, ctx), ctx.cancel):
             extractor = _extractor_for(ctx)
             try:
@@ -433,18 +503,23 @@ class GalleryDlDownloader(Downloader[GalleryDlOptions]):
                 extractor.session.close()
         return _probe_result(self, ctx, item)
 
-    def _download_in_process(self, ctx: DownloadContext, report: ProgressSink) -> DownloadResult:
+    def download_in_process(
+        self,
+        ctx: DownloadContext,
+        report: ProgressSink,
+        emit_log: Callable[[str, str], None] | None = None,
+    ) -> DownloadResult:
         messages: list[str] = []
         output = _Output(report, ctx.cancel)
         with _gallery_dl(_settings(self.options, ctx), ctx.cancel):
             extractor = _extractor_for(ctx)
             try:
-                status = _run_job(extractor, output, messages)
+                status = _run_job(extractor, output, messages, emit_log)
             finally:
                 extractor.session.close()
         if ctx.cancel.cancelled:
             raise Cancelled("The download was cancelled")
-        return self._result(ctx, status, output.files, messages)
+        return self._result(ctx, status, output.files, messages, emit_log)
 
     # -- command line ------------------------------------------------------------------------
 
@@ -483,12 +558,21 @@ class GalleryDlDownloader(Downloader[GalleryDlOptions]):
         return self._result(ctx, run.returncode, files, run.stderr.splitlines())
 
     def _result(
-        self, ctx: DownloadContext, status: int, files: list[Path], messages: list[str]
+        self,
+        ctx: DownloadContext,
+        status: int,
+        files: list[Path],
+        messages: list[str],
+        emit_log: Callable[[str, str], None] | None = None,
     ) -> DownloadResult:
         if not files and (status or messages):
             raise gallerydl_error(status, messages)
         if status:
-            log.warning("gallery-dl could not download everything from %s", ctx.url)
+            warning = f"gallery-dl could not download everything from {ctx.url}"
+            if emit_log is not None:
+                emit_log("warning", warning)
+            else:
+                log.warning("%s", warning)
         return DownloadResult(tool=TOOL, url=ctx.url, files=files)
 
 
@@ -498,3 +582,65 @@ def _api_failed(error: Exception) -> None:
         type(error).__name__,
         error,
     )
+
+
+def _cookie_payload(cookie: Cookie) -> dict[str, JsonValue]:
+    return {
+        "name": cookie.name,
+        "value": cookie.value.get_secret_value(),
+        "domain": cookie.domain,
+        "path": cookie.path,
+        "secure": cookie.secure,
+        "http_only": cookie.http_only,
+        "expires": cookie.expires.isoformat() if cookie.expires is not None else None,
+    }
+
+
+class _WorkerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["probe", "download"]
+    url: HttpURL
+    headers: dict[str, str] = Field(default_factory=dict[str, str])
+    cookies: list[Cookie] = Field(default_factory=list[Cookie])
+    options: GalleryDlOptions
+    output_dir: Path | None = None
+    filename_template: FilenameTemplate | None = None
+
+
+def run_worker_request(
+    payload: Mapping[str, JsonValue],
+    *,
+    emit_progress: Callable[[DownloadProgress], None],
+    emit_log: Callable[[str, str], None],
+) -> dict[str, JsonValue]:
+    """What the worker does for gallery-dl: one probe or download through its Python API."""
+    request = _WorkerRequest.model_validate(payload)
+    downloader = GalleryDlDownloader(request.options)
+    try:
+        if request.action == "download":
+            if request.output_dir is None:
+                raise ExtractionFailed("the worker request has no output directory", tool=TOOL)
+            ctx: ProbeContext = DownloadContext(
+                url=request.url,
+                headers=request.headers,
+                cookies=request.cookies,
+                output_dir=request.output_dir,
+                filename_template=request.filename_template,
+                progress=emit_progress,
+            )
+            return cast(
+                dict[str, JsonValue],
+                downloader.download_in_process(ctx, emit_progress, emit_log).model_dump(
+                    mode="json"
+                ),
+            )
+        probe_ctx = ProbeContext(url=request.url, headers=request.headers, cookies=request.cookies)
+        return cast(
+            dict[str, JsonValue],
+            downloader.probe_in_process(probe_ctx).model_dump(mode="json"),
+        )
+    except UDLError:
+        raise
+    except Exception as e:
+        raise WorkerApiFailed(f"{type(e).__name__}: {e}") from e
