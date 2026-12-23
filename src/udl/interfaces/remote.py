@@ -10,12 +10,14 @@ command works against a hub (`udl --hub <name> ...`).
 """
 
 # System Imports
+import asyncio
 import ipaddress
 import json
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from typing import Any, Final
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, get_args
 from urllib.parse import quote, urlsplit
 
 # Package Imports
@@ -23,6 +25,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, ValidationError
 
 # Local Imports
+from udl.clock import Clock
 from udl.core.operations import Operation, OperationRegistry, operations
 from udl.db.manager import DBManager
 from udl.db.records import Name, Record, RecordQuery, RecordScope
@@ -35,6 +38,9 @@ from udl.errors import (
     Unauthorized,
     error_from_info,
 )
+from udl.integrations.accounts import Integrations
+from udl.integrations.models import AccountInfo, AccountList
+from udl.plugins.integrations.base import AccountStatus
 from udl.plugins.secrets.base import SecretRef
 
 # A hub's URL: https anywhere, http only to loopback (a local development hub).
@@ -44,6 +50,49 @@ _LOCAL_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1"})
 _PATH_FIELD_ALIASES: Final[Mapping[str, str]] = {"key": "site"}
 
 _LIST_OF_OBJECTS: Final = TypeAdapter(list[object])
+
+
+def _computed_field_names(model: type[BaseModel]) -> frozenset[str]:
+    """The computed fields anywhere in `model`'s shape: they are in a response's JSON but are
+    not accepted back as input (Pydantic forbids unknown fields)."""
+    seen: set[type[BaseModel]] = set()
+    names: set[str] = set()
+
+    def walk(tp: object) -> None:
+        if isinstance(tp, type) and issubclass(tp, BaseModel):
+            if tp in seen:
+                return
+            seen.add(tp)
+            names.update(tp.model_computed_fields)
+            for field in tp.model_fields.values():
+                walk(field.annotation)
+            return
+        for arg in get_args(tp):
+            walk(arg)
+
+    walk(model)
+    return frozenset(names)
+
+
+def _validate_response(model: type[BaseModel], text: str) -> Any:
+    """Validate a hub response, ignoring computed fields the hub sends beside the stored ones."""
+    data = json.loads(text)
+    computed = _computed_field_names(model)
+    while True:
+        try:
+            return model.model_validate(data)
+        except ValidationError as error:
+            extras = [one for one in error.errors() if one["type"] == "extra_forbidden"]
+            if not extras or len(extras) != len(error.errors()):
+                raise
+            for one in extras:
+                path = one["loc"]
+                if not path or path[-1] not in computed:
+                    raise
+                parent = data
+                for part in path[:-1]:
+                    parent = parent[part]
+                del parent[path[-1]]
 
 
 class RemoteHub(Record):
@@ -209,6 +258,8 @@ class RemoteService:
         transport: httpx.AsyncBaseTransport | None = None,
         client: httpx.AsyncClient | None = None,
         operations: OperationRegistry | None = None,
+        integrations: Integrations | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self.hub = hub
         self.name = hub.name
@@ -220,6 +271,8 @@ class RemoteService:
         self._owns_client = client is None
         self._transport = transport
         self._openapi: _OpenAPI | None = None
+        self.integrations = integrations
+        self._clock = clock
 
     def _make_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -337,6 +390,8 @@ class RemoteService:
     async def _route(self, name: str) -> tuple[str, str, _PathOperation]:
         document = await self._schema()
         for path, methods in document.paths.items():
+            if not path.startswith("/") or path.startswith("//"):
+                continue
             for method, details in methods.items():
                 if not isinstance(details, dict):
                     continue
@@ -375,7 +430,7 @@ class RemoteService:
         # Validate through the local request model first, as UDLService does.
         data: dict[str, object] = request_model.model_dump(mode="json", by_alias=True)
         path, method, details = await self._route(name)
-        in_path = re.findall(r"{(\w+)}", path)
+        in_path = re.findall(r"{([^}:]+)(?::[^}]+)?}", path)
         path_names = [
             p.name for p in details.parameters if p.in_ == "path" and p.name is not None
         ] or in_path
@@ -432,12 +487,35 @@ class RemoteService:
                 )
             raise error
         try:
-            return op.response.model_validate_json(response.text)
+            return _validate_response(op.response, response.text)
         except ValidationError as e:
             raise UDLError(
                 f"Hub {self.name!r} answered {name!r} with something udl did not expect: {e}",
                 hint="Check that the hub and udl are the same version.",
             ) from e
+
+    async def wait_for_account(self, account_id: Any) -> AccountInfo:
+        """Wait for an account whose authorization was started on the hub to finish, and
+        return it as the hub answers (the remote form of AccountManager.finished)."""
+        while True:
+            answer = AccountList.model_validate(await self.call("list_accounts", {}))
+            found = next((one for one in answer.accounts if one.id == account_id), None)
+            if found is None:
+                raise DoesNotExist("The hub no longer has that account")
+            if found.status is not AccountStatus.PENDING:
+                if found.last_error is not None:
+                    raise error_from_info(found.last_error)
+                return found
+            now = self._clock.now() if self._clock is not None else datetime.now(UTC)
+            if found.pending_until is not None and found.pending_until <= now:
+                raise UDLError(
+                    f"The authorization for {found.account} expired",
+                    hint="Run the command again to start a new one.",
+                )
+            if self._clock is not None:
+                await self._clock.sleep(timedelta(seconds=0.25))
+            else:
+                await asyncio.sleep(0.25)
 
     async def check_token(self) -> None:
         """Ask the hub who the token is before serving anything: a revoked or expired token
@@ -508,7 +586,14 @@ async def open_remote(
         local_operations = local.operations
     finally:
         await local.db.close()
-    remote = RemoteService(hub, token, workspace=workspace, operations=local_operations)
+    remote = RemoteService(
+        hub,
+        token,
+        workspace=workspace,
+        operations=local_operations,
+        integrations=local.integrations,
+        clock=local.clock,
+    )
     async with remote:
         yield remote
 

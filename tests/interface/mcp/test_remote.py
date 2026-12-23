@@ -10,6 +10,7 @@ token's user, within the token's scopes and workspaces; a missing or revoked tok
 
 # System Imports
 import asyncio
+import json
 import socket
 import sys
 import threading
@@ -37,7 +38,10 @@ from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.people.records import Membership, Role, User, UserStatus
 from udl.people.tokens import AccessTokens
+from udl.plugins.apps.orch.plugin import Orch
+from udl.plugins.apps.orch.records import Feature, Project, Task
 from udl.plugins.databases.sqlite import SQLitePlugin
+from udl.plugins.registry import APPS
 
 
 def _free_port() -> int:
@@ -73,6 +77,7 @@ def hub_server(tmp_path: Path) -> Generator[tuple[str, dict[str, str]]]:
         web=WebSettings(enabled=True),
         databases=(SQLitePlugin,),
     )
+    hub_harness.registry.register(APPS, Orch)
 
     async def seed() -> dict[str, str]:
         manager = hub_manager(settings, registry(databases=(SQLitePlugin,)))
@@ -105,6 +110,13 @@ def hub_server(tmp_path: Path) -> Generator[tuple[str, dict[str, str]]]:
             await manager.close()
 
     tokens = asyncio.run(seed())
+
+    async def seed_workspace(db: Any) -> None:
+        await db.upsert_record(Project(name="udl", title="udl"))
+        await db.upsert_record(Feature(project="udl", key="1", title="One"))
+        await db.upsert_record(Task(project="udl", feature="1", key="1.1", title="A task"))
+
+    hub_harness.seed(seed_workspace)
     port = _free_port()
     app = create_app(hub_harness.settings, make_service=hub_harness.service)
     serving = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -209,6 +221,131 @@ def test_another_workspace_than_the_tokens_is_refused(
         else:
             text = refused
         assert tokens["write"] not in text
+
+
+MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
+INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"},
+    },
+}
+
+
+async def _hub_mcp_call(
+    url: str, token: str, name: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    import httpx
+
+    headers = {"Authorization": f"Bearer {token}", **MCP_HEADERS}
+    async with httpx.AsyncClient(base_url=url) as client:
+        init = await client.post("/mcp", json=INITIALIZE, headers=headers)
+        assert init.status_code == 200, init.text
+        session = init.headers["mcp-session-id"]
+        answer = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+            headers={**headers, "mcp-session-id": session},
+        )
+        assert answer.status_code == 200, answer.text
+        for block in answer.text.split("\n\n"):
+            for line in block.splitlines():
+                if line.startswith("data:"):
+                    payload: dict[str, Any] = json.loads(line[5:].strip())
+                    result: dict[str, Any] = payload["result"]
+                    return result
+        raise AssertionError(answer.text)
+
+
+def test_orch_list_tasks_answers_as_on_the_hubs_own_mcp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = Harness(tmp_path / "local")
+    local.registry.register(APPS, Orch)
+    with hub_server(tmp_path) as (url, tokens):
+        _login(local, url, tokens["read"])
+        _, calls = _mcp_call(
+            local,
+            monkeypatch,
+            "--hub",
+            "prod",
+            tool="orch_list_tasks",
+            arguments={},
+        )
+        _, remote_answer = calls[0]
+        assert isinstance(remote_answer, CallToolResult)
+        assert not remote_answer.is_error, remote_answer.content
+        own = asyncio.run(_hub_mcp_call(url, tokens["read"], "orch_list_tasks", {}))
+        assert not own.get("isError"), own
+        own_answer = own.get("structuredContent") or json.loads(own["content"][0]["text"])
+        assert remote_answer.structured_content == own_answer
+        assert remote_answer.structured_content["project"] == "udl"
+        assert [task["key"] for task in remote_answer.structured_content["tasks"]] == ["1.1"]
+
+
+def test_the_hubs_principal_is_the_tokens_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = Harness(tmp_path / "local")
+    local.registry.register(APPS, Orch)
+    with hub_server(tmp_path) as (url, tokens):
+        _login(local, url, tokens["write"])
+        _, calls = _mcp_call(
+            local,
+            monkeypatch,
+            "--hub",
+            "prod",
+            tool="orch_add_note",
+            arguments={
+                "project": "udl",
+                "owner_kind": "task",
+                "owner": "1.1",
+                "text": "from the remote",
+                "note_kind": "progress",
+            },
+        )
+        _, answer = calls[0]
+        assert isinstance(answer, CallToolResult)
+        assert not answer.is_error, answer.content
+        _, calls = _mcp_call(
+            local,
+            monkeypatch,
+            "--hub",
+            "prod",
+            tool="orch_get_task",
+            arguments={"project": "udl", "key": "1.1"},
+        )
+        _, task_answer = calls[0]
+        assert isinstance(task_answer, CallToolResult)
+        assert not task_answer.is_error, task_answer.content
+        notes = task_answer.structured_content["notes"]
+        assert notes[-1]["author"] == "human:alice"
+        assert notes[-1]["text"] == "from the remote"
+
+
+def test_the_cli_runs_a_plugin_operation_through_the_hub(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    local = Harness(tmp_path / "local")
+    local.registry.register(APPS, Orch)
+    with hub_server(tmp_path) as (url, tokens):
+        _login(local, url, tokens["read"])
+        result = CLI(local)("--hub", "prod", "orch", "tasks", "--json")
+    assert result.exit_code == 0, result.output
+    tasks = json.loads(result.stdout)
+    assert tasks["project"] == "udl"
+    assert [task["key"] for task in tasks["tasks"]] == ["1.1"]
 
 
 def test_a_missing_token_names_udl_login(tmp_path: Path) -> None:

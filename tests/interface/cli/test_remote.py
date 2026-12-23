@@ -342,6 +342,134 @@ def test_udl_mcp_hub_serves_tools_through_the_remote_service(
     assert KEY not in result.output
 
 
+def test_remote_cli_commands_run_against_the_hub(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    commands = (
+        ("status", "--json"),
+        ("sites", "list", "--json"),
+        ("plugins", "list", "--json"),
+        ("db", "list", "--json"),
+        ("events", "types", "--json"),
+        ("events", "list", "--json"),
+        ("subs", "list", "--json"),
+        ("actions", "list", "--json"),
+        ("runs", "list", "--json"),
+        ("schedules", "list", "--json"),
+        ("accounts", "list", "--json"),
+        ("ai", "providers", "list", "--json"),
+        ("secrets", "status", "--json"),
+        ("fetch", "list", "--json"),
+        ("config", "show", "--json"),
+    )
+    with served(tmp_path) as url:
+        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        for command in commands:
+            result = cli("--hub", "prod", *command)
+            assert result.exit_code == 0, (command, result.output)
+            assert result.stdout.strip().startswith("{"), (command, result.stdout)
+            assert KEY not in result.output
+
+
+def test_fetch_solve_is_refused_as_local_over_the_cli(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with served(tmp_path) as url:
+        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        refused = cli("--hub", "prod", "fetch", "solve")
+
+    assert refused.exit_code == 1
+    assert "local" in refused.output
+    assert "Traceback" not in refused.output
+
+
+def test_a_hub_schema_cannot_send_the_token_to_another_address() -> None:
+    import asyncio
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200,
+                json={
+                    "paths": {"@elsewhere.example/status": {"get": {"operationId": "get_status"}}}
+                },
+            )
+        return httpx.Response(200, json={})
+
+    async def run() -> None:
+        service = RemoteService(
+            RemoteHub(name="prod", url="https://hub.example.com"),
+            "secret-token",
+            transport=httpx.MockTransport(handler),
+        )
+        async with service:
+            with pytest.raises(UDLError) as caught:
+                await service.call("get_status", {})
+        assert "does not have" in caught.value.message
+        assert all(url.startswith("https://hub.example.com/") for url in seen)
+        assert not any("secret-token" in url for url in seen)
+
+    asyncio.run(run())
+
+
+def test_wait_for_account_polls_the_hub_until_the_account_is_connected() -> None:
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+
+    from udl.integrations.models import AccountInfo, AccountList
+    from udl.plugins.integrations.base import AccountStatus
+
+    account_id = "00000000-0000-4000-8000-000000000001"
+    now = datetime.now(UTC)
+    pending = AccountInfo.model_validate(
+        {
+            "id": account_id,
+            "account": "fake:work",
+            "integration": "fake",
+            "name": "work",
+            "method": "oauth",
+            "status": "pending",
+            "enabled": True,
+            "identity": None,
+            "access": ["read"],
+            "options": {},
+            "pending_until": (now + timedelta(minutes=5)).isoformat(),
+            "last_error": None,
+            "connected_at": None,
+            "created_at": now.isoformat(),
+        }
+    )
+    connected = pending.model_copy(update={"status": AccountStatus.CONNECTED})
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200,
+                json={"paths": {"/accounts": {"get": {"operationId": "list_accounts"}}}},
+            )
+        calls += 1
+        listed = AccountList(accounts=[pending if calls == 1 else connected])
+        return httpx.Response(200, content=listed.model_dump_json())
+
+    async def run() -> None:
+        service = RemoteService(
+            RemoteHub(name="prod", url="https://hub.example.com"),
+            "secret-token",
+            transport=httpx.MockTransport(handler),
+        )
+        async with service:
+            answer = await service.wait_for_account(connected.id)
+        assert answer.status is AccountStatus.CONNECTED
+        assert calls == 2
+
+    asyncio.run(run())
+
+
 def test_remote_commands_map_path_and_body_fields(tmp_path: Path) -> None:
     local = Harness(tmp_path / "local")
     cli = CLI(local)

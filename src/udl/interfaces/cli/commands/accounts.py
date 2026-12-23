@@ -130,6 +130,9 @@ def add(
             soft_wrap=True,
         )
         webbrowser.open(url)
+        waiter = getattr(service, "wait_for_account", None)
+        if waiter is not None:
+            return await waiter(connection.account.id)
         return AccountInfo.of(await service.accounts.finished(connection.account.id))
 
     show(run(ctx, work), as_json, render.account)
