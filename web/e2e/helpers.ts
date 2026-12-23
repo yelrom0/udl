@@ -1,4 +1,5 @@
-import { expect, type Page } from "@playwright/test";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { expect, type Page, type Playwright } from "@playwright/test";
 
 /** The API key `tests/support/e2e.py` gives the server (its `API_KEY`). */
 export const API_KEY = "e2e-key";
@@ -61,4 +62,216 @@ export async function holdInbox(page: Page): Promise<HeldInbox> {
 		await route.continue().catch(() => {});
 	});
 	return { held, release };
+}
+
+// ---------------------------------------------------------------------------------------------
+// A hub, invitations, passkeys' TOTP and OAuth (shared by oauth.spec.ts and phase32.spec.ts)
+// ---------------------------------------------------------------------------------------------
+
+/** The hub harness's address and its control API, from the environment Playwright gave the run. */
+export function hub(): { url: string; controls: string } {
+	const port = process.env.UDL_E2E_HUB_PORT;
+	const controls = process.env.UDL_E2E_HUB_CONTROLS;
+	if (port === undefined || controls === undefined) {
+		throw new Error("the harness did not say where the hub is");
+	}
+	return { url: `http://localhost:${port}`, controls: `http://127.0.0.1:${controls}` };
+}
+
+/** A short unique suffix for handles and emails, so runs never meet in the hub's database. */
+export function unique(prefix: string): string {
+	return `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1_000_000).toString(36)}`;
+}
+
+function base32(secret: string): Buffer {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+	let bits = 0;
+	let value = 0;
+	const bytes: number[] = [];
+	for (const character of secret.toUpperCase().replace(/=+$/, "")) {
+		const index = alphabet.indexOf(character);
+		if (index < 0) {
+			throw new Error("the secret is not base32");
+		}
+		value = (value << 5) | index;
+		bits += 5;
+		if (bits >= 8) {
+			bytes.push((value >>> (bits - 8)) & 0xff);
+			bits -= 8;
+		}
+	}
+	return Buffer.from(bytes);
+}
+
+/** A six-digit code for a password invitation's authenticator secret. */
+export function totp(secret: string, at = Date.now()): string {
+	const counter = Buffer.alloc(8);
+	counter.writeBigUInt64BE(BigInt(Math.floor(at / 1000 / 30)));
+	const digest = createHmac("sha1", base32(secret)).update(counter).digest();
+	const offset = (digest[digest.length - 1] ?? 0) & 0x0f;
+	const value =
+		(((digest[offset] ?? 0) & 0x7f) << 24) |
+		((digest[offset + 1] ?? 0) << 16) |
+		((digest[offset + 2] ?? 0) << 8) |
+		(digest[offset + 3] ?? 0);
+	return String(value % 1_000_000).padStart(6, "0");
+}
+
+/** Make an invitation with the hub owner's key, for the tests' setup (not the generated page). */
+export async function makeInvite(
+	email: string,
+	options: { role?: string; hubAdmin?: boolean; workspace?: string } = {},
+): Promise<{ token: string; link: string }> {
+	const { url } = hub();
+	const answer = await fetch(`${url}/hub/invites`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json", "X-API-Key": API_KEY },
+		body: JSON.stringify({
+			email,
+			workspace: options.workspace ?? "default",
+			role: options.role ?? "member",
+			...(options.hubAdmin === true ? { hub_admin: true } : {}),
+		}),
+	});
+	const text = await answer.text();
+	expect(answer.status, text).toBe(201);
+	const made = JSON.parse(text) as { link: string };
+	const token = made.link.split("#")[1];
+	if (token === undefined) {
+		throw new Error("the invitation link has no token");
+	}
+	return { token, link: made.link };
+}
+
+/** Accept a password invitation and sign in, returning the recovery codes. */
+export async function acceptPasswordInvite(
+	page: Page,
+	handle: string,
+	password: string,
+	options: { name?: string; role?: string; hubAdmin?: boolean } = {},
+): Promise<string[]> {
+	const { url } = hub();
+	const { token } = await makeInvite(`${handle}@example.com`, {
+		role: options.role ?? "member",
+		hubAdmin: options.hubAdmin ?? false,
+	});
+	await page.goto(`${url}/ui/invite#${token}`);
+	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
+	await page.getByLabel("Handle").fill(handle);
+	await page.getByLabel("Name").fill(options.name ?? "Olga");
+	await page.getByRole("button", { name: "Use a password and authenticator app" }).click();
+	await expect(page.getByRole("img", { name: /QR code for/ })).toBeVisible();
+	const secret = ((await page.locator("code").first().textContent()) ?? "").trim();
+	expect(secret).not.toBe("");
+	await page.getByLabel("Password").fill(password);
+	await page.getByLabel("Code from your authenticator app").fill(totp(secret));
+	await page.getByRole("button", { name: "Create account" }).click();
+	await expect(page.getByRole("heading", { name: "You're in" })).toBeVisible();
+	const codes = await page
+		.getByRole("list", { name: "Recovery codes" })
+		.getByRole("listitem")
+		.allTextContents();
+	expect(codes.length).toBeGreaterThan(0);
+	await page.getByRole("button", { name: "I've saved my recovery codes" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	return codes;
+}
+
+/** Sign out from the account page's button. */
+export async function signOut(page: Page): Promise<void> {
+	await page.getByRole("button", { name: "Sign out" }).click();
+	await expect(page.getByLabel("Handle or email")).toBeVisible();
+}
+
+/** One section of the account page, by its heading. */
+export function section(page: Page, title: string) {
+	return page.locator("section").filter({ has: page.getByRole("heading", { name: title }) });
+}
+
+/** The MCP request headers a client sends (JSON or an event stream back). */
+export const MCP_HEADERS = { Accept: "application/json, text/event-stream" };
+
+/** An MCP initialize request for `/w/default/mcp`. */
+export const INITIALIZE = {
+	jsonrpc: "2.0",
+	id: 1,
+	method: "initialize",
+	params: {
+		protocolVersion: "2025-06-18",
+		capabilities: {},
+		clientInfo: { name: "e2e", version: "1" },
+	},
+};
+
+/** Register an OAuth client for `/w/default/mcp` and return its client id. */
+export async function registerClient(
+	playwright: Playwright,
+	url: string,
+	options: { endpoint?: string; name?: string } = {},
+): Promise<string> {
+	const context = await playwright.request.newContext({ baseURL: url, maxRedirects: 0 });
+	try {
+		const answer = await context.post(options.endpoint ?? "/oauth/register", {
+			data: {
+				client_name: options.name ?? "Test app",
+				redirect_uris: [`${url}/ui/account`],
+				token_endpoint_auth_method: "none",
+			},
+		});
+		const text = await answer.text();
+		expect(answer.status(), text).toBe(201);
+		return (JSON.parse(text) as { client_id: string }).client_id;
+	} finally {
+		await context.dispose();
+	}
+}
+
+/** Start an authorization code + PKCE request; return the consent page's request id and verifier. */
+export async function startAuthorization(
+	playwright: Playwright,
+	url: string,
+	clientId: string,
+	state: string,
+): Promise<{ requestId: string; verifier: string }> {
+	const context = await playwright.request.newContext({ baseURL: url, maxRedirects: 0 });
+	try {
+		const verifier = randomBytes(48).toString("base64url");
+		const challenge = createHash("sha256").update(verifier).digest("base64url");
+		const start = await context.get("/oauth/authorize", {
+			params: {
+				response_type: "code",
+				client_id: clientId,
+				redirect_uri: `${url}/ui/account`,
+				state,
+				code_challenge: challenge,
+				code_challenge_method: "S256",
+				resource: `${url}/w/default/mcp`,
+				scope: "read write",
+			},
+		});
+		expect(start.status()).toBe(302);
+		const location = start.headers().location ?? "";
+		expect(location.startsWith("/ui/authorize#")).toBe(true);
+		return { requestId: location.split("#")[1] ?? "", verifier };
+	} finally {
+		await context.dispose();
+	}
+}
+
+/** Initialize an MCP session with a bearer token; return its status and session id (if any). */
+export async function mcpInitialize(
+	playwright: Playwright,
+	url: string,
+	token: string,
+): Promise<{ status: number; session: string | null }> {
+	const context = await playwright.request.newContext({ baseURL: url });
+	try {
+		const answer = await context.post("/w/default/mcp", {
+			headers: { ...MCP_HEADERS, Authorization: `Bearer ${token}` },
+			data: INITIALIZE,
+		});
+		return { status: answer.status(), session: answer.headers()["mcp-session-id"] ?? null };
+	} finally {
+		await context.dispose();
+	}
 }
