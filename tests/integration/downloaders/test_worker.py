@@ -473,3 +473,54 @@ sys.stdout.flush()
         if child_pid and not await _wait_gone(child_pid, 0.1):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(child_pid, signal.SIGKILL)
+
+
+async def _send_to_real_worker(line: bytes) -> tuple[int, str, str]:
+    process = await spawn_worker_process(
+        "udl.plugins.downloaders._worker", env=worker_env(), line_limit=WORKER_LINE_LIMIT + 2
+    )
+    assert process.stdin is not None
+    assert process.stdout is not None
+    assert process.stderr is not None
+    process.stdin.write(line)
+    await process.stdin.drain()
+    first = await process.stdout.readline()
+    rest, err = await asyncio.gather(process.stdout.read(), process.stderr.read())
+    await process.wait()
+    process.stdin.close()
+    return process.returncode or 0, (first + rest).decode(), err.decode()
+
+
+async def test_the_worker_refuses_malformed_input() -> None:
+    assert (await _send_to_real_worker(b"not json\n"))[0] == 1
+    assert (await _send_to_real_worker(b"[]\n"))[0] == 1
+
+
+async def test_the_worker_reports_an_invalid_request() -> None:
+    code, out, _err = await _send_to_real_worker(b'{"tool":"yt-dlp","request":[]}\n')
+    assert code == 0
+    answer = json.loads(out)
+    assert answer["type"] == "error"
+    assert "invalid" in answer["info"]["message"]
+
+
+async def test_the_worker_reports_an_unknown_downloader_and_honours_zero_memory() -> None:
+    code, out, _err = await _send_to_real_worker(
+        b'{"tool":"nope","request":{},"limits":{"memory_bytes":0}}\n'
+    )
+    assert code == 0
+    answer = json.loads(out)
+    assert answer["type"] == "error"
+    assert "unknown downloader 'nope'" in answer["info"]["message"]
+
+
+async def test_the_worker_reports_a_failed_downloader_setup() -> None:
+    code, out, err = await _send_to_real_worker(
+        b'{"tool":"gallery-dl","request":{"action":"probe","url":"http://localhost/x",'
+        b'"options":{"mode":"nonsense"}}}\n'
+    )
+    assert code == 0
+    answer = json.loads(out)
+    assert answer["type"] == "error"
+    assert "worker failed" in answer["info"]["message"]
+    assert "ValidationError" in err
