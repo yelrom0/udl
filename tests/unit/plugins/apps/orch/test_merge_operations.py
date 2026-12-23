@@ -480,7 +480,7 @@ async def test_what_merged_more_than_fourteen_days_ago_leaves_the_list(
         await tasks.move(found, MERGED, by=Principal(kind="human", name="user:owner"))
 
         fresh = await listed(running)
-        await clock.advance(timedelta(days=15))
+        await clock.jump(timedelta(days=15))
         later = await listed(running)
 
     assert [one.task for one in fresh.done] == ["F-1.1"]

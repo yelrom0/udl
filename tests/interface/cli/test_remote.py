@@ -124,7 +124,7 @@ def test_login_keeps_the_hub_and_token_then_commands_run_against_it(tmp_path: Pa
     local = Harness(tmp_path / "local")
     cli = CLI(local)
     with served(tmp_path) as url:
-        logged_in = cli("login", url, "--name", "prod", stdin=f"{KEY}\n")
+        logged_in = cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n")
         assert logged_in.exit_code == 0, logged_in.output
         assert "prod" in logged_in.output
         assert KEY not in logged_in.output
@@ -157,7 +157,9 @@ def test_login_keeps_the_hub_and_token_then_commands_run_against_it(tmp_path: Pa
 def test_login_refuses_plain_http_to_another_host_before_reading_a_token(tmp_path: Path) -> None:
     local = Harness(tmp_path / "local")
     cli = CLI(local)
-    result = cli("login", "http://hub.example.com", "--name", "prod", stdin="secret-token\n")
+    result = cli(
+        "login", "http://hub.example.com", "--name", "prod", "--token", stdin="secret-token\n"
+    )
     assert result.exit_code == 2
     assert "loopback" in result.output.lower() or "https" in result.output.lower()
     assert "secret-token" not in result.output
@@ -196,7 +198,9 @@ def test_login_does_not_follow_a_redirect_to_another_host(tmp_path: Path) -> Non
             raise AssertionError("the redirecting server did not start")
         time.sleep(0.02)
     try:
-        result = cli("login", f"http://127.0.0.1:{port}", "--name", "prod", stdin="secret-token\n")
+        result = cli(
+            "login", f"http://127.0.0.1:{port}", "--name", "prod", "--token", stdin="secret-token\n"
+        )
     finally:
         serving.should_exit = True
         thread.join(timeout=10)
@@ -220,7 +224,7 @@ def test_the_cli_config_can_choose_the_hub(tmp_path: Path) -> None:
     config = tmp_path / "config.toml"
     config.write_text('[cli]\nhub = "prod"\n')
     with served(tmp_path) as url:
-        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        assert cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n").exit_code == 0
         listed = cli("--config", config, "sites", "list", "--json")
     assert listed.exit_code == 0, listed.output
     assert '"sites"' in listed.stdout
@@ -230,7 +234,7 @@ def test_an_unreachable_hub_is_a_plain_error_with_its_name(tmp_path: Path) -> No
     local = Harness(tmp_path / "local")
     cli = CLI(local)
     with served(tmp_path) as url:
-        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        assert cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n").exit_code == 0
     result = cli("--hub", "prod", "sites", "list")
     assert result.exit_code == 1
     assert "prod" in result.output
@@ -290,7 +294,9 @@ def test_hub_operations_work_through_the_remote_service(tmp_path: Path) -> None:
     cli = CLI(local)
     try:
         assert (
-            cli("login", f"http://127.0.0.1:{port}", "--name", "prod", stdin=f"{KEY}\n").exit_code
+            cli(
+                "login", f"http://127.0.0.1:{port}", "--name", "prod", "--token", stdin=f"{KEY}\n"
+            ).exit_code
             == 0
         )
         listed = cli("--hub", "prod", "workspaces", "--json")
@@ -305,7 +311,7 @@ def test_a_local_operation_is_not_sent_to_the_hub(tmp_path: Path) -> None:
     local = Harness(tmp_path / "local")
     cli = CLI(local)
     with served(tmp_path) as url:
-        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        assert cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n").exit_code == 0
         refused = cli("--hub", "prod", "probe", "https://example.com/")
 
     assert refused.exit_code == 1
@@ -333,7 +339,7 @@ def test_udl_mcp_hub_serves_tools_through_the_remote_service(
 
     monkeypatch.setattr(MCPServer, "run_stdio_async", run_stdio)
     with served(tmp_path) as url:
-        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        assert cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n").exit_code == 0
         result = cli("mcp", "--hub", "prod")
 
     assert result.exit_code == 0, result.output
@@ -365,7 +371,7 @@ def test_remote_cli_commands_run_against_the_hub(tmp_path: Path) -> None:
         ("config", "show", "--json"),
     )
     with served(tmp_path) as url:
-        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        assert cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n").exit_code == 0
         for command in commands:
             result = cli("--hub", "prod", *command)
             assert result.exit_code == 0, (command, result.output)
@@ -377,7 +383,7 @@ def test_fetch_solve_is_refused_as_local_over_the_cli(tmp_path: Path) -> None:
     local = Harness(tmp_path / "local")
     cli = CLI(local)
     with served(tmp_path) as url:
-        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        assert cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n").exit_code == 0
         refused = cli("--hub", "prod", "fetch", "solve")
 
     assert refused.exit_code == 1
@@ -389,7 +395,7 @@ def test_fetch_get_is_refused_as_local_over_the_cli(tmp_path: Path) -> None:
     local = Harness(tmp_path / "local")
     cli = CLI(local)
     with served(tmp_path) as url:
-        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        assert cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n").exit_code == 0
         refused = cli("--hub", "prod", "fetch", "get", "https://example.com/a")
 
     assert refused.exit_code == 1
@@ -488,7 +494,7 @@ def test_remote_commands_map_path_and_body_fields(tmp_path: Path) -> None:
     local = Harness(tmp_path / "local")
     cli = CLI(local)
     with served(tmp_path) as url:
-        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        assert cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n").exit_code == 0
         set_result = cli(
             "--hub", "prod", "sites", "set", "example.com", "--tool", "yt-dlp", "--json"
         )
@@ -506,7 +512,7 @@ def test_login_with_a_wrong_token_keeps_nothing(tmp_path: Path) -> None:
     local = Harness(tmp_path / "local")
     cli = CLI(local)
     with served(tmp_path) as url:
-        result = cli("login", url, "--name", "prod", stdin="not-the-key\n")
+        result = cli("login", url, "--name", "prod", "--token", stdin="not-the-key\n")
     assert result.exit_code == 1
     assert "API key" in result.output
     assert "not-the-key" not in result.output
@@ -563,14 +569,14 @@ def test_changing_a_hubs_address_drops_the_old_token_first(
     local = Harness(tmp_path / "local")
     cli = CLI(local)
     with served(tmp_path / "one") as first:
-        assert cli("login", first, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        assert cli("login", first, "--name", "prod", "--token", stdin=f"{KEY}\n").exit_code == 0
 
     async def failing_set(ref: object, value: object) -> None:
         raise SecretStoreError("the secret store is full")
 
     monkeypatch.setattr(local.secrets, "set", failing_set)
     with served(tmp_path / "two") as second:
-        result = cli("login", second, "--name", "prod", stdin=f"{KEY}\n")
+        result = cli("login", second, "--name", "prod", "--token", stdin=f"{KEY}\n")
     assert result.exit_code == 1
     assert KEY not in result.output
 
@@ -754,7 +760,7 @@ def test_a_loopback_hub_ignores_http_proxy(tmp_path: Path, monkeypatch: pytest.M
     local = Harness(tmp_path / "local")
     cli = CLI(local)
     with served(tmp_path) as url:
-        result = cli("login", url, "--name", "prod", stdin=f"{KEY}\n")
+        result = cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n")
     assert result.exit_code == 0, result.output
 
 

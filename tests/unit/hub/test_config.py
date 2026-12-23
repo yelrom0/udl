@@ -154,6 +154,6 @@ def test_oauth_registration_defaults_to_open_and_can_be_admin_approval_or_closed
         HubSettings.model_validate({"oauth": {"registration": "anyone"}})
 
 
-def test_oauth_is_off_by_default_and_can_be_enabled() -> None:
-    assert HubSettings().oauth.enabled is False
-    assert HubSettings.model_validate({"oauth": {"enabled": True}}).oauth.enabled is True
+def test_oauth_is_on_by_default_and_can_be_disabled() -> None:
+    assert HubSettings().oauth.enabled is True
+    assert HubSettings.model_validate({"oauth": {"enabled": False}}).oauth.enabled is False

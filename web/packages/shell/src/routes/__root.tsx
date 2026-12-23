@@ -25,7 +25,7 @@ import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { startLive } from "../live/connection";
 import { mayReadArea, pageArea, visiblePages } from "../people/nav";
-import { usePeople } from "../people/store";
+import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
 import { useLive } from "../stores/live";
 import { useNav, usePlugins } from "../stores/plugins";
 import { check, session, signOut, useSession } from "../stores/session";
@@ -43,7 +43,22 @@ export const Route = createRootRoute({
 			await usePeople.getState().loadMethods();
 		}
 		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
+		const hash = window.location.hash.replace(/^#/, "");
+		if ((path === "/authorize" || path === "/device") && hash !== "") {
+			window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+			if (path === "/authorize") {
+				try {
+					rememberAuthorizeRequest(decodeURIComponent(hash));
+				} catch {
+					forgetAuthorizeRequest();
+				}
+			}
+		}
 		if (state === "signed-out" && path !== "/login" && path !== "/pair" && path !== "/invite") {
+			if (path === "/authorize" || path === "/device") {
+				const next = `/ui${location.pathname}${location.searchStr}`;
+				throw redirect({ to: "/login", search: { next } });
+			}
 			throw redirect({ to: "/login" });
 		}
 	},
@@ -80,6 +95,11 @@ function Layout() {
 
 	useEffect(() => {
 		if (state === "signed-out" && path !== "/pair" && path !== "/login" && path !== "/invite") {
+			if (path === "/authorize" || path === "/device") {
+				const next = `${window.location.pathname}${window.location.search}`;
+				void navigate({ to: "/login", search: { next } });
+				return;
+			}
 			void navigate({ to: "/login" });
 		}
 	}, [state, path, navigate]);
@@ -142,6 +162,12 @@ function Layout() {
 
 	// (A panel's own window is the panel, and nothing else.)
 	if (at.startsWith("/panel/")) {
+		return <Outlet />;
+	}
+
+	// (OAuth's consent and device pages are standalone like the login page: any person may allow
+	// a program, not only a hub admin.)
+	if (path === "/authorize" || path === "/device") {
 		return <Outlet />;
 	}
 

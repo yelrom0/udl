@@ -11,8 +11,29 @@ import { landingPath } from "../people/nav";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
 import { loadPluginsOnce } from "../plugins/list";
+import { navigate as goTo } from "../plugins/navigation";
 import { plugins } from "../stores/plugins";
 import { SignInError, session, signIn } from "../stores/session";
+
+/** A `next` path the login page may return to: only inside `/ui/` on this same origin. */
+export function safeNext(next: string | undefined): string | null {
+	if (next === undefined || next === "") {
+		return null;
+	}
+	try {
+		const base = window.location.origin;
+		const url = new URL(next, base);
+		if (url.origin !== base) {
+			return null;
+		}
+		if (url.pathname !== "/ui" && !url.pathname.startsWith("/ui/")) {
+			return null;
+		}
+		return `${url.pathname}${url.search}`;
+	} catch {
+		return null;
+	}
+}
 
 /** Where this person's navigation says to go now: the dashboard if readable, else the first
  * page they may read, else Account. Waits for the one plugin-list request the page started, so
@@ -25,6 +46,8 @@ async function landing(): Promise<string> {
 }
 
 export const Route = createFileRoute("/login")({
+	validateSearch: (search: Record<string, unknown>): { next?: string } =>
+		typeof search.next === "string" ? { next: search.next } : {},
 	beforeLoad: async () => {
 		// (A page already signed in has nothing to do here: it goes on to where it may read.)
 		if (session.getState().state === "signed-in") {
@@ -95,7 +118,25 @@ function ApiKeyForm({ onDone }: { onDone: () => void }) {
 	);
 }
 
-function StandaloneLogin() {
+function nextPath(next: string | undefined): string | null {
+	const target = safeNext(next);
+	if (target === null) {
+		return null;
+	}
+	const path = target === "/ui" ? "/" : target.slice("/ui".length);
+	return path.startsWith("/") ? path : `/${path}`;
+}
+
+function goOnAfter(navigate: ReturnType<typeof useNavigate>, next: string | undefined): void {
+	const target = nextPath(next);
+	if (target !== null) {
+		goTo(target);
+		return;
+	}
+	void navigate({ to: "/" });
+}
+
+function StandaloneLogin({ next }: { next: string | undefined }) {
 	const navigate = useNavigate();
 	const [showKey, setShowKey] = useState(false);
 
@@ -106,7 +147,7 @@ function StandaloneLogin() {
 				<p className="opacity-70">This browser isn't paired with udl yet.</p>
 				<PairingHelp />
 				{showKey ? (
-					<ApiKeyForm onDone={() => void navigate({ to: "/" })} />
+					<ApiKeyForm onDone={() => goOnAfter(navigate, next)} />
 				) : (
 					<button
 						type="button"
@@ -121,7 +162,7 @@ function StandaloneLogin() {
 	);
 }
 
-function HubLogin() {
+function HubLogin({ next }: { next: string | undefined }) {
 	const navigate = useNavigate();
 	const [ownerMode, setOwnerMode] = useState(false);
 	const [handle, setHandle] = useState("");
@@ -131,6 +172,11 @@ function HubLogin() {
 	const [busy, setBusy] = useState(false);
 
 	const goOn = async () => {
+		const target = nextPath(next);
+		if (target !== null) {
+			goTo(target);
+			return;
+		}
 		await usePeople.getState().identify();
 		void navigate({ to: await landing() });
 	};
@@ -190,7 +236,7 @@ function HubLogin() {
 					<h1 className="card-title text-2xl">udl</h1>
 					<p className="opacity-70">Sign in as the hub's owner.</p>
 					<PairingHelp />
-					<ApiKeyForm onDone={() => void navigate({ to: "/" })} />
+					<ApiKeyForm onDone={() => goOnAfter(navigate, next)} />
 					<button
 						type="button"
 						className="btn btn-sm btn-ghost mt-2"
@@ -294,11 +340,12 @@ function HubLogin() {
 function LoginPage() {
 	const available = usePeople((people) => people.available);
 	const methodsError = usePeople((people) => people.methodsError);
+	const { next } = Route.useSearch();
 	if (available === true) {
-		return <HubLogin />;
+		return <HubLogin next={next} />;
 	}
 	if (available === false) {
-		return <StandaloneLogin />;
+		return <StandaloneLogin next={next} />;
 	}
 	return (
 		<div className="flex min-h-screen items-center justify-center p-4">

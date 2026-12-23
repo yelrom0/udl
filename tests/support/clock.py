@@ -24,6 +24,10 @@ T0: Final = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 # get to its next sleep (or end) before the clock moves on.
 _SETTLE: Final = 20
 
+# How many sleepers `advance` may wake before it stops: a long jump while services run would
+# otherwise replay every tick (23.17); `jump` is for that.
+_ADVANCE_WAKES: Final = 50_000
+
 
 class FakeClock:
     def __init__(self, start: datetime = T0) -> None:
@@ -106,17 +110,43 @@ class FakeClock:
 
     async def advance(self, by: timedelta) -> None:
         """Move the clock on by `by`, waking each sleeper at its time, in order, and letting it
-        run on (it may sleep again, and be woken again, within `by`)."""
+        run on (it may sleep again, and be woken again, within `by`). Stops with an assertion
+        after too many wake-ups: use `jump` for a long jump while services run (23.17)."""
         until = self._now + by
         await _settle()
+        wakes = 0
         while self._sleepers and self._sleepers[0][0] <= until:
             when, _, woken = heapq.heappop(self._sleepers)
             if woken.done():  # (cancelled)
                 continue
+            wakes += 1
+            if wakes > _ADVANCE_WAKES:
+                raise AssertionError(
+                    f"FakeClock.advance woke {_ADVANCE_WAKES} sleepers moving to "
+                    f"{until.isoformat()} (got to {self._now.isoformat()}); "
+                    "use jump() for a long jump while services run"
+                )
             self._now = max(self._now, when)
             woken.set_result(None)
             await _settle()
         self._now = until
+        await _settle()
+
+    async def jump(self, by: timedelta) -> None:
+        """Move the clock straight to `now + by` at once, then wake every sleeper that was due
+        by then once, in order, letting each run on. Use this for a long jump while services
+        run (an hour or more, or days), where `advance` would replay every tick in between.
+        Anything that goes back to sleep during the jump counts from the new time and is not
+        woken again."""
+        until = self._now + by
+        await _settle()
+        self._now = until
+        while self._sleepers and self._sleepers[0][0] <= until:
+            _, _, woken = heapq.heappop(self._sleepers)
+            if woken.done():  # (cancelled)
+                continue
+            woken.set_result(None)
+            await _settle()
         await _settle()
 
 

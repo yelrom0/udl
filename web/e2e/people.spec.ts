@@ -4,8 +4,8 @@ import { API_KEY, SIGNED_OUT } from "./helpers";
 
 /**
  * 32.4's people pages, on a real hub: a second `udl serve --hub` that the Playwright config
- * starts beside the main harness, with invitations made in its own records through the
- * control API. The tests run in both themes (the light and dark projects).
+ * starts beside the main harness, with invitations made through the hub's own operation.
+ * The tests run in both themes (the light and dark projects).
  */
 
 test.use({ storageState: SIGNED_OUT });
@@ -24,16 +24,20 @@ function unique(prefix: string): string {
 }
 
 async function makeInvite(email: string, role = "member"): Promise<string> {
-	const { controls } = hub();
-	const answer = await fetch(`${controls}/invite`, {
+	const { url } = hub();
+	const answer = await fetch(`${url}/hub/invites`, {
 		method: "POST",
-		headers: { "Content-Type": "application/json" },
+		headers: { "Content-Type": "application/json", "X-API-Key": API_KEY },
 		body: JSON.stringify({ email, workspace: "default", role }),
 	});
 	const text = await answer.text();
-	expect(answer.status, text).toBe(200);
-	const made = JSON.parse(text) as { token: string };
-	return made.token;
+	expect(answer.status, text).toBe(201);
+	const made = JSON.parse(text) as { link: string };
+	const token = made.link.split("#")[1];
+	if (token === undefined) {
+		throw new Error("the invitation link has no token");
+	}
+	return token;
 }
 
 function base32(secret: string): Buffer {

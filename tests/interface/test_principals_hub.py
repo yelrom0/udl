@@ -34,7 +34,7 @@ from starlette.requests import Request as StarletteRequest
 
 # Local Imports
 from support.api import BASE_URL
-from support.clock import FakeClock
+from support.clock import T0, FakeClock
 from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
 from udl.core.operations import Caller, Operation, OperationRegistry, operations
@@ -252,12 +252,15 @@ def filled_path(path: str) -> str:
         "agent_id",
         "task_id",
         "project_id",
+        "invite_id",
     }
 
     def replace(match: re.Match[str]) -> str:
         name = match.group(1)
         if name == "workspace":
             return "default"
+        if name == "user":
+            return "xx"
         if name in uuid_like:
             return "00000000-0000-0000-0000-000000000001"
         return "x"
@@ -275,9 +278,16 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/downloads"): {"json": {"urls": ["https://example.com"]}},
     ("POST", "/events"): {"json": {"type": "custom.test"}},
     ("POST", "/fetches"): {"json": {"urls": ["https://example.com"]}},
+    ("DELETE", "/hub/invites/{invite_id}"): {"params": {"workspace": "default"}},
+    ("DELETE", "/hub/members/{user}"): {"params": {"workspace": "default"}},
+    ("GET", "/hub/invites"): {"params": {"workspace": "default"}},
+    ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
+    ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
     ("POST", "/hub/workspaces"): {"json": {"name": "x"}},
     ("POST", "/hub/workspaces/import"): {"json": {"file": "/work/x.sqlite", "name": "x"}},
     ("POST", "/hub/workspaces/{name}/export"): {"json": {"file": "/work/x.sqlite"}},
+    ("PUT", "/hub/members/{user}"): {"json": {"workspace": "default", "role": "member"}},
+    ("PUT", "/hub/users/{user}/hub-admin"): {"json": {"hub_admin": True}},
     ("POST", "/probe"): {"json": {"url": "https://example.com"}},
     ("POST", "/schedules/preview"): {"json": {"spec": "every 15m"}},
     ("PUT", "/actions/{name}"): {"json": {"plugin": "script"}},
@@ -462,8 +472,13 @@ async def test_revoked_expired_unknown_malformed_and_disabled_are_refused(
         assert (await client.get("/status", headers=headers)).status_code == 200
         await AccessTokens(hub).revoke(issued.access_token.id)
         assert (await client.get("/status", headers=headers)).status_code == 401
-        expired = await AccessTokens(hub, clock=clock).issue("alice", "expires", scopes=["read"])
-        await clock.advance(timedelta(days=91))
+        expired = await AccessTokens(hub, clock=clock).issue(
+            "alice",
+            "expires",
+            scopes=["read"],
+            expires_at=clock.now() + timedelta(hours=1),
+        )
+        await clock.jump(timedelta(minutes=61))
         assert (
             await client.get("/status", headers={"Authorization": f"Bearer {expired.token}"})
         ).status_code == 401
@@ -484,6 +499,14 @@ async def test_revoked_expired_unknown_malformed_and_disabled_are_refused(
         assert (
             await client.get("/status", headers={"Authorization": f"Bearer {token.token}"})
         ).status_code == 401
+
+
+async def test_a_long_jump_with_the_hubs_services_running_is_quick(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, _hub, _harness, clock, _app):
+        await clock.asleep(1)
+        async with asyncio.timeout(30):
+            await clock.jump(timedelta(days=91))
+        assert clock.now() > T0 + timedelta(days=90)
 
 
 async def test_an_agent_token_is_its_own_caller(
@@ -1223,7 +1246,15 @@ async def test_every_route_is_public_own_account_or_refused_to_a_guest(
         await add_user(hub, "guest", hub_admin=False, role=Role.GUEST)
         token = await token_for(hub, "guest", scopes=("read", "write", "admin"))
         headers = {"Authorization": f"Bearer {token}"}
-        own = ("/auth/account", "/auth/passkeys/register", "/auth/invite", "/session")
+        own = (
+            "/auth/account",
+            "/auth/passkeys/register",
+            "/auth/invite",
+            "/session",
+            "/hub/me",
+            "/hub/sessions",
+            "/hub/tokens",
+        )
         ops = all_operations(app)
         plugin_routes: list[tuple[Callable[..., Awaitable[BaseModel]], Operation]] = []
         for route in app.router.routes:

@@ -166,6 +166,7 @@ class Invite(Record):
     expires_at: AwareDatetime = Field(default_factory=lambda: utcnow() + INVITE_LIFETIME)
     created_by: UserHandle
     used_by: UserHandle | None = None
+    hub_admin: bool = False
 
     @field_validator("email", mode="after")
     @classmethod
