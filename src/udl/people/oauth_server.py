@@ -888,6 +888,7 @@ class OAuthServer:
             "workspaces": workspaces,
             "scopes": list(request.scopes),
             "approved": client.approved,
+            "workspace": named,
         }
 
     async def _client(
@@ -963,6 +964,43 @@ class OAuthServer:
             expires_at=now + CODE_LIFETIME,
         )
         return self._success_redirect(request.redirect_uri, raw_code, request.state)
+
+    async def list_grants(self, user: User) -> list[dict[str, object]]:
+        """The OAuth grants a person has made, newest first, with their client's name."""
+        now = self._now()
+        grants = await self._hub.list_records(OAuthGrant, RecordQuery(where={"user_id": user.id}))
+        live = [grant for grant in grants if grant.refresh_expires_at > now]
+        live.sort(key=lambda grant: grant.created_at, reverse=True)
+        names: dict[str, str] = {}
+        shown: list[dict[str, object]] = []
+        for grant in live:
+            if grant.client_id not in names:
+                clients = await self._hub.list_records(
+                    OAuthClient, RecordQuery(where={"client_id": grant.client_id}, limit=1)
+                )
+                names[grant.client_id] = (
+                    clients[0].name if clients and clients[0].name else grant.client_id
+                )
+            shown.append(
+                {
+                    "id": str(grant.id),
+                    "client_name": names[grant.client_id],
+                    "workspace": grant.workspace,
+                    "scopes": list(grant.scopes),
+                    "created_at": grant.created_at.isoformat(),
+                    "last_used_at": (
+                        grant.last_used_at.isoformat() if grant.last_used_at is not None else None
+                    ),
+                }
+            )
+        return shown
+
+    async def revoke_grant(self, user: User, grant_id: UUID) -> bool:
+        """Disconnect one of a person's OAuth grants. False when it is not theirs or is gone."""
+        grant = await self._hub.get_record(OAuthGrant, grant_id)
+        if grant is None or grant.user_id != user.id:
+            return False
+        return await self._hub.delete_record(OAuthGrant, grant_id)
 
     def _choose_scopes(
         self, requested: Sequence[str] | None, allowed: Sequence[TokenScope]
@@ -1321,7 +1359,6 @@ class OAuthServer:
             "device_code": device_code,
             "user_code": user_code,
             "verification_uri": base,
-            "verification_uri_complete": f"{base}#{user_code}",
             "expires_in": int(DEVICE_LIFETIME.total_seconds()),
             "interval": int(DEVICE_INTERVAL),
         }

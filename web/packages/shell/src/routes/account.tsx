@@ -13,15 +13,19 @@ import {
 	createToken,
 	endOtherSessions,
 	getAccount,
+	getOAuthGrants,
+	type OAuthGrantInfo,
 	PeopleError,
 	registerPasskeyOptions,
 	removePasskey,
+	revokeOAuthGrant,
 	revokeSession,
 	revokeToken,
 	said,
 	startTotpSetup,
 	verifyPasskeyRegistration,
 } from "../people/api";
+import { scopesInWords } from "../people/oauth";
 import { QrCode } from "../people/QrCode";
 import { RecoveryCodes } from "../people/RecoveryCodes";
 import { usePeople } from "../people/store";
@@ -72,30 +76,49 @@ function PlainMessage({ title, children }: { title: string; children: ReactNode 
 function AccountPage() {
 	const navigate = useNavigate();
 	const available = usePeople((people) => people.available);
+	const oauthAvailable = usePeople((people) => people.oauthAvailable);
 	const viewer = usePeople((people) => people.viewer);
 	const [account, setAccount] = useState<Account | null>(null);
+	const [grants, setGrants] = useState<OAuthGrantInfo[]>([]);
+	const [grantsProblem, setGrantsProblem] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [problem, setProblem] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 
 	const reload = useCallback(async () => {
-		try {
-			const fresh = await getAccount();
-			setAccount(fresh);
-			setProblem(null);
-		} catch (error) {
-			if (
-				error instanceof PeopleError &&
-				error.status === 401 &&
-				usePeople.getState().viewer === "person"
-			) {
-				usePeople.getState().resetViewer();
-				session.setState({ state: "signed-out" });
-				return;
-			}
-			setProblem(said(error));
-		}
-	}, []);
+		const loadAccount = getAccount()
+			.then((fresh) => {
+				setAccount(fresh);
+				setProblem(null);
+			})
+			.catch((error: unknown) => {
+				if (
+					error instanceof PeopleError &&
+					error.status === 401 &&
+					usePeople.getState().viewer === "person"
+				) {
+					usePeople.getState().resetViewer();
+					session.setState({ state: "signed-out" });
+					return;
+				}
+				setProblem(said(error));
+			});
+		const loadGrants =
+			oauthAvailable !== false
+				? getOAuthGrants()
+						.then((connected) => {
+							setGrants(connected);
+							setGrantsProblem(null);
+						})
+						.catch((error: unknown) => {
+							setGrantsProblem(said(error));
+						})
+				: Promise.resolve().then(() => {
+						setGrants([]);
+						setGrantsProblem(null);
+					});
+		await Promise.all([loadAccount, loadGrants]);
+	}, [oauthAvailable]);
 
 	useEffect(() => {
 		if (viewer !== "person") {
@@ -209,6 +232,15 @@ function AccountPage() {
 				onNotice={setNotice}
 				navigate={navigate}
 			/>
+			{oauthAvailable !== false ? (
+				<ConnectedProgramsSection
+					grants={grants}
+					problem={grantsProblem}
+					reload={reload}
+					onProblem={setProblem}
+					onNotice={setNotice}
+				/>
+			) : null}
 			<TokensSection
 				account={account}
 				reload={reload}
@@ -699,6 +731,86 @@ function SessionsSection({
 			>
 				End all other sessions
 			</button>
+		</Card>
+	);
+}
+
+function ConnectedProgramsSection({
+	grants,
+	problem,
+	reload,
+	onProblem,
+	onNotice,
+}: {
+	grants: readonly OAuthGrantInfo[];
+	problem: string | null;
+	reload: () => Promise<void>;
+	onProblem: (text: string | null) => void;
+	onNotice: (text: string | null) => void;
+}) {
+	const [busy, setBusy] = useState<string | null>(null);
+
+	const disconnect = (grant: OAuthGrantInfo) => {
+		void ask(`Disconnect the program "${grant.client_name}"? It will lose access to this hub.`, {
+			ok: "Disconnect",
+		}).then(async (yes) => {
+			if (!yes) {
+				return;
+			}
+			setBusy(`disconnect:${grant.id}`);
+			onProblem(null);
+			onNotice(null);
+			try {
+				await revokeOAuthGrant(grant.id);
+				await reload();
+				onNotice("Program disconnected.");
+			} catch (error) {
+				onProblem(said(error));
+			} finally {
+				setBusy(null);
+			}
+		});
+	};
+
+	return (
+		<Card title="Connected programs">
+			{problem !== null ? (
+				<p role="alert" className="text-sm text-error">
+					{problem}
+				</p>
+			) : grants.length === 0 ? (
+				<p className="text-sm opacity-75">No connected programs yet.</p>
+			) : (
+				<ul className="space-y-2">
+					{grants.map((grant) => (
+						<li
+							key={grant.id}
+							className="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-3 sm:flex-row sm:items-center sm:justify-between"
+						>
+							<div className="min-w-0">
+								<p className="font-medium break-words">{grant.client_name}</p>
+								<p className="text-xs opacity-80">
+									{grant.workspace} · {scopesInWords(grant.scopes)}
+								</p>
+								<p className="text-xs opacity-70">
+									Connected {when(grant.created_at)}
+									{grant.last_used_at === null
+										? " · last used never"
+										: ` · last used ${when(grant.last_used_at)}`}
+								</p>
+							</div>
+							<button
+								type="button"
+								className="btn btn-sm btn-outline self-start sm:self-auto"
+								disabled={busy !== null}
+								onClick={() => disconnect(grant)}
+							>
+								Disconnect
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
 		</Card>
 	);
 }

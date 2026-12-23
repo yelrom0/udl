@@ -5,6 +5,7 @@ import { forgetPluginsList } from "../plugins/list";
 import { onNavigate, routerNavigation } from "../plugins/navigation";
 import { registerPlugins, shellRegistry } from "../plugins/shell";
 import { BASE } from "../router";
+import { safeNext } from "../routes/login";
 import { routeTree } from "../routeTree.gen";
 import { setGenerated } from "../stores/generated";
 import { clear } from "../stores/live";
@@ -12,6 +13,7 @@ import { plugins, setPlugins, type UIPluginInfo } from "../stores/plugins";
 import { session } from "../stores/session";
 import { QuietEventSource, startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import type { Account } from "./api";
+import { scopeLabel, scopesInWords } from "./oauth";
 import { resetPeopleForTests, usePeople } from "./store";
 import { tokenExpiresAt, tokenMaxDate, tokenMinDate } from "./tokenDates";
 import { totpAddress } from "./totp";
@@ -167,7 +169,7 @@ describe("the people store", () => {
 	it("learns a hub has people and who the browser is", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ user: { ...account().user, hub_admin: true } }));
@@ -183,7 +185,7 @@ describe("the people store", () => {
 	it("treats a hub's 401 on the account as the API key", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			return answer(401, { message: "Sign in required" });
 		});
@@ -196,7 +198,7 @@ describe("the people store", () => {
 	it("treats a standalone udl as no people", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: false });
+				return answer(200, { people: false, oauth: false });
 			}
 			return answer(401, { message: "no" });
 		});
@@ -210,7 +212,7 @@ describe("the people store", () => {
 			if (call.path === "/auth/methods") {
 				return failing
 					? answer(503, { message: "The database is away" })
-					: answer(200, { people: true });
+					: answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account());
@@ -229,7 +231,7 @@ describe("the people store", () => {
 	});
 
 	it("uses a cached methods answer", async () => {
-		const calls = serve(() => answer(200, { people: true }));
+		const calls = serve(() => answer(200, { people: true, oauth: true }));
 		await usePeople.getState().loadMethods();
 		await usePeople.getState().loadMethods();
 		expect(calls).toHaveLength(1);
@@ -239,7 +241,9 @@ describe("the people store", () => {
 		let count = 0;
 		const calls = serve(() => {
 			count += 1;
-			return count === 1 ? answer(503, { message: "down" }) : answer(200, { people: true });
+			return count === 1
+				? answer(503, { message: "down" })
+				: answer(200, { people: true, oauth: true });
 		});
 		expect(await usePeople.getState().loadMethods()).toBe(false);
 		expect(usePeople.getState().available).toBeNull();
@@ -253,7 +257,7 @@ describe("signing in to a hub", () => {
 	it("asks for handle, password and code, and keeps owner pairing behind its button", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/sites") {
 				return answer(401, { message: "Sign in required" });
@@ -283,7 +287,7 @@ describe("signing in to a hub", () => {
 				count += 1;
 				return count === 1
 					? answer(503, { message: "The database is away" })
-					: answer(200, { people: true });
+					: answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/sites") {
 				return answer(401, { message: "Sign in required" });
@@ -302,7 +306,7 @@ describe("signing in to a hub", () => {
 		let signedIn = false;
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/sign-in") {
 				signedIn = true;
@@ -340,7 +344,7 @@ describe("signing in to a hub", () => {
 		let signedIn = false;
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/sign-in") {
 				signedIn = true;
@@ -374,7 +378,7 @@ describe("signing in to a hub", () => {
 		let signedIn = false;
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/sign-in") {
 				signedIn = true;
@@ -408,7 +412,7 @@ describe("signing in to a hub", () => {
 		plugins.setState({ loaded: false });
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/sign-in") {
 				signedIn = true;
@@ -439,7 +443,7 @@ describe("signing in to a hub", () => {
 	it("sends a signed-in guest from /login to their first readable page", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["events"] }));
@@ -457,7 +461,7 @@ describe("signing in to a hub", () => {
 	it("sends a signed-in guest with no readable pages from /login to Account", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: [] }));
@@ -492,7 +496,7 @@ describe("signing in to a hub", () => {
 				return answer(200, { plugins: [orch], problems: [] });
 			}
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["orch"] }));
@@ -517,7 +521,7 @@ describe("signing in to a hub", () => {
 				return answer(500, { message: "down" });
 			}
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["events"] }));
@@ -547,7 +551,7 @@ describe("signing in to a hub", () => {
 				return answer(200, { plugins: [orch], problems: [] });
 			}
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["orch"] }));
@@ -566,7 +570,7 @@ describe("signing in to a hub", () => {
 	it("shows the server's refusal and when to try again", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/sign-in") {
 				return answer(429, {
@@ -599,7 +603,7 @@ describe("signing in to a hub", () => {
 		let signedIn = false;
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/passkeys/sign-in/options") {
 				return answer(200, { challenge: "x" });
@@ -642,7 +646,7 @@ describe("signing in to a hub", () => {
 		});
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/passkeys/sign-in/options") {
 				return answer(200, { challenge: "x" });
@@ -668,7 +672,7 @@ describe("signing in to a hub", () => {
 		noPasskeys();
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/sites") {
 				return answer(401, { message: "Sign in required" });
@@ -700,7 +704,7 @@ describe("accepting an invitation", () => {
 		window.history.replaceState({}, "", "/ui/invite#bad-token");
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/invite/lookup") {
 				return answer(404, {
@@ -729,7 +733,7 @@ describe("accepting an invitation", () => {
 	it("says a link has no token and asks nothing", async () => {
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/sites") {
 				return answer(401, { message: "Sign in required" });
@@ -749,7 +753,7 @@ describe("accepting an invitation", () => {
 		window.history.replaceState({}, "", "/ui/invite#good-token");
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/invite/lookup") {
 				return answer(200, invite);
@@ -840,7 +844,7 @@ describe("accepting an invitation", () => {
 		let attempts = 0;
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/invite/lookup") {
 				return answer(200, invite);
@@ -913,7 +917,7 @@ describe("accepting an invitation", () => {
 		window.history.replaceState({}, "", "/ui/invite#good-token");
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/invite/lookup") {
 				return answer(200, invite);
@@ -961,7 +965,7 @@ describe("accepting an invitation", () => {
 		window.history.replaceState({}, "", "/ui/invite#good-token");
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/invite/lookup") {
 				return answer(200, invite);
@@ -1001,7 +1005,7 @@ describe("accepting an invitation", () => {
 		const keys = fakePasskeys();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/invite/lookup") {
 				return answer(200, invite);
@@ -1049,7 +1053,7 @@ describe("accepting an invitation", () => {
 		});
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/invite/lookup") {
 				return answer(200, invite);
@@ -1079,7 +1083,7 @@ describe("accepting an invitation", () => {
 		noPasskeys();
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/invite/lookup") {
 				return answer(200, invite);
@@ -1101,7 +1105,7 @@ describe("accepting an invitation", () => {
 		window.history.replaceState({}, "", "/ui/invite#good-token");
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/invite/lookup") {
 				return answer(200, invite);
@@ -1123,7 +1127,7 @@ describe("accepting an invitation", () => {
 		window.history.replaceState({}, "", "/ui/invite#good-token");
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/invite/lookup") {
 				return answer(200, invite);
@@ -1141,7 +1145,7 @@ describe("the account page", () => {
 	function hubAccount(overrides: Partial<Account> = {}) {
 		return serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account(overrides));
@@ -1156,7 +1160,7 @@ describe("the account page", () => {
 	it("says plainly that the API key has no account page", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			return answer(401, { message: "no" });
 		});
@@ -1183,7 +1187,7 @@ describe("the account page", () => {
 		let fail = true;
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account") {
 				return fail ? answer(500, { message: "The database is away" }) : answer(200, account());
@@ -1202,7 +1206,7 @@ describe("the account page", () => {
 		let calls = 0;
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account") {
 				calls += 1;
@@ -1327,7 +1331,7 @@ describe("the account page", () => {
 	it("shows a hub admin the ordinary nav plus Account", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ user: { ...account().user, hub_admin: true } }));
@@ -1354,7 +1358,7 @@ describe("the account page", () => {
 		let current = account({ passkeys: [passkey], has_password: false });
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, current);
@@ -1390,7 +1394,7 @@ describe("the account page", () => {
 		let current = account({ passkeys: [passkey], has_password: true });
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, current);
@@ -1416,7 +1420,7 @@ describe("the account page", () => {
 		fakePasskeys();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account());
@@ -1458,7 +1462,7 @@ describe("the account page", () => {
 	it("changes the password and reports how many other sessions ended", async () => {
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account());
@@ -1491,7 +1495,7 @@ describe("the account page", () => {
 		});
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, current);
@@ -1531,7 +1535,7 @@ describe("the account page", () => {
 	it("replaces a confirmed second factor only with its current code", async () => {
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account());
@@ -1572,7 +1576,7 @@ describe("the account page", () => {
 		});
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, current);
@@ -1605,7 +1609,7 @@ describe("the account page", () => {
 	it("ending this session signs the browser out", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account());
@@ -1639,7 +1643,7 @@ describe("the account page", () => {
 		let current = account({ tokens: [token] });
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, current);
@@ -1686,13 +1690,16 @@ describe("the account page", () => {
 	it("shows the server's words when a token cannot be made", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account());
 			}
 			if (call.path === "/auth/account/tokens") {
 				return answer(400, { detail: "Token name is already taken" });
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
 			}
 			return answer(200, EMPTY);
 		});
@@ -1711,7 +1718,7 @@ describe("the account page", () => {
 	it("shows the plain edges of an account: no email, no workspaces, no password, no second factor", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(
@@ -1778,7 +1785,7 @@ describe("the account page", () => {
 		fakePasskeys();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account());
@@ -1816,7 +1823,7 @@ describe("the account page", () => {
 	it("checks the password fields and reports exactly one other session ended", async () => {
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account());
@@ -1842,7 +1849,7 @@ describe("the account page", () => {
 	it("submits the latest end date the picker allows, and that date is within the server's year", async () => {
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account());
@@ -1903,7 +1910,7 @@ describe("the account page", () => {
 		});
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account());
@@ -1966,7 +1973,7 @@ describe("the account page", () => {
 		Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account());
@@ -1985,6 +1992,9 @@ describe("the account page", () => {
 						last_used_at: null,
 					},
 				});
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
 			}
 			return answer(200, EMPTY);
 		});
@@ -2011,7 +2021,7 @@ describe("the account page", () => {
 	it("signs the browser out when the account says the session is gone", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: true });
 			}
 			if (call.path === "/auth/account") {
 				return answer(401, { message: "Sign in required" });
@@ -2026,5 +2036,912 @@ describe("the account page", () => {
 		draw("/ui/account");
 		expect(await screen.findByLabelText("Handle or email")).toBeTruthy();
 		expect(usePeople.getState().viewer).toBe("unknown");
+	});
+});
+
+function fakeAssign() {
+	const assign = vi.fn();
+	vi.spyOn(window, "location", "get").mockReturnValue({
+		...window.location,
+		assign,
+	} as Location);
+	return assign;
+}
+
+describe("allowing a program to connect", () => {
+	const request = (overrides: Record<string, unknown> = {}) => ({
+		client_name: "Test app",
+		redirect_host: "localhost:12345",
+		local: true,
+		workspaces: ["default", "acme"],
+		scopes: ["read", "write"],
+		approved: true,
+		workspace: null,
+		...overrides,
+	});
+
+	it("shows the program, host, workspaces and permissions, then returns with the code", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		const assign = fakeAssign();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "POST") {
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?code=abc&state=xyz",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+
+		expect(await screen.findByRole("heading", { name: "Allow Test app to connect?" })).toBeTruthy();
+		expect(screen.getByText(/localhost:12345/)).toBeTruthy();
+		expect(
+			screen.getByText(
+				/The program is on this machine\. Only allow this if you just started it yourself\./,
+			),
+		).toBeTruthy();
+		const workspace = screen.getByLabelText("Workspace") as HTMLSelectElement;
+		expect(workspace.value).toBe("default");
+		expect(
+			(screen.getByRole("radio", { name: "Read and change" }) as HTMLInputElement).checked,
+		).toBe(true);
+		expect((screen.getByRole("radio", { name: "Read" }) as HTMLInputElement).checked).toBe(false);
+		fireEvent.click(screen.getByRole("radio", { name: "Read" }));
+		expect((screen.getByRole("radio", { name: "Read" }) as HTMLInputElement).checked).toBe(true);
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => {
+			expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc&state=xyz");
+		});
+		expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+			allow: true,
+			workspace: "default",
+			scopes: ["read"],
+		});
+	});
+
+	it("sends both scopes when Read and change is chosen", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-both");
+		const assign = fakeAssign();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-both" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-both" && call.method === "POST") {
+				return answer(200, { redirect_to: "http://localhost:12345/callback?code=abc" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("radio", { name: "Read" }));
+		fireEvent.click(screen.getByRole("radio", { name: "Read and change" }));
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => {
+			expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
+		});
+		expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+			allow: true,
+			workspace: "default",
+			scopes: ["read", "write"],
+		});
+	});
+
+	it("warns when the program is on another machine and Deny returns its answer", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-2");
+		const assign = fakeAssign();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-2" && call.method === "GET") {
+				return answer(
+					200,
+					request({
+						client_name: "Remote app",
+						redirect_host: "evil.example",
+						local: false,
+						workspaces: ["default"],
+						scopes: ["read"],
+					}),
+				);
+			}
+			if (call.path === "/auth/oauth/requests/req-2" && call.method === "POST") {
+				return answer(200, { redirect_to: "https://evil.example/cb?error=access_denied" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+
+		expect(await screen.findByText(/not on this machine/)).toBeTruthy();
+		expect(screen.getByRole("alert").textContent).toContain("evil.example");
+		fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
+		await waitFor(() => {
+			expect(assign).toHaveBeenCalledWith("https://evil.example/cb?error=access_denied");
+		});
+		expect(calls.find((call) => call.method === "POST")?.body).toEqual({ allow: false });
+	});
+
+	it("shows an ended request in the server's words and offers no buttons", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#gone");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/gone") {
+				return answer(404, {
+					message: "This authorization request is no longer valid",
+					hint: "Start the sign-in again from the program.",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This authorization request is no longer valid (Start the sign-in again from the program.)",
+		);
+		expect(screen.queryByRole("button")).toBeNull();
+		expect(window.location.hash).toBe("");
+	});
+
+	it("says a link with no request id has no authorization request", async () => {
+		window.history.replaceState({}, "", "/ui/authorize");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This request has to be started again from the program.",
+		);
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	it("says a broken request id in the link is not an authorization request", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#%E0%A4%A");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This request has to be started again from the program.",
+		);
+	});
+
+	it("keeps Allow disabled when there is no workspace or no permission chosen", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-empty");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-empty") {
+				return answer(200, request({ workspaces: [], scopes: ["read"] }));
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/no workspace/)).toBeTruthy();
+		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+			true,
+		);
+		expect(
+			(screen.getByRole("button", { name: "Don't allow" }) as HTMLButtonElement).disabled,
+		).toBe(false);
+	});
+
+	it("shows the named workspace as fixed text instead of a chooser", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-named");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-named") {
+				return answer(200, request({ workspace: "acme", workspaces: ["acme"] }));
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		expect(screen.queryByLabelText("Workspace")).toBeNull();
+		expect(screen.getByText("acme")).toBeTruthy();
+	});
+
+	it("says in plain words when browser sign-in is off on the hub", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/Browser sign-in is turned off on this hub/)).toBeTruthy();
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	it("shows a refusal from the server and keeps the buttons", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-refused");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-refused" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-refused" && call.method === "POST") {
+				return answer(400, {
+					message: "This program asked for another workspace",
+					hint: "It can only be allowed for 'acme'.",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This program asked for another workspace (It can only be allowed for 'acme'.)",
+		);
+		expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
+	});
+
+	it("clears the buttons when answering says the request is gone", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-gone-answer");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-gone-answer" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-gone-answer" && call.method === "POST") {
+				return answer(400, {
+					code: "does_not_exist",
+					message: "This authorization request is no longer valid",
+					hint: "Start the sign-in again from the program.",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This authorization request is no longer valid (Start the sign-in again from the program.)",
+		);
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	it("keeps Allow disabled while an admin has not approved the program and checks again", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-pending");
+		const assign = fakeAssign();
+		let approved = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-pending" && call.method === "GET") {
+				return answer(200, request({ approved }));
+			}
+			if (call.path === "/auth/oauth/requests/req-pending" && call.method === "POST") {
+				return answer(200, { redirect_to: "http://localhost:12345/callback?code=abc" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/waiting for a hub admin/i)).toBeTruthy();
+		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+			true,
+		);
+		expect(
+			(screen.getByRole("button", { name: "Don't allow" }) as HTMLButtonElement).disabled,
+		).toBe(false);
+		approved = true;
+		fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+		await waitFor(() => {
+			expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+				false,
+			);
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => {
+			expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
+		});
+	});
+
+	it("keeps Allow disabled when the program asks for a workspace the person is not in", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-other-ws");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-other-ws") {
+				return answer(200, request({ workspace: "acme", workspaces: [] }));
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/not a member of workspace 'acme'/i)).toBeTruthy();
+		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+			true,
+		);
+		expect(
+			(screen.getByRole("button", { name: "Don't allow" }) as HTMLButtonElement).disabled,
+		).toBe(false);
+	});
+});
+
+describe("the device sign-in page", () => {
+	const device = (overrides: Record<string, unknown> = {}) => ({
+		client_name: "udl CLI",
+		name: "laptop",
+		scopes: ["read", "write"],
+		workspaces: ["default", "acme"],
+		...overrides,
+	});
+
+	it("asks for a code, shows the program and lets the person allow it", async () => {
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "GET") {
+				return answer(200, device());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "POST") {
+				return answer(200, { status: "approved" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+
+		expect(await screen.findByRole("heading", { name: "Connect a program" })).toBeTruthy();
+		fireEvent.change(screen.getByLabelText("Code"), { target: { value: " ABCD-1234 " } });
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+		expect(await screen.findByRole("heading", { name: "Allow laptop to sign in?" })).toBeTruthy();
+		expect(screen.getByText(/udl CLI wants to connect/)).toBeTruthy();
+		expect(screen.getByText(/under personal tokens/)).toBeTruthy();
+		const workspace = screen.getByLabelText("Workspace") as HTMLSelectElement;
+		expect(workspace.value).toBe("default");
+		fireEvent.change(workspace, { target: { value: "acme" } });
+		expect(
+			(screen.getByRole("radio", { name: "Read and change" }) as HTMLInputElement).checked,
+		).toBe(true);
+		fireEvent.click(screen.getByRole("radio", { name: "Read" }));
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+
+		expect(await screen.findByText("Approved. You can return to the program.")).toBeTruthy();
+		expect(screen.queryByRole("button")).toBeNull();
+		const posted = calls.find(
+			(call) => call.path === "/auth/oauth/device" && call.method === "POST",
+		);
+		expect(posted?.body).toEqual({
+			user_code: "ABCD-1234",
+			allow: true,
+			workspace: "acme",
+			scopes: ["read"],
+		});
+	});
+
+	it("shows an empty code field and asks nothing when opened with #CODE", async () => {
+		window.history.replaceState({}, "", "/ui/device#CODE-99");
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "GET") {
+				return answer(200, device({ name: "desktop" }));
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "POST") {
+				return answer(200, { status: "denied" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+
+		expect(await screen.findByRole("heading", { name: "Connect a program" })).toBeTruthy();
+		expect((screen.getByLabelText("Code") as HTMLInputElement).value).toBe("");
+		expect(window.location.hash).toBe("");
+		expect(calls.filter((call) => call.path === "/auth/oauth/device")).toHaveLength(0);
+
+		fireEvent.change(screen.getByLabelText("Code"), { target: { value: "CODE-99" } });
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		expect(await screen.findByRole("heading", { name: "Allow desktop to sign in?" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
+		expect(await screen.findByText("Denied. The program was not allowed in.")).toBeTruthy();
+		expect(screen.queryByRole("button")).toBeNull();
+		const posted = calls.find(
+			(call) => call.path === "/auth/oauth/device" && call.method === "POST",
+		);
+		expect(posted?.body).toEqual({ user_code: "CODE-99", allow: false });
+	});
+
+	it("shows the server's words above the code field and keeps what was typed", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "GET") {
+				return answer(404, {
+					message: "This device code is not valid or has expired",
+					hint: "Run `udl login` again for a new code.",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+		fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "BAD" } });
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		const alert = await screen.findByRole("alert");
+		const field = screen.getByLabelText("Code") as HTMLInputElement;
+		expect(alert).toHaveProperty(
+			"textContent",
+			"This device code is not valid or has expired (Run `udl login` again for a new code.)",
+		);
+		expect(field.value).toBe("BAD");
+		expect(alert.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Don't allow" })).toBeNull();
+	});
+
+	it("keeps Allow disabled when the account has no workspace", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "GET") {
+				return answer(200, device({ workspaces: [] }));
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+		fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "CODE" } });
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		expect(await screen.findByText(/no workspace/)).toBeTruthy();
+		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+			true,
+		);
+	});
+
+	it("shows a refusal when answering fails and keeps the buttons", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "GET") {
+				return answer(200, device());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "POST") {
+				return answer(400, {
+					message: "You are not a member of workspace 'other'",
+					hint: "Ask a hub admin to add you to it.",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+		fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "CODE" } });
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		await screen.findByRole("heading", { name: "Allow laptop to sign in?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"You are not a member of workspace 'other' (Ask a hub admin to add you to it.)",
+		);
+		expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
+	});
+
+	it("returns to an empty code field when answering says the code is gone", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "GET") {
+				return answer(200, device());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "POST") {
+				return answer(400, {
+					code: "does_not_exist",
+					message: "This device code is not valid or has expired",
+					hint: "Run `udl login` again for a new code.",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+		fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "CODE" } });
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		await screen.findByRole("heading", { name: "Allow laptop to sign in?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		const alert = await screen.findByRole("alert");
+		const field = screen.getByLabelText("Code") as HTMLInputElement;
+		expect(alert).toHaveProperty(
+			"textContent",
+			"This device code is not valid or has expired (Run `udl login` again for a new code.)",
+		);
+		expect(field.value).toBe("");
+		expect(alert.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Don't allow" })).toBeNull();
+	});
+
+	it("ignores a broken fragment and asks nothing", async () => {
+		window.history.replaceState({}, "", "/ui/device#%E0%A4%A");
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+		expect(await screen.findByRole("heading", { name: "Connect a program" })).toBeTruthy();
+		expect((screen.getByLabelText("Code") as HTMLInputElement).value).toBe("");
+		expect(window.location.hash).toBe("");
+		expect(calls.filter((call) => call.path === "/auth/oauth/device")).toHaveLength(0);
+	});
+});
+
+describe("connected programs on the account page", () => {
+	it("lists each grant and disconnects one after asking", async () => {
+		let grants = [
+			{
+				id: "g1",
+				client_name: "Claude",
+				workspace: "default",
+				scopes: ["read", "write"],
+				created_at: "2026-01-01T00:00:00Z",
+				last_used_at: null,
+			},
+		];
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants" && call.method === "GET") {
+				return answer(200, { grants });
+			}
+			if (call.path === "/auth/account/oauth/grants/g1" && call.method === "DELETE") {
+				grants = [];
+				return answer(200, { revoked: true });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByText("Claude")).toBeTruthy();
+		expect(screen.getByText("default · Read and change data")).toBeTruthy();
+		expect(screen.getByText(/last used never/)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain('Disconnect the program "Claude"');
+		fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+		expect(await screen.findByText("Program disconnected.")).toBeTruthy();
+		expect(await screen.findByText("No connected programs yet.")).toBeTruthy();
+		expect(
+			calls.some(
+				(call) => call.method === "DELETE" && call.path === "/auth/account/oauth/grants/g1",
+			),
+		).toBe(true);
+	});
+
+	it("keeps the account when the connected programs cannot be read", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants" && call.method === "GET") {
+				return answer(500, { message: "The programs database is away" });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByText("Alice")).toBeTruthy();
+		expect(screen.getByRole("heading", { name: "Sessions" })).toBeTruthy();
+		expect(screen.getByRole("heading", { name: "Personal tokens" })).toBeTruthy();
+		const section = screen.getByRole("heading", { name: "Connected programs" }).closest("section");
+		expect(section).not.toBeNull();
+		const alert = await within(section as HTMLElement).findByRole("alert");
+		expect(alert.textContent).toContain("The programs database is away");
+		expect(within(section as HTMLElement).queryByText("No connected programs yet.")).toBeNull();
+	});
+
+	it("hides connected programs when browser sign-in is off", async () => {
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({
+			available: true,
+			oauthAvailable: false,
+			viewer: "person",
+			hubAdmin: false,
+		});
+		draw("/ui/account");
+
+		expect(await screen.findByText("Alice")).toBeTruthy();
+		expect(screen.queryByRole("heading", { name: "Connected programs" })).toBeNull();
+		expect(calls.some((call) => call.path === "/auth/account/oauth/grants")).toBe(false);
+	});
+});
+
+describe("returning to a next page after signing in", () => {
+	it("accepts only paths inside /ui/ on this origin", () => {
+		expect(safeNext("/ui/device#CODE")).toBe("/ui/device");
+		expect(safeNext("/ui/authorize#req")).toBe("/ui/authorize");
+		expect(safeNext("/ui/device?x=1#CODE")).toBe("/ui/device?x=1");
+		expect(safeNext(undefined)).toBeNull();
+		expect(safeNext("https://evil.example/ui/x")).toBeNull();
+		expect(safeNext("//evil.example/ui/x")).toBeNull();
+		expect(safeNext("/other")).toBeNull();
+		expect(safeNext("/uix/authorize")).toBeNull();
+		expect(safeNext("http://[")).toBeNull();
+	});
+
+	it("sends a signed-out visitor of the authorize page to login with the next address", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-9");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/sites") {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(401, { message: "no" });
+		});
+		const router = draw("/ui/authorize#req-9");
+		expect(await screen.findByLabelText("Handle or email")).toBeTruthy();
+		await waitFor(() => {
+			expect(router.state.location.pathname).toBe("/login");
+		});
+		expect(router.state.location.search).toEqual({ next: "/ui/authorize" });
+	});
+
+	it("keeps the authorization request across signing in and does not put its id in the login address", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-mem");
+		let signedIn = false;
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return signedIn ? answer(200, account()) : answer(401, { message: "Sign in required" });
+			}
+			if (call.path === "/auth/oauth/requests/req-mem" && call.method === "GET") {
+				return answer(200, {
+					client_name: "Test app",
+					redirect_host: "localhost:12345",
+					local: true,
+					workspaces: ["default"],
+					scopes: ["read", "write"],
+					approved: true,
+					workspace: null,
+				});
+			}
+			if (call.path === "/sites") {
+				return signedIn ? answer(200, EMPTY) : answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		const router = draw("/ui/authorize");
+		expect(await screen.findByLabelText("Handle or email")).toBeTruthy();
+		await waitFor(() => {
+			expect(router.state.location.pathname).toBe("/login");
+		});
+		expect(router.state.location.search).toEqual({ next: "/ui/authorize" });
+		expect(JSON.stringify(router.state.location.search)).not.toContain("req-mem");
+
+		fireEvent.change(screen.getByLabelText("Handle or email"), { target: { value: "alice" } });
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+		expect(await screen.findByRole("heading", { name: "Allow Test app to connect?" })).toBeTruthy();
+		await waitFor(() => {
+			expect(router.state.location.pathname).toBe("/authorize");
+		});
+		expect(
+			calls.some((call) => call.path === "/auth/oauth/requests/req-mem" && call.method === "GET"),
+		).toBe(true);
+	});
+
+	it("goes to the next page after a password sign-in", async () => {
+		const assign = fakeAssign();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/sign-in") {
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/sites") {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		const router = draw("/ui/login?next=%2Fui%2Faccount");
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		await waitFor(() => {
+			expect(router.state.location.pathname).toBe("/account");
+		});
+		expect(assign).not.toHaveBeenCalled();
+	});
+
+	it("ignores a next page outside the shell and lands where the person may read", async () => {
+		const assign = fakeAssign();
+		let signedIn = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/sites") {
+				return signedIn ? answer(200, { sites: [] }) : answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/login?next=https%3A%2F%2Fevil.example%2Fui%2Fx");
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
+		expect(assign).not.toHaveBeenCalled();
+	});
+
+	it("says in plain words when browser sign-in is off on the hub", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+		expect(await screen.findByText(/Browser sign-in is turned off on this hub/)).toBeTruthy();
+		expect(screen.queryByLabelText("Code")).toBeNull();
+	});
+});
+
+describe("OAuth scope words", () => {
+	it("names each scope and the whole set in words", () => {
+		expect(scopeLabel("read")).toBe("Read");
+		expect(scopeLabel("write")).toBe("Read and change");
+		expect(scopeLabel("admin")).toBe("admin");
+		expect(scopesInWords(["read", "write"])).toBe("Read and change data");
+		expect(scopesInWords(["read"])).toBe("Read data");
+		expect(scopesInWords(["write"])).toBe("Read and change data");
+		expect(scopesInWords([])).toBe("No access");
+		expect(scopesInWords(["admin"])).toBe("admin");
 	});
 });
