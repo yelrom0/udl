@@ -11,6 +11,7 @@ export interface AgentEditorProps {
 	readonly ctx: UIContext;
 	readonly agent: AgentDetail | null;
 	readonly onDone: () => void | Promise<void>;
+	readonly onCancel: () => void;
 }
 
 /** What a new agent is: an implementer on the local host, with every power off. */
@@ -52,7 +53,7 @@ function once(values: readonly string[]): string[] {
  * a manager, the four powers its reports may be given. Who it reports to is the tree's drag,
  * not a field: a form would let it name a loop.
  */
-export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
+export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) {
 	const id = useId();
 	const { items: runners, problems, answered, loaded } = useRunners(ctx);
 	const editing = agent !== null;
@@ -294,13 +295,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 				>
 					Save
 				</button>
-				<button
-					className="btn btn-sm btn-ghost"
-					onClick={() => {
-						void onDone();
-					}}
-					type="button"
-				>
+				<button className="btn btn-sm btn-ghost" onClick={onCancel} type="button">
 					Cancel
 				</button>
 			</div>

@@ -170,6 +170,10 @@ export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
 				<AgentEditor
 					agent={editing}
 					ctx={ctx}
+					onCancel={() => {
+						setMaking(false);
+						setEditing(null);
+					}}
 					onDone={async () => {
 						try {
 							await refresh();

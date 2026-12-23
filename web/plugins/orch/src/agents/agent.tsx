@@ -231,6 +231,9 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						<AgentEditor
 							agent={agent}
 							ctx={ctx}
+							onCancel={() => {
+								setEditing(false);
+							}}
 							onDone={async () => {
 								try {
 									await refresh();

@@ -600,6 +600,32 @@ describe("an agent's page: the rest of what a person may do (29.6)", () => {
 		expect(screen.queryByRole("form", { name: "Edit deepseek-a" })).toBeNull();
 	});
 
+	it("closes the editor at once when Cancel is pressed, without reading again", async () => {
+		let reads = 0;
+		const fake = fakeCtx((name) => {
+			if (name === "orch_get_agent") {
+				reads += 1;
+				if (reads > 1) {
+					return new Promise<never>(() => {}) as never;
+				}
+			}
+			return ANSWERS[name] as never;
+		});
+		render(
+			<AgentPage ctx={fake.ctx} params={{ name: "deepseek-a" }} path="agents/$name" search={{}} />,
+		);
+		await read();
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+		await settle();
+		const form = within(screen.getByRole("form", { name: "Edit deepseek-a" }));
+		fireEvent.click(form.getByRole("button", { name: "Cancel" }));
+		await settle();
+
+		expect(screen.queryByRole("form", { name: "Edit deepseek-a" })).toBeNull();
+		expect(reads).toBe(1);
+	});
+
 	it("says why when a token cannot be given", async () => {
 		const fake = fakeCtx((name) => {
 			if (name === "orch_issue_token") {

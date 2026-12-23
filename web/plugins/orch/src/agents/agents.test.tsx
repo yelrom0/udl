@@ -442,6 +442,32 @@ describe("the agents' page (29.6)", () => {
 		expect(screen.getByText("the hub went away")).toBeTruthy();
 	});
 
+	it("closes the editor at once when Cancel is pressed, without reading again", async () => {
+		let reads = 0;
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_agents") {
+				reads += 1;
+				if (reads > 1) {
+					return new Promise<never>(() => {}) as never;
+				}
+			}
+			return ANSWERS[name] as never;
+		});
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+
+		fireEvent.click(
+			within(screen.getByLabelText("deepseek-a")).getByRole("button", { name: "Edit" }),
+		);
+		await settle();
+		const form = within(screen.getByRole("form", { name: "Edit deepseek-a" }));
+		fireEvent.click(form.getByRole("button", { name: "Cancel" }));
+		await settle();
+
+		expect(screen.queryByRole("form", { name: "Edit deepseek-a" })).toBeNull();
+		expect(reads).toBe(1);
+	});
+
 	it("edits fallback models as an ordered list picked from the runner's models", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
