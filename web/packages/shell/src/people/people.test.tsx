@@ -2159,6 +2159,15 @@ describe("the hub's generated pages (32.10)", () => {
 							type: "object",
 							properties: {
 								name: { type: "string", title: "Name", "x-udl-ui": { label: "Name" } },
+								workspaces: {
+									anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }],
+									title: "Workspaces",
+									"x-udl-ui": {
+										widget: "workspaces",
+										label: "Workspaces",
+										help: "Leave empty for all your workspaces.",
+									},
+								},
 							},
 						},
 						response_schema: {
@@ -2178,7 +2187,7 @@ describe("the hub's generated pages (32.10)", () => {
 					op("list_oauth_grants", "List OAuth grants", "list"),
 					op("revoke_oauth_grant", "Revoke an OAuth grant"),
 				]),
-				page("hub-admin", "Hub", "hub", "read", [
+				page("hub-admin", "Hub", "hub", "admin", [
 					op("get_user", "Get a user"),
 					op("disable_user", "Disable a user"),
 					op("enable_user", "Enable a user"),
@@ -2247,7 +2256,7 @@ describe("the hub's generated pages (32.10)", () => {
 
 	it("shows an admin Invitations too, through manages, but not the Hub page", async () => {
 		installHubUI();
-		hubAccount({ reads: ["people"], manages: ["people"] });
+		hubAccount({ reads: ["people", "hub"], manages: ["people"] });
 		draw("/ui/p/hub-invitations/");
 		expect(await screen.findByRole("heading", { name: "Invitations" })).toBeTruthy();
 		expect(screen.getByRole("link", { name: "Members" })).toBeTruthy();
@@ -2534,5 +2543,91 @@ describe("the hub's generated pages (32.10)", () => {
 				.at(-1)
 				?.query.has("workspace"),
 		).toBe(false);
+	});
+
+	it("makes a token from the generated page with one workspace ticked and sends it", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						user: { ...account().user, default_workspace: "alpha" },
+						memberships: [
+							{ workspace: "alpha", role: "member" },
+							{ workspace: "beta", role: "member" },
+						],
+						reads: [],
+						manages: [],
+					}),
+				);
+			}
+			if (call.path === "/hub/tokens" && call.method === "POST") {
+				return answer(201, {
+					token: "udl_pat_secret",
+					access_token: { id: "t1", name: "laptop-cli" },
+				});
+			}
+			if (call.path === "/hub/tokens" && call.method === "GET") {
+				return answer(200, { tokens: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-tokens/");
+		const name = await screen.findByLabelText("Name");
+		fireEvent.change(name, { target: { value: "laptop-cli" } });
+		const card = name.closest("article") as HTMLElement;
+		fireEvent.click(within(card).getByRole("checkbox", { name: "beta" }));
+		fireEvent.click(within(card).getByRole("button", { name: "Run" }));
+		await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
+		expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+			name: "laptop-cli",
+			workspaces: ["beta"],
+		});
+	});
+
+	it("makes a token from the generated page with no workspace ticked and leaves the field out", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						user: { ...account().user, default_workspace: "alpha" },
+						memberships: [
+							{ workspace: "alpha", role: "member" },
+							{ workspace: "beta", role: "member" },
+						],
+						reads: [],
+						manages: [],
+					}),
+				);
+			}
+			if (call.path === "/hub/tokens" && call.method === "POST") {
+				return answer(201, {
+					token: "udl_pat_secret",
+					access_token: { id: "t1", name: "laptop-cli" },
+				});
+			}
+			if (call.path === "/hub/tokens" && call.method === "GET") {
+				return answer(200, { tokens: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-tokens/");
+		const name = await screen.findByLabelText("Name");
+		fireEvent.change(name, { target: { value: "laptop-cli" } });
+		const card = name.closest("article") as HTMLElement;
+		fireEvent.click(within(card).getByRole("button", { name: "Run" }));
+		await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
+		const body = calls.find((call) => call.method === "POST")?.body as Record<string, unknown>;
+		expect(body).toEqual({ name: "laptop-cli" });
+		expect("workspaces" in body).toBe(false);
 	});
 });

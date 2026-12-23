@@ -87,6 +87,7 @@ Widget = Literal[
     "account",
     "code",
     "workspace",
+    "workspaces",
 ]
 """How a form shows a field (what ui_field's widget= may be)."""
 

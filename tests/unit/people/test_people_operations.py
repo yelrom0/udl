@@ -29,7 +29,7 @@ from udl.config import Settings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import AlreadyExists, ConfigError, DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.operations import DeleteWorkspaceRequest, HubOperations
@@ -1092,3 +1092,111 @@ async def test_only_a_hub_admin_approves_or_refuses_an_oauth_client(hub: Hub) ->
             SetOAuthClientRequest(client_id="udl_oc_nope", approved=True),
             root_who,
         )
+
+
+async def test_set_oauth_client_retries_a_lost_swap(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    client = await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=False,
+        )
+    )
+    original = hub.db.swap_record
+    calls = 0
+
+    async def swap_record(old: Record, new: Record) -> bool:
+        nonlocal calls
+        if isinstance(old, OAuthClient):
+            calls += 1
+            if calls == 1:
+                return False
+        return await original(old, new)
+
+    monkeypatch.setattr(hub.db, "swap_record", swap_record)
+    approved = await call(
+        hub,
+        "set_oauth_client",
+        SetOAuthClientRequest(client_id=client.client_id, approved=True),
+        root_who,
+    )
+    assert isinstance(approved, OAuthClientSummary)
+    assert approved.approved is True
+    assert calls == 2
+
+
+async def test_set_oauth_client_refuses_when_deleted_during_a_lost_swap(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    client = await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=False,
+        )
+    )
+    original = hub.db.swap_record
+    calls = 0
+
+    async def swap_record(old: Record, new: Record) -> bool:
+        nonlocal calls
+        if isinstance(old, OAuthClient):
+            calls += 1
+            await hub.db.delete_record(OAuthClient, old.id)
+            return False
+        return await original(old, new)
+
+    monkeypatch.setattr(hub.db, "swap_record", swap_record)
+    with pytest.raises(DoesNotExist):
+        await call(
+            hub,
+            "set_oauth_client",
+            SetOAuthClientRequest(client_id=client.client_id, approved=True),
+            root_who,
+        )
+    assert calls == 1
+
+
+async def test_set_oauth_client_gives_up_after_five_lost_swaps(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    client = await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=False,
+        )
+    )
+    original = hub.db.swap_record
+    calls = 0
+
+    async def swap_record(old: Record, new: Record) -> bool:
+        nonlocal calls
+        if isinstance(old, OAuthClient):
+            calls += 1
+            return False
+        return await original(old, new)
+
+    monkeypatch.setattr(hub.db, "swap_record", swap_record)
+    with pytest.raises(AlreadyExists):
+        await call(
+            hub,
+            "set_oauth_client",
+            SetOAuthClientRequest(client_id=client.client_id, approved=True),
+            root_who,
+        )
+    assert calls == 5

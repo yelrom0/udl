@@ -853,7 +853,7 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
             "revoke_oauth_grant",
         ]
         admin = plugins["hub-admin"]
-        assert (admin["title"], admin["area"], admin["needs"]) == ("Hub", "hub", "read")
+        assert (admin["title"], admin["area"], admin["needs"]) == ("Hub", "hub", "admin")
         assert [op["name"] for op in admin["operations"]] == [
             "get_user",
             "disable_user",
@@ -889,7 +889,7 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
         token_props = token_op["request_schema"]["properties"]
         assert token_props["name"]["x-udl-ui"]["placeholder"] == "e.g. laptop-cli"
         assert token_props["scopes"]["x-udl-ui"]["widget"] == "multiselect"
-        assert token_props["workspaces"]["x-udl-ui"]["widget"] == "multiselect"
+        assert token_props["workspaces"]["x-udl-ui"]["widget"] == "workspaces"
         assert token_props["expires_at"]["x-udl-ui"]["widget"] == "datetime"
         assert token_props["user"]["x-udl-ui"]["advanced"] is True
 

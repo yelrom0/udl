@@ -14,7 +14,7 @@ import { useMemo } from "react";
 import type { Registry } from "../plugins/registry";
 import { shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
-import { WorkspaceField } from "./workspace";
+import { WorkspaceField, WorkspacesField } from "./workspace";
 
 /** `registry`'s field widgets, by the name a field asks for (a form passes this to
  * `<SchemaForm widgets={…}>`). */
@@ -26,6 +26,7 @@ export function useFieldWidgets(
 			// (The shell's own `workspace` widget: a person's memberships, or the API key's and hub
 			// admin's free text, starting at `default`.)
 			workspace: (props: FieldWidgetProps) => <WorkspaceField {...props} />,
+			workspaces: (props: FieldWidgetProps) => <WorkspacesField {...props} />,
 		};
 		for (const contribution of registry.point("fieldWidgets").every()) {
 			found[contribution.key] = (props: FieldWidgetProps) => (

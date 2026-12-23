@@ -18,6 +18,7 @@ import {
 	type JsonValue,
 	withValue,
 } from "@udl/ui-sdk";
+import { useState } from "react";
 import type { Viewer } from "../people/store";
 import { usePeople } from "../people/store";
 
@@ -107,6 +108,74 @@ export function WorkspaceField(props: FieldWidgetProps) {
 					props.onClear();
 				} else {
 					props.onChange(next);
+				}
+			}}
+		/>
+	);
+}
+
+/** The `workspaces` field widget (32.10): a person ticks their memberships, a hub admin or the
+ * API key types names, comma separated. Nothing chosen clears the field (all workspaces). */
+export function WorkspacesField(props: FieldWidgetProps) {
+	const viewer = usePeople((state) => state.viewer);
+	const hubAdmin = usePeople((state) => state.hubAdmin);
+	const memberships = usePeople((state) => state.memberships);
+	const chosen = Array.isArray(props.value)
+		? props.value.filter((item): item is string => typeof item === "string")
+		: [];
+	const initial = chosen.join(", ");
+	const [draft, setDraft] = useState(initial);
+	if (viewer === "person" && !hubAdmin) {
+		const toggle = (workspace: string, checked: boolean): void => {
+			const next = memberships.filter((one) =>
+				one === workspace ? checked : chosen.includes(one),
+			);
+			if (next.length === 0) {
+				props.onClear();
+			} else {
+				props.onChange(next);
+			}
+		};
+		return (
+			<fieldset className="flex flex-wrap gap-3" aria-label={props.field.label}>
+				{memberships.map((workspace) => (
+					<label key={workspace} className="label cursor-pointer gap-2">
+						<input
+							type="checkbox"
+							className="checkbox checkbox-sm"
+							checked={chosen.includes(workspace)}
+							disabled={props.disabled}
+							onChange={(event) => toggle(workspace, event.target.checked)}
+						/>
+						<span>{workspace}</span>
+					</label>
+				))}
+			</fieldset>
+		);
+	}
+	return (
+		<input
+			type="text"
+			aria-label={props.field.label}
+			className={`input w-full${props.invalid ? " input-error" : ""}`}
+			value={draft}
+			placeholder={props.field.placeholder ?? "all workspaces"}
+			disabled={props.disabled}
+			onChange={(event) => {
+				const next = event.target.value;
+				setDraft(next);
+				const names = Array.from(
+					new Set(
+						next
+							.split(",")
+							.map((one) => one.trim())
+							.filter((one) => one !== ""),
+					),
+				);
+				if (names.length === 0) {
+					props.onClear();
+				} else {
+					props.onChange(names);
 				}
 			}}
 		/>

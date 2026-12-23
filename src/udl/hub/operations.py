@@ -21,7 +21,7 @@ import os
 import secrets
 import shutil
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Final
@@ -460,19 +460,38 @@ class HubOperations:
             )
         return evaluate(statements, permission, "workspace").allowed
 
+    async def _swap_retrying[R: Record](
+        self,
+        record: R,
+        kind: type[R],
+        change: Callable[[R], R],
+        *,
+        missing: str,
+        missing_hint: str,
+        conflict: str,
+        conflict_hint: str,
+    ) -> R:
+        """Swap a changed record, retrying when another request changed it first."""
+        for _ in range(5):
+            updated = change(record)
+            if await self.services.hub.swap_record(record, updated):
+                return updated
+            fresh = await self.hub.get_record(kind, record.id)
+            if fresh is None:
+                raise DoesNotExist(missing, hint=missing_hint)
+            record = fresh
+        raise AlreadyExists(conflict, hint=conflict_hint)
+
     async def _swap_user(self, user: User, **fields: object) -> User:
         """Change a user's record with swap_record, retrying a lost race."""
-        for _ in range(5):
-            updated = user.model_copy(update=fields)
-            if await self.services.hub.swap_record(user, updated):
-                return updated
-            fresh = await self.hub.get_record(User, user.id)
-            if fresh is None:
-                raise DoesNotExist("No such user", hint="List the users with `udl users`.")
-            user = fresh
-        raise AlreadyExists(
-            "The user was changed by another request at the same time",
-            hint="Try the command again.",
+        return await self._swap_retrying(
+            user,
+            User,
+            lambda current: current.model_copy(update=fields),
+            missing="No such user",
+            missing_hint="List the users with `udl users`.",
+            conflict="The user was changed by another request at the same time",
+            conflict_hint="Try the command again.",
         )
 
     async def list_users(self, request: ListUsersRequest) -> UserList:
@@ -899,23 +918,15 @@ class HubOperations:
         if request.approved:
             # (An approval is a use: it keeps the client from the unused-client sweep.)
             changes["last_used_at"] = self.services.clock.now()
-        for _ in range(5):
-            updated = client.model_copy(update=changes)
-            if await self.services.hub.swap_record(client, updated):
-                client = updated
-                break
-            fresh = await self.hub.get_record(OAuthClient, client.id)
-            if fresh is None:
-                raise DoesNotExist(
-                    "No such OAuth client",
-                    hint="List the clients with `udl oauth clients` (or GET /hub/oauth/clients).",
-                )
-            client = fresh
-        else:
-            raise AlreadyExists(
-                "The OAuth client was changed by another request at the same time",
-                hint="Try the command again.",
-            )
+        client = await self._swap_retrying(
+            client,
+            OAuthClient,
+            lambda current: current.model_copy(update=changes),
+            missing="No such OAuth client",
+            missing_hint="List the clients with `udl oauth clients` (or GET /hub/oauth/clients).",
+            conflict="The OAuth client was changed by another request at the same time",
+            conflict_hint="Try the command again.",
+        )
         if not request.approved:
             for grant in await self.hub.list_records(
                 OAuthGrant, RecordQuery(where={"client_id": request.client_id})

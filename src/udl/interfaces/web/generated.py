@@ -243,7 +243,7 @@ _HUB_PAGES: Final[
         "Hub",
         "Administer the hub's people and OAuth programs.",
         "hub",
-        "read",
+        "admin",
         (
             (
                 "People",

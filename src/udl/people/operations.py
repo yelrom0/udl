@@ -353,7 +353,7 @@ class CreateTokenRequest(_Frozen):
         description="The workspaces it may be used in (None: all of its user's).",
         json_schema_extra=ui_field(
             label="Workspaces",
-            widget="multiselect",
+            widget="workspaces",
             help="Leave empty for all your workspaces.",
         ),
     )

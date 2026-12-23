@@ -3156,7 +3156,7 @@
             "x-udl-ui": {
               "help": "Leave empty for all your workspaces.",
               "label": "Workspaces",
-              "widget": "multiselect"
+              "widget": "workspaces"
             }
           }
         },

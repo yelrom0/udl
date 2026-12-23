@@ -8,12 +8,12 @@
  * may clear it for the whole hub.
  */
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { FieldSpec, FieldWidgetProps } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePeople } from "../people/store";
 import { startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
-import { WorkspaceField, workspaceStart, workspaceValues } from "./workspace";
+import { WorkspaceField, WorkspacesField, workspaceStart, workspaceValues } from "./workspace";
 
 const FIELD: FieldSpec = {
 	name: "workspace",
@@ -122,5 +122,94 @@ describe("the workspace widget", () => {
 			nested: { workspace: "alpha" },
 		});
 		expect(workspaceValues(schema, "")).toEqual({});
+	});
+});
+
+const WORKSPACES: FieldSpec = {
+	name: "workspaces",
+	path: ["workspaces"],
+	label: "Workspaces",
+	widget: "json",
+	asked: "workspaces",
+	required: false,
+	advanced: false,
+	order: 0,
+	writeOnly: false,
+};
+
+function workspaceProps(overrides: Partial<FieldWidgetProps> = {}): FieldWidgetProps {
+	return {
+		field: WORKSPACES,
+		value: undefined,
+		onChange: vi.fn(),
+		onClear: vi.fn(),
+		disabled: false,
+		invalid: false,
+		...overrides,
+	};
+}
+
+describe("the workspaces widget", () => {
+	it("draws a person's memberships as boxes, ticking them into a list and clearing the last", () => {
+		usePeople.setState({
+			viewer: "person",
+			hubAdmin: false,
+			memberships: ["alpha", "beta"],
+		});
+		const changed = vi.fn();
+		const cleared = vi.fn();
+		render(
+			<WorkspacesField
+				{...workspaceProps({ value: ["alpha"], onChange: changed, onClear: cleared })}
+			/>,
+		);
+		expect((screen.getByRole("checkbox", { name: "alpha" }) as HTMLInputElement).checked).toBe(
+			true,
+		);
+		expect((screen.getByRole("checkbox", { name: "beta" }) as HTMLInputElement).checked).toBe(
+			false,
+		);
+		fireEvent.click(screen.getByRole("checkbox", { name: "beta" }));
+		expect(changed).toHaveBeenCalledWith(["alpha", "beta"]);
+		cleanup();
+		render(
+			<WorkspacesField
+				{...workspaceProps({ value: ["alpha", "beta"], onChange: changed, onClear: cleared })}
+			/>,
+		);
+		fireEvent.click(screen.getByRole("checkbox", { name: "alpha" }));
+		expect(changed).toHaveBeenCalledWith(["beta"]);
+		cleanup();
+		render(
+			<WorkspacesField
+				{...workspaceProps({ value: ["beta"], onChange: changed, onClear: cleared })}
+			/>,
+		);
+		fireEvent.click(screen.getByRole("checkbox", { name: "beta" }));
+		expect(cleared).toHaveBeenCalled();
+	});
+
+	it("draws a text field for a hub admin and the key, names comma separated, empty clearing it", () => {
+		for (const state of [
+			{ viewer: "person" as const, hubAdmin: true, memberships: [] },
+			{ viewer: "key" as const, hubAdmin: false, memberships: [] },
+		]) {
+			usePeople.setState(state);
+			const changed = vi.fn();
+			const cleared = vi.fn();
+			const view = render(
+				<WorkspacesField
+					{...workspaceProps({ value: ["alpha"], onChange: changed, onClear: cleared })}
+				/>,
+			);
+			const input = screen.getByLabelText("Workspaces") as HTMLInputElement;
+			expect(input.tagName).toBe("INPUT");
+			expect(input.value).toBe("alpha");
+			fireEvent.change(input, { target: { value: "alpha, beta" } });
+			expect(changed).toHaveBeenCalledWith(["alpha", "beta"]);
+			fireEvent.change(input, { target: { value: "" } });
+			expect(cleared).toHaveBeenCalled();
+			view.unmount();
+		}
 	});
 });

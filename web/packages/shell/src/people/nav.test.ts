@@ -193,6 +193,7 @@ describe("a page that needs the area's admin permission (32.10)", () => {
 			title: "Hub",
 			to: "/p/hub-admin/",
 			area: "hub",
+			needs: "admin",
 		},
 	];
 
@@ -236,7 +237,7 @@ describe("a page that needs the area's admin permission (32.10)", () => {
 			needs: "admin",
 		});
 		expect(pageRule("/p/hub-tokens/", HUB_PAGES, [])).toEqual({ area: null, needs: "read" });
-		expect(pageRule("/p/hub-admin/", HUB_PAGES, [])).toEqual({ area: "hub", needs: "read" });
+		expect(pageRule("/p/hub-admin/", HUB_PAGES, [])).toEqual({ area: "hub", needs: "admin" });
 		// (A panel window keeps the plugin's read rule.)
 		expect(pageRule("/panel/hub-invitations/x", HUB_PAGES, [])).toEqual({
 			area: "hub-invitations",
