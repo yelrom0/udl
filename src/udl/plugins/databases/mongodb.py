@@ -74,6 +74,7 @@ _AFTER: Final = True  # (pymongo.ReturnDocument.AFTER: return the document as up
 # The types of the values an indexed field is stored as (text, a number, yes or no): a unique
 # key counts only documents with one of these in each of its fields.
 _VALUED: Final = {"$type": ["string", "number", "bool"]}
+_FILL_BATCH: Final = 500  # (documents read and filled at a time)
 
 
 class _Duplicate(Exception):
@@ -265,10 +266,12 @@ class MongoDBPlugin(DatabasePlugin):
         with self._errors():
             # Stamp a new database; every udl that connects to it at once stamps the same.
             versions = self._database["schema_version"]
-            await versions.update_one(
-                {"_id": 1}, {"$setOnInsert": {"version": SCHEMA_VERSION}}, upsert=True
-            )
             stamped = await versions.find_one({"_id": 1})
+            if stamped is None:
+                await versions.update_one(
+                    {"_id": 1}, {"$setOnInsert": {"version": SCHEMA_VERSION}}, upsert=True
+                )
+                stamped = await versions.find_one({"_id": 1})
             stored: int = stamped["version"] if stamped else SCHEMA_VERSION
             if stored > SCHEMA_VERSION:
                 raise DatabaseError(
@@ -310,7 +313,7 @@ class MongoDBPlugin(DatabasePlugin):
         says it has, in batches, without touching fields another udl wrote meanwhile."""
         if not kind.indexed:
             return
-        batch = 500
+        batch = _FILL_BATCH
         last: Any = None
         while True:
             found: Document = {"$or": [{name: {"$exists": False}} for name in kind.indexed]}

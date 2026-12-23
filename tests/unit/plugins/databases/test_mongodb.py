@@ -8,19 +8,35 @@ before it is connected (the contract suite and tests/integration/test_mongodb.py
 a server)
 """
 
-# Package Imports
-import pytest
+# System Imports
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import uuid4
 
-from support.records import Note
+# Package Imports
+import pymongo
+import pytest
+from pymongo.asynchronous.collection import AsyncCollection
+from pymongo.monitoring import (
+    CommandFailedEvent,
+    CommandListener,
+    CommandStartedEvent,
+    CommandSucceededEvent,
+)
+
+from support.records import Note, NoteStatus
 
 # Local Imports
 from udl.config import DBConnectionConfig
 from udl.db.models import Site
-from udl.db.records import Record
+from udl.db.records import Record, RecordQuery
 from udl.errors import ConfigError, DatabaseError
 from udl.plugins.databases.mongodb import MongoDBPlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 from udl.plugins.requirements import RequirementKind
+
+T0 = datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
 
 
 def connection(url: str) -> DBConnectionConfig:
@@ -140,3 +156,159 @@ async def test_a_commit_that_fails_is_a_database_error(monkeypatch: pytest.Monke
 
     assert isinstance(caught.value.__cause__, PyMongoError)
     assert len(inserted) == 1  # (the write went in; only the commit failed)
+
+
+def raw(url: str) -> pymongo.MongoClient[dict[str, Any]]:
+    return pymongo.MongoClient(url)
+
+
+def old_note(record: Note, missing: str) -> dict[str, Any]:
+    """A Note document as an older udl stored it: without the named field."""
+    document = record.model_dump(mode="json")
+    document["_id"] = document.pop("id")
+    document.pop(missing)
+    return document
+
+
+async def test_an_unreadable_old_document_warns_and_the_others_are_filled(
+    mongodb_url: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    good = Note(topic="inbox", slug="good", due=T0, created_at=T0, updated_at=T0)
+    bad_id = uuid4()
+    marker = "a-value-that-must-not-be-logged-32.14"
+    with raw(mongodb_url) as client:
+        client.get_default_database()["record_test_note"].insert_many(
+            [
+                old_note(good, "status"),
+                {
+                    "_id": str(bad_id),
+                    "created_at": "2026-01-02T03:04:05.678901+00:00",
+                    "updated_at": "2026-01-02T03:04:05.678901+00:00",
+                    "topic": "inbox",
+                    "slug": "bad",
+                    "count": marker,
+                },
+            ]
+        )
+
+    with caplog.at_level(logging.WARNING, logger="udl.plugins.databases.mongodb"):
+        async with MongoDBPlugin(connection(mongodb_url)) as db:
+            assert await db.get_record(Note, good.id) == good
+            assert await db.list_records(Note, RecordQuery(where={"status": NoteStatus.OPEN})) == [
+                good
+            ]
+
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if "could not be read" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "test_note" in warnings[0]
+    assert str(bad_id) in warnings[0]
+    assert "ValidationError" in warnings[0]
+    assert marker not in caplog.text
+
+
+async def test_old_documents_are_filled_in_more_than_one_batch(
+    mongodb_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("udl.plugins.databases.mongodb._FILL_BATCH", 2)
+    records = [
+        Note(
+            topic="inbox",
+            slug=f"old-{index}",
+            due=T0,
+            created_at=T0 + timedelta(seconds=index),
+            updated_at=T0 + timedelta(seconds=index),
+        )
+        for index in range(5)
+    ]
+    with raw(mongodb_url) as client:
+        client.get_default_database()["record_test_note"].insert_many(
+            [old_note(record, "status") for record in records]
+        )
+
+    async with MongoDBPlugin(connection(mongodb_url)) as db:
+        found = await db.list_records(
+            Note, RecordQuery(where={"status": NoteStatus.OPEN}, limit=10)
+        )
+
+    assert {record.id for record in found} == {record.id for record in records}
+
+
+async def test_a_field_another_udl_wrote_meanwhile_is_kept(
+    mongodb_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = Note(topic="inbox", slug="raced", due=T0, created_at=T0, updated_at=T0)
+    old = old_note(record, "status")
+    with raw(mongodb_url) as client:
+        client.get_default_database()["record_test_note"].insert_one(old)
+    original = AsyncCollection[dict[str, Any]].update_one
+    wrote = False
+
+    async def update_one_with_other_udl(
+        self: AsyncCollection[dict[str, Any]],
+        query: dict[str, Any],
+        update: dict[str, Any],
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        nonlocal wrote
+        if not wrote and "status" in update.get("$set", {}):
+            wrote = True
+            with raw(mongodb_url) as client:
+                client.get_default_database()["record_test_note"].update_one(
+                    {"_id": str(record.id)}, {"$set": {"status": "done"}}
+                )
+        return await original(self, query, update, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncCollection, "update_one", update_one_with_other_udl)
+
+    async with MongoDBPlugin(connection(mongodb_url)) as db:
+        found = await db.get_record(Note, record.id)
+
+    assert wrote
+    assert found == record.model_copy(update={"status": NoteStatus.DONE})
+    with raw(mongodb_url) as client:
+        document = client.get_default_database()["record_test_note"].find_one(
+            {"_id": str(record.id)}
+        )
+    assert document is not None
+    assert document["updated_at"] == old["updated_at"]
+
+
+class _Commands(CommandListener):
+    def __init__(self) -> None:
+        self.names: list[str] = []
+
+    def started(self, event: CommandStartedEvent) -> None:
+        self.names.append(event.command_name)
+
+    def succeeded(self, event: CommandSucceededEvent) -> None:
+        del event
+
+    def failed(self, event: CommandFailedEvent) -> None:
+        del event
+
+
+async def test_an_up_to_date_database_gets_no_update(
+    mongodb_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with MongoDBPlugin(connection(mongodb_url)) as db:
+        await db.upsert_record(
+            Note(topic="inbox", slug="ready", due=T0, created_at=T0, updated_at=T0)
+        )
+    listener = _Commands()
+    original = pymongo.AsyncMongoClient
+
+    def client_with_listener(*args: Any, **kwargs: Any) -> Any:
+        kwargs["event_listeners"] = [listener]
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pymongo, "AsyncMongoClient", client_with_listener)
+
+    async with MongoDBPlugin(connection(mongodb_url)):
+        pass
+
+    assert "update" not in listener.names
