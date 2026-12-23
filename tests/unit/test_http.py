@@ -340,6 +340,8 @@ def test_a_request_cancelled_as_a_real_socket_opens_leaves_no_unclosed_socket() 
         assert server.stdout is not None
         port = int(server.stdout.readline())
         leaks: list[str] = []
+        gc.collect()
+        gc.freeze()
 
         async def run(wait: int, extra: int) -> None:
             client = settled(httpx.AsyncClient(timeout=5))
@@ -365,6 +367,7 @@ def test_a_request_cancelled_as_a_real_socket_opens_leaves_no_unclosed_socket() 
                         leaks.append(f"{wait}/{extra}: {text[:60]}")
         assert leaks == []
     finally:
+        gc.unfreeze()
         server.terminate()
         server.wait(timeout=5)
         if server.stdout is not None:
