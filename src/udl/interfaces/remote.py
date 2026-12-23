@@ -14,10 +14,12 @@ import asyncio
 import ipaddress
 import json
 import re
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
-from typing import Final, get_args
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from typing import Final, TypeGuard, get_args
 from urllib.parse import quote, urlsplit
 from uuid import UUID
 
@@ -26,7 +28,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, ValidationError
 
 # Local Imports
-from udl.clock import Clock
+from udl.clock import Clock, SystemClock
 from udl.config import Settings
 from udl.core.models import (
     BrowserList,
@@ -369,6 +371,11 @@ class RemoteService:
             await self._client.aclose()
             self._client = None
 
+    @property
+    def clock(self) -> Clock:
+        """The clock this service sleeps on (its own, or the system clock)."""
+        return self._clock or SystemClock()
+
     def _headers(self, workspace: str | None) -> dict[str, str]:
         headers = {"Authorization": f"Bearer {self.token.get_secret_value()}"}
         if workspace is not None:
@@ -401,7 +408,7 @@ class RemoteService:
                 json=json_body,
                 headers=self._request_headers(auth=auth, workspace=workspace),
                 follow_redirects=False,
-                timeout=limits,
+                timeout=httpx.USE_CLIENT_DEFAULT if limits is None else limits,
             )
         except (
             httpx.ConnectError,
@@ -433,9 +440,21 @@ class RemoteService:
     async def _schema(self) -> _OpenAPI:
         if self._openapi is not None:
             return self._openapi
-        response = await self._send("GET", "/openapi.json", workspace=self.workspace, auth=False)
+        schema_timeout = httpx.Timeout(30.0)
+        response = await self._send(
+            "GET",
+            "/openapi.json",
+            workspace=self.workspace,
+            auth=False,
+            limits=schema_timeout,
+        )
         if response.status_code in (401, 403):
-            response = await self._send("GET", "/openapi.json", workspace=self.workspace)
+            response = await self._send(
+                "GET",
+                "/openapi.json",
+                workspace=self.workspace,
+                limits=schema_timeout,
+            )
         if response.status_code != 200:
             raise UDLError(
                 f"Hub {self.name!r} did not answer its API description "
@@ -517,14 +536,13 @@ class RemoteService:
                 hint="Run it on the machine that runs udl, without --hub.",
             )
         if isinstance(request, Mapping):
-            request_model = op.request.model_validate(request)
+            request_model = op.request.model_validate(_jsonable(request))
         elif isinstance(request, op.request):
             request_model = request
         else:
-            dumped = request.model_dump(mode="json")
-            request_model = op.request.model_validate(dumped)
+            request_model = op.request.model_validate(_jsonable(request))
         # Validate through the local request model first, as UDLService does.
-        data: dict[str, object] = request_model.model_dump(mode="json", by_alias=True)
+        data = _jsonable_mapping(request_model.model_dump(mode="python", by_alias=True))
         timeout = _timeout_for(request_model)
         path, method, details = await self._route(name)
         in_path = re.findall(r"{([^}:]+)(?::[^}]+)?}", path)
@@ -751,6 +769,41 @@ async def open_remote(
     )
     async with remote:
         yield remote
+
+
+def _is_string_mapping(value: object) -> TypeGuard[Mapping[str, object]]:
+    return isinstance(value, Mapping)
+
+
+def _is_iterable(value: object) -> TypeGuard[Iterable[object]]:
+    return isinstance(value, (list, tuple, set, frozenset))
+
+
+def _jsonable(value: object) -> object:
+    """`value` as JSON can send it, with a SecretStr's real value (never its masked form)."""
+    if isinstance(value, BaseModel):
+        return _jsonable_mapping(value.model_dump(mode="python", by_alias=True))
+    if isinstance(value, SecretStr):
+        return value.get_secret_value()
+    if _is_string_mapping(value):
+        return _jsonable_mapping(value)
+    if _is_iterable(value):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, Enum):
+        return _jsonable(value.value)
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
+def _jsonable_mapping(value: Mapping[str, object]) -> dict[str, object]:
+    return {str(key): _jsonable(item) for key, item in value.items()}
 
 
 def _timeout_for(request: BaseModel) -> httpx.Timeout:

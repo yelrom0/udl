@@ -8,6 +8,7 @@ its token in the secret store, and `udl --hub` runs the same operations over the
 """
 
 # System Imports
+import json
 import socket
 import threading
 import time
@@ -875,10 +876,23 @@ def test_remote_web_open_writes_a_0600_pair_file_with_the_hubs_full_address(
     import sys
     from collections.abc import AsyncGenerator
     from contextlib import asynccontextmanager
+    from datetime import timedelta
     from urllib.parse import urlparse
 
+    from support.clock import FakeClock
     from udl.core.models import PairBrowserInfo
 
+    class ImmediateClock(FakeClock):
+        slept: list[timedelta]
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.slept = []
+
+        async def sleep(self, delay: timedelta) -> None:
+            self.slept.append(delay)
+
+    clock = ImmediateClock()
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
@@ -901,6 +915,7 @@ def test_remote_web_open_writes_a_0600_pair_file_with_the_hubs_full_address(
             RemoteHub(name="hub", url="https://hub.example.com"),
             "token",
             transport=httpx.MockTransport(handler),
+            clock=clock,
         )
         async with remote:
             yield remote
@@ -926,6 +941,8 @@ def test_remote_web_open_writes_a_0600_pair_file_with_the_hubs_full_address(
     assert "#" not in opened[0]
     assert "ui/pair#" not in " ".join(sys.argv)
     assert "ui/pair#" not in result.output
+    assert clock.slept == [timedelta(seconds=30)]
+    assert list(runtime.rglob("*.html")) == []
 
 
 def test_the_read_timeout_is_the_requests_own_plus_30_seconds_or_ten_minutes() -> None:
@@ -1013,3 +1030,237 @@ def test_a_remote_run_leaves_current_principal_unset(
     result = CliRunner().invoke(app, [], obj=runtime)
     assert result.exit_code == 0, result.output
     assert "unset" in result.output
+
+
+def _has_secret_field(model: object) -> bool:
+    from typing import get_args
+
+    from pydantic import BaseModel
+
+    seen: set[type[BaseModel]] = set()
+
+    def walk(tp: object) -> bool:
+        if isinstance(tp, type) and issubclass(tp, BaseModel):
+            if tp in seen:
+                return False
+            seen.add(tp)
+            return any(walk(field.annotation) for field in tp.model_fields.values())
+        if tp is SecretStr:
+            return True
+        return any(walk(arg) for arg in get_args(tp))
+
+    return isinstance(model, type) and issubclass(model, BaseModel) and walk(model)
+
+
+async def test_every_operation_with_a_secret_sends_its_real_value() -> None:
+    from pydantic import BaseModel
+    from pydantic import SecretStr as Secret
+
+    from udl.core.operations import operations
+    from udl.integrations.models import ConnectAccountRequest
+    from udl.plugins.ai.models import SetAIProviderRequest
+    from udl.plugins.integrations.base import ConnectMethod
+    from udl.plugins.secrets.models import SetToken
+
+    secret_ops = {
+        name
+        for name, op in operations().items()
+        if not op.hints.local and _has_secret_field(op.request)
+    }
+    cases: list[tuple[str, BaseModel, dict[str, object]]] = [
+        (
+            "connect_account",
+            ConnectAccountRequest(
+                integration="fake",
+                name="work",
+                method=ConnectMethod.TOKENS,
+                tokens={"api_key": Secret("tok-123")},
+            ),
+            {"tokens": {"api_key": "tok-123"}},
+        ),
+        (
+            "set_ai_provider",
+            SetAIProviderRequest(name="local", plugin="fake", api_key=Secret("sk-123")),
+            {"api_key": "sk-123"},
+        ),
+        (
+            "set_onepassword_token",
+            SetToken(token=Secret("ops-123")),
+            {"token": "ops-123"},
+        ),
+    ]
+    assert secret_ops == {name for name, _, _ in cases}
+
+    paths: dict[str, dict[str, dict[str, object]]] = {}
+    for name, _request, _expected in cases:
+        op = operations()[name]
+        assert op.api is not None
+        assert op.api.path is not None
+        paths.setdefault(op.api.path, {})[op.api.method.lower()] = {
+            "operationId": name,
+            "requestBody": {"content": {"application/json": {}}},
+        }
+    bodies: dict[str, dict[str, object]] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(200, json={"paths": paths})
+        body: dict[str, object] = json.loads(request.content)
+        operation = next(
+            (
+                name
+                for name, _request, _expected in cases
+                if (api := operations()[name].api) is not None and api.path == request.url.path
+            ),
+            "",
+        )
+        bodies[operation] = body
+        return httpx.Response(200, json={})
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    async with service:
+        for name, request, expected in cases:
+            with pytest.raises(UDLError):
+                await service.call(name, request)
+            sent = bodies[name]
+            for key, value in expected.items():
+                assert sent[key] == value, name
+            assert "**********" not in json.dumps(sent), name
+
+
+async def test_remote_connect_account_keeps_the_real_token_on_the_hub(keyed: Harness) -> None:
+    from support.accounts import with_fake_integration
+    from udl.integrations.models import ConnectAccountRequest
+    from udl.plugins.integrations.base import ConnectMethod
+    from udl.plugins.secrets.base import SecretRef
+
+    with_fake_integration(keyed)
+    app = create_app(keyed.settings, make_service=keyed.service)
+    transport = httpx.ASGITransport(app=app)
+    async with app.router.lifespan_context(app):
+        remote = RemoteService(
+            RemoteHub(name="hub", url=BASE_URL),
+            SecretStr(KEY),
+            transport=transport,
+        )
+        async with remote:
+            connection = await remote.connect_account(
+                ConnectAccountRequest(
+                    integration="fake",
+                    name="work",
+                    method=ConnectMethod.TOKENS,
+                    tokens={"api_key": SecretStr("key-1234")},
+                )
+            )
+    kept = await keyed.secrets.get(SecretRef.of("accounts", connection.account.id, "credentials"))
+    assert kept is not None
+    assert json.loads(kept.get_secret_value()) == {"api_key": "key-1234"}
+
+
+async def test_remote_set_ai_provider_keeps_the_real_key_on_the_hub(keyed: Harness) -> None:
+    from support.ai import DEFAULT_URL, FakeAI
+    from udl.plugins.ai.models import SetAIProviderRequest
+    from udl.plugins.registry import AI
+    from udl.plugins.secrets.base import SecretRef
+
+    keyed.registry.register(AI, FakeAI)
+    app = create_app(keyed.settings, make_service=keyed.service)
+    transport = httpx.ASGITransport(app=app)
+    async with app.router.lifespan_context(app):
+        remote = RemoteService(
+            RemoteHub(name="hub", url=BASE_URL),
+            SecretStr(KEY),
+            transport=transport,
+        )
+        async with remote:
+            await remote.call(
+                "set_ai_provider",
+                SetAIProviderRequest(
+                    name="local",
+                    plugin="fake",
+                    options={"url": DEFAULT_URL},
+                    api_key=SecretStr("sk-secret"),
+                ),
+            )
+    kept = await keyed.secrets.get(SecretRef.of("ai", "providers", "local", "api_key"))
+    assert kept is not None
+    assert kept.get_secret_value() == "sk-secret"
+
+
+async def test_the_schema_and_limitless_requests_have_timeouts() -> None:
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.extensions["timeout"]))
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200,
+                json={"paths": {"/status": {"get": {"operationId": "get_status"}}}},
+            )
+        return httpx.Response(200, json={"automations": "disabled"})
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    async with service:
+        await service._schema()  # pyright: ignore[reportPrivateUsage]
+        await service._send(  # pyright: ignore[reportPrivateUsage]
+            "GET", "/status", workspace=None, limits=None
+        )
+    assert seen[0] == {"connect": 30.0, "read": 30.0, "write": 30.0, "pool": 30.0}
+    assert seen[1] == {"connect": 30.0, "read": 600.0, "write": 30.0, "pool": 30.0}
+
+
+async def test_remote_web_open_removes_the_pair_file_when_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from urllib.parse import urlparse
+
+    from support.clock import FakeClock
+    from udl.core.models import PairBrowserInfo
+    from udl.interfaces.cli.commands.web import _open_browser  # pyright: ignore[reportPrivateUsage]
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    opened: list[str] = []
+
+    def fake_open(target: str) -> bool:
+        opened.append(target)
+        return True
+
+    monkeypatch.setattr("webbrowser.open", fake_open)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200,
+                json={"paths": {"/web/pairing": {"post": {"operationId": "pair_browser"}}}},
+            )
+        info = PairBrowserInfo(links=["/ui/pair#abc123"], expires_at=None)
+        return httpx.Response(200, content=info.model_dump_json())
+
+    clock = FakeClock()
+    remote = RemoteService(
+        RemoteHub(name="hub", url="https://hub.example.com"),
+        "token",
+        transport=httpx.MockTransport(handler),
+        clock=clock,
+    )
+    async with remote:
+        task = asyncio.create_task(_open_browser(remote))
+        await clock.asleep(1)
+        assert len(opened) == 1
+        path = Path(urlparse(opened[0]).path)
+        assert await asyncio.to_thread(path.exists)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert await asyncio.to_thread(lambda: list(runtime.rglob("*.html"))) == []
