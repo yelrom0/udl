@@ -130,6 +130,11 @@ class AppRecords:
         """Where the app publishes (None when these records were made without it)."""
         return self._events
 
+    @property
+    def db(self) -> DBManager:
+        """The database these records are kept in."""
+        return self._db
+
     async def save[R: Record](self, record: R) -> R:
         """Store `record` (by its id, so storing one again replaces it) and give it back, stamped
         with when it was made and last changed."""
@@ -140,6 +145,11 @@ class AppRecords:
         when they were made and last changed. A queue's positions are written this way (27.3a):
         half of one is a queue with two tasks in one place."""
         return await self._db.upsert_records(records)
+
+    async def swap[R: Record](self, old: R, new: R) -> bool:
+        """Replace `old` with `new` only if the stored record is still `old` (the same id,
+        created_at and updated_at); returns whether it did."""
+        return await self._db.swap_record(old, new)
 
     async def get[R: Record](self, kind: type[R], record_id: UUID) -> R | None:
         """The record of `kind` with that id, or None when there is none."""

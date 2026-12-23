@@ -81,10 +81,10 @@ async def actions_of(service: UDLService, **request: Any) -> Actions:
 
 
 async def test_setting_an_action_answers_it(service: UDLService) -> None:
-    found = await an_action(service, title="Send the token", assignee="human:claude")
+    found = await an_action(service, title="Send the token", assignee="user:claude")
 
     assert (found.key, found.state, found.when) == ("A-1", "open", "now")
-    assert (found.title, found.assignee) == ("Send the token", "human:claude")
+    assert (found.title, found.assignee) == ("Send the token", "user:claude")
 
 
 async def test_the_actions_are_listed_in_the_order_they_are_due(service: UDLService) -> None:
@@ -99,13 +99,13 @@ async def test_the_actions_are_listed_in_the_order_they_are_due(service: UDLServ
 
 
 async def test_the_listing_can_be_narrowed(service: UDLService) -> None:
-    first = await an_action(service, title="One", assignee="human:claude")
-    await an_action(service, title="Two", assignee="human:sam")
+    first = await an_action(service, title="One", assignee="user:claude")
+    await an_action(service, title="Two", assignee="user:sam")
     await service.call(
         "orch_finish_action", {"project": "udl", "key": first.key, "result": "Done."}
     )
 
-    mine = await actions_of(service, assignee="human:claude")
+    mine = await actions_of(service, assignee="user:claude")
     done = await actions_of(service, state="done")
 
     assert [found.title for found in mine.actions] == []

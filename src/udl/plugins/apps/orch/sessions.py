@@ -231,7 +231,7 @@ class ChatEvent(_Model):
     chat: str
     """The chat (its id)."""
     owner: str = ""
-    """Whose it is (`human:<name>`)."""
+    """Whose it is (`user:<handle>`)."""
     turn: int = 0
     """The turn it happened in."""
     kind: str = ""
@@ -288,7 +288,7 @@ CHAT_EVENT: Final = EventType(
     name="orch.chat.event",
     data=ChatEvent,
     summary="One thing a chat's harness said, as it said it",
-    example=ChatEvent(chat="0b9a1f8e", owner="human:claude", turn=1, kind="text_delta"),
+    example=ChatEvent(chat="0b9a1f8e", owner="user:claude", turn=1, kind="text_delta"),
     subject=lambda event: f"{event.owner}'s chat: {event.kind}",
     source="orch",
 )

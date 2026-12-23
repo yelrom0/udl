@@ -71,7 +71,7 @@ function inbox(over: JsonObject = {}): JsonObject {
 				when: "now",
 				after: null,
 				task: null,
-				assignee: "human:daniel",
+				assignee: "user:daniel",
 			},
 			{
 				key: "A-4",
@@ -80,7 +80,7 @@ function inbox(over: JsonObject = {}): JsonObject {
 				when: "after",
 				after: "25.3",
 				task: null,
-				assignee: "human:daniel",
+				assignee: "user:daniel",
 			},
 			{
 				key: "A-5",
@@ -89,7 +89,7 @@ function inbox(over: JsonObject = {}): JsonObject {
 				when: "later",
 				after: null,
 				task: null,
-				assignee: "human:daniel",
+				assignee: "user:daniel",
 			},
 		],
 		agents: [
