@@ -685,7 +685,7 @@ async def test_no_password_code_or_token_is_logged_or_stored(
         for path, payload in invalid_cases:
             refused = await client.post(path, json=payload, headers=write_headers(sign_in_cookie))
             # The hub refuses malformed bodies with 400 (`_bad_body`), not FastAPI's 422.
-            assert refused.status_code in (400, 422), (
+            assert refused.status_code == 400, (
                 path,
                 refused.status_code,
                 refused.text,
