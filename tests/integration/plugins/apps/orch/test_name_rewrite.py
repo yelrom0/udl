@@ -10,13 +10,14 @@ to udl's owner. The rewrite is idempotent and interrupted runs finish.
 """
 
 # System Imports
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # Package Imports
 import pytest
 
 # Local Imports
+from support.clock import FakeClock
 from support.engine import databases, registry, settings
 from udl.config import DBConnectionConfig
 from udl.db.manager import DBManager
@@ -47,7 +48,7 @@ from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
 
 
-def _orch_db(tmp_path: Path) -> DBManager:
+def _orch_db(tmp_path: Path, *, clock: FakeClock | None = None) -> DBManager:
     plugins = registry()
     plugins.register(DATABASES, SQLitePlugin)
     connection = DBConnectionConfig(
@@ -56,7 +57,7 @@ def _orch_db(tmp_path: Path) -> DBManager:
         url=f"sqlite:///{tmp_path / 'orch.db'}",
         primary=True,
     )
-    return databases(settings(tmp_path, connections=[connection]), plugins)
+    return databases(settings(tmp_path, connections=[connection]), plugins, clock=clock)
 
 
 async def _seed(
@@ -195,6 +196,48 @@ async def test_the_mark_is_not_a_counter_of_a_project_called_udl(tmp_path: Path)
         assert await ProjectRecords(records).delete_project("udl") is True
 
         assert await name_rewrite.is_rewritten(records) is True
+    finally:
+        await _close(db)
+
+
+@pytest.mark.asyncio
+async def test_a_change_made_while_rewriting_is_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(datetime(2026, 1, 1, tzinfo=UTC))
+    db = _orch_db(tmp_path, clock=clock)
+    await db.connect()
+    try:
+        records = AppRecords(db)
+        task = await records.save(
+            Task(
+                project="udl",
+                feature="F-1",
+                key="F-1.1",
+                title="Before",
+                assignee="human:alice",
+            )
+        )
+        original = records.swap
+        calls = 0
+
+        async def swap_with_a_change(old: Task, new: Task) -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await clock.advance(timedelta(seconds=1))
+                current = await records.get(Task, old.id)
+                assert current is not None
+                await records.save(current.model_copy(update={"title": "Changed"}))
+            return await original(old, new)
+
+        monkeypatch.setattr(records, "swap", swap_with_a_change)
+        assert await name_rewrite.rewrite(records, hub=None, workspace=None) is True
+
+        found = await db.get_record(Task, task.id)
+        assert found is not None
+        assert (found.title, found.assignee) == ("Changed", "user:alice")
+        assert calls == 2
     finally:
         await _close(db)
 

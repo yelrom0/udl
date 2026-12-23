@@ -141,6 +141,11 @@ class AppRecords:
         half of one is a queue with two tasks in one place."""
         return await self._db.upsert_records(records)
 
+    async def swap[R: Record](self, old: R, new: R) -> bool:
+        """Replace `old` with `new` only if the stored record is still `old` (the same id,
+        created_at and updated_at); returns whether it did."""
+        return await self._db.swap_record(old, new)
+
     async def get[R: Record](self, kind: type[R], record_id: UUID) -> R | None:
         """The record of `kind` with that id, or None when there is none."""
         return await self._db.get_record(kind, record_id)

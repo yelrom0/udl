@@ -111,19 +111,34 @@ async def rewrite(records: AppRecords, *, hub: DBManager | None, workspace: str 
             )
         return resolved[handle]
 
-    async def rewrite_fields[R: Record](kind: type[R], fields: tuple[str, ...]) -> list[object]:
+    async def rewrite_fields[R: Record](
+        kind: type[R], fields: tuple[str, ...], *, fallback: str | None = None
+    ) -> list[object]:
         changed: list[object] = []
         for found in await records.list(kind, RecordQuery()):
-            updates: dict[str, str] = {}
-            for field in fields:
-                old = getattr(found, field)
-                if isinstance(old, str) and old.startswith(names.LEGACY_PREFIX):
-                    new = await resolve(old)
-                    if new is not None and new != old:
-                        updates[field] = new
-            if updates:
-                saved = await records.save(found.model_copy(update=updates))
-                changed.append(saved)
+            current = found
+            while True:
+                updates: dict[str, str] = {}
+                for field in fields:
+                    old = getattr(current, field)
+                    if isinstance(old, str) and old.startswith(names.LEGACY_PREFIX):
+                        new = await resolve(old)
+                        if new is None:
+                            new = fallback
+                        if new is not None and new != old:
+                            updates[field] = new
+                if not updates:
+                    break
+                wanted = current.model_copy(update=updates)
+                if await records.swap(current, wanted):
+                    changed.append(wanted)
+                    break
+                # (The record changed while the rewrite was reading it: read it again and
+                # apply the update to what is there now, so the other change is not lost.)
+                again = await records.get(kind, current.id)
+                if again is None:
+                    break
+                current = again
         return changed
 
     await rewrite_fields(Task, ("assignee",))
@@ -133,16 +148,9 @@ async def rewrite(records: AppRecords, *, hub: DBManager | None, workspace: str 
     await rewrite_fields(Note, ("author",))
     await rewrite_fields(StateChange, ("by",))
     await rewrite_fields(Link, ("added_by",))
-    await rewrite_fields(Chat, ("owner",))
-    await rewrite_fields(ChatToken, ("owner",))
-
     # (Chats whose old owner matched nobody go to udl's owner, not to nobody.)
-    for found in await records.list(Chat, RecordQuery()):
-        if found.owner.startswith(names.LEGACY_PREFIX) and await resolve(found.owner) is None:
-            await records.save(found.model_copy(update={"owner": names.make("owner")}))
-    for found in await records.list(ChatToken, RecordQuery()):
-        if found.owner.startswith(names.LEGACY_PREFIX) and await resolve(found.owner) is None:
-            await records.save(found.model_copy(update={"owner": names.make("owner")}))
+    await rewrite_fields(Chat, ("owner",), fallback=names.make("owner"))
+    await rewrite_fields(ChatToken, ("owner",), fallback=names.make("owner"))
 
     # (An open task or action whose old name matched nobody keeps it and says so once.)
     for task in await records.list(Task, RecordQuery()):
