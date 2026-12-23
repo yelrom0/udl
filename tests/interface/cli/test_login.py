@@ -29,11 +29,16 @@ from support.e2e import free_port
 from support.engine import registry
 from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
+from udl.errors import UDLError
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
-from udl.interfaces.remote import find_hub, token_ref
+from udl.interfaces.cli.commands.remote import (
+    _device_login,  # pyright: ignore[reportPrivateUsage]
+    _same_origin,  # pyright: ignore[reportPrivateUsage]
+)
+from udl.interfaces.remote import RemoteHub, find_hub, token_ref
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
 from udl.people.records import Membership, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
@@ -121,11 +126,18 @@ def hub_served(
 
 
 @contextmanager
-def fake_hub(handler: Callable[[Request], Response]) -> Generator[str]:
+def fake_hub(
+    handler: Callable[[Request], Response],
+    *,
+    token: Callable[[Request], Response] | None = None,
+) -> Generator[str]:
     """A tiny HTTP server answering the device authorization request however the test says."""
     port = free_port()
     url = f"http://127.0.0.1:{port}"
-    app = Starlette(routes=[Route("/oauth/device_authorization", handler, methods=["POST"])])
+    routes = [Route("/oauth/device_authorization", handler, methods=["POST"])]
+    if token is not None:
+        routes.append(Route("/oauth/token", token, methods=["POST"]))
+    app = Starlette(routes=routes)
     serving = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=serving.run, daemon=True)
     thread.start()
@@ -419,3 +431,179 @@ def test_login_refuses_a_browser_sign_in_address_on_another_host(tmp_path: Path)
     assert "https://evil.example" in result.output
     assert "log in with that address" in result.output.lower()
     assert _stored(local) == (False, False)
+
+
+class ImmediateClock(FakeClock):
+    """A FakeClock that moves on by each sleep at once, so a poll loop runs to its answer."""
+
+    slept: list[timedelta]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.slept = []
+
+    async def sleep(self, delay: timedelta) -> None:
+        self.slept.append(delay)
+        await self.advance(delay)
+
+
+def _device_start(request: Request, **overrides: object) -> Response:
+    base = f"{request.url.scheme}://{request.url.netloc}"
+    body: dict[str, object] = {
+        "device_code": "device-code",
+        "user_code": "ABCD-EFGH",
+        "verification_uri": f"{base}/ui/device",
+        "expires_in": 600,
+        "interval": 5,
+    }
+    body.update(overrides)
+    return JSONResponse(body)
+
+
+async def test_device_login_slow_down_waits_longer_and_succeeds() -> None:
+    calls: list[int] = []
+
+    def token(_request: Request) -> Response:
+        calls.append(1)
+        if len(calls) == 1:
+            return JSONResponse({"error": "slow_down"}, status_code=400)
+        return JSONResponse({"access_token": "tok"})
+
+    with fake_hub(_device_start, token=token) as url:
+        clock = ImmediateClock()
+        result = await _device_login(RemoteHub(name="hub", url=url), url, clock)
+    assert result == "tok"
+    assert clock.slept == [timedelta(seconds=5), timedelta(seconds=10)]
+
+
+async def test_device_login_access_denied() -> None:
+    with fake_hub(
+        _device_start,
+        token=lambda _request: JSONResponse({"error": "access_denied"}, status_code=400),
+    ) as url:
+        clock = ImmediateClock()
+        with pytest.raises(UDLError) as caught:
+            await _device_login(RemoteHub(name="hub", url=url), url, clock)
+    assert caught.value.message == "The browser sign-in was refused"
+    assert caught.value.hint == "Run `udl login` again if you want to allow it."
+
+
+async def test_device_login_expired_token() -> None:
+    with fake_hub(
+        _device_start,
+        token=lambda _request: JSONResponse({"error": "expired_token"}, status_code=400),
+    ) as url:
+        clock = ImmediateClock()
+        with pytest.raises(UDLError) as caught:
+            await _device_login(RemoteHub(name="hub", url=url), url, clock)
+    assert caught.value.message == "The sign-in code expired"
+    assert caught.value.hint == "Run `udl login` again for a new code."
+
+
+async def test_device_login_expires_locally() -> None:
+    calls: list[int] = []
+
+    def token(_request: Request) -> Response:
+        calls.append(1)
+        return JSONResponse({"error": "authorization_pending"}, status_code=400)
+
+    def start(request: Request) -> Response:
+        return _device_start(request, expires_in=10, interval=5)
+
+    with fake_hub(start, token=token) as url:
+        clock = ImmediateClock()
+        with pytest.raises(UDLError) as caught:
+            await _device_login(RemoteHub(name="hub", url=url), url, clock)
+    assert caught.value.message == "The sign-in code expired"
+    assert caught.value.hint == "Run `udl login` again for a new code."
+    assert clock.slept == [timedelta(seconds=5), timedelta(seconds=5)]
+    assert len(calls) == 1
+
+
+async def test_device_login_unreadable_start_answer() -> None:
+    with (
+        fake_hub(lambda _request: Response("not json")) as url,
+        pytest.raises(UDLError) as caught,
+    ):
+        await _device_login(RemoteHub(name="hub", url=url), url, ImmediateClock())
+    assert caught.value.message == "Hub 'hub' gave an unreadable browser sign-in answer"
+
+
+async def test_device_login_unreadable_token_answer() -> None:
+    with (
+        fake_hub(_device_start, token=lambda _request: Response("not json")) as url,
+        pytest.raises(UDLError) as caught,
+    ):
+        await _device_login(RemoteHub(name="hub", url=url), url, ImmediateClock())
+    assert caught.value.message == "Hub 'hub' gave an unreadable sign-in answer"
+
+
+async def test_device_login_refusal_that_is_not_404() -> None:
+    with (
+        fake_hub(
+            _device_start,
+            token=lambda _request: JSONResponse({"detail": "boom"}, status_code=500),
+        ) as url,
+        pytest.raises(UDLError) as caught,
+    ):
+        await _device_login(RemoteHub(name="hub", url=url), url, ImmediateClock())
+    assert caught.value.message == "Hub 'hub' refused the browser sign-in: boom"
+    assert caught.value.hint == "Run `udl login` again if you want to try again."
+
+
+async def test_device_login_network_error_while_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "http://127.0.0.1:9"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/device_authorization":
+            return httpx.Response(
+                200,
+                json={
+                    "device_code": "device-code",
+                    "user_code": "ABCD-EFGH",
+                    "verification_uri": f"{url}/ui/device",
+                    "expires_in": 600,
+                    "interval": 5,
+                },
+            )
+        raise httpx.ConnectError("down", request=request)
+
+    def fake_hub_client(_url: str) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr("udl.interfaces.cli.commands.remote.hub_client", fake_hub_client)
+    with pytest.raises(UDLError) as caught:
+        await _device_login(RemoteHub(name="hub", url=url), url, ImmediateClock())
+    assert caught.value.message == f"Could not reach hub 'hub' at {url}: down"
+    assert caught.value.hint == "Check that the hub is running and that the address is right."
+
+
+def test_same_origin_accepts_the_hubs_own_origin_with_capitals_and_default_port() -> None:
+    hub = "https://hub.example.com"
+    assert (
+        _same_origin("https://Hub.Example.com/ui/device", hub, "hub", "browser sign-in")
+        == "https://Hub.Example.com/ui/device"
+    )
+    assert (
+        _same_origin("https://hub.example.com:443/ui/device", hub, "hub", "browser sign-in")
+        == "https://hub.example.com:443/ui/device"
+    )
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "https://hub.example.com:8443/ui/device",
+        "https://other.example.com/ui/device",
+        "https://hub@other.example.com/ui/device",
+        "https://hub@hub.example.com/ui/device",
+        "http://hub.example.com/ui/device",
+    ],
+)
+def test_same_origin_refuses_another_origin(candidate: str) -> None:
+    with pytest.raises(UDLError) as caught:
+        _same_origin(candidate, "https://hub.example.com", "hub", "browser sign-in")
+    assert "unexpected browser sign-in address" in caught.value.message
+    assert "log in with that address" in (caught.value.hint or "").lower()

@@ -1698,6 +1698,9 @@ describe("the account page", () => {
 			if (call.path === "/auth/account/tokens") {
 				return answer(400, { detail: "Token name is already taken" });
 			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
 			return answer(200, EMPTY);
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
@@ -1989,6 +1992,9 @@ describe("the account page", () => {
 						last_used_at: null,
 					},
 				});
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
 			}
 			return answer(200, EMPTY);
 		});
@@ -2356,6 +2362,70 @@ describe("allowing a program to connect", () => {
 		);
 		expect(screen.queryByRole("button")).toBeNull();
 	});
+
+	it("keeps Allow disabled while an admin has not approved the program and checks again", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-pending");
+		const assign = fakeAssign();
+		let approved = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-pending" && call.method === "GET") {
+				return answer(200, request({ approved }));
+			}
+			if (call.path === "/auth/oauth/requests/req-pending" && call.method === "POST") {
+				return answer(200, { redirect_to: "http://localhost:12345/callback?code=abc" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/waiting for a hub admin/i)).toBeTruthy();
+		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+			true,
+		);
+		expect(
+			(screen.getByRole("button", { name: "Don't allow" }) as HTMLButtonElement).disabled,
+		).toBe(false);
+		approved = true;
+		fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+		await waitFor(() => {
+			expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+				false,
+			);
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => {
+			expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
+		});
+	});
+
+	it("keeps Allow disabled when the program asks for a workspace the person is not in", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-other-ws");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-other-ws") {
+				return answer(200, request({ workspace: "acme", workspaces: [] }));
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/not a member of workspace 'acme'/i)).toBeTruthy();
+		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+			true,
+		);
+		expect(
+			(screen.getByRole("button", { name: "Don't allow" }) as HTMLButtonElement).disabled,
+		).toBe(false);
+	});
 });
 
 describe("the device sign-in page", () => {
@@ -2661,6 +2731,29 @@ describe("connected programs on the account page", () => {
 		const alert = await within(section as HTMLElement).findByRole("alert");
 		expect(alert.textContent).toContain("The programs database is away");
 		expect(within(section as HTMLElement).queryByText("No connected programs yet.")).toBeNull();
+	});
+
+	it("hides connected programs when browser sign-in is off", async () => {
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({
+			available: true,
+			oauthAvailable: false,
+			viewer: "person",
+			hubAdmin: false,
+		});
+		draw("/ui/account");
+
+		expect(await screen.findByText("Alice")).toBeTruthy();
+		expect(screen.queryByRole("heading", { name: "Connected programs" })).toBeNull();
+		expect(calls.some((call) => call.path === "/auth/account/oauth/grants")).toBe(false);
 	});
 });
 

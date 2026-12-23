@@ -8,18 +8,21 @@ export class PeopleError extends Error {
 	readonly status: number;
 	readonly retryAfter: number | null;
 	readonly code: string | null;
+	readonly hint: string | null;
 
 	constructor(
 		message: string,
 		status = 0,
 		retryAfter: number | null = null,
 		code: string | null = null,
+		hint: string | null = null,
 	) {
 		super(message);
 		this.name = "PeopleError";
 		this.status = status;
 		this.retryAfter = retryAfter;
 		this.code = code;
+		this.hint = hint;
 	}
 }
 
@@ -189,7 +192,7 @@ function strings(value: unknown, what: string): string[] {
 function refusal(
 	body: unknown,
 	status: number,
-): { message: string; retryAfter: number | null; code: string | null } {
+): { message: string; retryAfter: number | null; code: string | null; hint: string | null } {
 	if (isObject(body)) {
 		const message =
 			typeof body.message === "string"
@@ -201,14 +204,7 @@ function refusal(
 		const retryAfter = typeof body.retry_after === "number" ? body.retry_after : null;
 		const code = typeof body.code === "string" ? body.code : null;
 		if (message !== null) {
-			let said = message;
-			if (hint !== null && hint !== "") {
-				said += ` (${hint})`;
-			}
-			if (retryAfter !== null && retryAfter > 0) {
-				said += ` Try again in ${Math.ceil(retryAfter)} seconds.`;
-			}
-			return { message: said, retryAfter, code };
+			return { message, retryAfter, code, hint };
 		}
 	}
 	return {
@@ -218,6 +214,7 @@ function refusal(
 				: `udl answered ${status} without a message.`,
 		retryAfter: null,
 		code: null,
+		hint: null,
 	};
 }
 
@@ -251,15 +248,22 @@ async function request(
 		body = null;
 	}
 	if (!answer.ok) {
-		const { message, retryAfter, code } = refusal(body, answer.status);
-		throw new PeopleError(message, answer.status, retryAfter, code);
+		const { message, retryAfter, code, hint } = refusal(body, answer.status);
+		throw new PeopleError(message, answer.status, retryAfter, code, hint);
 	}
 	return body;
 }
 
 export function said(error: unknown): string {
-	if (error instanceof PeopleError && error.code === "does_not_exist") {
-		return error.message.replace(/ \([^()]*\)$/, "");
+	if (error instanceof PeopleError) {
+		let text = error.message;
+		if (error.hint !== null && error.hint !== "") {
+			text += ` (${error.hint})`;
+		}
+		if (error.retryAfter !== null && error.retryAfter > 0) {
+			text += ` Try again in ${Math.ceil(error.retryAfter)} seconds.`;
+		}
+		return text;
 	}
 	if (error instanceof Error) {
 		return error.message;
@@ -532,9 +536,6 @@ export async function removePasskey(credentialId: string): Promise<void> {
 
 export async function getOAuthGrants(): Promise<OAuthGrantInfo[]> {
 	const body = object(await request("/auth/account/oauth/grants"), "connected programs");
-	if (!("grants" in body)) {
-		return [];
-	}
 	return list(body.grants, "grants").map((item) => {
 		const grant = object(item, "connected program");
 		return {

@@ -74,7 +74,11 @@ function DevicePage() {
 				setStage("done");
 			})
 			.catch((error: unknown) => {
-				setProblem(said(error));
+				setProblem(
+					error instanceof PeopleError && error.code === "does_not_exist"
+						? error.message
+						: said(error),
+				);
 				if (error instanceof PeopleError && error.code === "does_not_exist") {
 					setActiveCode("");
 					setInfo(null);

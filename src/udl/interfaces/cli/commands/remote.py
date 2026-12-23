@@ -16,7 +16,7 @@ import webbrowser
 from contextlib import suppress
 from datetime import timedelta
 from typing import Annotated
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 # Package Imports
 import httpx
@@ -60,15 +60,30 @@ class _DeviceToken(BaseModel):
     access_token: str = Field(min_length=1)
 
 
+def _effective_port(parts: SplitResult) -> int | None:
+    if parts.scheme == "https":
+        return 443
+    if parts.scheme == "http":
+        return 80
+    return None
+
+
 def _same_origin(candidate: str, hub_url: str, hub_name: str, what: str) -> str:
     """`candidate` when it is on the hub's own origin, else a plain error."""
     given = urlsplit(candidate)
     base = urlsplit(hub_url)
-    if (
-        given.scheme not in ("http", "https")
-        or given.scheme != base.scheme
-        or given.netloc != base.netloc
-    ):
+    try:
+        same = (
+            given.scheme in ("http", "https")
+            and given.scheme == base.scheme
+            and given.hostname == base.hostname
+            and (given.port or _effective_port(given)) == (base.port or _effective_port(base))
+            and given.username is None
+            and given.password is None
+        )
+    except ValueError:
+        same = False
+    if not same:
         shown = (
             f"{given.scheme}://{given.netloc}"
             if given.scheme in ("http", "https") and given.netloc

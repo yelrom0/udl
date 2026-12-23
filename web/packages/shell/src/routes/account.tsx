@@ -76,6 +76,7 @@ function PlainMessage({ title, children }: { title: string; children: ReactNode 
 function AccountPage() {
 	const navigate = useNavigate();
 	const available = usePeople((people) => people.available);
+	const oauthAvailable = usePeople((people) => people.oauthAvailable);
 	const viewer = usePeople((people) => people.viewer);
 	const [account, setAccount] = useState<Account | null>(null);
 	const [grants, setGrants] = useState<OAuthGrantInfo[]>([]);
@@ -102,16 +103,22 @@ function AccountPage() {
 				}
 				setProblem(said(error));
 			});
-		const loadGrants = getOAuthGrants()
-			.then((connected) => {
-				setGrants(connected);
-				setGrantsProblem(null);
-			})
-			.catch((error: unknown) => {
-				setGrantsProblem(said(error));
-			});
+		const loadGrants =
+			oauthAvailable !== false
+				? getOAuthGrants()
+						.then((connected) => {
+							setGrants(connected);
+							setGrantsProblem(null);
+						})
+						.catch((error: unknown) => {
+							setGrantsProblem(said(error));
+						})
+				: Promise.resolve().then(() => {
+						setGrants([]);
+						setGrantsProblem(null);
+					});
 		await Promise.all([loadAccount, loadGrants]);
-	}, []);
+	}, [oauthAvailable]);
 
 	useEffect(() => {
 		if (viewer !== "person") {
@@ -225,13 +232,15 @@ function AccountPage() {
 				onNotice={setNotice}
 				navigate={navigate}
 			/>
-			<ConnectedProgramsSection
-				grants={grants}
-				problem={grantsProblem}
-				reload={reload}
-				onProblem={setProblem}
-				onNotice={setNotice}
-			/>
+			{oauthAvailable !== false ? (
+				<ConnectedProgramsSection
+					grants={grants}
+					problem={grantsProblem}
+					reload={reload}
+					onProblem={setProblem}
+					onNotice={setNotice}
+				/>
+			) : null}
 			<TokensSection
 				account={account}
 				reload={reload}

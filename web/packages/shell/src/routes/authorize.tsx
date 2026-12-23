@@ -74,6 +74,40 @@ function AuthorizePage() {
 				window.location.assign(redirectTo);
 			})
 			.catch((error: unknown) => {
+				setProblem(
+					error instanceof PeopleError && error.code === "does_not_exist"
+						? error.message
+						: said(error),
+				);
+				if (error instanceof PeopleError && error.code === "does_not_exist") {
+					setStage("error");
+				}
+			})
+			.finally(() => setBusy(false));
+	};
+
+	const checkAgain = () => {
+		if (requestId === null) {
+			return;
+		}
+		setBusy(true);
+		setProblem(null);
+		void getOAuthRequest(requestId)
+			.then((found) => {
+				setInfo(found);
+				if (found.workspace !== null) {
+					setWorkspace(found.workspace);
+				} else {
+					setWorkspace((current) =>
+						found.workspaces.includes(current) ? current : (found.workspaces[0] ?? ""),
+					);
+				}
+				setChosen((current) => {
+					const kept = current.filter((scope) => found.scopes.includes(scope));
+					return kept.length > 0 ? kept : [...found.scopes];
+				});
+			})
+			.catch((error: unknown) => {
 				setProblem(said(error));
 				if (error instanceof PeopleError && error.code === "does_not_exist") {
 					setStage("error");
@@ -126,7 +160,9 @@ function AuthorizePage() {
 		);
 	}
 
-	const canAllow = workspace !== "" && chosen.length > 0 && !busy;
+	const namedUnavailable = info.workspace !== null && !info.workspaces.includes(info.workspace);
+	const canAllow =
+		info.approved && !namedUnavailable && workspace !== "" && chosen.length > 0 && !busy;
 
 	return (
 		<div className="flex min-h-screen items-center justify-center p-4">
@@ -171,6 +207,16 @@ function AuthorizePage() {
 						</select>
 					</div>
 				)}
+				{namedUnavailable ? (
+					<output className="mt-3 block text-sm">
+						You are not a member of workspace '{info.workspace}'.
+					</output>
+				) : null}
+				{!info.approved ? (
+					<output className="mt-3 block text-sm">
+						This program is waiting for a hub admin to approve it.
+					</output>
+				) : null}
 				<ScopeChoice scopes={info.scopes} chosen={chosen} onChange={setChosen} name="oauth-scope" />
 				<p className="mt-3 text-sm opacity-80">
 					You can disconnect this program later on your account page.
@@ -180,6 +226,16 @@ function AuthorizePage() {
 						{problem}
 					</p>
 				)}
+				{!info.approved || namedUnavailable ? (
+					<button
+						type="button"
+						className="btn btn-outline mt-4 w-full"
+						disabled={busy}
+						onClick={checkAgain}
+					>
+						Check again
+					</button>
+				) : null}
 				<div className="mt-4 flex flex-col gap-2 sm:flex-row">
 					<button
 						type="button"
