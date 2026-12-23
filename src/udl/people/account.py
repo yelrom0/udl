@@ -70,9 +70,7 @@ async def issue_token(
 ) -> IssuedToken:
     """Issue a personal token for `user`, checking their workspace memberships first."""
     if workspaces is not None:
-        memberships = await hub.list_records(
-            Membership, RecordQuery(where={"user": user.handle})
-        )
+        memberships = await hub.list_records(Membership, RecordQuery(where={"user": user.handle}))
         member_of = {membership.workspace for membership in memberships}
         if any(workspace not in member_of for workspace in workspaces):
             raise NotAllowed(

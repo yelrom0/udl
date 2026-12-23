@@ -898,9 +898,7 @@ async def _header_principal(
             hub_admin=user.hub_admin,
             role=role,
             scopes=frozenset(found.scopes),
-            workspaces=(
-                frozenset(found.workspaces) if found.workspaces is not None else None
-            ),
+            workspaces=(frozenset(found.workspaces) if found.workspaces is not None else None),
             workspace=workspace if hub else None,
             via=via,
             credential=found.prefix,
