@@ -53,7 +53,7 @@ from support.e2e import (
 from support.git import git
 from udl.config import APISettings, Settings
 from udl.plugins.apps.orch.health import issues_of
-from udl.plugins.apps.orch.models import HealthKind, HostHealth
+from udl.plugins.apps.orch.models import DiskHealth, HealthKind, HostHealth
 from udl.plugins.apps.orch.settings import OrchSettings
 
 E2E_PLUGINS = Path(__file__).resolve().parents[2] / "support" / "e2e_plugins"
@@ -131,15 +131,15 @@ def test_the_harness_health_limits_ignore_a_machine_at_its_worst(tmp_path: Path)
         swap_total=2 * 1024**3,
         io_pressure=100.0,
         disks=[
-            {
-                "path": "/work",
-                "filesystem": "btrfs",
-                "free": 0,
-                "size": 10**12,
-                "unallocated": 1,
-                "metadata_used": 1,
-                "metadata_total": 1,
-            }
+            DiskHealth(
+                path="/work",
+                filesystem="btrfs",
+                free=0,
+                size=10**12,
+                unallocated=1,
+                metadata_used=1,
+                metadata_total=1,
+            )
         ],
         at=datetime(2026, 12, 23, tzinfo=UTC),
     )
