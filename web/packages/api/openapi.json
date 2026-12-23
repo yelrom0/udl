@@ -6797,6 +6797,10 @@
             "title": "Max Active Runtimes",
             "type": "integer"
           },
+          "oauth": {
+            "$ref": "#/components/schemas/OAuthSettings",
+            "description": "OAuth client registration settings."
+          },
           "public_url": {
             "anyOf": [
               {
@@ -8993,6 +8997,35 @@
         ],
         "title": "NoteKind",
         "type": "string"
+      },
+      "OAuthRegistration": {
+        "description": "How a stranger may register an OAuth client on this hub.",
+        "enum": [
+          "open",
+          "admin_approval",
+          "closed"
+        ],
+        "title": "OAuthRegistration",
+        "type": "string"
+      },
+      "OAuthSettings": {
+        "additionalProperties": false,
+        "description": "The `[hub.oauth]` table: whether remote MCP authorization is on, and how clients may\nregister.",
+        "properties": {
+          "enabled": {
+            "default": false,
+            "description": "Whether the hub's remote MCP OAuth authorization server is on (off by default).",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "registration": {
+            "$ref": "#/components/schemas/OAuthRegistration",
+            "default": "open",
+            "description": "Whether registration is open, needs an admin's approval, or is closed."
+          }
+        },
+        "title": "OAuthSettings",
+        "type": "object"
       },
       "OnePasswordSettings": {
         "additionalProperties": false,
