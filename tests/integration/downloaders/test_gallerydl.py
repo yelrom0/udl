@@ -10,7 +10,7 @@ filename templates, options and headers reaching gallery-dl, its log and running
 # System Imports
 import asyncio
 import logging
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -226,6 +226,8 @@ async def test_a_tick_that_meets_a_file_gone_before_its_size_succeeds(
         *,
         cancel: CancelToken,
         on_tick: Callable[[], None] | None = None,
+        env: Mapping[str, str] | None = None,
+        max_output: int | None = None,
     ) -> ProcessResult:
         sample.write_bytes(b"sample")
         assert on_tick is not None
@@ -395,3 +397,30 @@ async def test_when_its_python_api_breaks_its_command_line_is_used(
     assert probed.ok is True
     assert [file.read_bytes() for file in result.files] == [fixture_site.content(Page.DIRECT_FILE)]
     assert caplog.text.count("command line instead") == 2
+
+
+async def test_missing_module_source_warns_in_udls_log(
+    fixture_site: FixtureSite, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    options = GalleryDlOptions(
+        config={"extractor": {"module-sources": [str(tmp_path / "missing")]}}
+    )
+    with caplog.at_level(logging.WARNING):
+        result = await GalleryDlDownloader(options).probe(
+            ProbeContext(url=fixture_site.url(Page.DIRECT_FILE))
+        )
+    assert result.ok
+    assert "Unable to load modules" in caplog.text
+
+
+async def test_module_sources_dict_loads_its_imports(fixture_site: FixtureSite) -> None:
+    from support.gallerydl_extractors import EXTRACTORS
+
+    options = GalleryDlOptions(
+        config={"extractor": {"module-sources": [{"from": str(EXTRACTORS), "import": ["udltest"]}]}}
+    )
+    result = await GalleryDlDownloader(options).probe(
+        ProbeContext(url=fixture_site.url("/udltest/env"))
+    )
+    assert result.ok
+    assert result.title == "missing"

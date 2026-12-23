@@ -21,6 +21,7 @@ import logging
 import sys
 import tempfile
 import threading
+import traceback
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from enum import StrEnum
@@ -33,7 +34,14 @@ import httpx
 from pydantic import Field, JsonValue, NonNegativeInt, PositiveFloat
 
 # Local Imports
-from udl.errors import Cancelled, ExtractionFailed, NetworkError, UDLError, UnsupportedURL
+from udl.errors import (
+    Cancelled,
+    DownloadError,
+    ExtractionFailed,
+    NetworkError,
+    UDLError,
+    UnsupportedURL,
+)
 from udl.http import USER_AGENT, with_user_agent
 from udl.plugins.downloaders.base import (
     CancelToken,
@@ -53,11 +61,14 @@ from udl.plugins.downloaders.base import (
 )
 from udl.plugins.downloaders.errors import gallerydl_error, http_status_error, httpx_error
 from udl.plugins.downloaders.worker import (
+    WORKER_LINE_LIMIT,
+    WORKER_MODULE,
     WorkerApiFailed,
     WorkerRequest,
     cookie_payload,
     json_object,
     run_worker,
+    worker_env,
 )
 from udl.plugins.requirements import Requirement
 from udl.process import run_process
@@ -208,7 +219,7 @@ class _Log:
             log.debug("%s", text)
 
     def traceback(self, exc: BaseException) -> None:
-        self._send("debug", f"{self.logger.name}: {exc}")
+        self._send("debug", "".join(traceback.format_exception(exc)))
 
     def debug(self, msg: object, *args: object, **_: object) -> None:
         self._send("debug", f"{self.logger.name}: {self._text(msg, args)}")
@@ -270,7 +281,10 @@ def _set_config(path: tuple[str, ...], values: Mapping[str, JsonValue]) -> None:
             _config.set(path, key, value)
 
 
-def _load_module_sources(settings: Mapping[str, JsonValue]) -> None:
+def _load_module_sources(
+    settings: Mapping[str, JsonValue],
+    emit: Callable[[str, str], None] | None = None,
+) -> None:
     """Load external extractor modules named in gallery-dl's `extractor.module-sources` config
     (the Python API does not read that config by itself)."""
     extractor = settings.get("extractor")
@@ -287,7 +301,11 @@ def _load_module_sources(settings: Mapping[str, JsonValue]) -> None:
                 files = [entry.stem for entry in folder.iterdir() if entry.name.endswith(".py")]
                 modules.extend(_extractor._modules_path(str(folder), files))
             except OSError as exc:
-                log.warning("Unable to load modules from %s (%s)", folder, exc)
+                message = f"Unable to load modules from {folder} ({exc})"
+                if emit is not None:
+                    emit("warning", message)
+                else:
+                    log.warning("%s", message)
         elif isinstance(source, dict):
             folder = source.get("from")
             imports = source.get("import")
@@ -299,7 +317,11 @@ def _load_module_sources(settings: Mapping[str, JsonValue]) -> None:
 
 
 @contextmanager
-def _gallery_dl(settings: Mapping[str, JsonValue], cancel: CancelToken) -> Generator[None]:
+def _gallery_dl(
+    settings: Mapping[str, JsonValue],
+    cancel: CancelToken,
+    emit: Callable[[str, str], None] | None = None,
+) -> Generator[None]:
     """Hold gallery-dl (waiting for any other job to finish), configured with `settings`."""
     while not _lock.acquire(timeout=0.1):
         cancel.check()
@@ -307,7 +329,7 @@ def _gallery_dl(settings: Mapping[str, JsonValue], cancel: CancelToken) -> Gener
         cancel.check()
         _config.clear()
         _set_config((), settings)
-        _load_module_sources(settings)
+        _load_module_sources(settings, emit)
         yield
     finally:
         _config.clear()
@@ -385,7 +407,15 @@ def _cli_args(ctx: ProbeContext, settings: Mapping[str, JsonValue], folder: Path
     )
     config_file = folder / "config.json"
     config_file.write_text(json.dumps(cli_settings))
-    args = [sys.executable, "-m", "gallery_dl", "--config-ignore", "--no-input"]
+    args = [
+        sys.executable,
+        "-m",
+        WORKER_MODULE,
+        "--run",
+        "gallery_dl",
+        "--config-ignore",
+        "--no-input",
+    ]
     args += ["-c", str(config_file)]
     if ctx.cookies:
         jar = http.cookiejar.MozillaCookieJar(folder / "cookies.txt")
@@ -498,8 +528,10 @@ class GalleryDlDownloader(Downloader[GalleryDlOptions]):
 
     # -- in-process --------------------------------------------------------------------------
 
-    def probe_in_process(self, ctx: ProbeContext) -> ProbeResult:
-        with _gallery_dl(_settings(self.options, ctx), ctx.cancel):
+    def probe_in_process(
+        self, ctx: ProbeContext, emit_log: Callable[[str, str], None] | None = None
+    ) -> ProbeResult:
+        with _gallery_dl(_settings(self.options, ctx), ctx.cancel, emit_log):
             extractor = _extractor_for(ctx)
             try:
                 item = _first_item(extractor, self.options.timeout)
@@ -515,7 +547,7 @@ class GalleryDlDownloader(Downloader[GalleryDlOptions]):
     ) -> DownloadResult:
         messages: list[str] = []
         output = _Output(report, ctx.cancel)
-        with _gallery_dl(_settings(self.options, ctx), ctx.cancel):
+        with _gallery_dl(_settings(self.options, ctx), ctx.cancel, emit_log):
             extractor = _extractor_for(ctx)
             try:
                 status = _run_job(extractor, output, messages, emit_log)
@@ -530,7 +562,16 @@ class GalleryDlDownloader(Downloader[GalleryDlOptions]):
     async def _probe_cli(self, ctx: ProbeContext) -> ProbeResult:
         with tempfile.TemporaryDirectory(prefix="udl-gallery-dl-") as folder:
             args = _cli_args(ctx, _settings(self.options, ctx), Path(folder))
-            run = await run_process([*args, "--dump-json", ctx.url], cancel=ctx.cancel)
+            run = await run_process(
+                [*args, "--dump-json", ctx.url],
+                cancel=ctx.cancel,
+                env=worker_env(),
+                max_output=WORKER_LINE_LIMIT,
+            )
+        if run.truncated:
+            raise DownloadError(
+                f"gallery-dl's output was longer than {WORKER_LINE_LIMIT} bytes", tool=TOOL
+            )
         if run.returncode:
             raise gallerydl_error(run.returncode, run.stderr.splitlines())
         messages: list[Any] = json.loads(run.stdout or "[]")
@@ -552,7 +593,17 @@ class GalleryDlDownloader(Downloader[GalleryDlOptions]):
 
         with tempfile.TemporaryDirectory(prefix="udl-gallery-dl-") as folder:
             args = _cli_args(ctx, _settings(self.options, ctx), Path(folder))
-            run = await run_process([*args, ctx.url], cancel=ctx.cancel, on_tick=tick)
+            run = await run_process(
+                [*args, ctx.url],
+                cancel=ctx.cancel,
+                on_tick=tick,
+                env=worker_env(),
+                max_output=WORKER_LINE_LIMIT,
+            )
+        if run.truncated:
+            raise DownloadError(
+                f"gallery-dl's output was longer than {WORKER_LINE_LIMIT} bytes", tool=TOOL
+            )
         # Its output is the files it downloaded, and ("# " first) the ones it already had.
         paths = [Path(line.removeprefix("# ")) for line in run.stdout.splitlines() if line]
         files = [path for path in paths if path.is_file()]
@@ -615,8 +666,10 @@ def run_worker_request(
             )
             return json_object(downloader.download_in_process(ctx, emit_progress, emit_log))
         probe_ctx = ProbeContext(url=request.url, headers=request.headers, cookies=request.cookies)
-        return json_object(downloader.probe_in_process(probe_ctx))
+        return json_object(downloader.probe_in_process(probe_ctx, emit_log))
     except UDLError:
+        raise
+    except MemoryError:
         raise
     except Exception as e:
         raise WorkerApiFailed(f"{type(e).__name__}: {e}") from e

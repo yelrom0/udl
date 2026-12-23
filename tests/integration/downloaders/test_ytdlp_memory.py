@@ -22,6 +22,7 @@ import pytest
 
 # Local Imports
 from support.fixture_site import SITE_DIR, FixtureSite, Page
+from support.gallerydl_extractors import EXTRACTORS
 from udl.errors import Cancelled, DownloadError
 from udl.plugins.downloaders.base import (
     CancelToken,
@@ -29,6 +30,12 @@ from udl.plugins.downloaders.base import (
     DownloadProgress,
     ProbeContext,
 )
+from udl.plugins.downloaders.gallerydl import (
+    GalleryDlDownloader,
+    GalleryDlMode,
+    GalleryDlOptions,
+)
+from udl.plugins.downloaders.worker import WorkerApiFailed
 from udl.plugins.downloaders.ytdlp import YtDlpDownloader
 
 _NEGATIVE_CHUNK_MB = 200
@@ -110,6 +117,8 @@ class RawSite:
                     self._endless_page(conn)
                 elif path == "/gzip-parts":
                     self._gzip_parts(conn)
+                elif path == "/udltest/hostile":
+                    self._endless_page(conn)
                 elif path == "/playlist":
                     self._playlist(conn, method)
                 elif path == "/media/sample.mp4":
@@ -248,3 +257,71 @@ async def test_a_playlist_of_2000_entries_probes_in_the_worker(
     assert result.ok
     assert len(result.media) == 2000
     assert peak[0] < 100, f"udl's RSS rose by {peak[0]:.0f} MB"
+
+
+def _gallery_dl(mode: GalleryDlMode) -> GalleryDlDownloader:
+    return GalleryDlDownloader(
+        GalleryDlOptions(mode=mode, config={"extractor": {"module-sources": [str(EXTRACTORS)]}})
+    )
+
+
+async def test_gallery_dl_api_hostile_answer_cannot_fill_udls_memory(
+    raw_site: RawSite,
+) -> None:
+    with _peak_rss() as peak:
+        result = await asyncio.wait_for(
+            _gallery_dl(GalleryDlMode.IN_PROCESS).probe(
+                ProbeContext(url=raw_site.url("/udltest/hostile"))
+            ),
+            timeout=60,
+        )
+    assert not result.ok and result.error is not None
+    assert "ran out of memory" in result.error.message
+    assert peak[0] < 100, f"udl's RSS rose by {peak[0]:.0f} MB"
+
+
+async def test_gallery_dl_subprocess_hostile_answer_cannot_fill_udls_memory(
+    raw_site: RawSite, tmp_path: Path
+) -> None:
+    ctx = DownloadContext(url=raw_site.url("/udltest/hostile"), output_dir=tmp_path)
+    with _peak_rss() as peak, pytest.raises(DownloadError):
+        await asyncio.wait_for(_gallery_dl(GalleryDlMode.SUBPROCESS).download(ctx), timeout=60)
+    assert peak[0] < 100, f"udl's RSS rose by {peak[0]:.0f} MB"
+
+
+async def test_gallery_dl_api_error_then_hostile_command_line_stays_limited(
+    raw_site: RawSite, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail_worker(*_args: object, **_kwargs: object) -> None:
+        raise WorkerApiFailed("boom")
+
+    monkeypatch.setattr("udl.plugins.downloaders.gallerydl.run_worker", fail_worker)
+    ctx = DownloadContext(url=raw_site.url("/udltest/hostile"), output_dir=tmp_path)
+    with _peak_rss() as peak, pytest.raises(DownloadError):
+        await asyncio.wait_for(_gallery_dl(GalleryDlMode.IN_PROCESS).download(ctx), timeout=60)
+    assert peak[0] < 100, f"udl's RSS rose by {peak[0]:.0f} MB"
+
+
+async def test_gallery_dl_too_long_output_is_a_download_error(
+    fixture_site: FixtureSite,
+) -> None:
+    with _peak_rss() as peak:
+        result = await asyncio.wait_for(
+            _gallery_dl(GalleryDlMode.SUBPROCESS).probe(
+                ProbeContext(url=fixture_site.url("/udltest/long"))
+            ),
+            timeout=60,
+        )
+    assert not result.ok and result.error is not None
+    assert "longer than" in result.error.message
+    assert peak[0] < 100, f"udl's RSS rose by {peak[0]:.0f} MB"
+
+
+async def test_gallery_dl_command_line_has_no_secret_environment(
+    fixture_site: FixtureSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UDL_SECRET_TEST", "a-secret")
+    result = await _gallery_dl(GalleryDlMode.SUBPROCESS).probe(
+        ProbeContext(url=fixture_site.url("/udltest/env"))
+    )
+    assert result.title != "a-secret"

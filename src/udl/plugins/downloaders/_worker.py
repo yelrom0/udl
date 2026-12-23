@@ -24,7 +24,7 @@ def _emit(proto: BinaryIO, message: dict[str, object]) -> None:
     try:
         proto.write(data)
         proto.flush()
-    except BrokenPipeError, OSError:
+    except OSError:
         os._exit(0)
 
 
@@ -58,7 +58,22 @@ def _set_limit(memory_bytes: int) -> int:
         return 0
 
 
+def _run_module(args: list[str]) -> int:
+    """Run a downloader's command line in this process, with the same memory limit."""
+    if not args or args[0] != "gallery_dl":
+        sys.stderr.write("only gallery_dl may be run this way\n")
+        return 2
+    _set_limit(DEFAULT_MEMORY_BYTES)
+    import runpy
+
+    sys.argv = ["gallery_dl", *args[1:]]
+    runpy.run_module("gallery_dl", run_name="__main__", alter_sys=True)
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--run":
+        return _run_module(sys.argv[2:])
     # Keep the real stdout for the protocol; point fd 1 (and sys.stdout) at stderr, so a
     # library's print or a child process (ffmpeg) cannot corrupt it.
     proto_fd = os.dup(1)
