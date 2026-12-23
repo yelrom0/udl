@@ -903,6 +903,7 @@ class Orch(AppPlugin[OrchSettings]):
             stored.Message,
             stored.Review,
             stored.HostIssue,
+            stored.NameRewrite,
         )
 
     async def issue_token(

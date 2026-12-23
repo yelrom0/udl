@@ -32,10 +32,10 @@ from udl.plugins.apps.orch.models import (
 from udl.plugins.apps.orch.records import (
     Chat,
     ChatToken,
-    Counter,
     HumanAction,
     Link,
     Message,
+    NameRewrite,
     Note,
     Question,
     StateChange,
@@ -44,19 +44,13 @@ from udl.plugins.apps.orch.records import (
 
 log = logging.getLogger(__name__)
 
-MARK_PROJECT: Final = "udl"
-MARK_PREFIX: Final = "__names_rewritten__"
-"""The counter row that says the rewrite is through in this database."""
-
 _CLOSED_TASK_STATES: Final = frozenset({DONE, CANCELLED, MERGED, MOVED})
 """Task states that are no longer open (a note is only left on an open task)."""
 
 
 async def is_rewritten(records: AppRecords) -> bool:
     """Whether the rewrite has run through in `records`' database."""
-    found = await records.list(
-        Counter, RecordQuery(where={"project": MARK_PROJECT, "prefix": MARK_PREFIX}, limit=1)
-    )
+    found = await records.list(NameRewrite, RecordQuery(limit=1))
     return bool(found)
 
 
@@ -181,7 +175,7 @@ async def rewrite(records: AppRecords, *, hub: DBManager | None, workspace: str 
             )
 
     with contextlib.suppress(DuplicateKey):  # (another starter wrote the mark first)
-        await records.save(Counter(project=MARK_PROJECT, prefix=MARK_PREFIX, last=1))
+        await records.save(NameRewrite())
     return True
 
 

@@ -31,10 +31,13 @@ from udl.plugins.apps.orch.records import (
     Chat,
     ChatRecords,
     ChatToken,
+    Counter,
     HumanAction,
     Link,
     Message,
     Note,
+    Project,
+    ProjectRecords,
     Question,
     StateChange,
     Task,
@@ -175,6 +178,23 @@ async def test_standalone_rewrites_every_stored_name_and_is_idempotent(tmp_path:
         assert token.owner == "user:alice"
 
         assert await name_rewrite.rewrite(records, hub=None, workspace=None) is False
+    finally:
+        await _close(db)
+
+
+@pytest.mark.asyncio
+async def test_the_mark_is_not_a_counter_of_a_project_called_udl(tmp_path: Path) -> None:
+    db = _orch_db(tmp_path)
+    await db.connect()
+    try:
+        records = AppRecords(db)
+        assert await name_rewrite.rewrite(records, hub=None, workspace=None) is True
+        await ProjectRecords(records).save_project(Project(name="udl", title="udl"))
+        await records.save(Counter(project="udl", prefix="F-", last=1))
+
+        assert await ProjectRecords(records).delete_project("udl") is True
+
+        assert await name_rewrite.is_rewritten(records) is True
     finally:
         await _close(db)
 

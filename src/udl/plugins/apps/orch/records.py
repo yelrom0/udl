@@ -664,6 +664,25 @@ class Counter(Record):
         return cls(project="udl", prefix="F-", last=26)
 
 
+class NameRewrite(Record):
+    """The mark that orch has rewritten stored person names to `user:<handle>` (32.8).
+
+    One record of this kind in a database means the rewrite ran through, so later starts read
+    nothing. It is a kind of its own, not a counter of a project: deleting a project called
+    `udl` must not take it away."""
+
+    kind = "orch_name_rewrite"
+    indexed = ("mark",)
+    unique = (("mark",),)
+
+    mark: str = "names"
+    """What was rewritten (there is one mark, `names`)."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls()
+
+
 class Agent(Record):
     """An agent, as it is stored: what orch.agents.Agent is (one shape, one place for its rules).
 
