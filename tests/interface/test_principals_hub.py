@@ -1031,10 +1031,13 @@ async def test_the_api_key_is_the_same_principal_and_401_through_header_and_sess
 
 
 def test_mcp_paths_accept_a_trailing_slash() -> None:
+    def request(path: str) -> StarletteRequest:
+        return StarletteRequest({"type": "http", "path": path, "headers": []})
+
     for path in ("/mcp", "/mcp/", "/w/x/mcp", "/w/x/mcp/"):
-        assert _is_mcp_path(SimpleNamespace(url=SimpleNamespace(path=path)))
+        assert _is_mcp_path(request(path))
     for path in ("/api", "/mcp/x", "/w/x/mcp/y"):
-        assert not _is_mcp_path(SimpleNamespace(url=SimpleNamespace(path=path)))
+        assert not _is_mcp_path(request(path))
 
 
 def test_token_routes_are_marked_on_mcp_routes_not_matched_by_path_text() -> None:
