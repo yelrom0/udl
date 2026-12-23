@@ -303,13 +303,22 @@ class OrchTokens:
                 log.info("ended the chat %s: untouched since %s", chat.id, chat.updated_at)
                 return None
             log.info("a call with the chat %s's token, for %s", chat.id, chat.owner)
-            return Principal(kind=PrincipalKind.CHAT, name=kept.owner, chat=kept.chat)
+            return Principal(
+                kind=PrincipalKind.CHAT,
+                name=kept.owner,
+                chat=kept.chat,
+                credential=str(kept.id),
+            )
         agent = await self._agents.agent(found.agent)
         if agent is None:
             return None  # (the agent is gone: its token goes with it)
         await self._tokens.touch(found)
         return Principal(
-            kind=PrincipalKind.AGENT, name=agent.name, role=str(agent.role), on_behalf_of=OWNER
+            kind=PrincipalKind.AGENT,
+            name=agent.name,
+            role=str(agent.role),
+            on_behalf_of=OWNER,
+            credential=str(found.id),
         )
 
     async def issue(self, agent: str, token: str) -> AgentToken:

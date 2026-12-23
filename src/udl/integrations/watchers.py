@@ -259,8 +259,9 @@ class _State(StateStore[Any]):
 # ---------------------------------------------------------------------------------------------
 
 
-type _Key = tuple[UUID, str, tuple[str, ...]]
-"""What an account is watched with: its id, options and access (watched again when they change)."""
+type _Key = tuple[UUID, datetime | None, str, tuple[str, ...]]
+"""What an account is watched with: its id, when it was connected, options and access (watched
+again when they change)."""
 
 
 @dataclass(frozen=True)
@@ -271,7 +272,12 @@ class _Watcher:
 
 
 def _key(account: Account) -> _Key:
-    return (account.id, json.dumps(account.options, sort_keys=True), tuple(account.access))
+    return (
+        account.id,
+        account.connected_at,
+        json.dumps(account.options, sort_keys=True),
+        tuple(account.access),
+    )
 
 
 class WatcherSupervisor:

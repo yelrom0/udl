@@ -158,6 +158,12 @@ def accounts_callback_url(settings: Settings) -> str:
     return f"{base.rstrip('/')}{CALLBACK_PATH}"
 
 
+class _McpRoute(Route):
+    """An MCP route: a personal token may call it."""
+
+    allows_tokens: bool = True
+
+
 def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService) -> FastAPI:
     """The API, on a service made from `settings` (started and closed by the app's lifespan).
     The service is made first: the operations its plugins add are routes too."""
@@ -261,18 +267,12 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     # (A route rather than a mount, which would answer only /mcp/...)
     tokens = _WorkspaceTokens(service, workspace_services)
     people = app.state.people
-    app.router.routes.append(
-        Route(
-            MCP_PATH,
+    for path in (MCP_PATH, "/w/{workspace}/mcp"):
+        route = _McpRoute(
+            path,
             McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens, people=people)),
         )
-    )
-    app.router.routes.append(
-        Route(
-            "/w/{workspace}/mcp",
-            McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens, people=people)),
-        )
-    )
+        app.router.routes.append(route)
     # (Before /accounts/{account}; and a route of Starlette's, so no API key is asked for: the
     # authorization's one-time state is what it is checked by.)
     app.router.routes.insert(0, Route(CALLBACK_PATH, accounts.callback, methods=["GET"]))

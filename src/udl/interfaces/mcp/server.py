@@ -53,7 +53,7 @@ from udl.core.operations import (
 )
 from udl.core.service import UDLService
 from udl.db.models import JsonObject
-from udl.errors import UDLError
+from udl.errors import DoesNotExist, NotAllowed, UDLError
 from udl.hub.operations import HubOperations
 from udl.people.principals import current_principal
 from udl.plugins.apps.orch.chat import PermissionAnswer
@@ -248,7 +248,7 @@ async def _as_caller(ctx: Context, service: UDLService) -> None:
         workspace_service: UDLService | None = None
         try:
             workspace_service = await workspaces.get(current_workspace_name())
-        except Exception:  # noqa: BLE001 - (an unknown workspace is refused below)
+        except DoesNotExist, NotAllowed:
             workspace_service = None
         if workspace_service is not None:
             token_book = tokens_for(workspace_service)

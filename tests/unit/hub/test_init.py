@@ -29,10 +29,17 @@ from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DatabaseError, PluginError
 from udl.hub.config import HubSettings
-from udl.hub.init import config_lines, init_hub, primary_sqlite_file, require_hub_ready
+from udl.hub.init import (
+    config_lines,
+    has_active_hub_admin,
+    init_hub,
+    primary_sqlite_file,
+    require_hub_ready,
+)
 from udl.hub.manager import hub_manager, plugin_for_url
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceServices
+from udl.people.records import User, UserStatus
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 
@@ -695,3 +702,41 @@ def test_serve_api_refuses_a_missing_hub_database(
 
     assert "udl hub init" in (caught.value.hint or "")
     assert called == []
+
+
+async def test_has_active_hub_admin_only_counts_active_admins(tmp_path: Path) -> None:
+    config = sqlite_settings(tmp_path, hub_settings(tmp_path))
+    found = plugins()
+    await init_hub(config, found, clock=FakeClock())
+    assert await has_active_hub_admin(config, found) is False
+    async with hub_manager(config.hub, found, clock=FakeClock()) as hub:
+        await hub.upsert_record(
+            User(
+                handle="disabled",
+                display_name="Disabled",
+                email="d@example.com",
+                status=UserStatus.DISABLED,
+                hub_admin=True,
+            )
+        )
+        await hub.upsert_record(
+            User(
+                handle="member",
+                display_name="Member",
+                email="m@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=False,
+            )
+        )
+    assert await has_active_hub_admin(config, found) is False
+    async with hub_manager(config.hub, found, clock=FakeClock()) as hub:
+        await hub.upsert_record(
+            User(
+                handle="admin",
+                display_name="Admin",
+                email="a@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=True,
+            )
+        )
+    assert await has_active_hub_admin(config, found) is True

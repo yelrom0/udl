@@ -57,7 +57,7 @@ def serve(settings: Settings, *, verbosity: int = 0) -> None:
                     hint="Set api.api_key in the config, or create an active hub admin: behind "
                     "a proxy, anyone who finds the public URL would otherwise be the owner.",
                 )
-    if not is_local(api.host) and api.api_key is None:
+    if not is_local(api.host) and api.api_key is None and not settings.hub.enabled:
         log.warning(
             "udl serve answers other machines on %s, and api.api_key is not set: anyone who "
             "can reach it can download with it",

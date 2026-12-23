@@ -1142,7 +1142,7 @@ def _runtime_active(app: FastAPI | None, name: str) -> bool:
 async def test_the_hub_status_names_each_workspace_and_its_runtime_through_all_three(
     tmp_path: Path,
 ) -> None:
-    hub = Hub(tmp_path, automations_enabled=True)
+    hub = Hub(tmp_path, api_key="s3cret", automations_enabled=True)
     await hub.seed()
     async with await hub.services() as services:
         await services.hub.upsert_record(Workspace(name="acme"))
@@ -1206,7 +1206,7 @@ async def test_the_hub_status_names_each_workspace_and_its_runtime_through_all_t
 async def test_the_hub_status_shows_a_broken_workspace_without_stopping_the_others(
     tmp_path: Path,
 ) -> None:
-    hub = Hub(tmp_path, automations_enabled=True)
+    hub = Hub(tmp_path, api_key="s3cret", automations_enabled=True)
     await hub.seed()
     broken = tmp_path / "not-a-file"
     broken.mkdir()
@@ -1266,7 +1266,7 @@ async def test_the_hub_status_reports_a_hub_database_that_cannot_be_read(tmp_pat
 
 
 async def test_get_status_in_a_workspace_names_no_other_workspace(tmp_path: Path) -> None:
-    hub = Hub(tmp_path)
+    hub = Hub(tmp_path, api_key="s3cret")
     await hub.seed()
     async with await hub.services() as services:
         await services.hub.upsert_record(Workspace(name="acme"))

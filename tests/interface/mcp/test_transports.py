@@ -10,6 +10,7 @@ connects real clients to both)
 
 # System Imports
 import json
+import time
 from pathlib import Path
 
 # Package Imports
@@ -29,15 +30,16 @@ from udl.errors import ErrorCode, ErrorInfo
 from udl.plugins.runners.base import McpEndpoint, SessionSpec
 from udl.plugins.runners.claude_code import _mcp_config  # pyright: ignore[reportPrivateUsage]  (the runner's own)
 
-INITIALIZE = {
+INITIALIZE_PARAMS: dict[str, object] = {
+    "protocolVersion": "2025-06-18",
+    "capabilities": {},
+    "clientInfo": {"name": "test", "version": "1"},
+}
+INITIALIZE: dict[str, object] = {
     "jsonrpc": "2.0",
     "id": 1,
     "method": "initialize",
-    "params": {
-        "protocolVersion": "2025-06-18",
-        "capabilities": {},
-        "clientInfo": {"name": "test", "version": "1"},
-    },
+    "params": INITIALIZE_PARAMS,
 }
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 
@@ -72,6 +74,26 @@ async def test_the_api_serves_the_mcp_server_at_mcp(harness: Harness) -> None:
 
     assert response.status_code == 200
     assert '"name":"udl"' in response.text.replace(" ", "")
+
+
+async def test_a_crafted_trace_header_in_a_message_does_not_hold_up_the_server(
+    harness: Harness,
+) -> None:
+    """The SDK reads `_meta.traceparent` from every message, on the event loop. opentelemetry-api
+    before 1.45.2 took quadratic time on this one (CVE-2026-126360): about 20 s for these 100 kB,
+    in which udl answered nobody."""
+    traceparent = f"00-{'1' * 32}-{'1' * 16}-01-{' ' * 100_000}\nx"
+    params = {**INITIALIZE_PARAMS, "_meta": {"traceparent": traceparent}}
+
+    async with client_for(harness) as client:
+        started = time.perf_counter()
+        response = await client.post(
+            "/mcp", json={**INITIALIZE, "params": params}, headers=MCP_HEADERS
+        )
+        took = time.perf_counter() - started
+
+    assert response.status_code == 200
+    assert took < 5
 
 
 async def test_the_mcp_server_at_mcp_needs_the_api_key(tmp_path: Path) -> None:

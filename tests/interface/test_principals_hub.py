@@ -17,28 +17,38 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Final
 
 # Package Imports
 import httpx
 import pytest
 from fastapi import FastAPI, Request
+from mcp.server.context import ServerRequestContext
+from mcp.server.mcpserver import Context
+from mcp.server.session import ServerSession
 from pydantic import SecretStr
+from starlette.requests import Request as StarletteRequest
 
 # Local Imports
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
-from udl.core.operations import Operation, OperationRegistry, operations
+from udl.core.operations import Caller, Operation, OperationRegistry, operations
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed
+from udl.errors import NotAllowed, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
-from udl.interfaces.web.sessions import SESSION_COOKIE
+from udl.interfaces.mcp.server import _as_caller  # pyright: ignore[reportPrivateUsage]
+from udl.interfaces.web.sessions import (
+    SESSION_COOKIE,
+    _header_principal,  # pyright: ignore[reportPrivateUsage]
+    _token_route_allowed,  # pyright: ignore[reportPrivateUsage]
+)
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import AccessToken, Membership, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
@@ -46,7 +56,12 @@ from udl.people.tokens import AccessTokens
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import Agent as AgentRecord
-from udl.plugins.apps.orch.records import AgentRecords, Chat, ChatTokenRecords
+from udl.plugins.apps.orch.records import (
+    AgentRecords,
+    AgentTokenRecords,
+    Chat,
+    ChatTokenRecords,
+)
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
@@ -425,6 +440,7 @@ async def test_an_agent_token_is_its_own_caller(
             AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
         )
         agent_token = await issue_token(ws, "fake-a")
+        [stored] = await AgentTokenRecords(AppRecords(ws.db)).for_agent("fake-a")
         headers = {"Authorization": f"Bearer {agent_token}"}
         who = await client.get("/_whoami", headers=headers)
         assert who.status_code == 200, who.text
@@ -433,6 +449,7 @@ async def test_an_agent_token_is_its_own_caller(
         assert who.json()["role"] == "implementer"
         assert who.json()["on_behalf_of"] == "owner"
         assert who.json()["via"] == "api"
+        assert who.json()["credential"] == str(stored.id)
         assert (await client.get("/status", headers=headers)).status_code == 200
         assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
         assert (
@@ -691,13 +708,14 @@ async def test_a_chat_token_is_its_own_caller(tmp_path: Path) -> None:
             Chat.model_validate({"owner": "human:alice", "runner": "fake", "title": "A chat"})
         )
         token = f"udl_chat_{secrets.token_urlsafe(24)}"
-        await ChatTokenRecords(records).issue(chat, token)
+        stored = await ChatTokenRecords(records).issue(chat, token)
         headers = {"Authorization": f"Bearer {token}"}
         who = await client.get("/_whoami", headers=headers)
         assert who.status_code == 200, who.text
         assert who.json()["kind"] == "chat"
         assert who.json()["name"] == "human:alice"
         assert who.json()["scopes"] is None
+        assert who.json()["credential"] == str(stored.id)
 
 
 async def test_the_owners_paired_browser_on_a_hub_is_the_owner(tmp_path: Path) -> None:
@@ -719,3 +737,137 @@ async def test_the_owners_paired_browser_on_a_hub_is_the_owner(tmp_path: Path) -
         assert who.json()["kind"] == "owner"
         assert who.json()["workspace"] == "default"
         assert who.json()["scopes"] is None
+
+
+async def test_a_hub_admin_without_a_membership_is_still_a_hub_admin(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        admin = await hub.upsert_record(
+            User(
+                handle="admin",
+                display_name="Admin",
+                email="admin@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=True,
+            )
+        )
+        session_token = await PersonSessions(hub).sign_in(admin)
+        cookie = {"Cookie": f"{SESSION_COOKIE}={session_token}"}
+        assert (await client.get("/hub/workspaces", headers=cookie)).status_code == 200
+        unlimited = await token_for(hub, "admin", scopes=("read", "write", "admin"))
+        assert (
+            await client.get("/hub/workspaces", headers={"Authorization": f"Bearer {unlimited}"})
+        ).status_code == 200
+        other = await token_for(
+            hub, "admin", scopes=("read", "write", "admin"), workspaces=["other"]
+        )
+        assert (
+            await client.get("/hub/workspaces", headers={"Authorization": f"Bearer {other}"})
+        ).status_code == 401
+        member = await hub.upsert_record(
+            User(
+                handle="member",
+                display_name="Member",
+                email="member@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=False,
+            )
+        )
+        assert (
+            await client.get(
+                "/hub/workspaces",
+                headers={"Cookie": f"{SESSION_COOKIE}={await PersonSessions(hub).sign_in(member)}"},
+            )
+        ).status_code == 403
+        member_token = await token_for(hub, "member", scopes=("read", "write", "admin"))
+        assert (
+            await client.get("/hub/workspaces", headers={"Authorization": f"Bearer {member_token}"})
+        ).status_code == 403
+
+
+async def test_the_api_key_is_the_same_principal_and_401_through_header_and_session(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, _clock, _app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
+        request = StarletteRequest({"type": "http", "method": "POST", "path": "/session"})
+        direct = await _header_principal(
+            harness.settings,
+            request,
+            KEY,
+            tokens=None,
+            people=None,
+            via=Caller.API,
+            workspace="default",
+            hub=True,
+        )
+        signed = await client.post("/session", json={"api_key": KEY})
+        assert signed.status_code == 204, signed.text
+        cookie = next(
+            header.split(";", 1)[0].split("=", 1)[1]
+            for header in signed.headers.get_list("set-cookie")
+            if header.startswith(f"{SESSION_COOKIE}=")
+        )
+        who = await client.get("/_whoami", headers={"Cookie": f"{SESSION_COOKIE}={cookie}"})
+        assert who.status_code == 200, who.text
+        body = who.json()
+        assert body["kind"] == str(direct.kind)
+        assert body["name"] == direct.name
+        assert body["workspace"] == direct.workspace
+
+        with pytest.raises(Unauthorized) as direct_error:
+            await _header_principal(
+                harness.settings,
+                request,
+                "wrong",
+                tokens=None,
+                people=None,
+                via=Caller.API,
+                workspace="default",
+                hub=True,
+            )
+        refused = await client.post("/session", json={"api_key": "wrong"})
+        assert refused.status_code == 401
+        assert refused.json()["message"] == str(direct_error.value)
+
+
+def test_token_routes_are_marked_on_mcp_routes_not_matched_by_path_text() -> None:
+    marked = SimpleNamespace(path="/w/x/mcp", operation_id=None, allows_tokens=True)
+    unmarked = SimpleNamespace(path="/w/x/mcp/", operation_id=None)
+    request = StarletteRequest({"type": "http", "route": marked})
+    assert _token_route_allowed(request)
+    request = StarletteRequest({"type": "http", "route": unmarked})
+    assert not _token_route_allowed(request)
+
+
+async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
+
+        class Boom:
+            async def get(self, name: str) -> object:
+                raise RuntimeError("workspace lookup broke")
+
+        fake_state = SimpleNamespace(
+            people=None, workspace_services=Boom(), service=app.state.service
+        )
+        fake_app = SimpleNamespace(state=fake_state)
+        request = StarletteRequest(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/mcp",
+                "headers": [(b"authorization", b"Bearer udl_agent_x")],
+                "app": fake_app,
+            }
+        )
+        ctx: Context[dict[str, Any], Request] = Context(
+            request_context=ServerRequestContext(
+                session=ServerSession.__new__(ServerSession),
+                lifespan_context={},
+                protocol_version="2025-06-18",
+                method="tools/call",
+                request=request,
+            )
+        )
+        with pytest.raises(RuntimeError, match="workspace lookup broke"):
+            await _as_caller(ctx, app.state.service)
