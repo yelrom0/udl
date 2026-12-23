@@ -124,7 +124,9 @@ export function pageRule(
 		clean === "/invite" ||
 		clean === "/login" ||
 		clean === "/pair" ||
-		clean === "/panel"
+		clean === "/panel" ||
+		clean === "/authorize" ||
+		clean === "/device"
 	) {
 		return { area: null, needs: "read" };
 	}

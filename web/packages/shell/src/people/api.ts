@@ -7,12 +7,22 @@
 export class PeopleError extends Error {
 	readonly status: number;
 	readonly retryAfter: number | null;
+	readonly code: string | null;
+	readonly hint: string | null;
 
-	constructor(message: string, status = 0, retryAfter: number | null = null) {
+	constructor(
+		message: string,
+		status = 0,
+		retryAfter: number | null = null,
+		code: string | null = null,
+		hint: string | null = null,
+	) {
 		super(message);
 		this.name = "PeopleError";
 		this.status = status;
 		this.retryAfter = retryAfter;
+		this.code = code;
+		this.hint = hint;
 	}
 }
 
@@ -104,6 +114,32 @@ export interface PasskeyInviteStart {
 	readonly options: unknown;
 }
 
+export interface OAuthGrantInfo {
+	readonly id: string;
+	readonly client_name: string;
+	readonly workspace: string;
+	readonly scopes: readonly string[];
+	readonly created_at: string;
+	readonly last_used_at: string | null;
+}
+
+export interface OAuthRequestInfo {
+	readonly client_name: string;
+	readonly redirect_host: string;
+	readonly local: boolean;
+	readonly workspaces: readonly string[];
+	readonly scopes: readonly string[];
+	readonly approved: boolean;
+	readonly workspace: string | null;
+}
+
+export interface DevicePageInfo {
+	readonly client_name: string;
+	readonly name: string;
+	readonly scopes: readonly string[];
+	readonly workspaces: readonly string[];
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -154,7 +190,10 @@ function strings(value: unknown, what: string): string[] {
 	return list(value, what).map((item) => text(item, what));
 }
 
-function refusal(body: unknown, status: number): { message: string; retryAfter: number | null } {
+function refusal(
+	body: unknown,
+	status: number,
+): { message: string; retryAfter: number | null; code: string | null; hint: string | null } {
 	if (isObject(body)) {
 		const message =
 			typeof body.message === "string"
@@ -164,15 +203,9 @@ function refusal(body: unknown, status: number): { message: string; retryAfter: 
 					: null;
 		const hint = typeof body.hint === "string" ? body.hint : null;
 		const retryAfter = typeof body.retry_after === "number" ? body.retry_after : null;
+		const code = typeof body.code === "string" ? body.code : null;
 		if (message !== null) {
-			let said = message;
-			if (hint !== null && hint !== "") {
-				said += ` (${hint})`;
-			}
-			if (retryAfter !== null && retryAfter > 0) {
-				said += ` Try again in ${Math.ceil(retryAfter)} seconds.`;
-			}
-			return { message: said, retryAfter };
+			return { message, retryAfter, code, hint };
 		}
 	}
 	return {
@@ -181,6 +214,8 @@ function refusal(body: unknown, status: number): { message: string; retryAfter: 
 				? "Too many attempts; try again later."
 				: `udl answered ${status} without a message.`,
 		retryAfter: null,
+		code: null,
+		hint: null,
 	};
 }
 
@@ -214,22 +249,35 @@ async function request(
 		body = null;
 	}
 	if (!answer.ok) {
-		const { message, retryAfter } = refusal(body, answer.status);
-		throw new PeopleError(message, answer.status, retryAfter);
+		const { message, retryAfter, code, hint } = refusal(body, answer.status);
+		throw new PeopleError(message, answer.status, retryAfter, code, hint);
 	}
 	return body;
 }
 
 export function said(error: unknown): string {
+	if (error instanceof PeopleError) {
+		let text = error.message;
+		if (error.hint !== null && error.hint !== "") {
+			text += ` (${error.hint})`;
+		}
+		if (error.retryAfter !== null && error.retryAfter > 0) {
+			text += ` Try again in ${Math.ceil(error.retryAfter)} seconds.`;
+		}
+		return text;
+	}
 	if (error instanceof Error) {
 		return error.message;
 	}
 	return String(error);
 }
 
-export async function getMethods(): Promise<boolean> {
+export async function getMethods(): Promise<{ people: boolean; oauth: boolean }> {
 	const body = object(await request("/auth/methods"), "methods");
-	return flag(body.people, "people");
+	return {
+		people: flag(body.people, "people"),
+		oauth: flag(body.oauth, "oauth"),
+	};
 }
 
 export async function signInPerson(user: string, password: string, code: string): Promise<void> {
@@ -486,4 +534,80 @@ export async function removePasskey(credentialId: string): Promise<void> {
 	await request(`/auth/account/passkeys/${encodeURIComponent(credentialId)}`, {
 		method: "DELETE",
 	});
+}
+
+export async function getOAuthGrants(): Promise<OAuthGrantInfo[]> {
+	const body = object(await request("/auth/account/oauth/grants"), "connected programs");
+	return list(body.grants, "grants").map((item) => {
+		const grant = object(item, "connected program");
+		return {
+			id: text(grant.id, "program id"),
+			client_name: text(grant.client_name, "program name"),
+			workspace: text(grant.workspace, "workspace"),
+			scopes: strings(grant.scopes, "scopes"),
+			created_at: text(grant.created_at, "created_at"),
+			last_used_at: optionalText(grant.last_used_at, "last_used_at"),
+		};
+	});
+}
+
+export async function revokeOAuthGrant(id: string): Promise<void> {
+	await request(`/auth/account/oauth/grants/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function getOAuthRequest(id: string): Promise<OAuthRequestInfo> {
+	const body = object(
+		await request(`/auth/oauth/requests/${encodeURIComponent(id)}`),
+		"authorization request",
+	);
+	return {
+		client_name: text(body.client_name, "program name"),
+		redirect_host: text(body.redirect_host, "program host"),
+		local: flag(body.local, "local"),
+		workspaces: strings(body.workspaces, "workspaces"),
+		scopes: strings(body.scopes, "scopes"),
+		approved: flag(body.approved, "approved"),
+		workspace: optionalText(body.workspace, "workspace"),
+	};
+}
+
+export async function answerOAuthRequest(
+	id: string,
+	input: { allow: boolean; workspace?: string; scopes?: readonly string[] },
+): Promise<string> {
+	const body = object(
+		await request(`/auth/oauth/requests/${encodeURIComponent(id)}`, {
+			method: "POST",
+			body: input,
+		}),
+		"authorization answer",
+	);
+	return text(body.redirect_to, "redirect address");
+}
+
+export async function getDevicePage(code: string): Promise<DevicePageInfo> {
+	const body = object(
+		await request(`/auth/oauth/device?user_code=${encodeURIComponent(code)}`),
+		"device sign-in",
+	);
+	return {
+		client_name: text(body.client_name, "program name"),
+		name: text(body.name, "device name"),
+		scopes: strings(body.scopes, "scopes"),
+		workspaces: strings(body.workspaces, "workspaces"),
+	};
+}
+
+export async function answerDevice(
+	code: string,
+	input: { allow: boolean; workspace?: string; scopes?: readonly string[] },
+): Promise<string> {
+	const body = object(
+		await request("/auth/oauth/device", {
+			method: "POST",
+			body: { user_code: code, ...input },
+		}),
+		"device answer",
+	);
+	return text(body.status, "status");
 }

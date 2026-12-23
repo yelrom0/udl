@@ -38,7 +38,7 @@ import logging
 import secrets
 import socket
 import threading
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
@@ -51,7 +51,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 log = logging.getLogger(__name__)
@@ -106,6 +106,11 @@ class _Clearances:
         return token is not None and self.by_token.get(token) == user_agent
 
 
+async def _slowly(text: str, delay: float) -> AsyncGenerator[str]:
+    await asyncio.sleep(delay)
+    yield text
+
+
 class AntiBotSite:
     """The site, as an ASGI app (app()), and what it saw and gave."""
 
@@ -119,6 +124,8 @@ class AntiBotSite:
         """The Retry-After (seconds) /slow-down/ answers with."""
         self.rotate_sessions = False
         """Whether each /members/ page sets a new session (the one it was sent stops working)."""
+        self.slow_cleared_body = 0.0
+        """Seconds to wait before sending the cleared page's body (headers at once)."""
         self.port = 0
         self._lock = threading.Lock()
         self._counts: dict[tuple[str, str, str], int] = {}
@@ -220,6 +227,7 @@ class AntiBotSite:
             self._auto_clearances = _Clearances()
             self._sessions.clear()
         self.flaky, self.slow_down, self.retry_after, self.rotate_sessions = 2, 1, 1, False
+        self.slow_cleared_body = 0.0
 
     # -- the paths -----------------------------------------------------------------------------
 
@@ -244,11 +252,14 @@ class AntiBotSite:
             self._counts[key] = seen + 1
         return seen
 
-    def _html(self, request: Request, body: str, *, status: int = 200, **headers: str) -> Response:
+    def _page_html(self, request: Request, body: str, *, status: int = 200) -> str:
         visit = self._visit(request, status)
         # (Every page reports that it ran its JavaScript.)
         script = f'<script>fetch("/__js/{visit.number}", {{method: "POST"}})</script>'
-        page = body.replace("</body>", f"{script}</body>") if "</body>" in body else body + script
+        return body.replace("</body>", f"{script}</body>") if "</body>" in body else body + script
+
+    def _html(self, request: Request, body: str, *, status: int = 200, **headers: str) -> Response:
+        page = self._page_html(request, body, status=status)
         return Response(
             page,
             status,
@@ -301,7 +312,13 @@ class AntiBotSite:
         user_agent = request.headers.get("user-agent", "")
         if self._auto_clearances.valid(request.cookies.get(AUTO_CLEARANCE), user_agent):
             rest = request.path_params["rest"]
-            return self._html(request, _page(f"Auto-checked {rest}", "Cleared by itself."))
+            body = _page(f"Auto-checked {rest}", "Cleared by itself.")
+            if self.slow_cleared_body:
+                return StreamingResponse(
+                    _slowly(self._page_html(request, body), self.slow_cleared_body),
+                    media_type="text/html; charset=utf-8",
+                )
+            return self._html(request, body)
         presses = f"<script>setTimeout(pass, {AUTO_DELAY_MS});</script>"
         return self._html(
             request,

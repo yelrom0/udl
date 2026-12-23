@@ -9232,8 +9232,8 @@ export interface components {
         OAuthSettings: {
             /**
              * Enabled
-             * @description Whether the hub's remote MCP OAuth authorization server is on (off by default).
-             * @default false
+             * @description Whether the hub's remote MCP OAuth authorization server is on (on by default).
+             * @default true
              */
             enabled: boolean;
             /**

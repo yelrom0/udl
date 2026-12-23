@@ -11,7 +11,9 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccountRouteImport } from './routes/account'
+import { Route as AuthorizeRouteImport } from './routes/authorize'
 import { Route as DatabasesRouteImport } from './routes/databases'
+import { Route as DeviceRouteImport } from './routes/device'
 import { Route as InviteRouteImport } from './routes/invite'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as PairRouteImport } from './routes/pair'
@@ -40,9 +42,19 @@ const AccountRoute = AccountRouteImport.update({
   path: '/account',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthorizeRoute = AuthorizeRouteImport.update({
+  id: '/authorize',
+  path: '/authorize',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DatabasesRoute = DatabasesRouteImport.update({
   id: '/databases',
   path: '/databases',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeviceRoute = DeviceRouteImport.update({
+  id: '/device',
+  path: '/device',
   getParentRoute: () => rootRouteImport,
 } as any)
 const InviteRoute = InviteRouteImport.update({
@@ -134,7 +146,9 @@ const PanelPluginIdRoute = PanelPluginIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/account': typeof AccountRoute
+  '/authorize': typeof AuthorizeRoute
   '/databases': typeof DatabasesRoute
+  '/device': typeof DeviceRoute
   '/invite': typeof InviteRoute
   '/login': typeof LoginRoute
   '/pair': typeof PairRoute
@@ -156,7 +170,9 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/account': typeof AccountRoute
+  '/authorize': typeof AuthorizeRoute
   '/databases': typeof DatabasesRoute
+  '/device': typeof DeviceRoute
   '/invite': typeof InviteRoute
   '/login': typeof LoginRoute
   '/pair': typeof PairRoute
@@ -179,7 +195,9 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/account': typeof AccountRoute
+  '/authorize': typeof AuthorizeRoute
   '/databases': typeof DatabasesRoute
+  '/device': typeof DeviceRoute
   '/invite': typeof InviteRoute
   '/login': typeof LoginRoute
   '/pair': typeof PairRoute
@@ -203,7 +221,9 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/account'
+    | '/authorize'
     | '/databases'
+    | '/device'
     | '/invite'
     | '/login'
     | '/pair'
@@ -225,7 +245,9 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/account'
+    | '/authorize'
     | '/databases'
+    | '/device'
     | '/invite'
     | '/login'
     | '/pair'
@@ -247,7 +269,9 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/account'
+    | '/authorize'
     | '/databases'
+    | '/device'
     | '/invite'
     | '/login'
     | '/pair'
@@ -270,7 +294,9 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AccountRoute: typeof AccountRoute
+  AuthorizeRoute: typeof AuthorizeRoute
   DatabasesRoute: typeof DatabasesRoute
+  DeviceRoute: typeof DeviceRoute
   InviteRoute: typeof InviteRoute
   LoginRoute: typeof LoginRoute
   PairRoute: typeof PairRoute
@@ -306,11 +332,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AccountRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/authorize': {
+      id: '/authorize'
+      path: '/authorize'
+      fullPath: '/authorize'
+      preLoaderRoute: typeof AuthorizeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/databases': {
       id: '/databases'
       path: '/databases'
       fullPath: '/databases'
       preLoaderRoute: typeof DatabasesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/device': {
+      id: '/device'
+      path: '/device'
+      fullPath: '/device'
+      preLoaderRoute: typeof DeviceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/invite': {
@@ -438,7 +478,9 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AccountRoute: AccountRoute,
+  AuthorizeRoute: AuthorizeRoute,
   DatabasesRoute: DatabasesRoute,
+  DeviceRoute: DeviceRoute,
   InviteRoute: InviteRoute,
   LoginRoute: LoginRoute,
   PairRoute: PairRoute,

@@ -71,6 +71,7 @@ from udl.people.account import (
 from udl.people.credentials import consume_recovery_code, consume_totp
 from udl.people.grants import manageable_areas, readable_areas, statements_for
 from udl.people.lockout import Lockout
+from udl.people.oauth_server import OAuthServer
 from udl.people.principals import current_principal
 from udl.people.records import (
     AccessToken,
@@ -255,7 +256,13 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
     """Add the people sign-in and account routes to `app` (and `/auth/methods` everywhere)."""
 
     async def auth_methods(_request: Request) -> Response:
-        return JSONResponse({"people": app.state.workspace_services is not None}, headers=_NO_STORE)
+        return JSONResponse(
+            {
+                "people": app.state.workspace_services is not None,
+                "oauth": getattr(app.state, "oauth_server", None) is not None,
+            },
+            headers=_NO_STORE,
+        )
 
     app.router.routes.insert(0, Route("/auth/methods", no_tokens(auth_methods), methods=["GET"]))
     services = app.state.workspace_services
@@ -985,6 +992,25 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         await revoke_own_token(hub, user, token_id, clock=clock)
         return answer(request, {"revoked": True})
 
+    async def list_oauth_grants(request: Request) -> Response:
+        user, _session = await current_person(request)
+        server: OAuthServer | None = getattr(app.state, "oauth_server", None)
+        grants = await server.list_grants(user) if server is not None else []
+        return answer(request, {"grants": grants})
+
+    async def revoke_oauth_grant(request: Request) -> Response:
+        user, _session = await current_person(request)
+        server: OAuthServer | None = getattr(app.state, "oauth_server", None)
+        if server is None:
+            raise DoesNotExist("No such connected program")
+        try:
+            grant_id = UUID(request.path_params["grant_id"])
+        except ValueError as error:
+            raise DoesNotExist("No such connected program") from error
+        if not await server.revoke_grant(user, grant_id):
+            raise DoesNotExist("No such connected program")
+        return answer(request, {"revoked": True})
+
     async def list_passkeys(request: Request) -> Response:
         user, _session = await current_person(request)
         credentials = await passkeys().for_user(user.handle, user_id=user.id)
@@ -1026,6 +1052,12 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         Route(
             "/auth/account/tokens/{token_id}",
             no_tokens(revoke_token),
+            methods=["DELETE"],
+        ),
+        Route("/auth/account/oauth/grants", no_tokens(list_oauth_grants), methods=["GET"]),
+        Route(
+            "/auth/account/oauth/grants/{grant_id}",
+            no_tokens(revoke_oauth_grant),
             methods=["DELETE"],
         ),
         Route("/auth/account/passkeys", no_tokens(list_passkeys), methods=["GET"]),

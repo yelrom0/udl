@@ -167,6 +167,17 @@ def _is_local(host: str) -> bool:
         return False
 
 
+def hub_client(url: str) -> httpx.AsyncClient:
+    """An HTTP client for a hub: it never follows a redirect, and does not pick up a proxy
+    from the environment for a hub on this machine."""
+    host = urlsplit(url).hostname or ""
+    return httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=httpx.Timeout(30.0),
+        trust_env=not _is_local(host),
+    )
+
+
 def validate_hub_url(url: str) -> str:
     """The hub's URL, normalised (no trailing slash). Raises ConfigError when it is not https
     (or http to this machine's loopback)."""
