@@ -27,10 +27,11 @@ from udl.config import Settings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
-from udl.errors import AlreadyExists, DoesNotExist, NotAllowed
+from udl.errors import AlreadyExists, ConfigError, DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.operations import (
     CreateTokenRequest,
+    DeleteWorkspaceRequest,
     DisableUserRequest,
     EnableUserRequest,
     GetMeRequest,
@@ -62,6 +63,7 @@ from udl.people.records import (
     UserStatus,
 )
 from udl.people.sessions import PersonSessions
+from udl.people.tokens import AccessTokens
 from udl.plugins.apps.orch.records import Project, ProjectMember
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
@@ -201,8 +203,11 @@ async def test_a_workspace_admin_manages_users_and_invites_in_their_workspace_on
 
     listed = await call(hub, "list_users", ListUsersRequest(workspace="a"), alice)
     assert [one.handle for one in listed.users] == ["alice", "bob", "carol"]
-    shown = await call(hub, "get_user", GetUserRequest(workspace="a", user="carol"), alice)
-    assert shown.role is Role.MEMBER
+    root = user_who("root", "a", hub_admin=True)
+    shown = await call(hub, "get_user", GetUserRequest(user="carol"), root)
+    assert shown.email == "carol@example.com"
+    with pytest.raises(NotAllowed):
+        await call(hub, "get_user", GetUserRequest(user="carol"), alice)
 
     # (Alice is only a member in b, so managing b is refused.)
     with pytest.raises(NotAllowed):
@@ -369,8 +374,9 @@ async def test_an_agent_or_chat_is_refused_even_for_its_owner(hub: Hub) -> None:
     await add_user(hub, "alice", Role.OWNER)
     for kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
         who = Principal(kind=kind, name="bot", on_behalf_of=OWNER)
+        me = await call(hub, "get_me", GetMeRequest(), who)
+        assert me.kind is kind
         for name, request in (
-            ("get_me", GetMeRequest()),
             ("list_users", ListUsersRequest(workspace="a")),
             ("set_hub_admin", SetHubAdminRequest(user="alice", hub_admin=True)),
         ):
@@ -450,7 +456,7 @@ async def test_only_a_hub_admin_manages_another_users_tokens(hub: Hub) -> None:
     assert [one.id for one in all_listed.tokens] == [issued.access_token.id]
 
     # (Alice cannot revoke Bob's token by id either.)
-    with pytest.raises(NotAllowed):
+    with pytest.raises(DoesNotExist):
         await call(
             hub,
             "revoke_token",
@@ -509,3 +515,172 @@ async def test_the_owner_lists_no_sessions(hub: Hub) -> None:
     assert listed.sessions == []
     with pytest.raises(DoesNotExist):
         await call(hub, "revoke_session", RevokeSessionRequest(session_id=uuid4()))
+
+
+async def test_list_users_without_a_workspace_is_for_hub_admins_only(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    await add_user(hub, "bob", Role.MEMBER)
+    await add_user(hub, "carol", Role.MEMBER, email="carol@example.com")
+    root = user_who("root", "a", hub_admin=True)
+    listed = await call(hub, "list_users", ListUsersRequest(), root)
+    assert [one.handle for one in listed.users] == ["alice", "bob", "carol"]
+    assert all(one.email and one.status and one.hub_admin is not None for one in listed.users)
+    with pytest.raises(NotAllowed):
+        await call(hub, "list_users", ListUsersRequest(), user_who("alice", "a"))
+
+
+async def test_a_member_sees_handles_and_roles_but_not_email_status_or_hub_admin(
+    hub: Hub,
+) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    await add_user(hub, "bob", Role.MEMBER)
+    await add_user(hub, "carol", Role.MEMBER)
+    member = user_who("bob", "a")
+    listed = await call(hub, "list_users", ListUsersRequest(workspace="a"), member)
+    by_handle = {one.handle: one for one in listed.users}
+    assert by_handle["alice"].role is Role.ADMIN
+    assert by_handle["bob"].email is None
+    assert by_handle["bob"].status is None
+    assert by_handle["bob"].hub_admin is None
+
+    admin = user_who("alice", "a")
+    admin_listed = await call(hub, "list_users", ListUsersRequest(workspace="a"), admin)
+    by_handle = {one.handle: one for one in admin_listed.users}
+    assert by_handle["bob"].email == "bob@example.com"
+    assert by_handle["bob"].status is UserStatus.ACTIVE
+    assert by_handle["bob"].hub_admin is False
+
+
+async def test_a_workspace_limited_token_cannot_leave_its_workspaces(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    await add_user(hub, "bob", Role.MEMBER)
+    await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    assert hub.ops is not None
+    await hub.ops.hub.upsert_record(Membership(user="alice", workspace="b", role=Role.ADMIN))
+    limited = user_who(
+        "alice",
+        "a",
+        hub_admin=True,
+        scopes=frozenset({"admin"}),
+        workspaces=frozenset({"a"}),
+    )
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "invite_user",
+            InviteUserRequest(workspace="b", email="new@example.com"),
+            limited,
+        )
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "set_hub_admin",
+            SetHubAdminRequest(user="bob", hub_admin=True),
+            limited,
+        )
+    with pytest.raises(NotAllowed):
+        await call(hub, "delete_workspace", DeleteWorkspaceRequest(name="a", confirm="a"), limited)
+    with pytest.raises(NotAllowed):
+        await call(hub, "list_users", ListUsersRequest(), limited)
+    # (A limited token cannot revoke another user's token by its id.)
+    bob_token = await AccessTokens(hub.ops.hub, clock=hub.clock).issue(
+        "bob", "bob-laptop", scopes=["read"]
+    )
+    with pytest.raises(DoesNotExist):
+        await call(
+            hub,
+            "revoke_token",
+            RevokeTokenRequest(token_id=bob_token.access_token.id),
+            limited,
+        )
+    assert await AccessTokens(hub.ops.hub, clock=hub.clock).verify(bob_token.token) is not None
+    # (Unlimited token can invite into b; limited token can still work in a.)
+    allowed = await call(
+        hub,
+        "invite_user",
+        InviteUserRequest(workspace="a", email="ok@example.com"),
+        limited,
+    )
+    assert allowed.workspace == "a"
+
+
+async def test_invite_replaces_an_earlier_invite_and_needs_a_public_url(
+    hub: Hub, tmp_path: Path
+) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    alice = user_who("alice", "a")
+    first = await call(
+        hub,
+        "invite_user",
+        InviteUserRequest(workspace="a", email="new@example.com"),
+        alice,
+    )
+    second = await call(
+        hub,
+        "invite_user",
+        InviteUserRequest(workspace="a", email="new@example.com"),
+        alice,
+    )
+    assert first.link != second.link
+    assert hub.ops is not None
+    invites = await hub.ops.hub.list_records(
+        Invite, RecordQuery(where={"email": "new@example.com"})
+    )
+    assert len(invites) == 1
+    assert invites[0].id == second.id
+    listed = await call(hub, "list_invites", ListInvitesRequest(workspace="a"), alice)
+    assert [one.id for one in listed.invites] == [second.id]
+
+    (tmp_path / "bare").mkdir()
+    bare = Hub(tmp_path / "bare")
+    bare.settings = hub_config(tmp_path / "bare").model_copy(
+        update={"hub": hub_config(tmp_path / "bare").hub.model_copy(update={"public_url": None})}
+    )
+    await bare.open()
+    try:
+        await add_user(bare, "alice", Role.ADMIN)
+        with pytest.raises(ConfigError, match="public"):
+            await call(
+                bare,
+                "invite_user",
+                InviteUserRequest(workspace="a", email="x@example.com"),
+                user_who("alice", "a"),
+            )
+    finally:
+        await bare.close()
+
+
+async def test_disabling_a_user_ends_their_sessions_and_tokens_and_cannot_be_self(
+    hub: Hub,
+) -> None:
+    alice = await add_user(hub, "alice", Role.ADMIN, hub_admin=True)
+    bob = await add_user(hub, "bob", Role.MEMBER)
+    assert hub.ops is not None
+    sessions = PersonSessions(hub.ops.hub, clock=hub.clock)
+    session_token = await sessions.sign_in(bob)
+    issued = await AccessTokens(hub.ops.hub, clock=hub.clock).issue(
+        "bob", "laptop", scopes=["read"]
+    )
+    root = user_who("alice", "a", hub_admin=True, user_id=alice.id)
+    with pytest.raises(NotAllowed):
+        await call(hub, "disable_user", DisableUserRequest(user="alice"), root)
+    disabled = await call(hub, "disable_user", DisableUserRequest(user="bob"), root)
+    assert disabled.status is UserStatus.DISABLED
+    assert await sessions.check(session_token, slide=False) is None
+    assert await AccessTokens(hub.ops.hub).verify(issued.token) is None
+    enabled = await call(hub, "enable_user", EnableUserRequest(user="bob"), root)
+    assert enabled.status is UserStatus.ACTIVE
+    assert await sessions.check(session_token, slide=False) is None
+    assert await AccessTokens(hub.ops.hub).verify(issued.token) is None
+
+
+async def test_nobody_changes_their_own_hub_admin_rights(hub: Hub) -> None:
+    alice = await add_user(hub, "alice", Role.ADMIN, hub_admin=True)
+    root = user_who("alice", "a", hub_admin=True, user_id=alice.id)
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "set_hub_admin",
+            SetHubAdminRequest(user="alice", hub_admin=False),
+            root,
+        )

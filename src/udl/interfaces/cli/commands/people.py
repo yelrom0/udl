@@ -80,9 +80,9 @@ def list_users(
     workspace: WorkspaceOption = None,
     as_json: JsonOption = False,
 ) -> None:
-    """List a workspace's users."""
+    """List a workspace's users, or every user on the hub (hub admins)."""
     if ctx.invoked_subcommand is None:
-        _call(ctx, "list_users", {"workspace": _workspace(ctx, workspace)}, as_json)
+        _call(ctx, "list_users", {"workspace": workspace}, as_json)
 
 
 mark(list_users, "list_users")
@@ -92,16 +92,10 @@ mark(list_users, "list_users")
 def show_user(
     ctx: typer.Context,
     user: str,
-    workspace: WorkspaceOption = None,
     as_json: JsonOption = False,
 ) -> None:
-    """Show one user, seen from a workspace."""
-    _call(
-        ctx,
-        "get_user",
-        {"workspace": _workspace(ctx, workspace), "user": user},
-        as_json,
-    )
+    """Show one user on the hub."""
+    _call(ctx, "get_user", {"user": user}, as_json)
 
 
 mark(show_user, "get_user")
@@ -239,7 +233,7 @@ def set_hub_admin(
     hub_admin: Annotated[
         bool,
         typer.Option("--hub-admin/--no-hub-admin", help="Whether they are a hub admin."),
-    ] = False,
+    ],
     as_json: JsonOption = False,
 ) -> None:
     """Make a user a hub admin, or take it away."""

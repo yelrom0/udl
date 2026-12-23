@@ -45,9 +45,11 @@ class Me(_Frozen):
 
 
 class ListUsersRequest(_Frozen):
-    """The users who are members of a workspace."""
+    """The users who are members of a workspace, or every user on the hub."""
 
-    workspace: WorkspaceName = Field(description="The workspace to list members of.")
+    workspace: WorkspaceName | None = Field(
+        default=None, description="The workspace to list members of (None: every hub user)."
+    )
 
 
 class UserSummary(_Frozen):
@@ -56,9 +58,15 @@ class UserSummary(_Frozen):
     id: UUID = Field(description="The user's id.")
     handle: UserHandle = Field(description="The user's handle.")
     display_name: str = Field(default="", description="The user's display name.")
-    email: str | None = Field(default=None, description="The user's email address.")
-    status: UserStatus = Field(description="Where the account is.")
-    hub_admin: bool = Field(default=False, description="Whether the user is a hub admin.")
+    email: str | None = Field(
+        default=None, description="The user's email address (only to people.admin)."
+    )
+    status: UserStatus | None = Field(
+        default=None, description="Where the account is (only to people.admin)."
+    )
+    hub_admin: bool | None = Field(
+        default=None, description="Whether the user is a hub admin (only to people.admin)."
+    )
     role: Role | None = Field(default=None, description="Their role in the workspace, if a member.")
 
 
@@ -69,9 +77,8 @@ class UserList(_Frozen):
 
 
 class GetUserRequest(_Frozen):
-    """One user, seen from a workspace."""
+    """One user on the hub."""
 
-    workspace: WorkspaceName = Field(description="The workspace to see the user from.")
     user: UserHandle = Field(description="The user's handle.")
 
 

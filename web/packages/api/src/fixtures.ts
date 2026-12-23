@@ -322,9 +322,7 @@ export const fixtures = {
 			{
 				"display_name": "",
 				"handle": "text",
-				"hub_admin": false,
-				"id": "text",
-				"status": "invited"
+				"id": "text"
 			}
 		]
 	} satisfies components["schemas"]["UserList"],

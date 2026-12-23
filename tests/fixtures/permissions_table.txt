@@ -39,7 +39,7 @@ owner	get_secrets_status	settings.read	workspace	True
 owner	get_site	downloads.read	workspace	True
 owner	get_status	automations.read	workspace	True
 owner	get_subscription	automations.read	workspace	True
-owner	get_user	people.read	workspace	True
+owner	get_user	hub.admin	hub	False
 owner	get_workspace	hub.admin	hub	False
 owner	github_comment	github.write	workspace	True
 owner	github_get_pull	github.read	workspace	True
@@ -271,7 +271,7 @@ admin	get_secrets_status	settings.read	workspace	True
 admin	get_site	downloads.read	workspace	True
 admin	get_status	automations.read	workspace	True
 admin	get_subscription	automations.read	workspace	True
-admin	get_user	people.read	workspace	True
+admin	get_user	hub.admin	hub	False
 admin	get_workspace	hub.admin	hub	False
 admin	github_comment	github.write	workspace	True
 admin	github_get_pull	github.read	workspace	True
@@ -503,7 +503,7 @@ member	get_secrets_status	settings.read	workspace	True
 member	get_site	downloads.read	workspace	True
 member	get_status	automations.read	workspace	True
 member	get_subscription	automations.read	workspace	True
-member	get_user	people.read	workspace	True
+member	get_user	hub.admin	hub	False
 member	get_workspace	hub.admin	hub	False
 member	github_comment	github.write	workspace	True
 member	github_get_pull	github.read	workspace	True
@@ -735,7 +735,7 @@ guest	get_secrets_status	settings.read	workspace	False
 guest	get_site	downloads.read	workspace	False
 guest	get_status	automations.read	workspace	False
 guest	get_subscription	automations.read	workspace	False
-guest	get_user	people.read	workspace	False
+guest	get_user	hub.admin	hub	False
 guest	get_workspace	hub.admin	hub	False
 guest	github_comment	github.write	workspace	False
 guest	github_get_pull	github.read	workspace	False
@@ -967,7 +967,7 @@ guest (project demo)	get_secrets_status	settings.read	workspace	False
 guest (project demo)	get_site	downloads.read	workspace	False
 guest (project demo)	get_status	automations.read	workspace	False
 guest (project demo)	get_subscription	automations.read	workspace	False
-guest (project demo)	get_user	people.read	workspace	False
+guest (project demo)	get_user	hub.admin	hub	False
 guest (project demo)	get_workspace	hub.admin	hub	False
 guest (project demo)	github_comment	github.write	workspace	False
 guest (project demo)	github_get_pull	github.read	workspace	False
@@ -1199,7 +1199,7 @@ maintainer (project demo)	get_secrets_status	settings.read	workspace	False
 maintainer (project demo)	get_site	downloads.read	workspace	False
 maintainer (project demo)	get_status	automations.read	workspace	False
 maintainer (project demo)	get_subscription	automations.read	workspace	False
-maintainer (project demo)	get_user	people.read	workspace	False
+maintainer (project demo)	get_user	hub.admin	hub	False
 maintainer (project demo)	get_workspace	hub.admin	hub	False
 maintainer (project demo)	github_comment	github.write	workspace	False
 maintainer (project demo)	github_get_pull	github.read	workspace	False
@@ -1431,7 +1431,7 @@ contributor (project demo)	get_secrets_status	settings.read	workspace	False
 contributor (project demo)	get_site	downloads.read	workspace	False
 contributor (project demo)	get_status	automations.read	workspace	False
 contributor (project demo)	get_subscription	automations.read	workspace	False
-contributor (project demo)	get_user	people.read	workspace	False
+contributor (project demo)	get_user	hub.admin	hub	False
 contributor (project demo)	get_workspace	hub.admin	hub	False
 contributor (project demo)	github_comment	github.write	workspace	False
 contributor (project demo)	github_get_pull	github.read	workspace	False
@@ -1663,7 +1663,7 @@ viewer (project demo)	get_secrets_status	settings.read	workspace	False
 viewer (project demo)	get_site	downloads.read	workspace	False
 viewer (project demo)	get_status	automations.read	workspace	False
 viewer (project demo)	get_subscription	automations.read	workspace	False
-viewer (project demo)	get_user	people.read	workspace	False
+viewer (project demo)	get_user	hub.admin	hub	False
 viewer (project demo)	get_workspace	hub.admin	hub	False
 viewer (project demo)	github_comment	github.write	workspace	False
 viewer (project demo)	github_get_pull	github.read	workspace	False
