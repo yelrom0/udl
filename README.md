@@ -119,8 +119,9 @@ one doesn't match.
 | `postgres` | the `postgres` database plugin (psycopg) |
 | `mongodb` | the `mongodb` database plugin (pymongo) |
 
-Combine extras as `scripts/install-tool.sh browser,postgres`. Run the script again after `uv.lock`
-changes. After you change udl's dependencies or entry points yourself, run `uv lock` first.
+Combine extras as `scripts/install-tool.sh browser,postgres`. The script replaces the udl that is
+installed, so name every extra you use, and each plugin you added with `--with`. Run it again after
+`uv.lock` changes. After you change udl's dependencies or entry points yourself, run `uv lock` first.
 
 `udl plugins list` shows which plugins can run and what is missing for the rest. The http
 downloader can also use `curl` or `wget` when they are installed.
