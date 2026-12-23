@@ -13,6 +13,7 @@ import importlib
 import logging
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from typing import Protocol
 
 # Package Imports
 import pytest
@@ -22,14 +23,20 @@ from pytest_httpserver import HTTPServer
 from support.fixture_site import FixtureSite, Page
 from support.gallerydl_extractors import udltest_options
 from udl.errors import AuthRequired, Cancelled, ErrorCode, ExtractionFailed
+from udl.plugins.downloaders import gallerydl
 from udl.plugins.downloaders.base import CancelToken, DownloadContext, ProbeContext
 from udl.plugins.downloaders.gallerydl import (
     GalleryDlDownloader,
     GalleryDlMode,
     GalleryDlOptions,
-    NewFiles,
 )
 from udl.process import ProcessResult
+
+
+class _NewFilesLike(Protocol):
+    def __init__(self, folder: Path) -> None: ...
+
+    def size(self) -> int: ...
 
 
 @pytest.fixture(params=list(GalleryDlMode))
@@ -194,7 +201,8 @@ def test_the_size_ignores_a_file_gone_before_it_is_measured(
 ) -> None:
     kept = tmp_path / "kept.mp4"
     gone = tmp_path / "gone.mp4.part"
-    written = NewFiles(tmp_path)
+    new_files: type[_NewFilesLike] = vars(gallerydl)["_NewFiles"]
+    written = new_files(tmp_path)
     kept.write_bytes(b"12345")
     monkeypatch.setattr(written, "_files", lambda: [kept, gone])
 
@@ -208,7 +216,7 @@ async def test_a_tick_that_meets_a_file_gone_before_its_size_succeeds(
     gone = tmp_path / "sample.mp4.part"
     calls = 0
 
-    def files(_self: NewFiles) -> list[Path]:
+    def files(_self: _NewFilesLike) -> list[Path]:
         nonlocal calls
         calls += 1
         return [] if calls == 1 else [sample, gone]
@@ -224,7 +232,7 @@ async def test_a_tick_that_meets_a_file_gone_before_its_size_succeeds(
         on_tick()
         return ProcessResult(returncode=0, stdout=f"{sample}\n", stderr="")
 
-    monkeypatch.setattr(NewFiles, "_files", files)
+    monkeypatch.setattr("udl.plugins.downloaders.gallerydl._NewFiles._files", files)
     monkeypatch.setattr("udl.plugins.downloaders.gallerydl.run_process", fake_run_process)
     ctx = DownloadContext(url="https://example.com/x", output_dir=tmp_path)
 

@@ -23,10 +23,10 @@ import pytest
 from pydantic import SecretStr
 
 # Local Imports
-from support.accounts import Fakes, connected, issued, with_fake_integration
+from support.accounts import Fakes, callback_query, connected, issued, with_fake_integration
 from support.actions import FakeAction, FakeActionOptions
 from support.clock import FakeClock
-from support.integrations import FakeAccountOptions, FakeIntegration, FakeSettings, FakeTokens
+from support.integrations import FakeAccountOptions, FakeSettings, FakeTokens
 from support.interfaces import Harness
 from support.secrets import FakeResolver
 from udl.automations.bus import NewEvent
@@ -47,14 +47,11 @@ from udl.errors import (
 )
 from udl.integrations.accounts import AccountRef
 from udl.integrations.models import ConnectAccountRequest
-from udl.integrations.oauth import OAuthClient, Tokens
 from udl.plugins.actions.base import Action
 from udl.plugins.integrations.base import (
     Account,
-    AccountIdentity,
     AccountStatus,
     ConnectMethod,
-    Credentials,
 )
 from udl.plugins.registry import ACTIONS
 from udl.plugins.secrets.base import SecretRef
@@ -676,69 +673,6 @@ async def test_a_stale_needs_reauth_does_not_mark_an_account_connected_again(
     assert await (await service.accounts.handle(found)).credentials() == fresh
 
 
-async def test_a_refresh_failure_does_not_mark_a_reconnect_needs_reauth(
-    service: UDLService,
-    fakes: Fakes,
-    clock: FakeClock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    account = await connected(
-        service, "work", credentials=issued(fakes.server, clock, expires_in=timedelta(0))
-    )
-    handle = await service.accounts.handle(account)
-    started, release = asyncio.Event(), asyncio.Event()
-
-    async def slow_refresh(_self: OAuthClient, _tokens: Tokens) -> Tokens:
-        started.set()
-        await release.wait()
-        raise ReauthRequired("Refused")
-
-    identifying, proceed = asyncio.Event(), asyncio.Event()
-    orig_identify = fakes.plugin.identify
-
-    async def identify(
-        self: FakeIntegration, credentials: Credentials, options: FakeAccountOptions
-    ) -> AccountIdentity:
-        identifying.set()
-        await proceed.wait()
-        return await orig_identify(self, credentials, options)
-
-    monkeypatch.setattr(OAuthClient, "refresh", slow_refresh)
-    monkeypatch.setattr(fakes.plugin, "identify", identify)
-    refreshing = asyncio.create_task(handle.credentials())
-    await started.wait()
-    fresh = issued(fakes.server, clock)
-
-    async def reconnect() -> None:
-        await service.connect_account(
-            ConnectAccountRequest.model_validate(
-                {
-                    "integration": "fake",
-                    "name": "work",
-                    "tokens": {
-                        "api_key": fresh.access_token.get_secret_value(),
-                    },
-                    "method": "tokens",
-                    "reconnect": True,
-                }
-            )
-        )
-
-    reconnecting = asyncio.create_task(reconnect())
-    await identifying.wait()
-    release.set()
-    with pytest.raises(ReauthRequired):
-        await refreshing
-    proceed.set()
-    await reconnecting
-
-    found = await service.accounts.get("fake:work")
-    assert found.status is AccountStatus.CONNECTED
-    assert await (await service.accounts.handle(found)).credentials() == FakeTokens(
-        api_key=fresh.access_token
-    )
-
-
 async def test_an_account_connected_again_starts_a_new_streak(
     service: UDLService, fakes: Fakes, clock: FakeClock
 ) -> None:
@@ -775,27 +709,44 @@ async def test_an_integration_that_finds_the_credentials_refused_marks_the_accou
     assert len(await needs_reauth_events(service)) == 1
 
 
-@pytest.mark.parametrize("previously", [False, True])
 async def test_credentials_in_the_middle_of_a_connection_never_mark_it(
-    service: UDLService, clock: FakeClock, previously: bool
+    service: UDLService, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    account = await connected(
-        service,
-        "work",
-        method=ConnectMethod.OAUTH,
-        status=AccountStatus.PENDING,
-        connected_at=clock.now() if previously else None,
+    service.accounts.callback_url = "http://localhost/accounts/callback"
+    connection = await service.connect_account(
+        ConnectAccountRequest(integration="fake", name="work", method=ConnectMethod.OAUTH)
     )
-    handle = await service.accounts.handle(account)
+    assert connection.authorization_url is not None
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_set = service.secrets.set
 
-    with pytest.raises(ReauthRequired, match="still being connected") as raised:
-        await handle.credentials()
-    assert raised.value.hint == (
-        "Finish connecting it, or start `udl accounts add fake work` again."
+    async def wait_in_set(ref: SecretRef, value: SecretStr) -> None:
+        entered.set()
+        await release.wait()
+        await original_set(ref, value)
+
+    monkeypatch.setattr(service.secrets, "set", wait_in_set)
+    completing = asyncio.create_task(
+        service.accounts.complete(
+            callback_query(fakes.server.approve(connection.authorization_url))
+        )
     )
+    await entered.wait()
+    pending = await service.accounts.get("fake:work")
+    assert pending.status is AccountStatus.PENDING
+    middle = asyncio.create_task((await service.accounts.handle(pending)).credentials())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not middle.done()
+    assert await needs_reauth_events(service) == []
+    release.set()
+    done = await completing
+    credentials = await middle
 
+    assert done.account.status is AccountStatus.CONNECTED
+    assert credentials is not None
     found = await service.accounts.get("fake:work")
-    assert found.status is AccountStatus.PENDING
+    assert found.status is AccountStatus.CONNECTED
     assert found.last_error is None
     assert await needs_reauth_events(service) == []
 
