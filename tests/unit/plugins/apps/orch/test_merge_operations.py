@@ -32,8 +32,8 @@ from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginError, PluginFailed
 from udl.hosts import Host
-from udl.interfaces.security import Principal as Caller
-from udl.interfaces.security import PrincipalKind, current_principal
+from udl.people.principals import Principal as Caller
+from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.base import AppPlugin, AppRecords, AppSettings
 from udl.plugins.apps.orch.models import (
     DONE,

@@ -45,6 +45,7 @@ from udl.errors import (
     Unauthorized,
 )
 from udl.hub.records import WorkspaceName
+from udl.interfaces.security import no_tokens
 from udl.interfaces.web.sessions import (
     authenticate,
     browser_label,
@@ -52,6 +53,7 @@ from udl.interfaces.web.sessions import (
     client_of,
     renew_session_cookie,
     set_person_session_cookie,
+    tokens_for_request,
 )
 from udl.people.credentials import consume_recovery_code, consume_totp
 from udl.people.lockout import Lockout
@@ -241,7 +243,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
     async def auth_methods(_request: Request) -> Response:
         return JSONResponse({"people": app.state.workspace_services is not None}, headers=_NO_STORE)
 
-    app.router.routes.insert(0, Route("/auth/methods", auth_methods, methods=["GET"]))
+    app.router.routes.insert(0, Route("/auth/methods", no_tokens(auth_methods), methods=["GET"]))
     services = app.state.workspace_services
     if services is None:
         return
@@ -287,10 +289,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         return response
 
     async def current_person(request: Request) -> tuple[User, PersonSession]:
-        service = request.app.state.service
-        from udl.plugins.apps.orch.tokens import tokens_for
-
-        principal = await authenticate(settings, request, tokens=tokens_for(service))
+        principal = await authenticate(settings, request, tokens=tokens_for_request(request))
         if not principal.is_user or principal.user_id is None:
             raise Unauthorized(
                 "Sign in with a hub account",
@@ -800,15 +799,19 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 )
             await delete_secret(existing.secret)
         else:
-            await hub.upsert_record(
-                TotpCredential(
-                    user=user.handle,
-                    user_id=user.id,
-                    secret=ref,
-                    confirmed=False,
-                    recovery_hashes=recovery_hashes,
+            try:
+                await hub.upsert_record(
+                    TotpCredential(
+                        user=user.handle,
+                        user_id=user.id,
+                        secret=ref,
+                        confirmed=False,
+                        recovery_hashes=recovery_hashes,
+                    )
                 )
-            )
+            except Exception:
+                await delete_secret(ref)
+                raise
         return answer(request, {"secret": secret, "recovery_codes": codes})
 
     async def totp_confirm(request: Request) -> Response:
@@ -963,26 +966,40 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         return answer(request, {"removed": True})
 
     for route in (
-        Route("/auth/sign-in", sign_in, methods=["POST"]),
-        Route("/auth/invite/lookup", invite_lookup, methods=["POST"]),
-        Route("/auth/invite/password/options", invite_password_options, methods=["POST"]),
-        Route("/auth/invite/accept", invite_accept_password, methods=["POST"]),
-        Route("/auth/invite/passkey/options", invite_passkey_options, methods=["POST"]),
-        Route("/auth/invite/passkey/verify", invite_passkey_verify, methods=["POST"]),
-        Route("/auth/account", account, methods=["GET"]),
-        Route("/auth/account/password", change_password, methods=["POST"]),
-        Route("/auth/account/totp/setup", totp_setup, methods=["POST"]),
-        Route("/auth/account/totp/confirm", totp_confirm, methods=["POST"]),
-        Route("/auth/account/sessions", list_sessions, methods=["GET"]),
-        Route("/auth/account/sessions/sign-out-others", sign_out_others, methods=["POST"]),
-        Route("/auth/account/sessions/{session_id}", revoke_session, methods=["DELETE"]),
-        Route("/auth/account/tokens", list_tokens, methods=["GET"]),
-        Route("/auth/account/tokens", create_token, methods=["POST"]),
-        Route("/auth/account/tokens/{token_id}", revoke_token, methods=["DELETE"]),
-        Route("/auth/account/passkeys", list_passkeys, methods=["GET"]),
+        Route("/auth/sign-in", no_tokens(sign_in), methods=["POST"]),
+        Route("/auth/invite/lookup", no_tokens(invite_lookup), methods=["POST"]),
+        Route(
+            "/auth/invite/password/options", no_tokens(invite_password_options), methods=["POST"]
+        ),
+        Route("/auth/invite/accept", no_tokens(invite_accept_password), methods=["POST"]),
+        Route("/auth/invite/passkey/options", no_tokens(invite_passkey_options), methods=["POST"]),
+        Route("/auth/invite/passkey/verify", no_tokens(invite_passkey_verify), methods=["POST"]),
+        Route("/auth/account", no_tokens(account), methods=["GET"]),
+        Route("/auth/account/password", no_tokens(change_password), methods=["POST"]),
+        Route("/auth/account/totp/setup", no_tokens(totp_setup), methods=["POST"]),
+        Route("/auth/account/totp/confirm", no_tokens(totp_confirm), methods=["POST"]),
+        Route("/auth/account/sessions", no_tokens(list_sessions), methods=["GET"]),
+        Route(
+            "/auth/account/sessions/sign-out-others",
+            no_tokens(sign_out_others),
+            methods=["POST"],
+        ),
+        Route(
+            "/auth/account/sessions/{session_id}",
+            no_tokens(revoke_session),
+            methods=["DELETE"],
+        ),
+        Route("/auth/account/tokens", no_tokens(list_tokens), methods=["GET"]),
+        Route("/auth/account/tokens", no_tokens(create_token), methods=["POST"]),
+        Route(
+            "/auth/account/tokens/{token_id}",
+            no_tokens(revoke_token),
+            methods=["DELETE"],
+        ),
+        Route("/auth/account/passkeys", no_tokens(list_passkeys), methods=["GET"]),
         Route(
             "/auth/account/passkeys/{credential_id}",
-            remove_passkey,
+            no_tokens(remove_passkey),
             methods=["DELETE"],
         ),
     ):

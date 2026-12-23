@@ -24,7 +24,8 @@ from support.engine import databases, registry, settings
 from support.interfaces import Harness
 from udl.config import APISettings
 from udl.errors import DoesNotExist, NotAllowed
-from udl.interfaces.security import AGENT_PREFIX, Principal, PrincipalKind
+from udl.interfaces.security import AGENT_PREFIX
+from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers
 from udl.plugins.apps.orch.records import (
@@ -159,10 +160,14 @@ async def test_a_token_is_forgotten_with_its_agent(
 async def test_a_token_says_which_agent_it_is(agents: AgentRecords, records: AppRecords) -> None:
     await an_agent(agents, "fake-a", AgentRole.IMPLEMENTER)
     book = OrchTokens(records)
-    await book.issue("fake-a", TOKEN)
+    issued = await book.issue("fake-a", TOKEN)
 
     assert await book.principal_for(TOKEN) == Principal(
-        kind=PrincipalKind.AGENT, name="fake-a", role="implementer"
+        kind=PrincipalKind.AGENT,
+        name="fake-a",
+        role="implementer",
+        credential=str(issued.id),
+        on_behalf_of=OWNER,
     )
 
 

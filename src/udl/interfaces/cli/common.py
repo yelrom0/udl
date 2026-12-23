@@ -28,6 +28,7 @@ from udl.core.service import ServiceFactory, UDLService
 from udl.core.urls import URL
 from udl.errors import ConfigError, UDLError
 from udl.hub.config import not_a_hub
+from udl.people.principals import OWNER, Principal, current_principal
 
 if TYPE_CHECKING:
     from udl.hub.operations import HubOperations
@@ -168,31 +169,42 @@ def run[T](
                 hint="A standalone udl has only the default workspace; leave --workspace out.",
             )
         workspace = "default" if node else (runtime.workspace or "default")
-        if chosen.hub.enabled and not node:
-            from udl.hub.services import WorkspaceServices
+        principal = current_principal.set(
+            Principal(
+                kind=OWNER.kind,
+                name=OWNER.name,
+                workspace=workspace if chosen.hub.enabled else None,
+                via=Caller.CLI,
+            )
+        )
+        try:
+            if chosen.hub.enabled and not node:
+                from udl.hub.services import WorkspaceServices
 
+                called = current_workspace.set(workspace)
+                try:
+                    # (Never started: only its registry and clock are borrowed for the hub's
+                    # workspace services.)
+                    node_service = runtime.make_service(chosen)
+                    services = WorkspaceServices(
+                        chosen,
+                        registry=node_service.registry,
+                        clock=node_service.clock,
+                        make_service=runtime.make_service,
+                    )
+                    async with services:
+                        service = await services.get(workspace)
+                        return await work(service)
+                finally:
+                    current_workspace.reset(called)
             called = current_workspace.set(workspace)
             try:
-                # (Never started: only its registry and clock are borrowed for the hub's
-                # workspace services.)
-                node_service = runtime.make_service(chosen)
-                services = WorkspaceServices(
-                    chosen,
-                    registry=node_service.registry,
-                    clock=node_service.clock,
-                    make_service=runtime.make_service,
-                )
-                async with services:
-                    service = await services.get(workspace)
+                async with runtime.make_service(chosen) as service:
                     return await work(service)
             finally:
                 current_workspace.reset(called)
-        called = current_workspace.set(workspace)
-        try:
-            async with runtime.make_service(chosen) as service:
-                return await work(service)
         finally:
-            current_workspace.reset(called)
+            current_principal.reset(principal)
 
     return run_async(main())
 
@@ -207,23 +219,30 @@ def run_hub[T](
 
     async def main() -> T:
         current_caller.set(Caller.CLI)
-        if not chosen.hub.enabled:
-            raise ConfigError(
-                "This udl isn't a hub",
-                hint="Add [hub] enabled = true and its database to the config to use workspaces.",
-            )
-        from udl.hub.operations import HubOperations
-        from udl.hub.services import WorkspaceServices
-
-        node_service = runtime.make_service(chosen)  # (never started: its registry is borrowed)
-        services = WorkspaceServices(
-            chosen,
-            registry=node_service.registry,
-            clock=node_service.clock,
-            make_service=runtime.make_service,
+        principal = current_principal.set(
+            Principal(kind=OWNER.kind, name=OWNER.name, via=Caller.CLI)
         )
-        async with services:
-            return await work(HubOperations(services))
+        try:
+            if not chosen.hub.enabled:
+                raise ConfigError(
+                    "This udl isn't a hub",
+                    hint="Add [hub] enabled = true and its database to the config to use "
+                    "workspaces.",
+                )
+            from udl.hub.operations import HubOperations
+            from udl.hub.services import WorkspaceServices
+
+            node_service = runtime.make_service(chosen)  # (never started: its registry is borrowed)
+            services = WorkspaceServices(
+                chosen,
+                registry=node_service.registry,
+                clock=node_service.clock,
+                make_service=runtime.make_service,
+            )
+            async with services:
+                return await work(HubOperations(services))
+        finally:
+            current_principal.reset(principal)
 
     return run_async(main())
 

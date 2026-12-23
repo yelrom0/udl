@@ -22,8 +22,8 @@ from udl.clock import SystemClock
 # Local Imports
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
-from udl.interfaces.security import Principal as Caller
-from udl.interfaces.security import PrincipalKind, current_principal
+from udl.people.principals import Principal as Caller
+from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers
 from udl.plugins.apps.orch.importer import parse_plan

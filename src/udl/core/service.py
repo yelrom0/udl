@@ -138,6 +138,7 @@ from udl.core.operations import (
     UISpec,
     current_caller,
     operation,
+    refuse_scopes,
 )
 from udl.core.paths import check_output_dir
 from udl.core.plugin_settings import PluginSettingsManager
@@ -201,8 +202,8 @@ from udl.integrations.models import (
     SetAccountRequest,
 )
 from udl.integrations.watchers import WatcherSupervisor
-from udl.interfaces.security import Principal, current_principal
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
+from udl.people.principals import Principal, current_principal
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -481,7 +482,7 @@ class UDLService:
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
-        await _refuse_an_agent(self, principal(), name, admin=op.hints.admin)
+        await _refuse_caller(self, principal(), name, admin=op.hints.admin, hints=op.hints)
         if isinstance(request, Mapping):
             request = op.request.model_validate(request)
         elif not isinstance(request, op.request):
@@ -1957,7 +1958,11 @@ class UDLService:
         "pair_browser",
         title="Pair a browser",
         hints=OperationHints(
-            admin=True, mcp=False, permission="hub.admin", resource=lambda _: "hub"
+            admin=True,
+            mcp=False,
+            owner_only=True,
+            permission="hub.admin",
+            resource=lambda _: "hub",
         ),
         api=APISpec(method="POST", path="/web/pairing"),
     )
@@ -1977,6 +1982,7 @@ class UDLService:
             read_only=True,
             admin=True,
             mcp=False,
+            owner_only=True,
             permission="hub.admin",
             resource=lambda _: "hub",
         ),
@@ -2006,6 +2012,7 @@ class UDLService:
             idempotent=True,
             admin=True,
             mcp=False,
+            owner_only=True,
             permission="hub.admin",
             resource=lambda _: "hub",
         ),
@@ -2158,12 +2165,21 @@ def principal() -> Principal | None:
     return current_principal.get()
 
 
-async def _refuse_an_agent(
-    service: UDLService, who: Principal | None, name: str, *, admin: bool
+async def _refuse_caller(
+    service: UDLService,
+    who: Principal | None,
+    name: str,
+    *,
+    admin: bool,
+    hints: OperationHints | None = None,
 ) -> None:
-    """Refuse an agent any operation its role and its powers do not allow. The table is orch's
-    (27.2, 27.8), read here so that nothing else has to know a role."""
-    if who is None or not (who.is_agent or who.is_chat):
+    """Refuse a caller the operation's scopes, owner-only rule or agent role do not allow.
+    The role table is orch's (27.2, 27.8), read here so that nothing else has to know a role."""
+    if who is None:
+        return
+    if hints is not None:
+        refuse_scopes(who, name, hints)
+    if not (who.is_agent or who.is_chat):
         return
     from udl.plugins.apps.orch.tokens import refused_for  # (orch's role table)
 

@@ -32,7 +32,14 @@ from sqlalchemy.exc import ArgumentError
 # Local Imports
 from udl.automations.runtime import WorkspaceRuntimeStatus
 from udl.config import DBConnectionConfig, Settings, data_dir, expand_path
-from udl.core.operations import APISpec, Operation, OperationHints, checks_paths, valid_name
+from udl.core.operations import (
+    APISpec,
+    Operation,
+    OperationHints,
+    checks_paths,
+    refuse_scopes,
+    valid_name,
+)
 from udl.core.service import UDLService
 from udl.db.models import DownloadQuery, SiteQuery
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
@@ -193,7 +200,12 @@ class HubOperations:
 
     async def call(self, name: str, request: BaseModel) -> BaseModel:
         """Run the hub operation called `name`, with `request`."""
+        from udl.people.principals import current_principal
+
         op = hub_operations()[name]
+        who = current_principal.get()
+        if who is not None:
+            refuse_scopes(who, name, op.hints)
         if not isinstance(request, op.request):
             request = op.request.model_validate(request.model_dump())
         return await op.method(self, request)
@@ -201,7 +213,7 @@ class HubOperations:
     async def _authorize(self, name: str) -> None:
         """Only the hub's owner (its key or its user) runs the hub's operations. An agent's
         token may not, and neither may a chat's."""
-        from udl.interfaces.security import current_principal
+        from udl.people.principals import current_principal
 
         who = current_principal.get()
         if who is None:

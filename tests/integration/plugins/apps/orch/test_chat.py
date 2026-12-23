@@ -39,14 +39,8 @@ from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed, UDLError
 from udl.hosts.shell import HostShell
-from udl.interfaces.security import (
-    CHAT_PREFIX,
-    AgentTokens,
-    Principal,
-    PrincipalKind,
-    authenticate,
-    current_principal,
-)
+from udl.interfaces.security import CHAT_PREFIX, AgentTokens, authenticate
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch.agents import Said, SessionState
 from udl.plugins.apps.orch.chat import (

@@ -26,12 +26,14 @@ from udl.auth.passkeys import Passkeys
 from udl.config import Settings
 from udl.db.models import JsonObject
 from udl.errors import NotAllowed
+from udl.interfaces.security import no_tokens
 from udl.interfaces.web.sessions import (
     authenticate,
     browser_label,
     check_write_origin,
     client_of,
     set_person_session_cookie,
+    tokens_for_request,
 )
 from udl.people.records import PasskeyCredential, User, UserHandle
 from udl.people.sessions import PersonSessions
@@ -88,10 +90,7 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
     person_sessions: PersonSessions | None = getattr(app.state, "person_sessions", None)
 
     async def require_signed_in(request: Request, user: UserHandle | None = None) -> None:
-        service = request.app.state.service
-        from udl.plugins.apps.orch.tokens import tokens_for
-
-        principal = await authenticate(settings, request, tokens=tokens_for(service))
+        principal = await authenticate(settings, request, tokens=tokens_for_request(request))
         if principal.is_agent or principal.is_chat:
             raise NotAllowed(
                 "Only a signed-in person may manage passkeys",
@@ -166,9 +165,9 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
         return answer
 
     for route in (
-        Route("/auth/passkeys/register/options", register_options, methods=["POST"]),
-        Route("/auth/passkeys/register/verify", register_verify, methods=["POST"]),
-        Route("/auth/passkeys/sign-in/options", sign_in_options, methods=["POST"]),
-        Route("/auth/passkeys/sign-in/verify", sign_in_verify, methods=["POST"]),
+        Route("/auth/passkeys/register/options", no_tokens(register_options), methods=["POST"]),
+        Route("/auth/passkeys/register/verify", no_tokens(register_verify), methods=["POST"]),
+        Route("/auth/passkeys/sign-in/options", no_tokens(sign_in_options), methods=["POST"]),
+        Route("/auth/passkeys/sign-in/verify", no_tokens(sign_in_verify), methods=["POST"]),
     ):
         app.router.routes.insert(0, route)
