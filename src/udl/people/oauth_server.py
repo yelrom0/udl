@@ -914,16 +914,16 @@ class OAuthServer:
     ) -> str:
         request = self._request(request_id)
         client = await self._client(request.client_id, address=address, persist=True)
-        if not client.approved:
-            raise NotAllowed(
-                "An admin must allow this program first",
-                hint="Ask a hub admin to approve this OAuth client, then try again.",
-            )
         if not allow:
             request.answered = True
             self._requests.pop(request.id, None)
             return self._error_redirect(
                 request.redirect_uri, "access_denied", request.state, "The request was refused"
+            )
+        if not client.approved:
+            raise NotAllowed(
+                "An admin must allow this program first",
+                hint="Ask a hub admin to approve this OAuth client, then try again.",
             )
         named = self.workspace_of_resource(request.resource)
         if workspace is None:

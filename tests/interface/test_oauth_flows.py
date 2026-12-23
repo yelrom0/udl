@@ -1006,6 +1006,27 @@ async def test_admin_approval_holds_for_a_registered_client(tmp_path: Path) -> N
         assert call.status_code == 401
 
 
+async def test_declining_an_unapproved_client_redirects_with_access_denied(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, registration="admin_approval") as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "alice")
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client, client_id=client_id, verifier=verifier, challenge=challenge
+        )
+        assert start.status_code == 302
+        request_id = start.headers["location"].split("#", 1)[1]
+        refused = await _approve(client, app, user, request_id=request_id, allow=False)
+        assert refused.status_code == 200, refused.text
+        redirect = str(refused.json()["redirect_to"])
+        query = parse_qs(urlsplit(redirect).query)
+        assert query["error"] == ["access_denied"]
+        assert query["state"] == ["abc"]
+
+
 async def test_authorization_code_lives_sixty_seconds(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, clock, app):
         hub = _hub(app)
