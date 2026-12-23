@@ -520,7 +520,7 @@ def test_ci_keeps_the_e2e_server_log_when_a_browser_test_fails() -> None:
     block = _ci_e2e_text()
     assert "UDL_E2E_LOG: e2e-server.log" in block
     assert "if: failure()" in block
-    assert "actions/upload-artifact@v7" in block
+    assert "uses: actions/upload-artifact@" in block  # (which one: test_pins.py)
     assert "web/test-results" in block
     assert "e2e-server.log" in block
 

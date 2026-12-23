@@ -334,9 +334,7 @@ def test_every_command_shown_is_one_udl_has() -> None:
 # Installing from a checkout uses the locked versions
 # ---------------------------------------------------------------------------------------------
 
-INSTALL: Final = "uv tool install --editable"
-CONSTRAINTS: Final = "constraints.txt"
-EXPORT: Final = f"--locked --all-extras --no-dev --no-hashes --no-emit-project -o {CONSTRAINTS}"
+INSTALL: Final = "scripts/install-tool.sh"
 INLINE_CODE: Final = re.compile(r"`([^`]+)`", re.S)
 
 
@@ -348,51 +346,37 @@ def _snippets(page: Path) -> list[str]:
     return [snippet.replace("\\\n", " ") for snippet in found]
 
 
-def _install_commands(page: Path) -> list[str]:
-    """Every command with `uv tool install --editable` on a page (one per line or inline code)."""
+def _commands_with(page: Path, tool: str) -> list[str]:
+    """Every command on a page that runs `tool` with something (one per line or inline code)."""
     return [
         " ".join(line.split())
         for snippet in _snippets(page)
         for line in snippet.splitlines()
-        if INSTALL in line
+        if f"{tool} " in line
     ]
 
 
-def _export_commands(page: Path) -> list[str]:
-    """Every `uv export` command on a page, including the first half of an `&&` line."""
-    return [
-        " ".join(part.split())
-        for snippet in _snippets(page)
-        for line in snippet.splitlines()
-        for part in line.split("&&")
-        if part.strip().startswith("uv export")
+def test_every_install_goes_through_the_script_that_checks_the_lock() -> None:
+    """(61.3) `uv tool install` by hand reads no `uv.lock` and checks no hash."""
+    assert sum(len(_commands_with(page, INSTALL)) for page in PAGES) >= 3
+
+    by_hand = [
+        f"{page.relative_to(ROOT)}: `{command}`"
+        for page in PAGES
+        for command in _commands_with(page, "uv tool install")
     ]
+    assert by_hand == []
 
 
-def test_every_editable_install_uses_the_lock_constraints() -> None:
-    commands = [
-        (page.relative_to(ROOT), command) for page in PAGES for command in _install_commands(page)
+def test_no_hint_installs_udl_from_pypi() -> None:
+    """The `udl` on PyPI is somebody else's package: a hint that named it would have a user run a
+    stranger's code."""
+    named = re.compile(r"(?:pip|tool) install\s+(?:-\S+\s+)*['\"]?udl\b")
+    sources = [*PAGES, *sorted((ROOT / "src").rglob("*.py"))]
+
+    found = [
+        str(path.relative_to(ROOT))
+        for path in sources
+        if named.search(path.read_text(encoding="utf-8"))
     ]
-
-    assert len(commands) >= 3
-    missing = [
-        f"{where}: `{command}`"
-        for where, command in commands
-        if not command.startswith(f"uv export {EXPORT} && ")
-        or not re.search(rf"--constraints\s+{re.escape(CONSTRAINTS)}(?:\s|$)", command)
-    ]
-    assert not missing, "\n".join(missing)
-
-    exports = [
-        (page.relative_to(ROOT), command) for page in PAGES for command in _export_commands(page)
-    ]
-    assert exports
-    wrong = [
-        f"{where}: `{command}`" for where, command in exports if command != f"uv export {EXPORT}"
-    ]
-    assert not wrong, "\n".join(wrong)
-
-
-def test_the_install_constraints_file_is_gitignored() -> None:
-    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-    assert f"/{CONSTRAINTS}" in ignored
+    assert found == []

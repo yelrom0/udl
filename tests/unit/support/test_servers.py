@@ -339,7 +339,7 @@ def test_a_started_container_says_which_run_it_belongs_to(docker: FakeDocker) ->
     assert f"udl-tests.pid={os.getpid()}" not in started
     assert f"udl-tests.host={socket.gethostname()}" in started
     assert servers._LABEL in started  # pyright: ignore[reportPrivateUsage]  (the label itself)
-    assert "postgres:18-alpine" in started
+    assert servers.POSTGRES.image in started
 
 
 def test_the_workers_of_a_run_share_one_container(docker: FakeDocker, run: servers.Run) -> None:
@@ -535,7 +535,7 @@ def test_the_shared_mongodb_keeps_a_small_cache(docker: FakeDocker, run: servers
     servers.serve(servers.MONGODB, "UDL_TEST_MONGODB_URL", _answers, run)
 
     [started] = docker.started()
-    assert started[-3:] == ("mongo:8", "--wiredTigerCacheSizeGB", "0.25")
+    assert started[-3:] == (servers.MONGODB.image, "--wiredTigerCacheSizeGB", "0.25")
 
 
 @pytest.mark.parametrize(

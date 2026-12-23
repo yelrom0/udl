@@ -68,7 +68,7 @@ class PostgresPlugin(SQLAlchemyDatabase):
         Requirement.module(
             "psycopg",
             hint="Install udl's postgres extra: `uv sync --extra postgres` in udl's project, "
-            "or `uv tool install 'udl[postgres]'`.",
+            "or `scripts/install-tool.sh postgres` for the installed udl.",
         ),
     )
 

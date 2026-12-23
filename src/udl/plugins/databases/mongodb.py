@@ -138,7 +138,7 @@ class MongoDBPlugin(DatabasePlugin):
         Requirement.module(
             "pymongo",
             hint="Install udl's mongodb extra: `uv sync --extra mongodb` in udl's project, "
-            "or `uv tool install 'udl[mongodb]'`.",
+            "or `scripts/install-tool.sh mongodb` for the installed udl.",
         ),
     )
     # How long to look for the server before failing, in seconds, unless the URL says
