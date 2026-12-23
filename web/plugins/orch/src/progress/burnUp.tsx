@@ -310,7 +310,9 @@ export function BurnUp({
 	if (active !== null) {
 		readout.push(longDayLabel(dayOf(active.day)));
 		if (activePoint !== undefined && shows.has("merged")) {
-			readout.push(`merged ${activePoint.merged}`);
+			const total =
+				baseline + series.slice(0, activeIndex + 1).reduce((sum, point) => sum + point.merged, 0);
+			readout.push(`merged ${activePoint.merged} that day, ${total} in all`);
 		}
 		if (activePoint !== undefined && shows.has("scope")) {
 			readout.push(`scope ${activePoint.points}`);

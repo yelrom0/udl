@@ -2137,8 +2137,8 @@ class DayTask(_Model):
     """What it is called."""
     feature: Key
     """The feature it is part of."""
-    size: Size
-    """How big it was."""
+    size: Size | None = None
+    """How big it was (None: not sized)."""
     points: NonNegativeInt = 0
     """What its size is worth."""
     merged_at: AwareDatetime

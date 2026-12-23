@@ -159,11 +159,8 @@ class Reporting:
         if day is not None:
             merged_tasks: list[DayTask] = []
             for task in tasks:
-                if task.size is None:
-                    continue
-                worth = points_of(task.size)
                 at = moved_at(history[task.id])
-                if worth is None or at is None or at.date() != day:
+                if at is None or at.date() != day:
                     continue
                 merged_tasks.append(
                     DayTask(
@@ -171,7 +168,7 @@ class Reporting:
                         title=task.title,
                         feature=task.feature,
                         size=task.size,
-                        points=worth,
+                        points=points_of(task.size) or 0,
                         merged_at=at,
                     )
                 )

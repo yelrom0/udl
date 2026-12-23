@@ -189,11 +189,23 @@ describe("the burn-up's days (45.5)", () => {
 		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("15 Nov");
 		fireEvent.keyDown(svg, { key: "ArrowLeft" });
 		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("14 Nov");
-		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("merged 3");
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain(
+			"merged 3 that day, 3 in all",
+		);
 		fireEvent.keyDown(svg, { key: "Enter" });
 		expect(opened).toHaveBeenCalledWith("2026-11-14");
 		fireEvent.keyDown(svg, { key: "ArrowRight" });
 		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("15 Nov");
+	});
+
+	it("reads the merged total including what came before the window", () => {
+		render(<BurnUp baseline={100} forecast={FORECAST} series={SERIES} today={TODAY} />);
+		const svg = screen.getByLabelText("The burn-up's lines");
+		sized(svg);
+		fireEvent.keyDown(svg, { key: "ArrowLeft" });
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain(
+			"merged 3 that day, 103 in all",
+		);
 	});
 
 	it("puts the crosshair on the day under the pointer, reads an empty day, and opens it with a click", () => {

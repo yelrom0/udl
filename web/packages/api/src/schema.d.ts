@@ -5422,10 +5422,9 @@ export interface components {
             points: number;
             /**
              * Size
-             * @description How big it was.
-             * @enum {string}
+             * @description How big it was (None: not sized).
              */
-            size: "S" | "M" | "L" | "XL";
+            size?: ("S" | "M" | "L" | "XL") | null;
             /**
              * Title
              * @description What it is called.

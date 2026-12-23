@@ -3331,15 +3331,22 @@
             "type": "integer"
           },
           "size": {
-            "description": "How big it was.",
-            "enum": [
-              "S",
-              "M",
-              "L",
-              "XL"
+            "anyOf": [
+              {
+                "enum": [
+                  "S",
+                  "M",
+                  "L",
+                  "XL"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Size",
-            "type": "string"
+            "description": "How big it was (None: not sized).",
+            "title": "Size"
           },
           "title": {
             "description": "What it is called.",
@@ -3352,7 +3359,6 @@
           "key",
           "title",
           "feature",
-          "size",
           "merged_at"
         ],
         "title": "DayTask",

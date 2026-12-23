@@ -1,6 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { pageCrumbs } from "../crumbs";
 import { useProgress } from "../hooks";
 import { KeyLink } from "../keyLink";
@@ -220,25 +220,50 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 	const askedRange = search.range ?? "6w";
 	const range = RANGES.some((one) => one.value === askedRange) ? askedRange : "6w";
 	const seriesParam = search.series ?? DEFAULT_SERIES;
-	const shownSeries = SERIES.filter((one) => seriesParam.split(",").includes(one.key)).map(
+	const askedSeries = SERIES.filter((one) => seriesParam.split(",").includes(one.key)).map(
 		(one) => one.key,
 	);
+	const shownSeries = askedSeries.length > 0 ? askedSeries : SERIES.map((one) => one.key);
 	const { projects, report, loaded, error } = useProgress(ctx, project, range);
 	const now = new Date();
 	const [asTable, setAsTable] = useState(false);
 	const [day, setDay] = useState<DayProgress | null>(null);
+	const [dayError, setDayError] = useState<{
+		readonly day: string;
+		readonly message: string;
+	} | null>(null);
+	const dayRequest = useRef(0);
+	const activeProject = project !== "" ? project : (report?.project ?? "");
+	useEffect(() => {
+		void activeProject;
+		dayRequest.current += 1;
+		setDay(null);
+		setDayError(null);
+	}, [activeProject]);
 	const openDay = (chosen: string): void => {
 		const wanted = report?.project ?? "";
 		if (wanted === "") {
 			return;
 		}
+		const request = ++dayRequest.current;
+		setDayError(null);
 		void ctx
 			.call("orch_progress", { project: wanted, day: chosen })
 			.then((answer) => {
+				if (request !== dayRequest.current) {
+					return;
+				}
 				setDay(progressReportOf(answer).day);
 			})
-			.catch(() => {
-				setDay({ day: chosen, points: 0, tasks: [] });
+			.catch((reason: unknown) => {
+				if (request !== dayRequest.current) {
+					return;
+				}
+				setDay(null);
+				setDayError({
+					day: chosen,
+					message: reason instanceof Error ? reason.message : String(reason),
+				});
 			});
 	};
 	// (What the pickers show and what a change carries: the project the page is of — the one it
@@ -313,7 +338,11 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 									aria-label={one.label}
 									checked={shownSeries.includes(one.key)}
 									className="checkbox checkbox-xs"
+									disabled={shownSeries.length === 1 && shownSeries.includes(one.key)}
 									onChange={(event) => {
+										if (!event.target.checked && shownSeries.length === 1) {
+											return;
+										}
 										const next = SERIES.filter((choice) =>
 											choice.key === one.key
 												? event.target.checked
@@ -409,22 +438,30 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 										visible={shownSeries}
 									/>
 								)}
-								{day !== null && (
+								{(day !== null || dayError !== null) && (
 									<section
-										aria-label={`Merged on ${dayLabel(new Date(`${day.day}T00:00:00Z`))}`}
+										aria-label={`Merged on ${dayLabel(new Date(`${day?.day ?? dayError?.day ?? ""}T00:00:00Z`))}`}
 										className="border-t border-base-content/10 pt-3"
 									>
 										<h3 className="text-sm font-semibold">
-											{`Merged on ${longDayLabel(new Date(`${day.day}T00:00:00Z`))}`}
+											{`Merged on ${longDayLabel(new Date(`${day?.day ?? dayError?.day ?? ""}T00:00:00Z`))}`}
 										</h3>
-										{day.tasks.length === 0 ? (
+										{dayError !== null ? (
+											<p className="text-error">{dayError.message}</p>
+										) : day !== null && day.tasks.length === 0 ? (
 											<Said>Nothing was merged on this day.</Said>
 										) : (
 											<ul className="mt-2 flex flex-col gap-1 text-sm">
-												{day.tasks.map((one) => (
+												{(day?.tasks ?? []).map((one) => (
 													<li className="flex flex-wrap items-center gap-2" key={one.key}>
 														<KeyLink kind="task" label={one.key} title={one.title} />
-														<SizeChip size={one.size} />
+														{one.size === null ? (
+															<span className="badge badge-ghost badge-sm font-mono border-base-content/20">
+																none
+															</span>
+														) : (
+															<SizeChip size={one.size} />
+														)}
 														<span className="text-xs opacity-70">{`${one.points} points`}</span>
 													</li>
 												))}

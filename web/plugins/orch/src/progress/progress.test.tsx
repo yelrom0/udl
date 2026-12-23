@@ -326,6 +326,14 @@ describe("the progress page (29.11)", () => {
 								points: 5,
 								merged_at: "2026-11-14T12:00:00Z",
 							},
+							{
+								key: "27.7",
+								title: "Unsized",
+								feature: "27",
+								size: null,
+								points: 0,
+								merged_at: "2026-11-14T13:00:00Z",
+							},
 						],
 					},
 				} as never;
@@ -351,6 +359,9 @@ describe("the progress page (29.11)", () => {
 		const opened = screen.getByLabelText("Merged on 14 Nov");
 		expect(within(opened).getByRole("link", { name: /27\.6 Readiness/ })).toBeTruthy();
 		expect(within(opened).getByText("5 points")).toBeTruthy();
+		expect(within(opened).getByRole("link", { name: /27\.7 Unsized/ })).toBeTruthy();
+		expect(within(opened).getByText("none")).toBeTruthy();
+		expect(within(opened).getByText("0 points")).toBeTruthy();
 
 		fireEvent.click(svg, { clientX: 40 });
 		await read();
@@ -388,7 +399,7 @@ describe("the progress page (29.11)", () => {
 		});
 	});
 
-	it("says a day is empty when its list could not be read", async () => {
+	it("shows the error when a day's list could not be read, with the day named", async () => {
 		const fake = fakeCtx((name, request) => {
 			if (name !== "orch_progress") {
 				return ANSWERS[name] as never;
@@ -415,6 +426,124 @@ describe("the progress page (29.11)", () => {
 		fireEvent.click(svg, { clientX: 300 });
 		await read();
 
-		expect(screen.getByText("Nothing was merged on this day.")).toBeTruthy();
+		const opened = screen.getByLabelText("Merged on 14 Nov");
+		expect(within(opened).getByText("Merged on Sat 14 Nov")).toBeTruthy();
+		expect(within(opened).getByText("udl is not answering")).toBeTruthy();
+		expect(within(opened).queryByText("Nothing was merged on this day.")).toBeNull();
+	});
+
+	it("keeps only the last day asked for when two answers arrive out of order", async () => {
+		let answerDay14: ((value: never) => void) | undefined;
+		let answerDay13: ((value: never) => void) | undefined;
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_progress") {
+				return ANSWERS[name] as never;
+			}
+			const base = { ...(ANSWERS.orch_progress as object), project: request.project };
+			if (request.day === "2026-11-14") {
+				return new Promise<never>((done) => {
+					answerDay14 = done;
+				});
+			}
+			if (request.day === "2026-11-13") {
+				return new Promise<never>((done) => {
+					answerDay13 = done;
+				});
+			}
+			return base as never;
+		});
+		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
+		await read();
+		const svg = screen.getByLabelText("The burn-up's lines");
+		vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+			x: 0,
+			y: 0,
+			width: 720,
+			height: 320,
+			top: 0,
+			right: 720,
+			bottom: 320,
+			left: 0,
+			toJSON: () => ({}),
+		});
+		fireEvent.click(svg, { clientX: 300 });
+		fireEvent.click(svg, { clientX: 40 });
+		answerDay13?.({
+			project: "udl",
+			day: { day: "2026-11-13", points: 0, tasks: [] },
+		} as never);
+		await read();
+		answerDay14?.({
+			project: "udl",
+			day: { day: "2026-11-14", points: 0, tasks: [] },
+		} as never);
+		await read();
+
+		expect(screen.getByLabelText("Merged on 13 Nov")).toBeTruthy();
+		expect(screen.queryByLabelText("Merged on 14 Nov")).toBeNull();
+	});
+
+	it("drops a day's list when the project changes, even if its answer arrives later", async () => {
+		let answerDay: ((value: never) => void) | undefined;
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_progress") {
+				return ANSWERS[name] as never;
+			}
+			if (request.day === "2026-11-14") {
+				return new Promise<never>((done) => {
+					answerDay = done;
+				});
+			}
+			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
+		});
+		const view = (search: Record<string, string>) => (
+			<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={search} />
+		);
+		const { rerender } = render(view({}));
+		await read();
+		const svg = screen.getByLabelText("The burn-up's lines");
+		vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+			x: 0,
+			y: 0,
+			width: 720,
+			height: 320,
+			top: 0,
+			right: 720,
+			bottom: 320,
+			left: 0,
+			toJSON: () => ({}),
+		});
+		fireEvent.click(svg, { clientX: 300 });
+		rerender(view({ project: "other" }));
+		await read();
+		answerDay?.({
+			project: "udl",
+			day: { day: "2026-11-14", points: 0, tasks: [] },
+		} as never);
+		await read();
+
+		expect(screen.queryByLabelText("Merged on 14 Nov")).toBeNull();
+	});
+
+	it("keeps the last series ticked and disabled so the address never has none", async () => {
+		const fake = fakeCtx((name, request) =>
+			name === "orch_progress"
+				? ({ ...(ANSWERS.orch_progress as object), project: request.project } as never)
+				: (ANSWERS[name] as never),
+		);
+		const view = (search: Record<string, string>) => (
+			<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={search} />
+		);
+		const { rerender } = render(view({ series: "merged,forecast" }));
+		await read();
+
+		fireEvent.click(screen.getByRole("checkbox", { name: "Forecast" }));
+		expect(fake.navigations.at(-1)).toBe("/p/orch/progress?project=udl&range=6w&series=merged");
+		rerender(view({ series: "merged" }));
+		await read();
+		const last = screen.getByRole("checkbox", { name: "Merged" }) as HTMLInputElement;
+		expect(last.checked).toBe(true);
+		expect(last.disabled).toBe(true);
+		expect(fake.navigations).toHaveLength(1);
 	});
 });

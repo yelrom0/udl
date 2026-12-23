@@ -468,7 +468,7 @@ async def test_a_day_is_only_listed_when_it_is_asked_for(service: UDLService) ->
     assert found.day is None
 
 
-async def test_an_unsized_task_merged_that_day_does_not_make_its_list(
+async def test_an_unsized_task_merged_that_day_is_listed_with_no_size_and_no_points(
     service: UDLService,
 ) -> None:
     records = AppRecords(service.db)
@@ -493,7 +493,9 @@ async def test_an_unsized_task_merged_that_day_does_not_make_its_list(
 
     assert isinstance(found, Progress)
     assert isinstance(found.day, DayProgress)
-    assert [one.key for one in found.day.tasks] == ["26.5"]
+    assert [one.key for one in found.day.tasks] == ["26.30", "26.5"]
+    by_key = {one.key: one for one in found.day.tasks}
+    assert (by_key["26.30"].size, by_key["26.30"].points) == (None, 0)
     assert found.day.points == 1
 
 
