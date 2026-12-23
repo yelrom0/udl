@@ -160,10 +160,14 @@ async def test_a_token_is_forgotten_with_its_agent(
 async def test_a_token_says_which_agent_it_is(agents: AgentRecords, records: AppRecords) -> None:
     await an_agent(agents, "fake-a", AgentRole.IMPLEMENTER)
     book = OrchTokens(records)
-    await book.issue("fake-a", TOKEN)
+    issued = await book.issue("fake-a", TOKEN)
 
     assert await book.principal_for(TOKEN) == Principal(
-        kind=PrincipalKind.AGENT, name="fake-a", role="implementer", on_behalf_of=OWNER
+        kind=PrincipalKind.AGENT,
+        name="fake-a",
+        role="implementer",
+        credential=str(issued.id),
+        on_behalf_of=OWNER,
     )
 
 
