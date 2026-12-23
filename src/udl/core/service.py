@@ -133,11 +133,14 @@ from udl.core.operations import (
     APISpec,
     Caller,
     CLISpec,
+    Operation,
     OperationHints,
     OperationRegistry,
     UISpec,
     current_caller,
+    needs_local_run,
     operation,
+    refuse_scopes,
 )
 from udl.core.paths import check_output_dir
 from udl.core.plugin_settings import PluginSettingsManager
@@ -201,8 +204,9 @@ from udl.integrations.models import (
     SetAccountRequest,
 )
 from udl.integrations.watchers import WatcherSupervisor
-from udl.interfaces.security import Principal, current_principal
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
+from udl.people.policy import Statement
+from udl.people.principals import Principal, current_principal
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -215,7 +219,7 @@ from udl.plugins.ai.models import (
 from udl.plugins.ai.process import close_default_pool
 from udl.plugins.ai.providers import AIProviders
 from udl.plugins.downloaders.auth import AuthCookies
-from udl.plugins.downloaders.base import Cookie, ProbeContext, ProbeResult
+from udl.plugins.downloaders.base import Cookie, ProbeContext, ProbeResult, raw_option_fields
 from udl.plugins.integrations.base import AccountHealth
 from udl.plugins.registry import (
     ACTIONS,
@@ -289,10 +293,13 @@ class UDLService:
         person: Person | None = None,
         workspace: str | None = None,
         workspace_lock: bool = True,
+        hub_db: DBManager | None = None,
     ) -> None:
         self.settings = settings
         self.workspace = workspace
         """The workspace this service belongs to on a hub, or None on a standalone udl."""
+        self.hub_db = hub_db
+        """The hub's database when this service belongs to a hub's workspace (None standalone)."""
         self.clock: Clock = clock or SystemClock()
         if registry is None:
             registry = PluginRegistry.discover(settings.plugin_dirs)
@@ -481,14 +488,18 @@ class UDLService:
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
-        await _refuse_an_agent(self, principal(), name, admin=op.hints.admin)
+        who = principal()
+        await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
+        statements = await _call_statements(self, who)
         if isinstance(request, Mapping):
+            await _check_permission(self, op, statements, None)
             request = op.request.model_validate(request)
         elif not isinstance(request, op.request):
             raise TypeError(
                 f"The {name} operation takes a {op.request.__name__}, "
                 f"not a {type(request).__name__}"
             )
+        await _check_permission(self, op, statements, request)
         return await op.method(self, request)
 
     async def _download_ended(self, job: JobInfo) -> None:
@@ -699,7 +710,14 @@ class UDLService:
         The strategy is manual: udl tries it before what it has learned, and never replaces it
         when it fails. Setting the same tool and pattern again changes that strategy.
         """
-        self.toolbox.get(request.tool, request.options)  # (raises PluginError or ConfigError)
+        # (raises PluginError or ConfigError)
+        downloader = self.toolbox.get(request.tool, request.options)
+        if self.settings.hub.enabled and raw_option_fields(downloader.options_model) & set(
+            request.options
+        ):
+            from udl.people.grants import require_local_run
+
+            await require_local_run(self)
         key = request.site
         await self.db.upsert_site(await self.db.get_site(key) or Site(key=key))
         same = next(
@@ -938,7 +956,8 @@ class UDLService:
         """Store `chain` as the site's chain for `pattern`, replacing the chain there. When the
         chain is the same, its counts are kept, and so is its source when it is imported (an
         exported chain imported again stays as the user set it)."""
-        self.toolbox.get(chain.tool, chain=chain)  # (raises PluginError or ConfigError)
+        # (raises PluginError or ConfigError)
+        self.toolbox.get(chain.tool, chain=chain)
         await self.db.upsert_site(await self.db.get_site(site) or Site(key=site))
         same = next(
             (
@@ -1957,7 +1976,11 @@ class UDLService:
         "pair_browser",
         title="Pair a browser",
         hints=OperationHints(
-            admin=True, mcp=False, permission="hub.admin", resource=lambda _: "hub"
+            admin=True,
+            mcp=False,
+            owner_only=True,
+            permission="hub.admin",
+            resource=lambda _: "hub",
         ),
         api=APISpec(method="POST", path="/web/pairing"),
     )
@@ -1977,6 +2000,7 @@ class UDLService:
             read_only=True,
             admin=True,
             mcp=False,
+            owner_only=True,
             permission="hub.admin",
             resource=lambda _: "hub",
         ),
@@ -2006,6 +2030,7 @@ class UDLService:
             idempotent=True,
             admin=True,
             mcp=False,
+            owner_only=True,
             permission="hub.admin",
             resource=lambda _: "hub",
         ),
@@ -2023,7 +2048,36 @@ class UDLService:
             store: str | None = self.secrets.name
         except UDLError:  # (it cannot be used here: list_plugins says why)
             store = None
-        return ConfigInfo(settings=_without_secrets(self.settings), secret_store=store)
+        shown = _without_secrets(self.settings)
+        if self.settings.hub.enabled and not await self._may_admin_hub():
+            from udl.hub.config import HubSettings
+
+            defaults = HubSettings()
+            hub = defaults.model_copy(
+                update={
+                    "enabled": self.settings.hub.enabled,
+                    "public_url": self.settings.hub.public_url,
+                }
+            )
+            shown = shown.model_copy(update={"hub": hub})
+        return ConfigInfo(settings=shown, secret_store=store)
+
+    async def _may_admin_hub(self) -> bool:
+        """Whether the current caller may see and change the hub's own settings (`hub.admin`)."""
+        who = current_principal.get()
+        if who is None:
+            return True
+        from udl.people.grants import statements_for
+        from udl.people.policy import evaluate
+
+        statements = await statements_for(
+            who,
+            self.workspace,
+            hub=self.hub_db,
+            db=self.db,
+            registry=self.registry,
+        )
+        return evaluate(statements, "hub.admin", "hub").allowed
 
 
 async def _suggestions(
@@ -2158,13 +2212,81 @@ def principal() -> Principal | None:
     return current_principal.get()
 
 
-async def _refuse_an_agent(
-    service: UDLService, who: Principal | None, name: str, *, admin: bool
+async def _refuse_caller(
+    service: UDLService,
+    who: Principal | None,
+    name: str,
+    *,
+    admin: bool,
+    hints: OperationHints | None = None,
 ) -> None:
-    """Refuse an agent any operation its role and its powers do not allow. The table is orch's
-    (27.2, 27.8), read here so that nothing else has to know a role."""
-    if who is None or not (who.is_agent or who.is_chat):
+    """Refuse a caller the operation's scopes, owner-only rule or agent role do not allow.
+    The role table is orch's (27.2, 27.8), read here so that nothing else has to know a role."""
+    if who is None:
+        return
+    if hints is not None:
+        refuse_scopes(who, name, hints)
+    if not (who.is_agent or who.is_chat):
         return
     from udl.plugins.apps.orch.tokens import refused_for  # (orch's role table)
 
     await refused_for(service, who, name, admin=admin)
+
+
+async def _call_statements(
+    service: UDLService, who: Principal | None
+) -> tuple[Statement, ...] | None:
+    """The statements for one operation call (32.7), read once and used for both checks.
+    None means the caller is not held to the policy: udl's own Python, or an agent or chat
+    without a person behind it (its role table is the check)."""
+    from udl.people.grants import needs_permission_check, statements_for
+
+    if who is None or not needs_permission_check(who):
+        return None
+    return await statements_for(
+        who,
+        service.workspace,
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
+
+
+async def _check_permission(
+    service: UDLService,
+    op: Operation,
+    statements: tuple[Statement, ...] | None,
+    request: BaseModel | None,
+) -> None:
+    """Check the operation's permission (32.7), on anything at all before the request is read
+    (`request` is None) and on its own resource afterwards."""
+    if statements is None:
+        return
+    from udl.people.grants import allowed_anywhere
+    from udl.people.permissions import required_permission
+    from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
+
+    permission = required_permission(op)
+    if request is None:
+        allowed = allowed_anywhere(statements, permission)
+    else:
+        if op.hints.resource_async is not None:
+            resource = await op.hints.resource_async(service, request)
+        elif op.hints.resource is not None:
+            resource = op.hints.resource(request)
+        else:
+            resource = WORKSPACE
+        if resource == ANYWHERE:
+            allowed = allowed_anywhere(statements, permission)
+        else:
+            allowed = evaluate(statements, permission, resource).allowed
+    if not allowed:
+        raise NotAllowed(
+            f"{op.name} needs the {permission} permission",
+            hint="Ask a workspace owner or admin for access.",
+        )
+    if service.settings.hub.enabled and needs_local_run(op):
+        from udl.people.grants import local_run_refusal
+
+        if (refusal := local_run_refusal(statements)) is not None:
+            raise refusal

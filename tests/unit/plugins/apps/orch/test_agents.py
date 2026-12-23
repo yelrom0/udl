@@ -74,6 +74,9 @@ from udl.plugins.apps.orch.records import (
     Project as ProjectRecord,
 )
 from udl.plugins.apps.orch.records import (
+    ProjectMember as ProjectMemberRecord,
+)
+from udl.plugins.apps.orch.records import (
     Question as QuestionRecord,
 )
 from udl.plugins.apps.orch.records import (
@@ -452,6 +455,7 @@ def test_orch_brings_its_kinds() -> None:
     # of them, so the record contract runs over it too.)
     assert set(Orch.record_kinds()) == {
         ProjectRecord,
+        ProjectMemberRecord,
         RepoRecord,
         FeatureRecord,
         TaskRecord,

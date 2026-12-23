@@ -22,8 +22,8 @@ import pytest
 from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
-from udl.interfaces.security import Principal as Caller
-from udl.interfaces.security import PrincipalKind, current_principal
+from udl.people.principals import Principal as Caller
+from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import (
     GetTaskRequest,
@@ -54,13 +54,21 @@ def test_orch_offers_the_tasks_operations() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert [name for name in offered if name in TASK_OPERATIONS] == TASK_OPERATIONS
-    assert offered["list_tasks"].hints == OperationHints(read_only=True, resource=project_resource)
-    assert offered["get_task"].hints == OperationHints(read_only=True, resource=project_resource)
-    assert offered["set_task"].hints == OperationHints(idempotent=True, resource=project_resource)
-    assert offered["move_task"].hints == OperationHints(
+    assert offered["list_tasks"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(read_only=True, resource=project_resource)
+    assert offered["get_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        read_only=True, resource=project_resource
+    )
+    assert offered["set_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        idempotent=True, resource=project_resource
+    )
+    assert offered["move_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
         permission="orch.write", resource=project_resource
     )
-    assert offered["split_task"].hints == OperationHints(resource=project_resource)
+    assert offered["split_task"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(resource=project_resource)
     assert offered["list_tasks"].request is ListTasksRequest
     assert offered["list_tasks"].response is Tasks
     assert offered["get_task"].request is GetTaskRequest

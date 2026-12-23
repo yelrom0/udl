@@ -10,7 +10,9 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AccountRouteImport } from './routes/account'
 import { Route as DatabasesRouteImport } from './routes/databases'
+import { Route as InviteRouteImport } from './routes/invite'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as PairRouteImport } from './routes/pair'
 import { Route as PluginsRouteImport } from './routes/plugins'
@@ -33,9 +35,19 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AccountRoute = AccountRouteImport.update({
+  id: '/account',
+  path: '/account',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DatabasesRoute = DatabasesRouteImport.update({
   id: '/databases',
   path: '/databases',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InviteRoute = InviteRouteImport.update({
+  id: '/invite',
+  path: '/invite',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -121,7 +133,9 @@ const PanelPluginIdRoute = PanelPluginIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/account': typeof AccountRoute
   '/databases': typeof DatabasesRoute
+  '/invite': typeof InviteRoute
   '/login': typeof LoginRoute
   '/pair': typeof PairRoute
   '/plugins': typeof PluginsRoute
@@ -141,7 +155,9 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/account': typeof AccountRoute
   '/databases': typeof DatabasesRoute
+  '/invite': typeof InviteRoute
   '/login': typeof LoginRoute
   '/pair': typeof PairRoute
   '/plugins': typeof PluginsRoute
@@ -162,7 +178,9 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/account': typeof AccountRoute
   '/databases': typeof DatabasesRoute
+  '/invite': typeof InviteRoute
   '/login': typeof LoginRoute
   '/pair': typeof PairRoute
   '/plugins': typeof PluginsRoute
@@ -184,7 +202,9 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/account'
     | '/databases'
+    | '/invite'
     | '/login'
     | '/pair'
     | '/plugins'
@@ -204,7 +224,9 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/account'
     | '/databases'
+    | '/invite'
     | '/login'
     | '/pair'
     | '/plugins'
@@ -224,7 +246,9 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/account'
     | '/databases'
+    | '/invite'
     | '/login'
     | '/pair'
     | '/plugins'
@@ -245,7 +269,9 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AccountRoute: typeof AccountRoute
   DatabasesRoute: typeof DatabasesRoute
+  InviteRoute: typeof InviteRoute
   LoginRoute: typeof LoginRoute
   PairRoute: typeof PairRoute
   PluginsRoute: typeof PluginsRoute
@@ -273,11 +299,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/account': {
+      id: '/account'
+      path: '/account'
+      fullPath: '/account'
+      preLoaderRoute: typeof AccountRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/databases': {
       id: '/databases'
       path: '/databases'
       fullPath: '/databases'
       preLoaderRoute: typeof DatabasesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/invite': {
+      id: '/invite'
+      path: '/invite'
+      fullPath: '/invite'
+      preLoaderRoute: typeof InviteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -397,7 +437,9 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AccountRoute: AccountRoute,
   DatabasesRoute: DatabasesRoute,
+  InviteRoute: InviteRoute,
   LoginRoute: LoginRoute,
   PairRoute: PairRoute,
   PluginsRoute: PluginsRoute,

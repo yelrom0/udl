@@ -29,7 +29,7 @@ from support.tasks import held
 from udl.config import APISettings
 from udl.core.models import DownloadRequest
 from udl.errors import ErrorCode, ErrorInfo, NotAllowed
-from udl.interfaces.security import current_principal
+from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import Agent as AgentRecord

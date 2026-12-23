@@ -28,8 +28,8 @@ from support.engine import registry, settings
 from udl.core.operations import OperationHints
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
-from udl.interfaces.security import OWNER, PrincipalKind, current_principal
-from udl.interfaces.security import Principal as Caller
+from udl.people.principals import OWNER, PrincipalKind, current_principal
+from udl.people.principals import Principal as Caller
 from udl.plugins.apps.base import (
     AppEvent,
     AppEvents,
