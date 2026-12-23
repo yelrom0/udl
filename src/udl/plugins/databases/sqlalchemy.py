@@ -60,6 +60,7 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError, DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.orm import declared_attr, registry
+from sqlalchemy.sql.elements import conv
 from sqlmodel import Field, SQLModel, col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.sqltypes import AutoString
@@ -243,7 +244,10 @@ def record_table(kind: type[Record]) -> Table:
         *indexed,
         Column("data", JSON(), nullable=False),
         *(
-            UniqueConstraint(*together, name=f"uq_record_{kind.kind}_{'_'.join(together)}")
+            UniqueConstraint(
+                *together,
+                name=conv(f"uq_record_{kind.kind}_{'_'.join(together)}"),
+            )
             for together in kind.unique
         ),
     )
@@ -567,14 +571,14 @@ class SQLAlchemyDatabase(DatabasePlugin):
             index.create(conn)
             added.append(f"the index {name}")
         for constraint in list(table.constraints):
-            if not isinstance(constraint, UniqueConstraint) or constraint.name is None:
+            if not isinstance(constraint, UniqueConstraint) or not isinstance(constraint.name, str):
                 continue
             name = str(constraint.name)
             columns = [column.name for column in constraint.columns]
             if self._index_present(conn, columns, unique=True, name=name, existing=existing):
                 continue
             try:
-                _create_index(conn, table, name, columns, unique=True)
+                _create_index(conn, table, constraint.name, columns, unique=True)
             except IntegrityError as e:
                 fields = ", ".join(columns)
                 raise DatabaseError(
@@ -630,7 +634,7 @@ class SQLAlchemyDatabase(DatabasePlugin):
             ):
                 return False
         for constraint in table.constraints:
-            if not isinstance(constraint, UniqueConstraint) or constraint.name is None:
+            if not isinstance(constraint, UniqueConstraint) or not isinstance(constraint.name, str):
                 continue
             if not self._index_present(
                 conn,
