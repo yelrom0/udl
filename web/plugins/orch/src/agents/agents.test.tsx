@@ -349,6 +349,99 @@ describe("the agents' page (29.6)", () => {
 		});
 	});
 
+	it("closes the editor only after the saved agent has been read again", async () => {
+		const tree = JSON.parse(JSON.stringify(ANSWERS.orch_list_agents)) as {
+			items: { agent: Record<string, unknown>; [key: string]: unknown }[];
+		};
+		let saved = false;
+		let release: () => void = () => {};
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_agents") {
+				if (!saved) {
+					return tree as never;
+				}
+				return new Promise<unknown>((done) => {
+					release = () => {
+						done(tree);
+					};
+				}) as never;
+			}
+			if (name === "orch_set_agent") {
+				saved = true;
+				const found = tree.items.find((one) => one.agent.name === request.name);
+				if (found !== undefined) {
+					Object.assign(found.agent, request);
+				}
+				return { name: request.name } as never;
+			}
+			return ANSWERS[name] as never;
+		});
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+
+		fireEvent.click(
+			within(screen.getByLabelText("deepseek-a")).getByRole("button", { name: "Edit" }),
+		);
+		await settle();
+		const form = within(screen.getByRole("form", { name: "Edit deepseek-a" }));
+		fireEvent.change(form.getByLabelText("Title"), { target: { value: "DeepSeek A!" } });
+		fireEvent.change(form.getByLabelText("Brief"), { target: { value: "You build udl now." } });
+		fireEvent.click(form.getByRole("button", { name: "Save" }));
+		await settle();
+
+		// (The save has answered, but the page has not read the agent again: the editor stays,
+		// so Edit cannot show the values from before the save.)
+		expect(screen.getByRole("form", { name: "Edit deepseek-a" })).toBeTruthy();
+		release();
+		await settle();
+		expect(screen.queryByRole("form", { name: "Edit deepseek-a" })).toBeNull();
+
+		fireEvent.click(
+			within(screen.getByLabelText("deepseek-a")).getByRole("button", { name: "Edit" }),
+		);
+		await settle();
+		const again = within(screen.getByRole("form", { name: "Edit deepseek-a" }));
+		expect((again.getByLabelText("Title") as HTMLInputElement).value).toBe("DeepSeek A!");
+		expect((again.getByLabelText("Brief") as HTMLTextAreaElement).value).toBe("You build udl now.");
+	});
+
+	it("closes the editor and shows the error when the read after saving fails", async () => {
+		let saved = false;
+		let fail: (error: Error) => void = () => {};
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_agents") {
+				if (!saved) {
+					return ANSWERS[name] as never;
+				}
+				return new Promise<unknown>((_, reject) => {
+					fail = reject;
+				}) as never;
+			}
+			if (name === "orch_set_agent") {
+				saved = true;
+				return { name: "deepseek-a" } as never;
+			}
+			return ANSWERS[name] as never;
+		});
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+
+		fireEvent.click(
+			within(screen.getByLabelText("deepseek-a")).getByRole("button", { name: "Edit" }),
+		);
+		await settle();
+		const form = within(screen.getByRole("form", { name: "Edit deepseek-a" }));
+		fireEvent.change(form.getByLabelText("Title"), { target: { value: "DeepSeek A!" } });
+		fireEvent.click(form.getByRole("button", { name: "Save" }));
+		await settle();
+
+		expect(screen.getByRole("form", { name: "Edit deepseek-a" })).toBeTruthy();
+		fail(new Error("the hub went away"));
+		await settle();
+		expect(screen.queryByRole("form", { name: "Edit deepseek-a" })).toBeNull();
+		expect(screen.getByText("the hub went away")).toBeTruthy();
+	});
+
 	it("edits fallback models as an ordered list picked from the runner's models", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);

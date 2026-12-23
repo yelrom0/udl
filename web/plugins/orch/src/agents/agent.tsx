@@ -231,9 +231,14 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						<AgentEditor
 							agent={agent}
 							ctx={ctx}
-							onDone={() => {
-								setEditing(false);
-								void refresh();
+							onDone={async () => {
+								try {
+									await refresh();
+								} catch {
+									// (A read that fails is said on the page; the editor closes all the same.)
+								} finally {
+									setEditing(false);
+								}
 							}}
 						/>
 					)}

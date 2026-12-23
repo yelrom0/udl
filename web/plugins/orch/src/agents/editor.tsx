@@ -10,7 +10,7 @@ import { FallbackList } from "./fallbacks";
 export interface AgentEditorProps {
 	readonly ctx: UIContext;
 	readonly agent: AgentDetail | null;
-	readonly onDone: () => void;
+	readonly onDone: () => void | Promise<void>;
 }
 
 /** What a new agent is: an implementer on the local host, with every power off. */
@@ -92,7 +92,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 					plan: powers.plan,
 				},
 			});
-			onDone();
+			await onDone();
 		} catch (failure) {
 			ctx.toast(messageOf(failure), "error");
 		} finally {
@@ -294,7 +294,13 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 				>
 					Save
 				</button>
-				<button className="btn btn-sm btn-ghost" onClick={onDone} type="button">
+				<button
+					className="btn btn-sm btn-ghost"
+					onClick={() => {
+						void onDone();
+					}}
+					type="button"
+				>
 					Cancel
 				</button>
 			</div>
