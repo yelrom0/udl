@@ -77,7 +77,6 @@ from udl.people.sessions import PersonSessions
 
 log = logging.getLogger(__name__)
 
-
 _STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.DOES_NOT_EXIST: 404,
     ErrorCode.NOT_ALLOWED: 403,

@@ -46,6 +46,15 @@ async def _refuse(send: Send) -> None:
     await send({"type": "http.response.body", "body": _STOPPING_BODY, "more_body": False})
 
 
+class _Progress:
+    """What the response has done so far; tracked_send updates it as the app runs."""
+
+    def __init__(self) -> None:
+        self.started = False
+        self.finished = False
+        self.is_sse = False
+
+
 class StopRequests:
     """An ASGI middleware that cancels open requests when `stopping` is set."""
 
@@ -62,23 +71,20 @@ class StopRequests:
             await _refuse(send)
             return
 
-        started = False
-        finished = False
-        is_sse = False
+        progress = _Progress()
         response_started = asyncio.Event()
 
         async def tracked_send(message: Message) -> None:
-            nonlocal started, finished, is_sse
             if message["type"] == "http.response.start":
-                started = True
+                progress.started = True
                 for name, value in message.get("headers", []):
                     if name.lower() == b"content-type" and value.lower().startswith(
                         b"text/event-stream"
                     ):
-                        is_sse = True
+                        progress.is_sse = True
                 response_started.set()
             elif message["type"] == "http.response.body" and not message.get("more_body", False):
-                finished = True
+                progress.finished = True
             await send(message)
 
         async def run_app() -> None:
@@ -98,32 +104,32 @@ class StopRequests:
             if app_task.done():
                 await app_task
                 return
-            if is_sse:
-                await self._cancel(app_task, started=started, finished=finished, send=send)
+            if progress.is_sse:
+                await self._cancel(app_task, progress, send)
                 return
 
             started_task = asyncio.create_task(response_started.wait())
             deadline = asyncio.get_running_loop().time() + self.grace
             while not app_task.done():
-                if is_sse:
+                if progress.is_sse:
                     break
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
                     break
                 waiters: set[asyncio.Task[object]] = {app_task}
-                if not started:
+                if not progress.started:
                     waiters.add(started_task)
                 done, _ = await asyncio.wait(
                     waiters, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
                 )
                 if app_task in done:
                     break
-                if is_sse and started:
+                if progress.is_sse and progress.started:
                     break
             if app_task.done():
                 await app_task
             else:
-                await self._cancel(app_task, started=started, finished=finished, send=send)
+                await self._cancel(app_task, progress, send)
         finally:
             for task in (stop_task, started_task):
                 if task is not None and not task.done():
@@ -135,9 +141,7 @@ class StopRequests:
                 with suppress(asyncio.CancelledError):
                     await app_task
 
-    async def _cancel(
-        self, task: asyncio.Task[None], *, started: bool, finished: bool, send: Send
-    ) -> None:
+    async def _cancel(self, task: asyncio.Task[None], progress: _Progress, send: Send) -> None:
         task.cancel()
         try:
             await task
@@ -145,8 +149,8 @@ class StopRequests:
             pass
         except Exception:
             log.exception("A request failed while stopping")
-        if started:
-            if not finished:
+        if progress.started:
+            if not progress.finished:
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
         else:
             await _refuse(send)
