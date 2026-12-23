@@ -1973,7 +1973,7 @@ class SetProjectRequest(_Model):
     merger: str | None = None
     """The agent that merges them (28.7): kept as it is, and a change is refused."""
     bugs: BugRules | None = None
-    """Where bugs go and when their reports make one high or urgent (46.1)."""
+    """Where bugs go and when their reports make one high or urgent (46.1); given as a whole: what is left out goes back to its default."""
 
 
 class SetAutoMergeRequest(_Model):
