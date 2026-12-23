@@ -21,6 +21,7 @@ from support.clock import FakeClock
 from support.engine import databases, registry, settings
 from udl.config import DBConnectionConfig
 from udl.db.manager import DBManager
+from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist
 from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import Membership, Role, User, UserStatus
@@ -290,24 +291,118 @@ async def test_a_change_made_while_rewriting_is_not_lost(
 
 
 @pytest.mark.asyncio
-async def test_an_interrupted_rewrite_finishes_on_the_next_run(tmp_path: Path) -> None:
+async def test_an_interrupted_rewrite_finishes_on_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     db = _orch_db(tmp_path)
+    hub = databases(settings(tmp_path / "hub"), registry())
     await db.connect()
+    await hub.connect()
     try:
-        records = AppRecords(db)
-        task = await records.save(
-            Task(project="udl", feature="F-1", key="F-1.1", title="x", assignee="user:alice")
+        await hub.upsert_record(
+            User(handle="alice", email="alice@example.com", status=UserStatus.ACTIVE)
         )
-        chat = await records.save(Chat(owner="human:alice", runner="claude-code"))
-        assert await name_rewrite.rewrite(records, hub=None, workspace=None) is True
-        found_task = await db.get_record(Task, task.id)
-        found_chat = await db.get_record(Chat, chat.id)
-        assert found_task is not None
-        assert found_task.assignee == "user:alice"
-        assert found_chat is not None
-        assert found_chat.owner == "user:alice"
+        await hub.upsert_record(Membership(user="alice", workspace="acme", role=Role.MEMBER))
+        records = AppRecords(db)
+        (
+            made_task,
+            made_action,
+            made_question,
+            made_message,
+            made_note,
+            made_change,
+            made_link,
+            made_chat,
+            made_token,
+        ) = await _seed(records)
+        bob_task = await records.save(
+            Task(
+                project="udl",
+                feature="F-1",
+                key="F-1.2",
+                title="Bob's",
+                task_kind="human",
+                assignee="human:bob",
+                state="queued",
+            )
+        )
+        bob_action = await records.save(
+            HumanAction(
+                project="udl", key="A-2", title="Bob's", assignee="human:bob", when=ActionWhen.NOW
+            )
+        )
+        original = records.swap
+        calls = 0
+
+        async def fail_after_three(old: Task, new: Task) -> bool:
+            nonlocal calls
+            if calls == 3:
+                raise RuntimeError("interrupted")
+            calls += 1
+            return await original(old, new)
+
+        monkeypatch.setattr(records, "swap", fail_after_three)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await name_rewrite.rewrite(records, hub=hub, workspace="acme")
+        assert calls == 3
+        assert await name_rewrite.is_rewritten(records) is False
+
+        monkeypatch.setattr(records, "swap", original)
+        assert await name_rewrite.rewrite(records, hub=hub, workspace="acme") is True
+
+        # Every kind of record is rewritten, whichever run did it.
+        found = await db.get_record(Task, made_task.id)
+        assert found is not None
+        assert found.assignee == "user:alice"
+        found = await db.get_record(HumanAction, made_action.id)
+        assert found is not None
+        assert found.assignee == "user:alice"
+        found = await db.get_record(Question, made_question.id)
+        assert found is not None
+        assert (found.asked_by, found.answered_by) == ("user:alice", "user:alice")
+        found = await db.get_record(Message, made_message.id)
+        assert found is not None
+        assert found.author == "user:alice"
+        found = await db.get_record(Note, made_note.id)
+        assert found is not None
+        assert found.author == "user:alice"
+        found = await db.get_record(StateChange, made_change.id)
+        assert found is not None
+        assert found.by == "user:alice"
+        found = await db.get_record(Link, made_link.id)
+        assert found is not None
+        assert found.added_by == "user:alice"
+        found = await db.get_record(Chat, made_chat.id)
+        assert found is not None
+        assert found.owner == "user:alice"
+        found = await db.get_record(ChatToken, made_token.id)
+        assert found is not None
+        assert found.owner == "user:alice"
+        # Unmatched names stay, and their notes are there once each.
+        found = await db.get_record(Task, bob_task.id)
+        assert found is not None
+        assert found.assignee == "human:bob"
+        found = await db.get_record(HumanAction, bob_action.id)
+        assert found is not None
+        assert found.assignee == "human:bob"
+        for owner in (bob_task.id, bob_action.id):
+            notes = [
+                one
+                for one in await db.list_records(Note, RecordQuery(where={"owner": owner}))
+                if one.note_kind is NoteKind.SYSTEM and one.author == "udl"
+            ]
+            assert len(notes) == 1
+        assert await name_rewrite.rewrite(records, hub=hub, workspace="acme") is False
+        for owner in (bob_task.id, bob_action.id):
+            notes = [
+                one
+                for one in await db.list_records(Note, RecordQuery(where={"owner": owner}))
+                if one.note_kind is NoteKind.SYSTEM and one.author == "udl"
+            ]
+            assert len(notes) == 1
     finally:
         await _close(db)
+        await _close(hub)
 
 
 @pytest.mark.asyncio
