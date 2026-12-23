@@ -207,3 +207,15 @@ def test_a_bug_report_s_fields_are_at_most_16_kib() -> None:
     assert report(fields={"x": "a" * 100}).fields == {"x": "a" * 100}
     with pytest.raises(ValueError, match="16 KiB"):
         report(fields={"x": "a" * (16 * 1024)})
+
+
+def test_reports_in_window_counts_the_start_and_now_and_nothing_outside() -> None:
+    rules = BugRules(window_days=7)
+    start = NOW - timedelta(days=7)
+    reports = [
+        report(start - timedelta(microseconds=1)),
+        report(start),
+        report(NOW),
+        report(NOW + timedelta(microseconds=1)),
+    ]
+    assert bugs.reports_in_window(reports, now=NOW, rules=rules) == 2

@@ -372,3 +372,74 @@ async def test_cancelled_bug_is_refused_for_an_explicit_task_and_fingerprint(
         await service.call(
             "orch_report_bug", {"title": "c", "task": first.task, "external_id": "new-2"}
         )
+
+
+def test_bug_reports_need_write_but_the_bug_list_stays_readable() -> None:
+    offered = {op.name: op for op in Orch.operations()}
+    assert offered["bugs"].hints.read_only is True
+    assert offered["bugs"].hints.permission is None
+    assert offered["bug_reports"].hints.read_only is True
+    assert offered["bug_reports"].hints.permission == "orch.write"
+    assert offered["report_bug"].hints.read_only is False
+    assert offered["merge_bugs"].hints.read_only is False
+    assert offered["move_report"].hints.read_only is False
+
+
+async def test_merge_checks_both_bugs_before_moving_anything(service: UDLService) -> None:
+    from udl.plugins.apps.orch.records import BugRecords
+
+    one = await service.call("orch_report_bug", {"title": "one", "fingerprint": "one"})
+    two = await service.call("orch_report_bug", {"title": "two", "fingerprint": "two"})
+    bug_records = BugRecords(AppRecords(service.db))
+    tasks = TaskRecords(AppRecords(service.db))
+    with pytest.raises(NotAllowed):
+        await service.call("orch_merge_bugs", {"source": one.task, "into": one.task})
+    assert len(await bug_records.reports("udl", one.task)) == 1
+    assert len(await bug_records.reports("udl", two.task)) == 1
+    target = await tasks.task("udl", two.task)
+    assert target is not None
+    await tasks.move(target, "cancelled", by=Principal(kind="human", name="user:owner"))
+    with pytest.raises(NotAllowed, match="cancelled"):
+        await service.call("orch_merge_bugs", {"source": one.task, "into": two.task})
+    assert len(await bug_records.reports("udl", one.task)) == 1
+    assert len(await bug_records.reports("udl", two.task)) == 1
+    assert (await tasks.task("udl", one.task)).state == "open"
+
+
+async def test_a_cancelled_source_bug_can_be_merged_into_an_open_one(service: UDLService) -> None:
+    from udl.plugins.apps.orch.records import BugRecords
+
+    one = await service.call("orch_report_bug", {"title": "one", "fingerprint": "one"})
+    two = await service.call("orch_report_bug", {"title": "two", "fingerprint": "two"})
+    tasks = TaskRecords(AppRecords(service.db))
+    source = await tasks.task("udl", one.task)
+    assert source is not None
+    await tasks.move(source, "cancelled", by=Principal(kind="human", name="user:owner"))
+    merged = await service.call("orch_merge_bugs", {"source": one.task, "into": two.task})
+    assert merged.reports == 2
+    bug_records = BugRecords(AppRecords(service.db))
+    assert await bug_records.reports("udl", one.task) == []
+    assert len(await bug_records.reports("udl", two.task)) == 2
+
+
+async def test_an_agent_cannot_merge_bugs_or_move_a_report(service: UDLService) -> None:
+    from udl.clock import SystemClock
+    from udl.people.principals import Principal as PeoplePrincipal
+    from udl.people.principals import PrincipalKind, current_principal
+    from udl.plugins.apps.orch.models import MergeBugsRequest, MoveReportRequest
+    from udl.plugins.apps.orch.settings import OrchSettings
+
+    one = await service.call("orch_report_bug", {"title": "one", "fingerprint": "one"})
+    two = await service.call("orch_report_bug", {"title": "two", "fingerprint": "two"})
+    report_id = (await service.call("orch_bug_reports", {"task": one.task})).reports[0].id
+    app = Orch(OrchSettings(), clock=SystemClock(), records=AppRecords(service.db))
+    caller = current_principal.set(
+        PeoplePrincipal(kind=PrincipalKind.AGENT, name="deepseek-a", role="start")
+    )
+    try:
+        with pytest.raises(NotAllowed, match="only a person"):
+            await app.merge_bugs(MergeBugsRequest(source=one.task, into=two.task))
+        with pytest.raises(NotAllowed, match="only a person"):
+            await app.move_report(MoveReportRequest(report=report_id, into=two.task))
+    finally:
+        current_principal.reset(caller)
