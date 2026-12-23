@@ -18,6 +18,8 @@ dependencies = [
     "granian>=2.8.4",
     # SQLAlchemy's async engines need greenlet (SQLAlchemy 2.1 no longer pulls it in).
     "greenlet>=3.5.6",
+    # OAuth client metadata documents connect with httpcore directly (32.9).
+    "httpcore>=1.0.9",
     "httpx>=0.28.1",
     "jinja2>=3.1.6",
     "keyring>=25.7.0",

@@ -50,6 +50,7 @@ from udl.interfaces.mcp.server import _as_caller  # pyright: ignore[reportPrivat
 from udl.interfaces.web.sessions import (
     SESSION_COOKIE,
     _header_principal,  # pyright: ignore[reportPrivateUsage]
+    _is_mcp_path,  # pyright: ignore[reportPrivateUsage]
     _token_route_allowed,  # pyright: ignore[reportPrivateUsage]
 )
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
@@ -1042,6 +1043,13 @@ async def test_the_api_key_is_the_same_principal_and_401_through_header_and_sess
         refused = await client.post("/session", json={"api_key": "wrong"})
         assert refused.status_code == 401
         assert refused.json()["message"] == str(direct_error.value)
+
+
+def test_mcp_paths_accept_a_trailing_slash() -> None:
+    for path in ("/mcp", "/mcp/", "/w/x/mcp", "/w/x/mcp/"):
+        assert _is_mcp_path(SimpleNamespace(url=SimpleNamespace(path=path)))
+    for path in ("/api", "/mcp/x", "/w/x/mcp/y"):
+        assert not _is_mcp_path(SimpleNamespace(url=SimpleNamespace(path=path)))
 
 
 def test_token_routes_are_marked_on_mcp_routes_not_matched_by_path_text() -> None:
