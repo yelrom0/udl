@@ -842,6 +842,7 @@ def _inbox(**fields: object) -> Inbox:
     return Inbox.model_validate(
         {
             "project": "udl",
+            "who": "me",
             "merge": MergeList(
                 ready=[
                     MergeRow(
