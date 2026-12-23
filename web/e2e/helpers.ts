@@ -36,12 +36,12 @@ export async function inbox(page: Page): Promise<InboxAnswer> {
 	return (await response.json()) as InboxAnswer;
 }
 
-/** Holds the inbox answers the browser asks for until `release` is called (after the test has
- * read the new page's own answer), so that a test which waits for the page it left cannot pass
- * on the old page's answer. `held` resolves once the first request has been held. */
 export type HeldInbox = { held: Promise<void>; release: () => void };
 
-export async function holdFirstInbox(page: Page): Promise<HeldInbox> {
+/** Holds every inbox answer the browser asks for until `release` is called (after the test has
+ * read the new page's own answer), so that a test which waits for the page it left cannot pass
+ * on the old page's answer. `held` resolves once a request has been held. */
+export async function holdInbox(page: Page): Promise<HeldInbox> {
 	let release = () => {};
 	const released = new Promise<void>((resolve) => {
 		release = resolve;

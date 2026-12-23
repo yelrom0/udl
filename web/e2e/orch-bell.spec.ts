@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { holdFirstInbox, inbox } from "./helpers";
+import { holdInbox, inbox } from "./helpers";
 
 /**
  * The notification bell (29.16), in a real browser: it says how many things wait on a person, it
@@ -55,7 +55,7 @@ async function ask(page: Page, title: string): Promise<string> {
 test("the bell counts what waits, moves as a question is asked and answered, and links to it", async ({
 	page,
 }, testInfo) => {
-	const held = await holdFirstInbox(page);
+	const held = await holdInbox(page);
 	await page.goto("/ui/");
 	await seeded(page);
 	await held.held;

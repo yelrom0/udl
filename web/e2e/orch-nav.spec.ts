@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { holdFirstInbox, inbox } from "./helpers";
+import { holdInbox, inbox } from "./helpers";
 
 /**
  * The drawer's question count (29.7's follow-up): the Q&A entry carries how many questions are
@@ -62,7 +62,7 @@ async function ask(page: Page, title: string): Promise<string> {
 test("the nav counts the open questions, up when one is asked and down when it is answered", async ({
 	page,
 }) => {
-	const held = await holdFirstInbox(page);
+	const held = await holdInbox(page);
 	await page.goto("/ui/");
 	await seeded(page);
 	await held.held;
