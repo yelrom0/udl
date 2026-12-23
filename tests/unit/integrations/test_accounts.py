@@ -796,7 +796,8 @@ async def test_credentials_in_the_middle_of_a_reconnection_give_the_new_credenti
     found = await service.accounts.get("fake:work")
     assert found.status is AccountStatus.CONNECTED
     assert found.last_error is None
-    assert found.connected_at is not None and found.connected_at > before.connected_at
+    assert found.connected_at is not None
+    assert found.connected_at > before.connected_at
     assert credentials == await (await service.accounts.handle(found)).credentials()
     assert await needs_reauth_events(service) == []
 
