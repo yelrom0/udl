@@ -14,12 +14,13 @@ from typing import Any
 # Package Imports
 import pytest
 from mcp_types import TextContent
+from pydantic import SecretStr
 
 # Local Imports
 from support.interfaces import A, Harness
 from support.mcp import client_for as mcp_client_for
 from udl.automations.models import SetActionRequest
-from udl.config import AutomationsSettings, Settings
+from udl.config import APISettings, AutomationsSettings, Settings
 from udl.core.executor import JobSpec
 from udl.core.operations import OperationHints, OperationRegistry, operations
 from udl.core.service import UDLService
@@ -132,14 +133,19 @@ async def test_a_local_operation_is_refused_over_the_api_in_a_file_only_workspac
     from udl.hub.records import Workspace
     from udl.interfaces.api.app import create_app
 
-    harness = LocalHarness(tmp_path, "a", hub=hub_settings(tmp_path, {"a": False}))
+    harness = LocalHarness(
+        tmp_path,
+        "a",
+        hub=hub_settings(tmp_path, {"a": False}),
+        api=APISettings(api_key=SecretStr("test-key")),
+    )
     app = create_app(harness.settings, make_service=harness.service)
     async with app.router.lifespan_context(app):
         hub = app.state.workspace_services.hub
         await hub.upsert_record(Workspace(name="a"))
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
-            headers = {"X-UDL-Workspace": "a"}
+            headers = {"X-UDL-Workspace": "a", "X-API-Key": "test-key"}
             refused = await client.post("/downloads", json={"urls": [A]}, headers=headers)
             allowed = await client.get("/sites", headers=headers)
 
