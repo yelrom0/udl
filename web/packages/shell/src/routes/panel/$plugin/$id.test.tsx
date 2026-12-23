@@ -7,6 +7,7 @@
 import { render, screen } from "@testing-library/react";
 import type { Mount, PanelProps, PluginIdentity } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { usePeople } from "../../../people/store";
 import { type Contribution, Registry } from "../../../plugins/registry";
 import { panels } from "../../../stores/panels";
 import { plugins, setPlugins, type UIPluginInfo } from "../../../stores/plugins";
@@ -58,6 +59,7 @@ beforeEach(() => {
 	startFakingMatchMedia();
 	localStorage.clear();
 	plugins.setState({ manifests: [], problems: [], errors: [], loaded: false });
+	usePeople.setState({ viewer: "unknown", hubAdmin: false, reads: [] });
 	panels.setState({ open: [], width: 400 });
 });
 
@@ -90,6 +92,17 @@ describe("a panel's own window", () => {
 		render(<PanelWindowView plugin="gmail" id="chat" registry={new Registry()} />);
 
 		expect(screen.getByText('No plugin "gmail"')).toBeTruthy();
+	});
+
+	it("refuses a guest without the plugin's area, and draws no panel", () => {
+		setPlugins([INFO], []);
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [] });
+		const { registry } = withChat();
+
+		render(<PanelWindowView plugin="orch" id="chat" registry={registry} />);
+
+		expect(screen.getByText("Your role doesn't include this page.")).toBeTruthy();
+		expect(screen.queryByText("Back to the page")).toBeNull();
 	});
 
 	it("draws the panel, and brings the page back when it is closed", async () => {

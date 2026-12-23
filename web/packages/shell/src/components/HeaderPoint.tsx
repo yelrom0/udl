@@ -5,6 +5,8 @@
  */
 
 import type { HeaderProps } from "@udl/ui-sdk";
+import { mayReadPlugin } from "../people/nav";
+import { usePeople } from "../people/store";
 import type { Contribution, Registry } from "../plugins/registry";
 import { shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
@@ -22,8 +24,14 @@ export function HeaderPoint({
 	readonly registry?: Registry;
 }): React.ReactElement {
 	// (The plugins' manifests, so a contribution appears once udl's list has been read.)
-	usePlugins();
-	const fillings = fillingsOf(registry);
+	const manifests = usePlugins();
+	const viewer = usePeople((people) => people.viewer);
+	const hubAdmin = usePeople((people) => people.hubAdmin);
+	const reads = usePeople((people) => people.reads);
+	const isPerson = viewer === "person";
+	const fillings = fillingsOf(registry).filter((filling) =>
+		mayReadPlugin(filling.plugin.name, manifests, reads, hubAdmin, isPerson),
+	);
 	return (
 		<div className="udl-header-slot">
 			{fillings.map((filling) => (
