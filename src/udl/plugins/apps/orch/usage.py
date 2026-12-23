@@ -19,7 +19,7 @@ agent's own `requests_today` is its own, but the account's total is what is subt
 """
 
 # System Imports
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Final, Literal
@@ -46,6 +46,7 @@ __all__ = [
     "UsageRequest",
     "UsageSource",
     "UsageState",
+    "free_allowances",
     "next_reset",
     "provider_of",
     "usage_of",
@@ -305,6 +306,65 @@ async def usage_of_all(
             )
         )
     return out
+
+
+async def free_allowances(
+    records: AppRecords,
+    agents: Sequence[Agent],
+    *,
+    allowance_for: Mapping[str, int | None] | None = None,
+    clock: Clock,
+    sessions: SessionRecords | None = None,
+    models: Sequence[str] = (),
+) -> dict[str, FreeUsage]:
+    """What each free provider has left today, counted from the agents' sessions' `Usage`
+    events since the allowance's last reset (00:00 UTC), each session by its own `model` (or its
+    agent's when empty). One pass for every provider, so a tick or turn reads the transcripts
+    once (44.1)."""
+    sessions = sessions or SessionRecords(records)
+    now = clock.now().astimezone(UTC)
+    since = now.replace(hour=0, minute=0, second=0, microsecond=0) + RESET_AT
+    counts: dict[str, int] = {}
+    for model in models:
+        if _is_free(model):
+            counts.setdefault(provider_of(model), 0)
+    for one in agents:
+        for session in await sessions.sessions(one.name):
+            model = session.model or one.model
+            if not _is_free(model):
+                continue
+            provider = provider_of(model)
+            counts.setdefault(provider, 0)
+            for event in await sessions.transcript(session.id):
+                if isinstance(event.event, Usage) and event.created_at >= since:
+                    counts[provider] += 1
+    resets_at = next_reset(clock)
+    out: dict[str, FreeUsage] = {}
+    for provider, total in counts.items():
+        allowance = _allowance_for_provider(provider, allowance_for)
+        if allowance is None:
+            allowance = ALLOWANCE_DEFAULT
+        out[provider] = FreeUsage(
+            requests_today=total,
+            allowance=allowance,
+            left=max(allowance - total, 0),
+            resets_at=resets_at,
+        )
+    return out
+
+
+def _allowance_for_provider(
+    provider: str, allowance_for: Mapping[str, int | None] | None
+) -> int | None:
+    """The configured allowance for `provider`, from a mapping by model id (or provider)."""
+    if allowance_for is None:
+        return None
+    for key, value in allowance_for.items():
+        if value is None:
+            continue
+        if key == provider or provider_of(key) == provider:
+            return value
+    return None
 
 
 def provider_of(model: str) -> str:

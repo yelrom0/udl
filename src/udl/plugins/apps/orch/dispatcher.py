@@ -297,44 +297,37 @@ async def _allowances_for(
     clock: Clock,
     agent: stored.Agent,
     candidates: Sequence[str],
+    cache: dict[str, usage_of.FreeUsage] | None = None,
 ) -> dict[str, models.Allowance]:
     """What each free candidate of `agent` has left today, from udl's own usage (27.14)."""
     from udl.plugins.apps.orch.plugin import allowance_of  # (avoids an import cycle)
 
     if not any(models.is_free(model) for model in candidates):
         return {}
-    found = await stored.AgentRecords(records).agents()
-    shapes = [as_shape(AgentShape, one) for one in found]
-    rows = await usage_of.usage_of_all(
-        records,
-        shapes,
-        allowance_for={one.name: allowance_of(settings, one.model) for one in shapes},
-        clock=clock,
-    )
-    out: dict[str, models.Allowance] = {}
-    for row in rows:
-        if row.free is not None:
-            out[models.provider_of(row.model)] = models.Allowance(
-                left=row.free.left, resets_at=row.free.resets_at
-            )
-    for model in candidates:
-        if not models.is_free(model) or models.provider_of(model) in out:
-            continue
-        others = [one for one in shapes if one.name != agent.name]
-        shape = as_shape(AgentShape, agent)
-        copy = shape.model_copy(update={"model": model})
-        synthetic = [*others, copy]
-        rows = await usage_of.usage_of_all(
+    cache = {} if cache is None else cache
+    if not cache:
+        found = await stored.AgentRecords(records).agents()
+        shapes = [as_shape(AgentShape, one) for one in found]
+        models_for_allowance = {one.model: allowance_of(settings, one.model) for one in shapes}
+        for model in [*candidates, agent.model, *agent.fallbacks]:
+            models_for_allowance[model] = allowance_of(settings, model)
+        loaded = await usage_of.free_allowances(
             records,
-            synthetic,
-            allowance_for={one.name: allowance_of(settings, one.model) for one in synthetic},
+            shapes,
+            allowance_for=models_for_allowance,
             clock=clock,
+            sessions=stored.SessionRecords(records),
+            models=[*candidates, agent.model, *agent.fallbacks, *(one.model for one in shapes)],
         )
-        row = next((one for one in rows if one.agent == agent.name), None)
-        if row is not None and row.free is not None:
-            out[models.provider_of(model)] = models.Allowance(
-                left=row.free.left, resets_at=row.free.resets_at
-            )
+        cache.update(loaded)
+    out: dict[str, models.Allowance] = {}
+    for model in candidates:
+        if not models.is_free(model):
+            continue
+        provider = models.provider_of(model)
+        row = cache.get(provider)
+        if row is not None:
+            out[provider] = models.Allowance(left=row.left, resets_at=row.resets_at)
     return out
 
 
@@ -345,21 +338,25 @@ async def choose_model(
     clock: Clock,
     *,
     current_model: str | None = None,
+    cache: dict[str, usage_of.FreeUsage] | None = None,
 ) -> models.Use | models.Wait:
     """Which model the agent should run now (44.1), from its outages and allowances: the one
     choice both a turn and the dispatcher use. A healthy current model is kept mid-task; a
     model that is out lets the choice walk the agent's list afresh."""
+    cache = {} if cache is None else cache
     shape = as_shape(AgentShape, agent)
     outages = await stored.ModelOutageRecords(records).outages(agent.name)
     now = clock.now()
     if current_model and current_model != agent.model:
         proxy = shape.model_copy(update={"model": current_model, "fallbacks": []})
-        allowances = await _allowances_for(records, settings, clock, agent, [current_model])
+        allowances = await _allowances_for(
+            records, settings, clock, agent, [current_model], cache=cache
+        )
         keep = models.choose(proxy, outages, allowances, now)
         if isinstance(keep, models.Use):
             return keep
     candidates = [agent.model, *agent.fallbacks]
-    allowances = await _allowances_for(records, settings, clock, agent, candidates)
+    allowances = await _allowances_for(records, settings, clock, agent, candidates, cache=cache)
     return models.choose(shape, outages, allowances, now)
 
 
@@ -387,6 +384,9 @@ class Dispatcher:
         self._tokens: dict[str, SecretStr] = {}
         """The MCP token issued per agent, kept for as long as udl runs: issuing one rotates it,
         so a session started twice must not invalidate the other's."""
+        self._free_usage: dict[str, usage_of.FreeUsage] = {}
+        """The free providers' usage, read once per tick or turn and shared by the choices in
+        it (44.1): a turn's events may change it, so `_step` clears it at the start."""
         self._harnesses = harnesses
         self._turns_made = Turns(
             records=ctx.records,
@@ -396,6 +396,7 @@ class Dispatcher:
             settings=self._settings,
             place=self._turns,
             database=ctx.service.db,
+            free_usage=self._free_usage,
         )
         self._prepare = prepare if prepare is not None else self._prepared
         self._release = release
@@ -657,6 +658,7 @@ class Dispatcher:
     async def _step(self, agent: stored.Agent) -> None:
         """What one loop does each time it is woken: resume a session udl restarted, or take the
         agent's next task and work it to the point where it moves on."""
+        self._free_usage.clear()
         if agent.paused or not agent.enabled:
             return
         if agent.offline:
@@ -1008,19 +1010,12 @@ class Dispatcher:
         for a person (the card's 6)."""
         if session.state is SessionState.LIMITED:
             if session.limited_until is None or session.limited_until > self._clock.now():
-                now = self._clock.now()
-                recent = [
-                    one
-                    for one in await stored.SessionRecords(self._records).sessions(agent.name)
-                    if one.task == session.task
-                    and one.switched_from
-                    and one.switched_at is not None
-                    and one.switched_at > now - timedelta(hours=1)
-                ]
+                recent = await self._recent_switches(agent, session.task)
                 if len(recent) > len(agent.fallbacks) + 1:
-                    task = await self._task_of(session)
-                    if task is not None:
-                        await stored.WaitRecords(self._records).opening(task.id, "limit", at=now)
+                    until = min(
+                        one.switched_at for one in recent if one.switched_at is not None
+                    ) + timedelta(hours=1)
+                    await self._guard_wait(session, until)
                     return None
                 current_model = session.model or agent.model
                 picked = await self._choose_model(agent, current_model=current_model)
@@ -1214,6 +1209,7 @@ class Dispatcher:
             agent,
             self._clock,
             current_model=current_model,
+            cache=self._free_usage,
         )
 
     async def _wait_outages(self, agent: stored.Agent, until: datetime) -> None:
@@ -1234,13 +1230,61 @@ class Dispatcher:
                 )
 
     async def _last_said(self, session: stored.AgentSession) -> str:
-        """The last thing `session` said (44.1's handover): its newest non-empty text."""
+        """The last thing `session` really said (44.1's handover): the text of its last turn
+        that ended well, or the joined `TextDelta`s of the broken one — never the error."""
         events = await stored.SessionRecords(self._records).transcript(session.id)
-        for one in reversed(events):
-            event = one.event
-            if isinstance(event, (TextDelta, TurnEnded)) and event.text.strip():
-                return event.text.strip()[-4000:]
+        by_turn: dict[int, list[stored.SessionEvent]] = {}
+        for one in events:
+            by_turn.setdefault(one.turn, []).append(one)
+        for turn in sorted(by_turn, reverse=True):
+            said = by_turn[turn]
+            ended = next(
+                (one.event for one in reversed(said) if isinstance(one.event, TurnEnded)), None
+            )
+            if ended is not None and ended.reason is TurnReason.DONE and ended.text.strip():
+                return ended.text.strip()[-4000:]
+            deltas = "".join(
+                one.event.text for one in said if isinstance(one.event, TextDelta)
+            ).strip()
+            if deltas:
+                return deltas[-4000:]
+            if ended is not None and ended.reason is TurnReason.DONE:
+                continue
+            if ended is not None and ended.reason in (TurnReason.ERROR, TurnReason.LIMITED):
+                continue
+            if ended is not None and ended.reason is TurnReason.STOPPED:
+                continue
         return ""
+
+    async def _recent_switches(
+        self, agent: stored.Agent, task_key: str
+    ) -> list[stored.AgentSession]:
+        """The switches of `agent` on `task_key` within the last hour (44.1's guard)."""
+        now = self._clock.now()
+        return [
+            one
+            for one in await stored.SessionRecords(self._records).sessions(agent.name)
+            if one.task == task_key
+            and one.switched_from
+            and one.switched_at is not None
+            and one.switched_at > now - timedelta(hours=1)
+        ]
+
+    async def _guard_wait(self, session: stored.AgentSession, until: datetime) -> None:
+        """Open the `limit` wait and publish the limited event for a session held by the
+        alternation guard (44.1)."""
+        task = await self._task_of(session)
+        if task is not None:
+            await stored.WaitRecords(self._records).opening(task.id, "limit", at=self._clock.now())
+        await self._live(
+            "orch.agent.limited",
+            {
+                "agent": session.agent,
+                "session": str(session.id),
+                "until": until.isoformat(),
+            },
+            dedupe=f"{session.id}:{session.limits}",
+        )
 
     async def _switch(
         self, agent: stored.Agent, task: stored.Task, session: stored.AgentSession
@@ -1249,14 +1293,7 @@ class Dispatcher:
         alternation guard, or no model is usable)."""
         sessions = stored.SessionRecords(self._records)
         now = self._clock.now()
-        recent = [
-            one
-            for one in await sessions.sessions(agent.name)
-            if one.task == task.key
-            and one.switched_from
-            and one.switched_at is not None
-            and one.switched_at > now - timedelta(hours=1)
-        ]
+        recent = await self._recent_switches(agent, task.key)
         old_model = session.model or agent.model
         picked = await self._choose_model(agent, current_model=old_model)
         if isinstance(picked, models.Wait) or picked.model == old_model:
@@ -1267,11 +1304,12 @@ class Dispatcher:
             ) + timedelta(hours=1)
             current = await sessions.session(session.id)
             if current is not None and current.state is not SessionState.ENDED:
-                await sessions.save_session(
+                current = await sessions.save_session(
                     current.model_copy(
                         update={"state": SessionState.LIMITED, "limited_until": until}
                     )
                 )
+                await self._guard_wait(current, until)
             return None, None
         last_text = await self._last_said(session)
         made = await self._session_for(agent, task, model=picked.model, end_current=False)
@@ -1403,7 +1441,7 @@ class Dispatcher:
                 return False
             prompt = manager_prompt(agent, reports, items)
             if note is not None:
-                prompt = f"{prompt}\n\n{note}"
+                prompt = f"{note}\n\n{prompt}"
             ran = await self._turn(agent, session, prompt)
             if ran is None:
                 return False  # (another holder had its turn: nothing told, nothing failed)
@@ -1444,7 +1482,7 @@ class Dispatcher:
             if not usable:
                 return spoke
             if note is not None:
-                prompt = note
+                prompt = f"{note}\n\n{prompt}"
                 kind = "changed"
             ran = await self._turn(agent, session, prompt)
             if ran is None:
@@ -1977,6 +2015,7 @@ class Turns:
         settings: OrchSettings,
         place: asyncio.Semaphore | None = None,
         database: DBManager | None = None,
+        free_usage: dict[str, usage_of.FreeUsage] | None = None,
     ) -> None:
         self._records = records
         self._events = events
@@ -1988,6 +2027,8 @@ class Turns:
         self._database = database
         """Where a turn's cross-process lease is kept (None for a `Turns` of tests that do not
         need one: a turn in one process only)."""
+        self._free_usage = {} if free_usage is None else free_usage
+        """The free providers' usage, shared with the dispatcher's tick (44.1)."""
         self._holder = f"{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}"
         """Who holds this `Turns`' turns: unique to the process and to it, so a second `Turns` in
         one process is a second holder — as another process's is — and the lease tells them
@@ -2124,6 +2165,7 @@ class Turns:
             agent,
             self._clock,
             current_model=session.model or agent.model,
+            cache=self._free_usage,
         )
 
     async def _ended(

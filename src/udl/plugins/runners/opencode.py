@@ -1007,11 +1007,6 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
         """A failed execution: the turn ended, or — out of quota — the limit and then its end."""
         failure = _failure(error)
         text = _failure_text(failure)
-        if failure.status in (402, 404) or says_model_gone(text):
-            return [
-                RunnerFailed(message=text, model_gone=True),
-                TurnEnded(reason=TurnReason.ERROR, text=text),
-            ]
         if failure.limited:
             until = None
             if failure.retry_after_ms is not None:
@@ -1019,6 +1014,11 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
             return [
                 RunnerLimited(until=until, message=text),
                 TurnEnded(reason=TurnReason.LIMITED, text=text),
+            ]
+        if failure.status in (402, 404) or says_model_gone(text):
+            return [
+                RunnerFailed(message=text, model_gone=True),
+                TurnEnded(reason=TurnReason.ERROR, text=text),
             ]
         return [TurnEnded(reason=TurnReason.ERROR, text=text)]
 

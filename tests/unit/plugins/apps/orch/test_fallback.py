@@ -124,3 +124,24 @@ def test_an_agent_refuses_bad_fallback_lists() -> None:
     for fallbacks in ([""], ["one", "one"]):
         with pytest.raises(ValidationError):
             SetAgentRequest(name="a", fallbacks=fallbacks)
+
+
+def test_an_agent_refuses_zero_fallback_durations() -> None:
+    from pydantic import ValidationError
+
+    from udl.plugins.apps.orch.agents import Agent, SetAgentRequest
+    from udl.plugins.apps.orch.records import Agent as StoredAgent
+
+    for value in (timedelta(0), timedelta(seconds=-1)):
+        with pytest.raises(ValidationError):
+            Agent(name="a", title="A", runner="fake", fallback_after=value)
+        with pytest.raises(ValidationError):
+            Agent(name="a", title="A", runner="fake", fallback_retry=value)
+        with pytest.raises(ValidationError):
+            StoredAgent(name="a", title="A", runner="fake", fallback_after=value)
+        with pytest.raises(ValidationError):
+            StoredAgent(name="a", title="A", runner="fake", fallback_retry=value)
+        with pytest.raises(ValidationError):
+            SetAgentRequest(name="a", fallback_after=value)
+        with pytest.raises(ValidationError):
+            SetAgentRequest(name="a", fallback_retry=value)

@@ -36,6 +36,7 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     TypeAdapter,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -81,6 +82,7 @@ __all__ = [
     "SessionState",
     "SetAgentRequest",
     "StopSessionRequest",
+    "fallback_problem",
 ]
 
 
@@ -147,6 +149,17 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
 
+def fallback_problem(model: str, fallbacks: list[str]) -> str | None:
+    """What is wrong with a model's fallback list, or None when it is fine."""
+    if any(not one.strip() for one in fallbacks):
+        return "a fallback model must not be empty"
+    if len(set(fallbacks)) != len(fallbacks):
+        return "fallback models must not repeat"
+    if model and model in fallbacks:
+        return "the model cannot also be one of its fallbacks"
+    return None
+
+
 class Agent(_Model):
     """An agent: the harness it runs, where and how, its role and its place in the hierarchy.
 
@@ -198,13 +211,17 @@ class Agent(_Model):
 
     @model_validator(mode="after")
     def _fallbacks_are_models(self) -> Agent:
-        if any(not one.strip() for one in self.fallbacks):
-            raise ValueError("a fallback model must not be empty")
-        if len(set(self.fallbacks)) != len(self.fallbacks):
-            raise ValueError("fallback models must not repeat")
-        if self.model and self.model in self.fallbacks:
-            raise ValueError("the model cannot also be one of its fallbacks")
+        problem = fallback_problem(self.model, self.fallbacks)
+        if problem is not None:
+            raise ValueError(problem)
         return self
+
+    @field_validator("fallback_after", "fallback_retry")
+    @classmethod
+    def _positive_fallback_duration(cls, value: timedelta, info: ValidationInfo) -> timedelta:
+        if value <= timedelta(0):
+            raise ValueError(f"{info.field_name} must be greater than zero")
+        return value
 
     def status(
         self,
@@ -431,6 +448,15 @@ class SetAgentRequest(_Model):
             raise ValueError("a fallback model must not be empty")
         if len(set(value)) != len(value):
             raise ValueError("fallback models must not repeat")
+        return value
+
+    @field_validator("fallback_after", "fallback_retry")
+    @classmethod
+    def _positive_fallback_duration(
+        cls, value: timedelta | None, info: ValidationInfo
+    ) -> timedelta | None:
+        if value is not None and value <= timedelta(0):
+            raise ValueError(f"{info.field_name} must be greater than zero")
         return value
 
 
