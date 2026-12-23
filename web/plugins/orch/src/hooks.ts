@@ -93,9 +93,10 @@ function useLoaded<T>(
 	return { ...state, refresh };
 }
 
-/** The inbox (28.4), as a page or the widget reads it. */
-export function useInbox(ctx: UIContext): Refreshable<InboxState> {
-	return useLoaded(ctx, inboxStore, NO_INBOX);
+/** The inbox (28.4), as a page or the widget reads it: the default `who` when none is given. */
+export function useInbox(ctx: UIContext, who?: "me" | "all"): Refreshable<InboxState> {
+	const make = useCallback((context: UIContext) => inboxStore(context, who), [who]);
+	return useLoaded(ctx, make, NO_INBOX);
 }
 
 /** A feature's page before it is read. */

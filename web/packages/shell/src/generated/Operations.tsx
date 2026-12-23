@@ -30,6 +30,7 @@ import {
 	groupsOf,
 } from "./spec";
 import { useFieldWidgets } from "./widgets";
+import { useWorkspaceStart, workspaceValues } from "./workspace";
 
 /** What running an operation ended in: its answer, or what udl said. */
 type Answer =
@@ -104,7 +105,10 @@ export function OperationCard({
 	// until the effect that starts the run has drawn — a field typed into in that frame loses
 	// what was typed when the run disables it.)
 	const isList = operation.ui.view === "list";
-	const [values, setValues] = useState<JsonObject>({});
+	const workspaceStart = useWorkspaceStart();
+	const [values, setValues] = useState<JsonObject>(() =>
+		workspaceValues(operation.request_schema, workspaceStart),
+	);
 	const [answer, setAnswer] = useState<Answer | null>(null);
 	const [busy, setBusy] = useState(isList);
 	const live = useRef(true);

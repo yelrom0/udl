@@ -181,6 +181,11 @@ class PlaywrightTab:
         kind, _ = media_type(response.headers.get("content-type") if response else None)
         if kind is not None and kind not in _HTML:
             return await self._as_served(url)
+        return await self.settled(wait_for=wait_for)
+
+    async def settled(self, *, wait_for: str | None) -> Snapshot:
+        """Wait for the page to have loaded (as `goto` does), then look at it; when `wait_for`
+        never came, the snapshot says so."""
         if not await self._settle(wait_for):
             return (await self.look()).model_copy(update={"missing": wait_for})
         return await self.look()

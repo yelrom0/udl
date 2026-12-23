@@ -124,6 +124,7 @@ export interface AgentLine {
 /** The inbox: what waits on a person, in one answer (28.4). */
 export interface Inbox {
 	readonly project: string;
+	readonly who: "me" | "all";
 	readonly merge: MergeList;
 	readonly questions: readonly Question[];
 	readonly actions: readonly Action[];
@@ -645,6 +646,7 @@ export function inboxOf(value: JsonValue | undefined): Inbox {
 	const inbox = asObject(value);
 	return {
 		project: asText(inbox.project),
+		who: inbox.who === "all" ? "all" : "me",
 		merge: mergeListOf(inbox.merge),
 		questions: asArray(inbox.questions).map(questionOf),
 		actions: asArray(inbox.actions).map(actionOf),

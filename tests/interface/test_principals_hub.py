@@ -34,7 +34,7 @@ from starlette.requests import Request as StarletteRequest
 
 # Local Imports
 from support.api import BASE_URL
-from support.clock import FakeClock
+from support.clock import T0, FakeClock
 from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
 from udl.core.operations import Caller, Operation, OperationRegistry, operations
@@ -68,9 +68,12 @@ from udl.plugins.apps.orch.records import (
     AgentTokenRecords,
     Chat,
     ChatTokenRecords,
+    Feature,
+    HumanAction,
     Project,
     ProjectMember,
     SessionRecords,
+    Task,
 )
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
@@ -250,6 +253,7 @@ def filled_path(path: str) -> str:
         "task_id",
         "project_id",
         "invite_id",
+        "grant_id",
     }
 
     def replace(match: re.Match[str]) -> str:
@@ -277,6 +281,8 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/fetches"): {"json": {"urls": ["https://example.com"]}},
     ("DELETE", "/hub/invites/{invite_id}"): {"params": {"workspace": "default"}},
     ("DELETE", "/hub/members/{user}"): {"params": {"workspace": "default"}},
+    ("DELETE", "/hub/oauth/clients"): {"params": {"client_id": "x"}},
+    ("PATCH", "/hub/oauth/clients"): {"json": {"client_id": "x", "approved": True}},
     ("GET", "/hub/invites"): {"params": {"workspace": "default"}},
     ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
     ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
@@ -475,7 +481,7 @@ async def test_revoked_expired_unknown_malformed_and_disabled_are_refused(
             scopes=["read"],
             expires_at=clock.now() + timedelta(hours=1),
         )
-        await clock.advance(timedelta(minutes=61))
+        await clock.jump(timedelta(minutes=61))
         assert (
             await client.get("/status", headers={"Authorization": f"Bearer {expired.token}"})
         ).status_code == 401
@@ -496,6 +502,14 @@ async def test_revoked_expired_unknown_malformed_and_disabled_are_refused(
         assert (
             await client.get("/status", headers={"Authorization": f"Bearer {token.token}"})
         ).status_code == 401
+
+
+async def test_a_long_jump_with_the_hubs_services_running_is_quick(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, _hub, _harness, clock, _app):
+        await clock.asleep(1)
+        async with asyncio.timeout(30):
+            await clock.jump(timedelta(days=91))
+        assert clock.now() > T0 + timedelta(days=90)
 
 
 async def test_an_agent_token_is_its_own_caller(
@@ -809,6 +823,78 @@ async def test_each_role_reaches_what_its_permissions_allow_over_http(tmp_path: 
         assert refused.status_code == 403, (refused.status_code, refused.text)
 
 
+async def test_two_users_each_see_only_their_own_inbox_over_http_and_mcp(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        await add_user(hub, "bob", role=Role.MEMBER)
+        records = AppRecords(app.state.service.db)
+        await records.save(Project(name="udl", title="udl"))
+        await records.save(
+            HumanAction(project="udl", key="A-1", title="Alice's", assignee="user:alice")
+        )
+        await records.save(
+            HumanAction(project="udl", key="A-2", title="Bob's", assignee="user:bob")
+        )
+        for handle, mine, theirs in (("alice", "A-1", "A-2"), ("bob", "A-2", "A-1")):
+            headers = {"Authorization": f"Bearer {await token_for(hub, handle)}"}
+            answer = await client.post("/plugins/orch/inbox", json={"who": "me"}, headers=headers)
+            assert answer.status_code == 200, answer.text
+            assert [one["key"] for one in answer.json()["actions"]] == [mine]
+            session = await mcp_session(client, headers)
+            tool = await call_mcp_tool(client, session, "orch_inbox", {"who": "me"})
+            assert tool.status_code == 200, tool.text
+            assert f'"{mine}"' in tool.text
+            assert f'"{theirs}"' not in tool.text
+
+
+async def test_a_member_cannot_assign_pause_or_send_to_somebody_elses_agent_over_http_and_mcp(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        await add_user(hub, "bob", role=Role.MEMBER)
+        await add_user(hub, "carol", role=Role.ADMIN)
+        records = AppRecords(app.state.service.db)
+        await records.save(Project(name="udl", title="udl"))
+        await records.save(ProjectMember(project="udl", user="bob", role=ProjectRole.MAINTAINER))
+        await records.save(Feature(project="udl", key="F-1", title="Feature", spec="x"))
+        await records.save(Task(project="udl", feature="F-1", key="F-1.1", title="Task"))
+        await AgentRecords(records).save_agent(
+            AgentRecord(name="doer", title="Doer", runner="fake", owner="alice")
+        )
+        member = {"Authorization": f"Bearer {await token_for(hub, 'bob')}"}
+        admin = {
+            "Authorization": (
+                f"Bearer {await token_for(hub, 'carol', scopes=('read', 'write', 'admin'))}"
+            )
+        }
+        calls = [
+            (member, "/plugins/orch/assign", {"project": "udl", "key": "F-1.1", "agent": "doer"}),
+            (admin, "/plugins/orch/pause_agent", {"name": "doer"}),
+            (member, "/plugins/orch/send", {"agent": "doer", "text": "Hello"}),
+        ]
+        for headers, path, body in calls:
+            answer = await client.post(path, json=body, headers=headers)
+            assert answer.status_code == 403, (path, answer.status_code, answer.text)
+            assert "owner of 'doer'" in answer.text
+        for headers, name, arguments in (
+            (
+                member,
+                "orch_assign",
+                {"project": "udl", "key": "F-1.1", "agent": "doer"},
+            ),
+            (admin, "orch_pause_agent", {"name": "doer"}),
+            (member, "orch_send", {"agent": "doer", "text": "Hello"}),
+        ):
+            session = await mcp_session(client, headers)
+            answer = await call_mcp_tool(client, session, name, arguments)
+            assert answer.status_code == 200, (name, answer.text)
+            assert '"iserror":true' in answer.text.lower(), (name, answer.text)
+            assert "owner of 'doer'" in answer.text
+
+
 async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
     async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
         owner = await add_user(hub, "own", hub_admin=False, role=Role.OWNER)
@@ -844,6 +930,14 @@ async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
             assert answer.status_code == 200, answer.text
             return answer.json()["reads"]
 
+        async def manages_of(user: User) -> list[str]:
+            session = await PersonSessions(hub).sign_in(user)
+            answer = await client.get(
+                "/auth/account", headers={"Cookie": f"{SESSION_COOKIE}={session}"}
+            )
+            assert answer.status_code == 200, answer.text
+            return answer.json()["manages"]
+
         # (The workspace roles that cover every operation area get every area but the hub's;
         # the hub's own operations stay for hub admins and the server's owner.)
         workspace_areas = [area for area in all_areas if area != "hub"]
@@ -855,6 +949,16 @@ async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
         assert await reads_of(guest_proj) == ["orch"]
         assert await reads_of(guest_none) == []
         assert await reads_of(nomem) == []
+        # (The areas whose `<area>.admin` permission each role holds: workspace owners and
+        # admins administer every workspace area, members and guests none, and a hub admin
+        # the hub's own too.)
+        assert await manages_of(owner) == workspace_areas
+        assert await manages_of(admin) == workspace_areas
+        assert await manages_of(member) == []
+        assert await manages_of(hub_admin) == all_areas
+        assert await manages_of(guest_proj) == []
+        assert await manages_of(guest_none) == []
+        assert await manages_of(nomem) == []
 
 
 async def test_a_removed_members_session_is_refused_at_the_next_request(
@@ -1171,6 +1275,7 @@ async def test_every_route_is_public_own_account_or_refused_to_a_guest(
             "/hub/me",
             "/hub/sessions",
             "/hub/tokens",
+            "/hub/oauth/grants",
         )
         ops = all_operations(app)
         plugin_routes: list[tuple[Callable[..., Awaitable[BaseModel]], Operation]] = []

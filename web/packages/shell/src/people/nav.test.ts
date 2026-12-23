@@ -9,6 +9,7 @@ import {
 	mayReadArea,
 	mayReadPlugin,
 	pageArea,
+	pageRule,
 	pluginArea,
 	visiblePages,
 } from "./nav";
@@ -53,9 +54,15 @@ describe("the area a page reads", () => {
 		expect(pageArea("/p/unknown/page", PAGES, [])).toBe("unknown");
 	});
 
-	it("is null for the account, sign-in and pairing pages, which every person may read", () => {
-		for (const path of ["/account", "/invite", "/login", "/pair"]) {
+	it("is null for the account, sign-in, pairing and OAuth pages, which every person may read", () => {
+		for (const path of ["/account", "/invite", "/login", "/pair", "/authorize", "/device"]) {
 			expect(pageArea(path, PAGES, [])).toBeNull();
+		}
+	});
+
+	it("opens the OAuth consent and device pages to every signed-in person", () => {
+		for (const path of ["/authorize", "/device"]) {
+			expect(pageRule(path, PAGES, [])).toEqual({ area: null, needs: "read" });
 		}
 	});
 
@@ -163,5 +170,84 @@ describe("the area a page reads", () => {
 		expect(landingPath(pages, [], ["downloads"], false, true)).toBe("/");
 		expect(landingPath(pages, [], ["settings"], false, true)).toBe("/settings");
 		expect(landingPath(pages, [], [], false, true)).toBe("/account");
+	});
+});
+
+describe("a page that needs the area's admin permission (32.10)", () => {
+	const HUB_PAGES: readonly NavEntry[] = [
+		{
+			plugin: { name: "hub-members", version: "", baseUrl: "/ui/" },
+			title: "Members",
+			to: "/p/hub-members/",
+			area: "people",
+		},
+		{
+			plugin: { name: "hub-invitations", version: "", baseUrl: "/ui/" },
+			title: "Invitations",
+			to: "/p/hub-invitations/",
+			area: "people",
+			needs: "admin",
+		},
+		{
+			plugin: { name: "hub-tokens", version: "", baseUrl: "/ui/" },
+			title: "Tokens",
+			to: "/p/hub-tokens/",
+			area: null,
+		},
+		{
+			plugin: { name: "hub-admin", version: "", baseUrl: "/ui/" },
+			title: "Hub",
+			to: "/p/hub-admin/",
+			area: "hub",
+			needs: "admin",
+		},
+	];
+
+	it("lets a person through on manages, not reads, and lets the key's owner and a hub admin through", () => {
+		expect(mayReadArea("people", ["people"], false, true, "admin", [])).toBe(false);
+		expect(mayReadArea("people", ["people"], false, true, "admin", ["people"])).toBe(true);
+		expect(mayReadArea("people", [], true, true, "admin", [])).toBe(true);
+		expect(mayReadArea("people", [], false, false, "admin", [])).toBe(true);
+		expect(mayReadArea("people", ["people"], false, true, "read", [])).toBe(true);
+		expect(mayReadArea("people", [], false, true, "read", ["people"])).toBe(false);
+	});
+
+	it("shows a member the members and tokens pages, an admin also invitations, and a hub admin also the hub's", () => {
+		expect(visiblePages(HUB_PAGES, ["people"], false, true, [])).toEqual([
+			HUB_PAGES[0],
+			HUB_PAGES[2],
+			ACCOUNT_PAGE,
+		]);
+		expect(visiblePages(HUB_PAGES, ["people"], false, true, ["people"])).toEqual([
+			HUB_PAGES[0],
+			HUB_PAGES[1],
+			HUB_PAGES[2],
+			ACCOUNT_PAGE,
+		]);
+		expect(visiblePages(HUB_PAGES, [], true, true, [])).toEqual([...HUB_PAGES, ACCOUNT_PAGE]);
+		expect(visiblePages(HUB_PAGES, [], false, false, [])).toEqual(HUB_PAGES);
+	});
+
+	it("lands an admin who only manages people on the invitations page", () => {
+		expect(landingPath(HUB_PAGES, [], [], false, true, ["people"])).toBe("/p/hub-invitations/");
+		expect(landingPath(HUB_PAGES, [], [], false, true, [])).toBe("/p/hub-tokens/");
+	});
+
+	it("gives a generated hub page its area and needs from its nav entry", () => {
+		expect(pageRule("/p/hub-members/", HUB_PAGES, [])).toEqual({
+			area: "people",
+			needs: "read",
+		});
+		expect(pageRule("/p/hub-invitations/invite", HUB_PAGES, [])).toEqual({
+			area: "people",
+			needs: "admin",
+		});
+		expect(pageRule("/p/hub-tokens/", HUB_PAGES, [])).toEqual({ area: null, needs: "read" });
+		expect(pageRule("/p/hub-admin/", HUB_PAGES, [])).toEqual({ area: "hub", needs: "admin" });
+		// (A panel window keeps the plugin's read rule.)
+		expect(pageRule("/panel/hub-invitations/x", HUB_PAGES, [])).toEqual({
+			area: "hub-invitations",
+			needs: "read",
+		});
 	});
 });

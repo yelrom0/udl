@@ -44,6 +44,7 @@ from pydantic import (
     JsonValue,
     NonNegativeInt,
     PositiveInt,
+    field_validator,
     model_validator,
 )
 
@@ -720,12 +721,20 @@ class Agent(Record):
     others)."""
 
     kind = "orch_agent"
-    indexed = ("name", "role", "manager")
+    indexed = ("name", "role", "manager", "owner")
     unique = (("name",),)
 
     name: Name
+    owner: Name | None = None
+    """The handle of the user who owns it (None: the server's owner)."""
     title: Title
     runner: Name
+
+    @field_validator("owner", mode="before")
+    @classmethod
+    def _owner_or_none(cls, value: object) -> object:
+        return None if value == "" else value
+
     runner_options: JsonObject = Field(default_factory=dict)
     model: str = ""
     host: HostName = "local"
@@ -750,6 +759,7 @@ class Agent(Record):
     def example(cls) -> Self:
         return cls(
             name="deepseek-b",
+            owner="alice",
             title="deepseek-b",
             runner="opencode",
             runner_options={"args": ["--model", "deepseek-v4"]},

@@ -1678,8 +1678,15 @@ class HostLine(_Model):
 class InboxRequest(_Model):
     """Asking for the inbox: everything that waits on a person (28.4)."""
 
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", populate_by_name=True, use_attribute_docstrings=True
+    )
+
     project: Name | None = None
     """The project it is of (None: the only one, while udl has one)."""
+    who: Literal["me", "all"] | None = None
+    """Whose inbox: `me` for the current person's own, `all` for everything. None is `me` for
+    a person and `all` for the server's owner and agents."""
 
 
 class Inbox(_Model):
@@ -1689,6 +1696,8 @@ class Inbox(_Model):
 
     project: Name
     """The project it is of."""
+    who: Literal["me", "all"]
+    """Whose inbox this is: `me` or `all` (the default the server used)."""
     merge: MergeList
     """Ready to merge (28.3's own list: ready, coming, held, done)."""
     auto_merge: bool = False

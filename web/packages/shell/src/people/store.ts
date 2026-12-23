@@ -8,14 +8,38 @@ import * as peopleApi from "./api";
  */
 export type Viewer = "unknown" | "key" | "person";
 
+/** The authorization request id, kept in memory only between leaving and returning from login. */
+let pendingAuthorize: string | null = null;
+
+export function rememberAuthorizeRequest(id: string): void {
+	pendingAuthorize = id;
+}
+
+export function takeAuthorizeRequest(): string | null {
+	const id = pendingAuthorize;
+	pendingAuthorize = null;
+	return id;
+}
+
+export function forgetAuthorizeRequest(): void {
+	pendingAuthorize = null;
+}
+
 interface PeopleStore {
 	available: boolean | null;
+	oauthAvailable: boolean | null;
 	methodsError: string | null;
 	viewer: Viewer;
 	identifyError: string | null;
 	hubAdmin: boolean;
 	/** The areas whose `<area>.read` permission this person has (32.7), from `/auth/account`. */
 	reads: readonly string[];
+	/** The areas whose `<area>.admin` permission this person has (32.10), from `/auth/account`. */
+	manages: readonly string[];
+	/** The workspaces this person is a member of, from `/auth/account` (32.10). */
+	memberships: readonly string[];
+	/** The workspace this person starts in, from `/auth/account` (32.10). */
+	defaultWorkspace: string | null;
 	loadMethods: () => Promise<boolean>;
 	identify: () => Promise<Viewer>;
 	resetViewer: () => void;
@@ -24,11 +48,15 @@ interface PeopleStore {
 
 export const usePeople = create<PeopleStore>((set, get) => ({
 	available: null,
+	oauthAvailable: null,
 	methodsError: null,
 	viewer: "unknown",
 	identifyError: null,
 	hubAdmin: false,
 	reads: [],
+	manages: [],
+	memberships: [],
+	defaultWorkspace: null,
 
 	loadMethods: async () => {
 		const known = get().available;
@@ -37,9 +65,13 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 		}
 		set({ methodsError: null });
 		try {
-			const people = await peopleApi.getMethods();
-			set({ available: people, methodsError: null });
-			return people;
+			const methods = await peopleApi.getMethods();
+			set({
+				available: methods.people,
+				oauthAvailable: methods.oauth,
+				methodsError: null,
+			});
+			return methods.people;
 		} catch (error) {
 			set({ methodsError: peopleApi.said(error) });
 			return false;
@@ -61,7 +93,15 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			return "unknown";
 		}
 		if (!available) {
-			set({ viewer: "key", hubAdmin: false, reads: [], identifyError: null });
+			set({
+				viewer: "key",
+				hubAdmin: false,
+				reads: [],
+				manages: [],
+				memberships: [],
+				defaultWorkspace: null,
+				identifyError: null,
+			});
 			return "key";
 		}
 		try {
@@ -70,12 +110,23 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 				viewer: "person",
 				hubAdmin: account.user.hub_admin,
 				reads: account.reads,
+				manages: account.manages,
+				memberships: account.memberships.map((membership) => membership.workspace),
+				defaultWorkspace: account.user.default_workspace,
 				identifyError: null,
 			});
 			return "person";
 		} catch (error) {
 			if (error instanceof peopleApi.PeopleError && error.status === 401) {
-				set({ viewer: "key", hubAdmin: false, reads: [], identifyError: null });
+				set({
+					viewer: "key",
+					hubAdmin: false,
+					reads: [],
+					manages: [],
+					memberships: [],
+					defaultWorkspace: null,
+					identifyError: null,
+				});
 				return "key";
 			}
 			set({ identifyError: peopleApi.said(error) });
@@ -84,17 +135,30 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 	},
 
 	resetViewer: () => {
-		set({ viewer: "unknown", hubAdmin: false, reads: [], identifyError: null });
+		set({
+			viewer: "unknown",
+			hubAdmin: false,
+			reads: [],
+			manages: [],
+			memberships: [],
+			defaultWorkspace: null,
+			identifyError: null,
+		});
 	},
 
 	resetPeople: () => {
+		pendingAuthorize = null;
 		set({
 			available: null,
+			oauthAvailable: null,
 			methodsError: null,
 			viewer: "unknown",
 			identifyError: null,
 			hubAdmin: false,
 			reads: [],
+			manages: [],
+			memberships: [],
+			defaultWorkspace: null,
 		});
 	},
 }));

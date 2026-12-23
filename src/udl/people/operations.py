@@ -16,9 +16,10 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 # Local Imports
+from udl.core.operations import ui_field
 from udl.hub.records import WorkspaceName
 from udl.people.principals import PrincipalKind
-from udl.people.records import Role, TokenScope, UserHandle, UserStatus
+from udl.people.records import OAuthClientSource, Role, TokenScope, UserHandle, UserStatus
 
 _CONFIG: Final = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
@@ -48,7 +49,14 @@ class ListUsersRequest(_Frozen):
     """The users who are members of a workspace, or every user on the hub."""
 
     workspace: WorkspaceName | None = Field(
-        default=None, description="The workspace to list members of (None: every hub user)."
+        default=None,
+        description="The workspace to list members of (None: every hub user).",
+        json_schema_extra=ui_field(
+            widget="workspace",
+            label="Workspace",
+            placeholder="default",
+            help="Leave empty for every user on the hub (hub admins only).",
+        ),
     )
 
 
@@ -79,16 +87,45 @@ class UserList(_Frozen):
 class GetUserRequest(_Frozen):
     """One user on the hub."""
 
-    user: UserHandle = Field(description="The user's handle.")
+    user: UserHandle = Field(
+        description="The user's handle.",
+        json_schema_extra=ui_field(label="User", placeholder="alice"),
+    )
 
 
 class InviteUserRequest(_Frozen):
     """Invite somebody to a workspace."""
 
-    workspace: WorkspaceName = Field(description="The workspace to invite them to.")
-    email: str = Field(min_length=1, max_length=320, description="Their email address.")
-    role: Role = Field(default=Role.MEMBER, description="Their role in the workspace.")
-    hub_admin: bool = Field(default=False, description="Whether they become a hub admin.")
+    workspace: WorkspaceName = Field(
+        description="The workspace to invite them to.",
+        json_schema_extra=ui_field(
+            widget="workspace",
+            label="Workspace",
+            placeholder="default",
+            help="The workspace they are invited to join.",
+        ),
+    )
+    email: str = Field(
+        min_length=1,
+        max_length=320,
+        description="Their email address.",
+        json_schema_extra=ui_field(label="Email address", placeholder="name@example.com"),
+    )
+    role: Role = Field(
+        default=Role.MEMBER,
+        description="Their role in the workspace.",
+        json_schema_extra=ui_field(label="Role", widget="select"),
+    )
+    hub_admin: bool = Field(
+        default=False,
+        description="Whether they become a hub admin.",
+        json_schema_extra=ui_field(
+            label="Hub admin",
+            widget="switch",
+            help="Give them admin rights over the whole hub.",
+            advanced=True,
+        ),
+    )
 
 
 class InviteLink(_Frozen):
@@ -106,7 +143,15 @@ class InviteLink(_Frozen):
 class ListInvitesRequest(_Frozen):
     """A workspace's invitations."""
 
-    workspace: WorkspaceName = Field(description="The workspace to list invitations of.")
+    workspace: WorkspaceName = Field(
+        description="The workspace to list invitations of.",
+        json_schema_extra=ui_field(
+            widget="workspace",
+            label="Workspace",
+            placeholder="default",
+            help="The workspace whose invitations to list.",
+        ),
+    )
 
 
 class InviteSummary(_Frozen):
@@ -131,8 +176,14 @@ class InviteList(_Frozen):
 class RevokeInviteRequest(_Frozen):
     """Revoke an invitation."""
 
-    workspace: WorkspaceName = Field(description="The workspace the invitation is for.")
-    invite_id: UUID = Field(description="The invitation's id.")
+    workspace: WorkspaceName = Field(
+        description="The workspace the invitation is for.",
+        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
+    )
+    invite_id: UUID = Field(
+        description="The invitation's id.",
+        json_schema_extra=ui_field(label="Invitation ID"),
+    )
 
 
 class InviteRevoked(_Frozen):
@@ -144,16 +195,31 @@ class InviteRevoked(_Frozen):
 class SetMembershipRequest(_Frozen):
     """Give a user a role in a workspace."""
 
-    workspace: WorkspaceName = Field(description="The workspace.")
-    user: UserHandle = Field(description="The user's handle.")
-    role: Role = Field(description="The role to give them.")
+    workspace: WorkspaceName = Field(
+        description="The workspace.",
+        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
+    )
+    user: UserHandle = Field(
+        description="The user's handle.",
+        json_schema_extra=ui_field(label="User", placeholder="alice"),
+    )
+    role: Role = Field(
+        description="The role to give them.",
+        json_schema_extra=ui_field(label="Role", widget="select"),
+    )
 
 
 class RemoveMemberRequest(_Frozen):
     """Remove a user from a workspace."""
 
-    workspace: WorkspaceName = Field(description="The workspace.")
-    user: UserHandle = Field(description="The user's handle.")
+    workspace: WorkspaceName = Field(
+        description="The workspace.",
+        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
+    )
+    user: UserHandle = Field(
+        description="The user's handle.",
+        json_schema_extra=ui_field(label="User", placeholder="alice"),
+    )
 
 
 class MemberRemoved(_Frozen):
@@ -165,20 +231,32 @@ class MemberRemoved(_Frozen):
 class DisableUserRequest(_Frozen):
     """Disable a user's account on the hub."""
 
-    user: UserHandle = Field(description="The user's handle.")
+    user: UserHandle = Field(
+        description="The user's handle.",
+        json_schema_extra=ui_field(label="User", placeholder="alice"),
+    )
 
 
 class EnableUserRequest(_Frozen):
     """Enable a user's account on the hub."""
 
-    user: UserHandle = Field(description="The user's handle.")
+    user: UserHandle = Field(
+        description="The user's handle.",
+        json_schema_extra=ui_field(label="User", placeholder="alice"),
+    )
 
 
 class SetHubAdminRequest(_Frozen):
     """Make a user a hub admin, or take it away."""
 
-    user: UserHandle = Field(description="The user's handle.")
-    hub_admin: bool = Field(description="Whether they are a hub admin.")
+    user: UserHandle = Field(
+        description="The user's handle.",
+        json_schema_extra=ui_field(label="User", placeholder="alice"),
+    )
+    hub_admin: bool = Field(
+        description="Whether they are a hub admin.",
+        json_schema_extra=ui_field(label="Hub admin", widget="switch"),
+    )
 
 
 class ListMySessionsRequest(_Frozen):
@@ -206,7 +284,10 @@ class SessionList(_Frozen):
 class RevokeSessionRequest(_Frozen):
     """End one of the caller's own browser sessions."""
 
-    session_id: UUID = Field(description="The session's id.")
+    session_id: UUID = Field(
+        description="The session's id.",
+        json_schema_extra=ui_field(label="Session ID"),
+    )
 
 
 class SessionRevoked(_Frozen):
@@ -219,7 +300,13 @@ class ListTokensRequest(_Frozen):
     """A person's personal access tokens."""
 
     user: UserHandle | None = Field(
-        default=None, description="Another user (a hub admin only; default: yourself)."
+        default=None,
+        description="Another user (a hub admin only; default: yourself).",
+        json_schema_extra=ui_field(
+            label="User",
+            help="Another user (hub admins only; leave empty for yourself).",
+            advanced=True,
+        ),
     )
 
 
@@ -248,18 +335,45 @@ class TokenList(_Frozen):
 class CreateTokenRequest(_Frozen):
     """Issue a new personal access token."""
 
-    name: str = Field(min_length=1, max_length=100, description="A name for the token.")
+    name: str = Field(
+        min_length=1,
+        max_length=100,
+        description="A name for the token.",
+        json_schema_extra=ui_field(
+            label="Name", placeholder="e.g. laptop-cli", help="A name for the token."
+        ),
+    )
     scopes: list[TokenScope] = Field(
-        default_factory=lambda: ["read"], description="What it may do."
+        default_factory=lambda: ["read"],
+        description="What it may do.",
+        json_schema_extra=ui_field(label="Scopes", widget="multiselect"),
     )
     workspaces: list[WorkspaceName] | None = Field(
-        default=None, description="The workspaces it may be used in (None: all of its user's)."
+        default=None,
+        description="The workspaces it may be used in (None: all of its user's).",
+        json_schema_extra=ui_field(
+            label="Workspaces",
+            widget="workspaces",
+            help="Leave empty for all your workspaces.",
+        ),
     )
     expires_at: AwareDatetime | None = Field(
-        default=None, description="When it stops working (default: 90 days)."
+        default=None,
+        description="When it stops working (default: 90 days).",
+        json_schema_extra=ui_field(
+            label="Expires",
+            widget="datetime",
+            help="When it stops working (default: 90 days).",
+        ),
     )
     user: UserHandle | None = Field(
-        default=None, description="Another user (a hub admin only; default: yourself)."
+        default=None,
+        description="Another user (a hub admin only; default: yourself).",
+        json_schema_extra=ui_field(
+            label="User",
+            help="Another user (hub admins only; leave empty for yourself).",
+            advanced=True,
+        ),
     )
 
 
@@ -273,9 +387,14 @@ class TokenIssued(_Frozen):
 class RevokeTokenRequest(_Frozen):
     """Revoke a personal access token."""
 
-    token_id: UUID = Field(description="The token's id.")
+    token_id: UUID = Field(
+        description="The token's id.",
+        json_schema_extra=ui_field(label="Token ID"),
+    )
     user: UserHandle | None = Field(
-        default=None, description="The user it belongs to (a hub admin only)."
+        default=None,
+        description="The user it belongs to (a hub admin only).",
+        json_schema_extra=ui_field(label="User", advanced=True),
     )
 
 
@@ -283,3 +402,101 @@ class TokenRevoked(_Frozen):
     """Whether a token was revoked."""
 
     revoked: bool = Field(description="True when the token existed and was revoked.")
+
+
+class ListOAuthGrantsRequest(_Frozen):
+    """The caller's own OAuth grants."""
+
+
+class OAuthGrantSummary(_Frozen):
+    """One OAuth grant (never its token hashes)."""
+
+    id: UUID = Field(description="The grant's id.")
+    client_id: str = Field(description="The OAuth client's id.")
+    client_name: str = Field(default="", description="The client's name.")
+    workspace: WorkspaceName = Field(description="The workspace the grant is for.")
+    scopes: list[TokenScope] = Field(description="What the program may do.")
+    resource: str = Field(description="The MCP address the grant is for.")
+    created_at: AwareDatetime = Field(description="When it was granted.")
+    access_expires_at: AwareDatetime = Field(description="When the access token expires.")
+    refresh_expires_at: AwareDatetime = Field(description="When the refresh token expires.")
+    last_used_at: AwareDatetime | None = Field(default=None, description="When it was last used.")
+
+
+class OAuthGrantList(_Frozen):
+    """The caller's OAuth grants."""
+
+    grants: list[OAuthGrantSummary] = Field(description="The grants, newest first.")
+
+
+class RevokeOAuthGrantRequest(_Frozen):
+    """Revoke one of the caller's own OAuth grants."""
+
+    grant_id: UUID = Field(
+        description="The grant's id.",
+        json_schema_extra=ui_field(label="Grant ID"),
+    )
+
+
+class OAuthGrantRevoked(_Frozen):
+    """Whether an OAuth grant was revoked."""
+
+    revoked: bool = Field(description="True when the grant existed and was revoked.")
+
+
+class ListOAuthClientsRequest(_Frozen):
+    """Every OAuth client on the hub."""
+
+
+class OAuthClientSummary(_Frozen):
+    """One OAuth client on the hub."""
+
+    client_id: str = Field(description="The client's id.")
+    name: str = Field(default="", description="The client's name.")
+    redirect_uris: list[str] = Field(description="Its redirect addresses.")
+    source: OAuthClientSource = Field(description="Where its metadata came from.")
+    approved: bool = Field(description="Whether an admin has allowed it.")
+    created_at: AwareDatetime = Field(description="When udl first saw it.")
+    last_used_at: AwareDatetime | None = Field(default=None, description="When it was last used.")
+
+
+class OAuthClientList(_Frozen):
+    """Every OAuth client on the hub."""
+
+    clients: list[OAuthClientSummary] = Field(description="The clients, by id.")
+
+
+class DeleteOAuthClientRequest(_Frozen):
+    """Delete an OAuth client and its grants."""
+
+    client_id: str = Field(
+        min_length=1,
+        max_length=2048,
+        description="The client's id.",
+        json_schema_extra=ui_field(label="Client ID"),
+    )
+
+
+class OAuthClientDeleted(_Frozen):
+    """Whether an OAuth client was deleted."""
+
+    deleted: bool = Field(description="True when the client existed and was deleted.")
+
+
+class SetOAuthClientRequest(_Frozen):
+    """Approve or refuse an OAuth client."""
+
+    client_id: str = Field(
+        min_length=1,
+        max_length=2048,
+        description="The client's id.",
+        json_schema_extra=ui_field(label="Client ID"),
+    )
+    approved: bool = Field(
+        description="True to allow the program; False refuses it and deletes its grants.",
+        json_schema_extra=ui_field(
+            label="Approved",
+            widget="switch",
+            help="Allow the program; turning it off refuses it and deletes its grants.",
+        ),
+    )

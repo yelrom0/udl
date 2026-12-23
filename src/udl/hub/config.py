@@ -43,8 +43,8 @@ class OAuthSettings(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
-    enabled: bool = False
-    """Whether the hub's remote MCP OAuth authorization server is on (off by default)."""
+    enabled: bool = True
+    """Whether the hub's remote MCP OAuth authorization server is on (on by default)."""
     registration: OAuthRegistration = OAuthRegistration.OPEN
     """Whether registration is open, needs an admin's approval, or is closed."""
 

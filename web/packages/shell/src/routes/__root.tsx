@@ -23,9 +23,10 @@ import { ConfirmHost } from "../components/ConfirmHost";
 import { HeaderPoint } from "../components/HeaderPoint";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
+import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
 import { startLive } from "../live/connection";
-import { mayReadArea, pageArea, visiblePages } from "../people/nav";
-import { usePeople } from "../people/store";
+import { mayReadArea, pageRule, visiblePages } from "../people/nav";
+import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
 import { useLive } from "../stores/live";
 import { useNav, usePlugins } from "../stores/plugins";
 import { check, session, signOut, useSession } from "../stores/session";
@@ -38,12 +39,30 @@ export const Route = createRootRoute({
 		const state = known === "unknown" ? await check() : known;
 		if (state === "signed-in") {
 			await usePeople.getState().identify();
+			if (needsGeneratedRetry()) {
+				await loadGeneratedAfterSignIn();
+			}
 		} else {
 			usePeople.getState().resetViewer();
 			await usePeople.getState().loadMethods();
 		}
 		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
+		const hash = window.location.hash.replace(/^#/, "");
+		if ((path === "/authorize" || path === "/device") && hash !== "") {
+			window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+			if (path === "/authorize") {
+				try {
+					rememberAuthorizeRequest(decodeURIComponent(hash));
+				} catch {
+					forgetAuthorizeRequest();
+				}
+			}
+		}
 		if (state === "signed-out" && path !== "/login" && path !== "/pair" && path !== "/invite") {
+			if (path === "/authorize" || path === "/device") {
+				const next = `/ui${location.pathname}${location.searchStr}`;
+				throw redirect({ to: "/login", search: { next } });
+			}
 			throw redirect({ to: "/login" });
 		}
 	},
@@ -60,6 +79,7 @@ function Layout() {
 	const identifyError = usePeople((people) => people.identifyError);
 	const hubAdmin = usePeople((people) => people.hubAdmin);
 	const reads = usePeople((people) => people.reads);
+	const manages = usePeople((people) => people.manages);
 	const manifests = usePlugins();
 	const nav = useRef<HTMLInputElement>(null);
 	const at = useLocation({ select: (location) => location.pathname });
@@ -69,9 +89,9 @@ function Layout() {
 	// (32.7: a person sees the pages whose area they have a read permission for; the owner's
 	// key and a hub admin see all of them.)
 	const isPerson = viewer === "person";
-	const area = pageArea(path, pages, manifests);
-	const mayRead = mayReadArea(area, reads, hubAdmin, isPerson);
-	const shownPages = visiblePages(pages, reads, hubAdmin, isPerson);
+	const rule = pageRule(path, pages, manifests);
+	const mayRead = mayReadArea(rule.area, reads, hubAdmin, isPerson, rule.needs, manages);
+	const shownPages = visiblePages(pages, reads, hubAdmin, isPerson, manages);
 	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
 
 	useEffect(() => {
@@ -80,6 +100,11 @@ function Layout() {
 
 	useEffect(() => {
 		if (state === "signed-out" && path !== "/pair" && path !== "/login" && path !== "/invite") {
+			if (path === "/authorize" || path === "/device") {
+				const next = `${window.location.pathname}${window.location.search}`;
+				void navigate({ to: "/login", search: { next } });
+				return;
+			}
 			void navigate({ to: "/login" });
 		}
 	}, [state, path, navigate]);
@@ -142,6 +167,12 @@ function Layout() {
 
 	// (A panel's own window is the panel, and nothing else.)
 	if (at.startsWith("/panel/")) {
+		return <Outlet />;
+	}
+
+	// (OAuth's consent and device pages are standalone like the login page: any person may allow
+	// a program, not only a hub admin.)
+	if (path === "/authorize" || path === "/device") {
 		return <Outlet />;
 	}
 

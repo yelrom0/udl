@@ -32,13 +32,21 @@ from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
+from udl.hub.operations import hub_operations
 from udl.hub.records import Workspace
 from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
 from udl.interfaces.remote import RemoteHub, RemoteService
 from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
-from udl.people.records import Membership, Role, User, UserStatus
+from udl.people.records import (
+    Membership,
+    OAuthClient,
+    OAuthClientSource,
+    Role,
+    User,
+    UserStatus,
+)
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
 from udl.plugins.apps.base import AppRecords
@@ -337,6 +345,41 @@ def test_the_cli_me_users_and_tokens_commands_work_on_a_hub(tmp_path: Path) -> N
     assert [one["name"] for one in json.loads(tokens.output)["tokens"]] == ["cli"]
 
 
+def test_the_cli_oauth_approve_and_refuse_commands(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+
+    async def add_client() -> None:
+        found = await seeded.services()
+        await found.hub.upsert_record(
+            OAuthClient(
+                client_id="https://app.example/c",
+                name="App",
+                redirect_uris=["http://localhost:12345/callback"],
+                source=OAuthClientSource.REGISTERED,
+                approved=False,
+            )
+        )
+        await found.close_all()
+        await found.hub.close()
+
+    asyncio.run(add_client())
+    approved = runner.invoke(
+        cli_app,
+        ["--config", str(config), "oauth", "approve", "https://app.example/c", "--json"],
+    )
+    assert approved.exit_code == 0, approved.output
+    assert json.loads(approved.output)["approved"] is True
+    refused = runner.invoke(
+        cli_app,
+        ["--config", str(config), "oauth", "refuse", "https://app.example/c", "--json"],
+    )
+    assert refused.exit_code == 0, refused.output
+    assert json.loads(refused.output)["approved"] is False
+
+
 class _RemoteTo:
     """An open_remote that talks to `seeded`'s hub as `token` over in-process HTTP."""
 
@@ -541,6 +584,20 @@ def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
         return "POST", "/hub/tokens", {"json": body}
     if name == "revoke_token":
         return "DELETE", f"/hub/tokens/{MATRIX_UUID}", {}
+    if name == "list_oauth_grants":
+        return "GET", "/hub/oauth/grants", {}
+    if name == "revoke_oauth_grant":
+        return "DELETE", f"/hub/oauth/grants/{MATRIX_UUID}", {}
+    if name == "list_oauth_clients":
+        return "GET", "/hub/oauth/clients", {}
+    if name == "delete_oauth_client":
+        return "DELETE", "/hub/oauth/clients", {"params": {"client_id": "https://app.example/c"}}
+    if name == "set_oauth_client":
+        return (
+            "PATCH",
+            "/hub/oauth/clients",
+            {"json": {"client_id": "https://app.example/c", "approved": True}},
+        )
     raise AssertionError(f"no matrix request for {name}")
 
 
@@ -558,6 +615,9 @@ HUB_ONLY = {
     "disable_user",
     "enable_user",
     "set_hub_admin",
+    "list_oauth_clients",
+    "delete_oauth_client",
+    "set_oauth_client",
 }
 WORKSPACE_ADMIN = {
     "invite_user",
@@ -573,6 +633,8 @@ OWN = {
     "list_tokens",
     "create_token",
     "revoke_token",
+    "list_oauth_grants",
+    "revoke_oauth_grant",
 }
 ALL_OPS = HUB_ONLY | WORKSPACE_ADMIN | OWN | {"list_users"}
 
@@ -605,6 +667,7 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
         alice = (await db.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
         bob = (await db.list_records(User, RecordQuery(where={"handle": "bob"})))[0]
         await db.upsert_record(Membership(user="alice", workspace="b", role=Role.ADMIN))
+        await db.upsert_record(Membership(user="alice", workspace="default", role=Role.MEMBER))
         carol = await add("carol", Role.OWNER)
         erin = await add("erin", Role.MEMBER)
         frank = await add("frank", Role.GUEST)
@@ -648,7 +711,7 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
         )
         agent_token = await issue_token(ws, "fake-a")
         chat = await records.save(
-            Chat.model_validate({"owner": "human:alice", "runner": "fake", "title": "A chat"})
+            Chat.model_validate({"owner": "user:alice", "runner": "fake", "title": "A chat"})
         )
         chat_token = f"udl_chat_{secrets.token_urlsafe(24)}"
         await ChatTokenRecords(records).issue(chat, chat_token)
@@ -750,3 +813,94 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
         bob_now = await db.get_record(User, bob.id)
         assert bob_now is not None
         assert bob_now.hub_admin is False
+
+
+async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
+    async with hub.client() as client:
+        answer = await client.get("/ui/generated.json")
+        assert answer.status_code == 200, answer.text
+        plugins = {found["name"]: found for found in answer.json()["plugins"]}
+        members = plugins["hub-members"]
+        assert (members["title"], members["area"], members["needs"]) == (
+            "Members",
+            "people",
+            "read",
+        )
+        assert [op["name"] for op in members["operations"]] == [
+            "list_users",
+            "set_membership",
+            "remove_member",
+        ]
+        invitations = plugins["hub-invitations"]
+        assert (invitations["title"], invitations["area"], invitations["needs"]) == (
+            "Invitations",
+            "people",
+            "admin",
+        )
+        assert [op["name"] for op in invitations["operations"]] == [
+            "invite_user",
+            "list_invites",
+            "revoke_invite",
+        ]
+        tokens = plugins["hub-tokens"]
+        assert (tokens["title"], tokens["area"], tokens["needs"]) == ("Tokens", None, "read")
+        assert [op["name"] for op in tokens["operations"]] == [
+            "list_tokens",
+            "create_token",
+            "revoke_token",
+            "list_my_sessions",
+            "revoke_session",
+            "list_oauth_grants",
+            "revoke_oauth_grant",
+        ]
+        admin = plugins["hub-admin"]
+        assert (admin["title"], admin["area"], admin["needs"]) == ("Hub", "hub", "admin")
+        assert [op["name"] for op in admin["operations"]] == [
+            "get_user",
+            "disable_user",
+            "enable_user",
+            "set_hub_admin",
+            "list_oauth_clients",
+            "set_oauth_client",
+            "delete_oauth_client",
+        ]
+        listed = {op["name"] for page in plugins.values() for op in page["operations"]}
+        assert "get_me" not in listed
+        get_me_ui = hub_operations()["get_me"].ui
+        assert get_me_ui is not None
+        assert get_me_ui.hidden is True
+        invite = next(op for op in invitations["operations"] if op["name"] == "invite_user")
+        props = invite["request_schema"]["properties"]
+        assert props["email"]["x-udl-ui"]["label"] == "Email address"
+        assert props["workspace"]["x-udl-ui"]["placeholder"] == "default"
+        assert props["workspace"]["x-udl-ui"]["widget"] == "workspace"
+        for page in (members, invitations):
+            for op in page["operations"]:
+                if op["request_schema"] is None:
+                    continue
+                properties = op["request_schema"]["properties"]
+                if "workspace" not in properties:
+                    continue
+                workspace = properties["workspace"]
+                assert workspace["x-udl-ui"]["widget"] == "workspace", op["name"]
+        assert props["role"]["x-udl-ui"]["widget"] == "select"
+        assert props["hub_admin"]["x-udl-ui"]["widget"] == "switch"
+        assert props["hub_admin"]["x-udl-ui"]["advanced"] is True
+        token_op = next(op for op in tokens["operations"] if op["name"] == "create_token")
+        token_props = token_op["request_schema"]["properties"]
+        assert token_props["name"]["x-udl-ui"]["placeholder"] == "e.g. laptop-cli"
+        assert token_props["scopes"]["x-udl-ui"]["widget"] == "multiselect"
+        assert token_props["workspaces"]["x-udl-ui"]["widget"] == "workspaces"
+        assert token_props["expires_at"]["x-udl-ui"]["widget"] == "datetime"
+        assert token_props["user"]["x-udl-ui"]["advanced"] is True
+
+
+async def test_generated_ui_has_no_hub_pages_without_a_hub(tmp_path: Path) -> None:
+    # (Standalone udl's generated UI has only its own and its plugins' pages.)
+    from support.interfaces import Harness
+    from udl.interfaces.web.generated import generated
+
+    harness = Harness(tmp_path)
+    service = harness.service()
+    found = generated(service.operations, harness.registry)
+    assert not any(plugin.name.startswith("hub-") for plugin in found.plugins)

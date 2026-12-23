@@ -46,6 +46,12 @@ sessions = typer.Typer(
     invoke_without_command=True,
     rich_markup_mode="markdown",
 )
+oauth = typer.Typer(
+    help="OAuth programs you have allowed, and the hub's OAuth clients.",
+    no_args_is_help=False,
+    invoke_without_command=True,
+    rich_markup_mode="markdown",
+)
 
 WorkspaceOption = Annotated[
     str | None,
@@ -355,3 +361,74 @@ def revoke_token(
 
 
 mark(revoke_token, "revoke_token")
+
+
+@oauth.callback(invoke_without_command=True)
+def list_oauth_grants(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """List your OAuth grants."""
+    if ctx.invoked_subcommand is None:
+        _call(ctx, "list_oauth_grants", {}, as_json)
+
+
+mark(list_oauth_grants, "list_oauth_grants")
+
+
+@oauth.command("revoke-grant")
+def revoke_oauth_grant(
+    ctx: typer.Context,
+    grant_id: str,
+    as_json: JsonOption = False,
+) -> None:
+    """Revoke one of your OAuth grants."""
+    _call(ctx, "revoke_oauth_grant", {"grant_id": grant_id}, as_json)
+
+
+mark(revoke_oauth_grant, "revoke_oauth_grant")
+
+
+@oauth.command("clients")
+def list_oauth_clients(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """List the hub's OAuth clients (hub admins)."""
+    _call(ctx, "list_oauth_clients", {}, as_json)
+
+
+mark(list_oauth_clients, "list_oauth_clients")
+
+
+@oauth.command("delete-client")
+def delete_oauth_client(
+    ctx: typer.Context,
+    client_id: str,
+    as_json: JsonOption = False,
+) -> None:
+    """Delete an OAuth client and its grants (hub admins)."""
+    _call(ctx, "delete_oauth_client", {"client_id": client_id}, as_json)
+
+
+mark(delete_oauth_client, "delete_oauth_client")
+
+
+@oauth.command("approve")
+def approve_oauth_client(
+    ctx: typer.Context,
+    client_id: str,
+    as_json: JsonOption = False,
+) -> None:
+    """Approve an OAuth client that waits for an admin (hub admins)."""
+    _call(ctx, "set_oauth_client", {"client_id": client_id, "approved": True}, as_json)
+
+
+mark(approve_oauth_client, "set_oauth_client")
+
+
+@oauth.command("refuse")
+def refuse_oauth_client(
+    ctx: typer.Context,
+    client_id: str,
+    as_json: JsonOption = False,
+) -> None:
+    """Refuse an OAuth client and delete its grants (hub admins)."""
+    _call(ctx, "set_oauth_client", {"client_id": client_id, "approved": False}, as_json)
+
+
+mark(refuse_oauth_client, "set_oauth_client")

@@ -967,6 +967,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/oauth/clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the hub's OAuth clients
+         * @description Every OAuth client on the hub, by id (hub.admin only).
+         */
+        get: operations["list_oauth_clients"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete an OAuth client
+         * @description Delete an OAuth client and every grant it has (hub.admin only).
+         */
+        delete: operations["delete_oauth_client"];
+        options?: never;
+        head?: never;
+        /**
+         * Approve or refuse an OAuth client
+         * @description Allow an OAuth program that waits for an admin, or take that back and delete its grants (hub.admin only).
+         */
+        patch: operations["set_oauth_client"];
+        trace?: never;
+    };
+    "/hub/oauth/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List your OAuth grants
+         * @description The OAuth programs you have allowed, newest first.
+         */
+        get: operations["list_oauth_grants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/oauth/grants/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke an OAuth grant
+         * @description Revoke one of your OAuth grants so its tokens stop working.
+         */
+        delete: operations["revoke_oauth_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/sessions": {
         parameters: {
             query?: never;
@@ -2960,6 +3028,10 @@ export interface paths {
          * @description Create or edit an agent, by its name: what is not given is kept, a new one needs a
          *     title and a runner, and `manager: ""` makes it report to the humans (admin).
          *
+         *     A new agent belongs to whoever makes it (the person behind an agent or a chat caller).
+         *     Only a hub admin or the server's owner may give an agent to somebody else; only the
+         *     server's owner may give it to the server's owner (`owner: ""` is None). When the owner
+         *     changes, the agent's tokens are deleted, since it then acts with the new owner's rights.
          *     A manager must be another agent whose role is manager, and no chain of managers may
          *     reach itself (what storing one checks).
          */
@@ -4289,6 +4361,8 @@ export interface components {
             model: string;
             /** @description What it is called (unique; e.g. deepseek-b). */
             name: components["schemas"]["Name"];
+            /** @description The handle of the user who owns it (None: the server's owner). */
+            owner?: components["schemas"]["Name"] | null;
             /**
              * Paused
              * @description Whether a person paused it: nothing is dispatched to it until it is resumed.
@@ -7880,6 +7954,12 @@ export interface components {
              * @description When this was read (the dispatcher and the watcher's events change it, 28.5).
              */
             updated_at: string;
+            /**
+             * Who
+             * @description Whose inbox this is: `me` or `all` (the default the server used).
+             * @enum {string}
+             */
+            who: "me" | "all";
         };
         /**
          * InboxRequest
@@ -7888,6 +7968,12 @@ export interface components {
         InboxRequest: {
             /** @description The project it is of (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+            /**
+             * Who
+             * @description Whose inbox: `me` for the current person's own, `all` for everything. None is `me` for
+             *     a person and `all` for the server's owner and agents.
+             */
+            who?: ("me" | "all") | null;
         };
         /**
          * InstallRunnerRequest
@@ -9064,6 +9150,154 @@ export interface components {
          */
         NoteKind: "progress" | "decision" | "finding" | "review" | "system";
         /**
+         * OAuthClientDeleted
+         * @description Whether an OAuth client was deleted.
+         */
+        OAuthClientDeleted: {
+            /**
+             * Deleted
+             * @description True when the client existed and was deleted.
+             */
+            deleted: boolean;
+        };
+        /**
+         * OAuthClientList
+         * @description Every OAuth client on the hub.
+         */
+        OAuthClientList: {
+            /**
+             * Clients
+             * @description The clients, by id.
+             */
+            clients: components["schemas"]["OAuthClientSummary"][];
+        };
+        /**
+         * OAuthClientSource
+         * @description Where an OAuth client's metadata came from.
+         * @enum {string}
+         */
+        OAuthClientSource: "document" | "registered";
+        /**
+         * OAuthClientSummary
+         * @description One OAuth client on the hub.
+         */
+        OAuthClientSummary: {
+            /**
+             * Approved
+             * @description Whether an admin has allowed it.
+             */
+            approved: boolean;
+            /**
+             * Client Id
+             * @description The client's id.
+             */
+            client_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             * @description When udl first saw it.
+             */
+            created_at: string;
+            /**
+             * Last Used At
+             * @description When it was last used.
+             */
+            last_used_at?: string | null;
+            /**
+             * Name
+             * @description The client's name.
+             * @default
+             */
+            name: string;
+            /**
+             * Redirect Uris
+             * @description Its redirect addresses.
+             */
+            redirect_uris: string[];
+            /** @description Where its metadata came from. */
+            source: components["schemas"]["OAuthClientSource"];
+        };
+        /**
+         * OAuthGrantList
+         * @description The caller's OAuth grants.
+         */
+        OAuthGrantList: {
+            /**
+             * Grants
+             * @description The grants, newest first.
+             */
+            grants: components["schemas"]["OAuthGrantSummary"][];
+        };
+        /**
+         * OAuthGrantRevoked
+         * @description Whether an OAuth grant was revoked.
+         */
+        OAuthGrantRevoked: {
+            /**
+             * Revoked
+             * @description True when the grant existed and was revoked.
+             */
+            revoked: boolean;
+        };
+        /**
+         * OAuthGrantSummary
+         * @description One OAuth grant (never its token hashes).
+         */
+        OAuthGrantSummary: {
+            /**
+             * Access Expires At
+             * Format: date-time
+             * @description When the access token expires.
+             */
+            access_expires_at: string;
+            /**
+             * Client Id
+             * @description The OAuth client's id.
+             */
+            client_id: string;
+            /**
+             * Client Name
+             * @description The client's name.
+             * @default
+             */
+            client_name: string;
+            /**
+             * Created At
+             * Format: date-time
+             * @description When it was granted.
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The grant's id.
+             */
+            id: string;
+            /**
+             * Last Used At
+             * @description When it was last used.
+             */
+            last_used_at?: string | null;
+            /**
+             * Refresh Expires At
+             * Format: date-time
+             * @description When the refresh token expires.
+             */
+            refresh_expires_at: string;
+            /**
+             * Resource
+             * @description The MCP address the grant is for.
+             */
+            resource: string;
+            /**
+             * Scopes
+             * @description What the program may do.
+             */
+            scopes: components["schemas"]["TokenScope"][];
+            /** @description The workspace the grant is for. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
          * OAuthRegistration
          * @description How a stranger may register an OAuth client on this hub.
          * @enum {string}
@@ -9077,8 +9311,8 @@ export interface components {
         OAuthSettings: {
             /**
              * Enabled
-             * @description Whether the hub's remote MCP OAuth authorization server is on (off by default).
-             * @default false
+             * @description Whether the hub's remote MCP OAuth authorization server is on (on by default).
+             * @default true
              */
             enabled: boolean;
             /**
@@ -11916,6 +12150,13 @@ export interface components {
             /** @description The agent's name (unique). */
             name: components["schemas"]["Name"];
             /**
+             * Owner
+             * @description The handle of the user who owns it. Left out: kept, or for a new agent whoever makes it;
+             *     `""`: the server's owner (on a hub with an active admin, orch gives such an agent to the
+             *     first admin at its next start).
+             */
+            owner?: components["schemas"]["Name"] | "" | null;
+            /**
              * Paused
              * @description Whether a person paused it.
              */
@@ -12015,6 +12256,22 @@ export interface components {
             role: components["schemas"]["Role"];
             /** @description The workspace. */
             workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * SetOAuthClientRequest
+         * @description Approve or refuse an OAuth client.
+         */
+        SetOAuthClientRequest: {
+            /**
+             * Approved
+             * @description True to allow the program; False refuses it and deletes its grants.
+             */
+            approved: boolean;
+            /**
+             * Client Id
+             * @description The client's id.
+             */
+            client_id: string;
         };
         /**
          * SetProjectRequest
@@ -17659,6 +17916,368 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MemberRemoved"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_oauth_clients: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    delete_oauth_client: {
+        parameters: {
+            query: {
+                /** @description The client's id. */
+                client_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientDeleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_oauth_client: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetOAuthClientRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_oauth_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthGrantList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    revoke_oauth_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The grant's id. */
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthGrantRevoked"];
                 };
             };
             /** @description Bad Request */
