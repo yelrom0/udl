@@ -153,8 +153,12 @@ async def _open_browser(service: CLIService) -> None:
                 stdout().print(url)
             return
         path = _write_pair_file(url)
-        if not webbrowser.open(path.as_uri()):
-            stdout().print(str(path))
+        try:
+            if not webbrowser.open(path.as_uri()):
+                stdout().print(str(path))
+            await service.clock.sleep(timedelta(seconds=30))
+        finally:
+            _remove_pair_file(path)
         return
     if not isinstance(service, UDLService):
         raise AssertionError("unknown service")

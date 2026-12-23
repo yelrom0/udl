@@ -8,13 +8,14 @@ its token in the secret store, and `udl --hub` runs the same operations over the
 """
 
 # System Imports
+import json
 import socket
 import threading
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 # Package Imports
 import httpx
@@ -378,6 +379,18 @@ def test_fetch_solve_is_refused_as_local_over_the_cli(tmp_path: Path) -> None:
     with served(tmp_path) as url:
         assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
         refused = cli("--hub", "prod", "fetch", "solve")
+
+    assert refused.exit_code == 1
+    assert "local" in refused.output
+    assert "Traceback" not in refused.output
+
+
+def test_fetch_get_is_refused_as_local_over_the_cli(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with served(tmp_path) as url:
+        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        refused = cli("--hub", "prod", "fetch", "get", "https://example.com/a")
 
     assert refused.exit_code == 1
     assert "local" in refused.output
@@ -875,10 +888,23 @@ def test_remote_web_open_writes_a_0600_pair_file_with_the_hubs_full_address(
     import sys
     from collections.abc import AsyncGenerator
     from contextlib import asynccontextmanager
+    from datetime import timedelta
     from urllib.parse import urlparse
 
+    from support.clock import FakeClock
     from udl.core.models import PairBrowserInfo
 
+    class ImmediateClock(FakeClock):
+        slept: list[timedelta]
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.slept = []
+
+        async def sleep(self, delay: timedelta) -> None:
+            self.slept.append(delay)
+
+    clock = ImmediateClock()
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
@@ -901,6 +927,7 @@ def test_remote_web_open_writes_a_0600_pair_file_with_the_hubs_full_address(
             RemoteHub(name="hub", url="https://hub.example.com"),
             "token",
             transport=httpx.MockTransport(handler),
+            clock=clock,
         )
         async with remote:
             yield remote
@@ -926,6 +953,8 @@ def test_remote_web_open_writes_a_0600_pair_file_with_the_hubs_full_address(
     assert "#" not in opened[0]
     assert "ui/pair#" not in " ".join(sys.argv)
     assert "ui/pair#" not in result.output
+    assert clock.slept == [timedelta(seconds=30)]
+    assert list(runtime.rglob("*.html")) == []
 
 
 def test_the_read_timeout_is_the_requests_own_plus_30_seconds_or_ten_minutes() -> None:
@@ -1013,3 +1042,428 @@ def test_a_remote_run_leaves_current_principal_unset(
     result = CliRunner().invoke(app, [], obj=runtime)
     assert result.exit_code == 0, result.output
     assert "unset" in result.output
+
+
+def _has_secret_field(model: object) -> bool:
+    from typing import get_args
+
+    from pydantic import BaseModel
+
+    seen: set[type[BaseModel]] = set()
+
+    def walk(tp: object) -> bool:
+        if isinstance(tp, type) and issubclass(tp, BaseModel):
+            if tp in seen:
+                return False
+            seen.add(tp)
+            return any(walk(field.annotation) for field in tp.model_fields.values())
+        if tp is SecretStr:
+            return True
+        return any(walk(arg) for arg in get_args(tp))
+
+    return isinstance(model, type) and issubclass(model, BaseModel) and walk(model)
+
+
+async def test_every_operation_with_a_secret_sends_its_real_value() -> None:
+    from pydantic import BaseModel
+    from pydantic import SecretStr as Secret
+
+    from udl.core.operations import operations
+    from udl.integrations.models import ConnectAccountRequest
+    from udl.plugins.ai.models import SetAIProviderRequest
+    from udl.plugins.integrations.base import ConnectMethod
+    from udl.plugins.secrets.models import SetToken
+
+    secret_ops = {
+        name
+        for name, op in operations().items()
+        if not op.hints.local and _has_secret_field(op.request)
+    }
+    cases: list[tuple[str, BaseModel, dict[str, object]]] = [
+        (
+            "connect_account",
+            ConnectAccountRequest(
+                integration="fake",
+                name="work",
+                method=ConnectMethod.TOKENS,
+                tokens={"api_key": Secret("tok-123")},
+            ),
+            {"tokens": {"api_key": "tok-123"}},
+        ),
+        (
+            "set_ai_provider",
+            SetAIProviderRequest(name="local", plugin="fake", api_key=Secret("sk-123")),
+            {"api_key": "sk-123"},
+        ),
+        (
+            "set_onepassword_token",
+            SetToken(token=Secret("ops-123")),
+            {"token": "ops-123"},
+        ),
+    ]
+    assert secret_ops == {name for name, _, _ in cases}
+
+    paths: dict[str, dict[str, dict[str, object]]] = {}
+    for name, _request, _expected in cases:
+        op = operations()[name]
+        assert op.api is not None
+        assert op.api.path is not None
+        paths.setdefault(op.api.path, {})[op.api.method.lower()] = {
+            "operationId": name,
+            "requestBody": {"content": {"application/json": {}}},
+        }
+    bodies: dict[str, dict[str, object]] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(200, json={"paths": paths})
+        body: dict[str, object] = json.loads(request.content)
+        operation = next(
+            (
+                name
+                for name, _request, _expected in cases
+                if (api := operations()[name].api) is not None and api.path == request.url.path
+            ),
+            "",
+        )
+        bodies[operation] = body
+        return httpx.Response(200, json={})
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    async with service:
+        for name, request, expected in cases:
+            with pytest.raises(UDLError):
+                await service.call(name, request)
+            sent = bodies[name]
+            for key, value in expected.items():
+                assert sent[key] == value, name
+            assert "**********" not in json.dumps(sent), name
+
+
+async def test_remote_connect_account_keeps_the_real_token_on_the_hub(keyed: Harness) -> None:
+    from support.accounts import with_fake_integration
+    from udl.integrations.models import ConnectAccountRequest
+    from udl.plugins.integrations.base import ConnectMethod
+    from udl.plugins.secrets.base import SecretRef
+
+    with_fake_integration(keyed)
+    app = create_app(keyed.settings, make_service=keyed.service)
+    transport = httpx.ASGITransport(app=app)
+    async with app.router.lifespan_context(app):
+        remote = RemoteService(
+            RemoteHub(name="hub", url=BASE_URL),
+            SecretStr(KEY),
+            transport=transport,
+        )
+        async with remote:
+            connection = await remote.connect_account(
+                ConnectAccountRequest(
+                    integration="fake",
+                    name="work",
+                    method=ConnectMethod.TOKENS,
+                    tokens={"api_key": SecretStr("key-1234")},
+                )
+            )
+    kept = await keyed.secrets.get(SecretRef.of("accounts", connection.account.id, "credentials"))
+    assert kept is not None
+    assert json.loads(kept.get_secret_value()) == {"api_key": "key-1234"}
+
+
+async def test_remote_set_ai_provider_keeps_the_real_key_on_the_hub(keyed: Harness) -> None:
+    from support.ai import DEFAULT_URL, FakeAI
+    from udl.plugins.ai.models import SetAIProviderRequest
+    from udl.plugins.registry import AI
+    from udl.plugins.secrets.base import SecretRef
+
+    keyed.registry.register(AI, FakeAI)
+    app = create_app(keyed.settings, make_service=keyed.service)
+    transport = httpx.ASGITransport(app=app)
+    async with app.router.lifespan_context(app):
+        remote = RemoteService(
+            RemoteHub(name="hub", url=BASE_URL),
+            SecretStr(KEY),
+            transport=transport,
+        )
+        async with remote:
+            await remote.call(
+                "set_ai_provider",
+                SetAIProviderRequest(
+                    name="local",
+                    plugin="fake",
+                    options={"url": DEFAULT_URL},
+                    api_key=SecretStr("sk-secret"),
+                ),
+            )
+    kept = await keyed.secrets.get(SecretRef.of("ai", "providers", "local", "api_key"))
+    assert kept is not None
+    assert kept.get_secret_value() == "sk-secret"
+
+
+async def test_the_schema_and_limitless_requests_have_timeouts() -> None:
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.extensions["timeout"]))
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200,
+                json={"paths": {"/status": {"get": {"operationId": "get_status"}}}},
+            )
+        return httpx.Response(200, json={"automations": "disabled"})
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    async with service:
+        await service._schema()  # pyright: ignore[reportPrivateUsage]
+        await service._send(  # pyright: ignore[reportPrivateUsage]
+            "GET", "/status", workspace=None, limits=None
+        )
+    assert seen[0] == {"connect": 30.0, "read": 30.0, "write": 30.0, "pool": 30.0}
+    assert seen[1] == {"connect": 30.0, "read": 600.0, "write": 30.0, "pool": 30.0}
+
+
+async def test_remote_web_open_removes_the_pair_file_when_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from urllib.parse import urlparse
+
+    from support.clock import FakeClock
+    from udl.core.models import PairBrowserInfo
+    from udl.interfaces.cli.commands.web import _open_browser  # pyright: ignore[reportPrivateUsage]
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    opened: list[str] = []
+
+    def fake_open(target: str) -> bool:
+        opened.append(target)
+        return True
+
+    monkeypatch.setattr("webbrowser.open", fake_open)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200,
+                json={"paths": {"/web/pairing": {"post": {"operationId": "pair_browser"}}}},
+            )
+        info = PairBrowserInfo(links=["/ui/pair#abc123"], expires_at=None)
+        return httpx.Response(200, content=info.model_dump_json())
+
+    clock = FakeClock()
+    remote = RemoteService(
+        RemoteHub(name="hub", url="https://hub.example.com"),
+        "token",
+        transport=httpx.MockTransport(handler),
+        clock=clock,
+    )
+    async with remote:
+        task = asyncio.create_task(_open_browser(remote))
+        await clock.asleep(1)
+        assert len(opened) == 1
+        path = Path(urlparse(opened[0]).path)
+        assert await asyncio.to_thread(path.exists)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert await asyncio.to_thread(lambda: list(runtime.rglob("*.html"))) == []
+
+
+def _sample_value(annotation: object, name: str) -> object:
+    """A value for a request field of `annotation`, for the every-field remote test."""
+    import types
+    from datetime import UTC, datetime, timedelta
+    from enum import Enum
+    from pathlib import Path
+    from typing import Annotated, Any, Literal, Union, get_args, get_origin
+    from uuid import UUID
+
+    from pydantic import BaseModel, SecretStr
+    from pydantic.types import AwareDatetime
+
+    alias_value: object = getattr(annotation, "__value__", None)
+    alias_name: object = getattr(annotation, "__name__", None)
+    if alias_value is not None and isinstance(alias_name, str):
+        if alias_name == "JsonValue":
+            return "abc"
+        return _sample_value(alias_value, name)
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+    if origin is Annotated:
+        return _sample_value(args[0], name)
+    if origin in (Union, types.UnionType):
+        options = [arg for arg in args if arg is not type(None)]
+        return _sample_value(options[0], name)
+    if origin in (list, set, frozenset):
+        return [_sample_value(args[0], name)]
+    if origin is tuple:
+        return tuple(_sample_value(arg, name) for arg in args)
+    if origin is dict:
+        return {"key": _sample_value(args[1], name)}
+    if origin is Literal:
+        return args[0]
+    if isinstance(annotation, type) and issubclass(annotation, Enum):
+        return next(iter(annotation))
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        fields: dict[str, Any] = {
+            field_name: _sample_value(info.annotation, field_name)
+            for field_name, info in annotation.model_fields.items()
+        }
+        return annotation.model_construct(**fields)
+    if annotation is str:
+        if name == "email":
+            return "a@example.com"
+        if name == "timezone":
+            return "UTC"
+        if name == "cron":
+            return "* * * * *"
+        return "abc"
+    if annotation is int:
+        return 1
+    if annotation is bool:
+        return True
+    if annotation is float:
+        return 1.5
+    if annotation is UUID:
+        return UUID("00000000-0000-4000-8000-000000000001")
+    if annotation is AwareDatetime or (
+        isinstance(annotation, type) and issubclass(annotation, datetime)
+    ):
+        return datetime(2026, 1, 1, tzinfo=UTC)
+    if isinstance(annotation, type) and issubclass(annotation, timedelta):
+        return timedelta(seconds=90)
+    if annotation is SecretStr:
+        return SecretStr("secret-value")
+    if annotation is Path:
+        return Path("value")
+    if annotation is Any or annotation is object:
+        return "abc"
+    raise AssertionError(f"no sample for {annotation!r} ({name})")
+
+
+def _object_dict(value: object) -> TypeGuard[dict[str, object]]:
+    return isinstance(value, dict)
+
+
+def _object_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
+def _whole_secrets(value: object) -> object:
+    """The JSON value with every masked SecretStr put back whole (the test fills them all
+    with `secret-value`)."""
+    if value == "**********":
+        return "secret-value"
+    if _object_dict(value):
+        return {key: _whole_secrets(item) for key, item in value.items()}
+    if _object_list(value):
+        return [_whole_secrets(item) for item in value]
+    return value
+
+
+def _query_text(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return str(value)
+
+
+async def test_every_nonlocal_operation_sends_every_field_whole(keyed: Harness) -> None:
+    import re
+    from datetime import timedelta
+    from urllib.parse import quote
+
+    from udl.core.operations import operations
+
+    path_aliases = {"key": "site"}
+
+    app = create_app(keyed.settings, make_service=keyed.service)
+    schema: dict[str, Any] = app.openapi()
+    routes: dict[str, tuple[str, str, dict[str, Any]]] = {}
+    for path, methods in schema["paths"].items():
+        for method, details in methods.items():
+            operation_id = details.get("operationId")
+            if isinstance(operation_id, str):
+                routes[operation_id] = (path, method.upper(), details)
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(200, json=schema)
+        requests.append(request)
+        return httpx.Response(200, json={})
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    saw_timedelta = False
+    async with service:
+        for name, op in operations().items():
+            if op.hints.local:
+                continue
+            assert name in routes, name
+            values: dict[str, Any] = {
+                field_name: _sample_value(info.annotation, field_name)
+                for field_name, info in op.request.model_fields.items()
+            }
+            if any(isinstance(value, timedelta) for value in values.values()):
+                saw_timedelta = True
+            request = op.request.model_construct(**values)
+            raw: object = request.model_dump(mode="json", by_alias=True)
+            whole = _whole_secrets(raw)
+            assert _object_dict(whole)
+            expected: dict[str, object] = whole
+            template, method, details = routes[name]
+            parameters: list[dict[str, Any]] = details.get("parameters", [])
+            query_names = {
+                param["name"]
+                for param in parameters
+                if param.get("in") == "query" and isinstance(param.get("name"), str)
+            }
+            path_params = re.findall(r"{([^}:]+)(?::[^}]+)?}", template)
+            path_fields: set[str] = set()
+            expected_path = template
+            for param in path_params:
+                field = param if param in expected else path_aliases.get(param)
+                assert field is not None, (name, param)
+                assert field in expected, (name, param)
+                path_fields.add(field)
+                expected_path = expected_path.replace(
+                    "{" + param + "}", quote(str(expected[field]), safe="")
+                )
+            before = len(requests)
+            with suppress(UDLError):
+                await service.call(name, request)
+            assert len(requests) == before + 1, name
+            sent = requests[-1]
+            sent_path = sent.url.raw_path.decode().split("?", 1)[0]
+            assert sent_path == expected_path, name
+            body: dict[str, Any] = json.loads(sent.content) if sent.content else {}
+            for field, value in expected.items():
+                if field in path_fields:
+                    continue
+                if field in query_names:
+                    if _object_list(value):
+                        assert sent.url.params.get_list(field) == [
+                            _query_text(item) for item in value
+                        ], (name, field)
+                    else:
+                        assert sent.url.params.get(field) == _query_text(value), (name, field)
+                else:
+                    assert field in body, (name, field)
+                    assert body[field] == value, (name, field)
+            assert "**********" not in sent.content.decode(), name
+    assert saw_timedelta

@@ -406,8 +406,6 @@ async def _call_hub(
 
 
 async def _download(service: ServiceLike, request: DownloadRequest, ctx: Context) -> BaseModel:
-    if isinstance(service, RemoteService):
-        return await service.call("download", request)
     return await service.download(request, on_event=_Progress(ctx, len(request.urls)))
 
 

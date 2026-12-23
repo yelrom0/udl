@@ -27,6 +27,7 @@ from typer.core import TyperGroup
 # Local Imports
 from udl.config import PersonMode
 from udl.core.service import UDLService
+from udl.errors import NotAllowed
 from udl.fetch.content import PageFormat
 from udl.fetch.ladder import Via
 from udl.fetch.models import (
@@ -205,11 +206,15 @@ def get(
     async def work(service: CLIService) -> tuple[FetchBatchInfo, list[tuple[FetchItem, bytes]]]:
         from udl.interfaces.remote import RemoteService
 
-        started = await service.fetch_pages(request)
         if isinstance(service, RemoteService):
-            raise AssertionError("remote fetch_pages is local")
+            raise NotAllowed(
+                "fetch get is local: it reads pages with this udl's own browser, "
+                "so it is not sent to a hub",
+                hint="Run it on the machine that runs udl, without --hub.",
+            )
         if not isinstance(service, UDLService):
             raise AssertionError("unknown service")
+        started = await service.fetch_pages(request)
         queue = service.fetches.queue
         seen: dict[object, ItemStatus] = {}
         deadline = time.monotonic() + timeout if timeout is not None else None
@@ -306,8 +311,11 @@ def solve(
         from udl.interfaces.remote import RemoteService
 
         if isinstance(service, RemoteService):
-            answer = await service.call("solve_challenges", request)
-            return SolveReport.model_validate(answer.model_dump())
+            raise NotAllowed(
+                "solve_challenges is local: it opens a browser on this machine, "
+                "so it is not sent to a hub",
+                hint="Run it on the machine that runs udl, without --hub.",
+            )
         if not isinstance(service, UDLService):
             raise AssertionError("unknown service")
         return await service.fetches.solve(request.sites, told=passed)

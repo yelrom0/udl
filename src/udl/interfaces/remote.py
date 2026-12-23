@@ -17,7 +17,7 @@ import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Final, get_args
+from typing import Final, TypeGuard, get_args
 from urllib.parse import quote, urlsplit
 from uuid import UUID
 
@@ -26,7 +26,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, ValidationError
 
 # Local Imports
-from udl.clock import Clock
+from udl.clock import Clock, SystemClock
 from udl.config import Settings
 from udl.core.models import (
     BrowserList,
@@ -369,6 +369,11 @@ class RemoteService:
             await self._client.aclose()
             self._client = None
 
+    @property
+    def clock(self) -> Clock:
+        """The clock this service sleeps on (its own, or the system clock)."""
+        return self._clock or SystemClock()
+
     def _headers(self, workspace: str | None) -> dict[str, str]:
         headers = {"Authorization": f"Bearer {self.token.get_secret_value()}"}
         if workspace is not None:
@@ -401,7 +406,7 @@ class RemoteService:
                 json=json_body,
                 headers=self._request_headers(auth=auth, workspace=workspace),
                 follow_redirects=False,
-                timeout=limits,
+                timeout=httpx.USE_CLIENT_DEFAULT if limits is None else limits,
             )
         except (
             httpx.ConnectError,
@@ -433,9 +438,21 @@ class RemoteService:
     async def _schema(self) -> _OpenAPI:
         if self._openapi is not None:
             return self._openapi
-        response = await self._send("GET", "/openapi.json", workspace=self.workspace, auth=False)
+        schema_timeout = httpx.Timeout(30.0)
+        response = await self._send(
+            "GET",
+            "/openapi.json",
+            workspace=self.workspace,
+            auth=False,
+            limits=schema_timeout,
+        )
         if response.status_code in (401, 403):
-            response = await self._send("GET", "/openapi.json", workspace=self.workspace)
+            response = await self._send(
+                "GET",
+                "/openapi.json",
+                workspace=self.workspace,
+                limits=schema_timeout,
+            )
         if response.status_code != 200:
             raise UDLError(
                 f"Hub {self.name!r} did not answer its API description "
@@ -521,10 +538,11 @@ class RemoteService:
         elif isinstance(request, op.request):
             request_model = request
         else:
-            dumped = request.model_dump(mode="json")
-            request_model = op.request.model_validate(dumped)
+            request_model = op.request.model_validate(
+                request.model_dump(mode="python", by_alias=True)
+            )
         # Validate through the local request model first, as UDLService does.
-        data: dict[str, object] = request_model.model_dump(mode="json", by_alias=True)
+        data = _body_with_secrets(request_model)
         timeout = _timeout_for(request_model)
         path, method, details = await self._route(name)
         in_path = re.findall(r"{([^}:]+)(?::[^}]+)?}", path)
@@ -751,6 +769,43 @@ async def open_remote(
     )
     async with remote:
         yield remote
+
+
+def _is_object_mapping(value: object) -> TypeGuard[Mapping[str, object]]:
+    return isinstance(value, Mapping)
+
+
+def _is_object_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
+def _is_object_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
+    return isinstance(value, tuple)
+
+
+def _with_secrets(json_value: object, python_value: object) -> object:
+    """`json_value` with each SecretStr the Python value holds put back whole."""
+    if isinstance(python_value, SecretStr):
+        return python_value.get_secret_value()
+    if _is_object_mapping(json_value) and _is_object_mapping(python_value):
+        return {key: _with_secrets(item, python_value.get(key)) for key, item in json_value.items()}
+    if _is_object_list(json_value) and (
+        _is_object_list(python_value) or _is_object_tuple(python_value)
+    ):
+        return [
+            _with_secrets(item, other) for item, other in zip(json_value, python_value, strict=True)
+        ]
+    return json_value
+
+
+def _body_with_secrets(model: BaseModel) -> dict[str, object]:
+    """The request body as pydantic's JSON, with every SecretStr's real value (never its mask)."""
+    raw: object = model.model_dump(mode="json", by_alias=True)
+    python: object = model.model_dump(mode="python", by_alias=True)
+    restored = _with_secrets(raw, python)
+    if not _is_object_mapping(restored):
+        raise TypeError("a request body must be a JSON object")
+    return dict(restored.items())
 
 
 def _timeout_for(request: BaseModel) -> httpx.Timeout:
