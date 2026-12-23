@@ -553,6 +553,65 @@ async def _visible_projects_for(
     ]
 
 
+def _redact_agent_list(
+    items: Sequence[AgentInfo],
+    *,
+    visible: set[str],
+    statements: Sequence[Statement],
+    session_projects: dict[str, str],
+) -> list[AgentInfo]:
+    """The agents list for a caller without `orch.read` on the workspace: only their projects'
+    queues and reports, sessions only where they hold `sessions.read`, and an agent without its
+    brief, runner options or host."""
+    names = {one.agent.name for one in items}
+    kept: list[AgentInfo] = []
+    for one in items:
+        session = one.session
+        project = session_projects.get(one.agent.name, "")
+        if session is not None and not (
+            project
+            and evaluate(statements, "sessions.read", f"project:{escape_glob(project)}").allowed
+        ):
+            session = None
+        projects = (
+            [
+                name
+                for name in one.agent.projects
+                if evaluate(statements, "orch.read", f"project:{escape_glob(name)}").allowed
+            ]
+            if one.agent.projects
+            else sorted(visible)
+        )
+        agent = one.agent.model_copy(
+            update={
+                "brief": "",
+                "runner_options": {},
+                "host": "local",
+                "projects": projects,
+            }
+        )
+        kept.append(
+            one.model_copy(
+                update={
+                    "agent": agent,
+                    "session": session,
+                    "queue": [
+                        entry
+                        for entry in one.queue
+                        if entry.project
+                        and evaluate(
+                            statements,
+                            "orch.read",
+                            f"project:{escape_glob(entry.project)}",
+                        ).allowed
+                    ],
+                    "reports": [name for name in one.reports if name in names],
+                }
+            )
+        )
+    return kept
+
+
 async def _project_resource(service: PermissionService, request: BaseModel) -> str:
     """A request with a `project` field: that project; left empty, the caller's only project;
     else the workspace."""
@@ -1462,22 +1521,51 @@ class Orch(AppPlugin[OrchSettings]):
     async def list_agents(self, request: ListAgentsRequest) -> Agents:
         """Every agent, by name, with what it is doing, its queue and its session (the agents
         that work `project`, or the caller's projects; a guest sees only theirs)."""
+        service = self._permission_service()
+        who = principals.current_principal.get()
+        full = True
+        statements: tuple[Statement, ...] = ()
+        if who is not None:
+            from udl.people.grants import needs_permission_check, statements_for
+
+            if needs_permission_check(who):
+                statements = await statements_for(
+                    who,
+                    service.workspace,
+                    hub=service.hub_db,
+                    db=service.db,
+                    registry=service.registry,
+                )
+                full = evaluate(statements, "orch.read", WORKSPACE).allowed
+        visible: set[str] = set()
+        if not full:
+            visible = {
+                one.name
+                for one in await stored.ProjectRecords(self.records).projects()
+                if evaluate(statements, "orch.read", f"project:{escape_glob(one.name)}").allowed
+            }
         found = await stored.AgentRecords(self.records).agents()
         if request.project is not None:
             found = [one for one in found if not one.projects or request.project in one.projects]
-        else:
-            visible = {
-                one.name
-                for one in await _visible_projects_for(
-                    self._permission_service(), await stored.ProjectRecords(self.records).projects()
-                )
-            }
+        elif not full:
             found = [one for one in found if not one.projects or bool(visible & set(one.projects))]
         # (No usage line here: a list is polled, and the line costs a transcript read. `orch_usage`
         # is the operation for the whole list, and `orch_get_agent` fills the one agent's line.)
-        return Agents(
-            items=[await self._agent_info(one) for one in sorted(found, key=lambda one: one.name)]
-        )
+        items = [await self._agent_info(one) for one in sorted(found, key=lambda one: one.name)]
+        if not full:
+            session_projects: dict[str, str] = {}
+            sessions = stored.SessionRecords(self.records)
+            for one in found:
+                current = await sessions.current(one.name)
+                if current is not None:
+                    session_projects[one.name] = current.project
+            items = _redact_agent_list(
+                items,
+                visible=visible,
+                statements=statements,
+                session_projects=session_projects,
+            )
+        return Agents(items=items)
 
     async def get_agent(self, request: GetAgentRequest) -> AgentInfo:
         """One agent, with its queue, its current session and the agents that report to it.

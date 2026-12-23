@@ -24,7 +24,7 @@ from udl.hub.manager import hub_manager
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import Membership, ProjectRole, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import Agents
+from udl.plugins.apps.orch.agents import AgentRole, Agents, SessionState
 from udl.plugins.apps.orch.models import (
     Actions,
     Features,
@@ -37,14 +37,19 @@ from udl.plugins.apps.orch.models import (
     Tasks,
 )
 from udl.plugins.apps.orch.records import (
+    Agent,
+    AgentRecords,
+    AgentSession,
     Feature,
     FeatureRecords,
     Project,
     ProjectMember,
     ProjectRecords,
+    SessionRecords,
     Task,
     TaskRecords,
 )
+from udl.plugins.runners.base import SessionRef
 
 
 def hub_settings() -> HubSettings:
@@ -244,5 +249,168 @@ async def test_a_guest_s_agents_list_shows_only_agents_on_their_projects(
         all_agents = await service.call("orch_list_agents", ListAgentsRequest())
         assert isinstance(all_agents, Agents)
         assert [one.agent.name for one in all_agents.items] == ["mine"]
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_guest_s_agents_have_no_other_projects_sessions_or_queues(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    user = await add_guest(service, hub)
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    sessions = SessionRecords(records)
+    await agents.save_agent(
+        Agent(
+            name="mine",
+            title="Mine",
+            runner="fake",
+            role=AgentRole.MANAGER,
+            projects=["udl", "other"],
+            brief="secret brief",
+            runner_options={"args": ["--secret"]},
+            host="other-host",
+            last_news="secret news",
+            last_merge_news="secret merge news",
+        )
+    )
+    await agents.save_agent(
+        Agent(
+            name="report-udl", title="Report UDL", runner="fake", manager="mine", projects=["udl"]
+        )
+    )
+    await agents.save_agent(
+        Agent(
+            name="report-other",
+            title="Report other",
+            runner="fake",
+            manager="mine",
+            projects=["other"],
+        )
+    )
+    await agents.save_agent(Agent(name="view-agent", title="View", runner="fake", projects=["udl"]))
+    await sessions.save_session(
+        AgentSession(
+            agent="mine",
+            project="other",
+            task="1.1",
+            ref=SessionRef(runner="fake", id="o1", cwd="/", host="local"),
+            state=SessionState.IDLE,
+            last_text="other transcript",
+        )
+    )
+    await sessions.save_session(
+        AgentSession(
+            agent="view-agent",
+            project="udl",
+            task="26.1",
+            ref=SessionRef(runner="fake", id="u1", cwd="/", host="local"),
+            state=SessionState.IDLE,
+            last_text="udl transcript",
+        )
+    )
+    await service.call("orch_assign", {"key": "26.1", "agent": "mine", "project": "udl"})
+    await service.call("orch_assign", {"key": "1.1", "agent": "mine", "project": "other"})
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        for request in ({}, {"project": "udl"}):
+            listed = await service.call("orch_list_agents", request)
+            assert isinstance(listed, Agents)
+            by_name = {one.agent.name: one for one in listed.items}
+            assert sorted(by_name) == ["mine", "report-udl", "view-agent"]
+            mine = by_name["mine"]
+            assert [one.key for one in mine.queue] == ["26.1"]
+            assert mine.session is None
+            assert mine.agent.brief == ""
+            assert mine.agent.runner_options == {}
+            assert mine.agent.host == "local"
+            assert mine.agent.projects == ["udl"]
+            assert mine.agent.title == "Mine"
+            assert mine.agent.role is AgentRole.MANAGER
+            assert mine.reports == ["report-udl"]
+            assert by_name["view-agent"].session is None
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_project_maintainer_sees_a_session_on_their_project(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    user = await hub.upsert_record(
+        User(handle="maint", display_name="Maint", status=UserStatus.ACTIVE)
+    )
+    await hub.upsert_record(Membership(user="maint", workspace="acme", role=Role.GUEST))
+    await service.db.upsert_record(
+        ProjectMember(project="udl", user="maint", role=ProjectRole.MAINTAINER)
+    )
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(
+        Agent(name="mine", title="Mine", runner="fake", projects=["udl"], brief="secret")
+    )
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent="mine",
+            project="udl",
+            task="26.1",
+            ref=SessionRef(runner="fake", id="u1", cwd="/", host="local"),
+            state=SessionState.IDLE,
+            last_text="udl transcript",
+        )
+    )
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        listed = await service.call("orch_list_agents", {})
+        assert isinstance(listed, Agents)
+        assert [one.agent.name for one in listed.items] == ["mine"]
+        assert listed.items[0].session is not None
+        assert listed.items[0].session.last_text == "udl transcript"
+        assert listed.items[0].agent.brief == ""
+    finally:
+        current_principal.reset(token)
+
+
+async def test_the_owner_sees_an_agent_naming_a_missing_project(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, _ = hub_service
+    await AgentRecords(AppRecords(service.db)).save_agent(
+        Agent(
+            name="gone",
+            title="Gone",
+            runner="fake",
+            projects=["renamed-away"],
+            brief="kept",
+            runner_options={"args": ["--kept"]},
+            host="other-host",
+        )
+    )
+    token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+    try:
+        listed = await service.call("orch_list_agents", {})
+        assert isinstance(listed, Agents)
+        assert [one.agent.name for one in listed.items] == ["gone"]
+        one = listed.items[0]
+        assert one.agent.projects == ["renamed-away"]
+        assert one.agent.brief == "kept"
+        assert one.agent.runner_options == {"args": ["--kept"]}
+        assert one.agent.host == "other-host"
     finally:
         current_principal.reset(token)
