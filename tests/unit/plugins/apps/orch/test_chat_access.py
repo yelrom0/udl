@@ -149,3 +149,30 @@ async def test_the_session_stream_resource_uses_the_sessions_project(
     bad: Any = SimpleNamespace(path_params={"session": "not-a-uuid"})
     with pytest.raises(RequestValidationError):
         await session_stream_resource(bad, service)
+
+
+async def test_chat_for_finds_a_chats_own_token_and_refuses_another(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.plugins.apps.orch.plugin import chat_for
+
+    service, _ = hub_service
+    chat = await make_chat(service)
+    other = await AppRecords(service.db).save(Chat(owner="human:alice", runner="fake"))
+    records = AppRecords(service.db)
+    own = Principal(kind=PrincipalKind.CHAT, name="chat", chat=chat.id)
+    assert (await chat_for(records, chat.id, own)).id == chat.id
+    with pytest.raises(DoesNotExist, match=r"There is no chat"):
+        await chat_for(records, other.id, own)
+
+
+async def test_a_member_called_owner_does_not_get_the_owners_chat(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.plugins.apps.orch.plugin import chat_for
+
+    service, _ = hub_service
+    chat = await AppRecords(service.db).save(Chat(owner="human:owner", runner="fake"))
+    who = Principal(kind=PrincipalKind.USER, name="owner")
+    with pytest.raises(DoesNotExist, match=r"There is no chat"):
+        await chat_for(AppRecords(service.db), chat.id, who)

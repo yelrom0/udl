@@ -377,6 +377,8 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 await delete_secret(pending.ref)
 
     async def check_invite_available(invite: Invite, handle: str) -> None:
+        if handle.casefold() == "owner":
+            raise NotAllowed("That handle is reserved", hint="Choose another handle.")
         existing_handle = await hub.list_records(
             User, RecordQuery(where={"handle": handle}, limit=1)
         )

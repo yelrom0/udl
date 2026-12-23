@@ -245,12 +245,48 @@ def filled_path(path: str) -> str:
     return re.sub(r"{([^}:]+)(?::[^}]+)?}", replace, path)
 
 
+ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
+    ("DELETE", "/hub/workspaces/{name}"): {"params": {"confirm": "x"}},
+    ("POST", "/accounts"): {"json": {"integration": "gmail", "name": "work"}},
+    ("POST", "/chains/import"): {"json": {"yaml": ""}},
+    ("POST", "/chains/suggest"): {"json": {"url": "https://example.com"}},
+    ("POST", "/chains/test"): {"json": {"url": "https://example.com", "chain": "video@src"}},
+    ("POST", "/databases/sync"): {"json": {"source": "a", "targets": ["b"]}},
+    ("POST", "/downloads"): {"json": {"urls": ["https://example.com"]}},
+    ("POST", "/events"): {"json": {"type": "custom.test"}},
+    ("POST", "/fetches"): {"json": {"urls": ["https://example.com"]}},
+    ("POST", "/hub/workspaces"): {"json": {"name": "x"}},
+    ("POST", "/hub/workspaces/import"): {"json": {"file": "/work/x.sqlite", "name": "x"}},
+    ("POST", "/hub/workspaces/{name}/export"): {"json": {"file": "/work/x.sqlite"}},
+    ("POST", "/probe"): {"json": {"url": "https://example.com"}},
+    ("POST", "/schedules/preview"): {"json": {"spec": "every 15m"}},
+    ("PUT", "/actions/{name}"): {"json": {"plugin": "script"}},
+    ("PUT", "/ai/providers"): {"json": {"name": "x", "plugin": "openrouter"}},
+    ("PUT", "/hosts"): {
+        "json": {
+            "host": {
+                "name": "other",
+                "transport": "ssh",
+                "ssh": "other",
+                "work_dir": "/work",
+            }
+        }
+    },
+    ("PUT", "/schedules/{name}"): {"json": {"cron": "0 8 * * *"}},
+    ("PUT", "/secrets/onepassword"): {"json": {"token": "x"}},
+    ("PUT", "/sites/{key}/chain"): {"json": {"chain": "video@src"}},
+    ("PUT", "/sites/{key}/strategies"): {"json": {"tool": "http"}},
+    ("PUT", "/subscriptions/{name}"): {"json": {"events": ["custom.test"], "actions": ["a"]}},
+}
+
+
 async def call_route(
     client: httpx.AsyncClient, method: str, path: str, headers: dict[str, str]
 ) -> httpx.Response:
     kwargs: dict[str, Any] = {}
     if method in ("POST", "PUT", "PATCH"):
         kwargs["json"] = {}
+    kwargs.update(ROUTE_CALLS.get((method, path), {}))
     return await client.request(method, filled_path(path), headers=headers, **kwargs)
 
 
@@ -804,13 +840,38 @@ async def test_header_principal_delegates_api_keys_to_authenticate(
         assert who.json()["name"] == "sentinel"
 
 
+def _http_request(path: str, route: object | None = None) -> StarletteRequest:
+    scope: dict[str, Any] = {
+        "type": "http",
+        "method": "GET",
+        "path": path,
+        "root_path": "",
+        "scheme": "http",
+        "server": ("test", 80),
+        "client": ("test", 1),
+        "headers": [],
+        "query_string": b"",
+    }
+    if route is not None:
+        scope["route"] = route
+    return StarletteRequest(scope)
+
+
 def test_token_routes_are_marked_on_mcp_routes_not_matched_by_path_text() -> None:
     marked = SimpleNamespace(path="/w/x/mcp", operation_id=None, allows_tokens=True)
     unmarked = SimpleNamespace(path="/w/x/mcp/", operation_id=None)
-    request = SimpleNamespace(scope={"route": marked}, url=SimpleNamespace(path="/w/x/mcp"))
-    assert _token_route_allowed(request)  # type: ignore[arg-type]
-    request = SimpleNamespace(scope={"route": unmarked}, url=SimpleNamespace(path="/w/x/mcp/"))
-    assert not _token_route_allowed(request)  # type: ignore[arg-type]
+    assert _token_route_allowed(_http_request("/w/x/mcp", marked))
+    assert not _token_route_allowed(_http_request("/w/x/mcp/", unmarked))
+
+
+class _RequestContext:
+    def __init__(self, request: StarletteRequest) -> None:
+        self.request = request
+
+
+class _FakeContext:
+    def __init__(self, request: StarletteRequest) -> None:
+        self.request_context = _RequestContext(request)
 
 
 async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> None:
@@ -834,9 +895,9 @@ async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> N
                 "app": fake_app,
             }
         )
-        ctx = SimpleNamespace(request_context=SimpleNamespace(request=request))
+        ctx = _FakeContext(request)
         with pytest.raises(RuntimeError, match="workspace lookup broke"):
-            await _as_caller(ctx, app.state.service)  # type: ignore[arg-type]
+            await _as_caller(ctx, app.state.service)
 
 
 def _allow_all_people(path: str) -> bool:
@@ -862,7 +923,7 @@ async def test_every_route_is_public_own_account_or_refused_to_a_guest(
                 if anonymous.status_code in {200, 201, 202, 204}:
                     continue  # (a public page or file)
             answer = await call_route(client, method, path, headers)
-            assert answer.status_code in {403, 422}, (
+            assert answer.status_code == 403, (
                 method,
                 path,
                 answer.status_code,
@@ -895,3 +956,24 @@ async def test_the_four_streams_refuse_a_caller_without_the_permission_first(
         ):
             answer = await asyncio.wait_for(client.get(path, headers=headers), timeout=5)
             assert answer.status_code == 403, (path, answer.status_code, answer.text)
+
+
+async def test_a_members_stream_of_someone_elses_chat_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        monkeypatch.setattr(sessions_module, "person_allowed", _allow_all_people)
+        await add_user(hub, "alice", hub_admin=False, role=Role.MEMBER)
+        await add_user(hub, "owner", hub_admin=False, role=Role.MEMBER)
+        service = app.state.service
+        chat = await AppRecords(service.db).save(Chat(owner="human:owner", runner="fake"))
+        for handle in ("alice", "owner"):
+            token = await token_for(hub, handle, scopes=("read",))
+            answer = await asyncio.wait_for(
+                client.get(
+                    f"/orch/chats/{chat.id}/stream",
+                    headers={"Authorization": f"Bearer {token}"},
+                ),
+                timeout=5,
+            )
+            assert answer.status_code == 404, (handle, answer.status_code, answer.text)

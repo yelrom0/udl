@@ -152,3 +152,76 @@ async def test_a_member_lists_every_project(hub_service: tuple[UDLService, DBMan
         assert sorted(one.name for one in listed.projects) == ["other", "udl"]
     finally:
         current_principal.reset(token)
+
+
+async def test_a_guest_s_every_project_list_defaults_to_their_project(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    user = await add_guest(service, hub)
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        features = await service.call("orch_list_features", {})
+        assert features.project == "udl"
+        assert [one.key for one in features.features] == ["26"]
+
+        actions = await service.call("orch_list_actions", {})
+        assert actions.project == "udl"
+
+        questions = await service.call("orch_list_questions", {})
+        assert questions.project == "udl"
+
+        merged = await service.call("orch_merge_list", {})
+        assert merged.project == "udl"
+
+        for operation in (
+            "orch_list_features",
+            "orch_list_tasks",
+            "orch_list_actions",
+            "orch_list_questions",
+            "orch_merge_list",
+            "orch_inbox",
+            "orch_search",
+        ):
+            request = {"query": "Theirs"} if operation == "orch_search" else {}
+            with pytest.raises(NotAllowed):
+                await service.call(operation, {**request, "project": "other"})
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_guest_s_agents_list_shows_only_agents_on_their_projects(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.plugins.apps.orch.agents import ListAgentsRequest
+    from udl.plugins.apps.orch.records import Agent, AgentRecords
+
+    service, hub = hub_service
+    user = await add_guest(service, hub)
+    agents = AgentRecords(AppRecords(service.db))
+    await agents.save_agent(Agent(name="mine", title="Mine", runner="fake", projects=["udl"]))
+    await agents.save_agent(Agent(name="theirs", title="Theirs", runner="fake", projects=["other"]))
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        listed = await service.call("orch_list_agents", ListAgentsRequest(project="udl"))
+        assert [one.name for one in listed.items] == ["mine"]
+        with pytest.raises(NotAllowed):
+            await service.call("orch_list_agents", ListAgentsRequest(project="other"))
+    finally:
+        current_principal.reset(token)

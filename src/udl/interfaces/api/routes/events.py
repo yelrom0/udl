@@ -87,10 +87,6 @@ async def chat_stream_resource(request: Request, service: PermissionService) -> 
     return WORKSPACE
 
 
-_session_stream_resource = session_stream_resource
-_chat_stream_resource = chat_stream_resource
-
-
 @router.get(
     "/events/stream",
     response_class=EventSourceResponse,

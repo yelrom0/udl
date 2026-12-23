@@ -15,8 +15,6 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 
 # Package Imports
 from fastapi import Request
-from fastapi.sse import EventSourceResponse
-from starlette.routing import BaseRoute
 
 # Local Imports
 from udl.core.contracts import PermissionService
@@ -37,14 +35,6 @@ async def _authenticate_stream(request: Request) -> None:
     from udl.interfaces.web.sessions import authenticate, tokens_for_request
 
     await authenticate(request.app.state.settings, request, tokens=tokens_for_request(request))
-
-
-async def check_stream_permission(
-    request: Request, service: PermissionService, permission: str, resource: str = WORKSPACE
-) -> None:
-    """Refuse the stream unless the request's caller has `permission` on `resource`."""
-    await _authenticate_stream(request)
-    await require_permission(service, permission, resource)
 
 
 async def _check_stream(
@@ -130,8 +120,3 @@ async def guarded_stream[T](
                 await next_task
         with contextlib.suppress(Exception):
             await iterator.aclose()
-
-
-def is_stream_route(route: BaseRoute) -> bool:
-    """Whether `route` is a server-sent-events stream."""
-    return getattr(route, "response_class", None) is EventSourceResponse

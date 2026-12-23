@@ -1312,3 +1312,33 @@ async def test_argon2_checking_does_not_block_another_request(
 
     assert max_active <= 4
     assert [answer.status_code for answer in answers] == [401] * 5
+
+
+async def test_an_invited_person_cannot_take_the_handle_owner(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        token = "invite-owner-token"  # noqa: S105
+        await hub.upsert_record(
+            Invite(
+                workspace="default",
+                role=Role.MEMBER,
+                email="owner@example.com",
+                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                created_by="alice",
+            )
+        )
+        options = await client.post("/auth/invite/password/options", json={"token": token})
+        assert options.status_code == 200, options.text
+        secret = options.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        accepted = await client.post(
+            "/auth/invite/accept",
+            json={
+                "token": token,
+                "handle": "owner",
+                "display_name": "Owner",
+                "password": "owners password",
+                "code": totp(secret, at=clock.now()),
+            },
+        )
+        assert accepted.status_code == 403, accepted.text
+        assert await hub.list_records(User, RecordQuery(where={"handle": "owner"})) == []

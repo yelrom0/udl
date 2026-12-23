@@ -4226,9 +4226,9 @@ async def chat_for(
     person = _behind(who)
     if (
         person is not None
-        and not person.is_agent
-        and not person.is_chat
-        and f"human:{_name_of(who)}" == found.owner
+        and person.kind is principals.PrincipalKind.USER
+        and person.name != "owner"
+        and f"human:{person.name}" == found.owner
     ):
         return found
     raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.")
