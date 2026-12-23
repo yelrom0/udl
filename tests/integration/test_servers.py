@@ -29,7 +29,7 @@ from mcp import Client, StdioServerParameters
 # Local Imports
 from support.fixture_site import FixtureSite, Page
 from udl.config import Settings
-from udl.core.models import ConfigInfo, DownloadBatch, ProbeReport
+from udl.core.models import ConfigInfo, DownloadBatch, DownloadList, ProbeReport
 from udl.core.operations import Operation
 from udl.db.models import JobStatus
 from udl.interfaces.api.app import create_app
@@ -202,7 +202,140 @@ def test_every_live_stream_ends_before_shutdown(served: Served) -> None:
     served.process.send_signal(signal.SIGTERM)
 
     assert served.process.wait(timeout=5) == 0
+    assert all(client.status == 200 for client in clients)
     assert all(client.ended.wait(2) for client in clients)
+
+
+def test_a_download_events_stream_does_not_hold_up_stopping(
+    served: Served, fixture_site: FixtureSite, tmp_path: Path
+) -> None:
+    response = httpx.post(
+        f"{served.url}/downloads",
+        json={"urls": [fixture_site.url(Page.SLOW_FILE)], "output_dir": str(tmp_path / "out")},
+        timeout=5,
+    )
+    assert response.status_code == 202, response.text
+    job = DownloadBatch.model_validate(response.json()).jobs[0]
+    client = _StreamClient(served.url, f"/downloads/{job.id}/events")
+    client.start()
+    assert client.status == 200
+
+    started = time.monotonic()
+    served.process.send_signal(signal.SIGTERM)
+    code = served.process.wait(timeout=5)
+
+    assert code == 0
+    assert time.monotonic() - started < 5
+    assert client.ended.wait(2), "the download stream did not end"
+
+
+def test_a_waiting_download_request_gets_a_503_when_stopping(
+    served: Served, fixture_site: FixtureSite, tmp_path: Path
+) -> None:
+    result: dict[str, object] = {}
+
+    def wait_for_download() -> None:
+        response = httpx.post(
+            f"{served.url}/downloads",
+            params={"wait": "true"},
+            json={"urls": [fixture_site.url(Page.SLOW_FILE)], "output_dir": str(tmp_path / "out")},
+            timeout=60,
+        )
+        result["status"] = response.status_code
+        result["body"] = response.json()
+
+    waiting = threading.Thread(target=wait_for_download, daemon=True)
+    waiting.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        listed = httpx.get(f"{served.url}/downloads", timeout=5)
+        if listed.status_code == 200:
+            downloads = DownloadList.model_validate(listed.json()).downloads
+            if any(download.status is JobStatus.RUNNING for download in downloads):
+                break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the slow download never started")
+
+    started = time.monotonic()
+    served.process.send_signal(signal.SIGTERM)
+    code = served.process.wait(timeout=5)
+    waiting.join(timeout=2)
+
+    assert code == 0
+    assert time.monotonic() - started < 5
+    assert result.get("status") == 503
+    assert "stopping" in str(result.get("body"))
+
+
+def test_the_lifespan_shutdown_runs_when_stopping_with_a_download_running(
+    tmp_path: Path, fixture_site: FixtureSite
+) -> None:
+    port = free_port()
+    db_path = tmp_path / "udl.db"
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'download_dir = "{tmp_path / "downloads"}"\n'
+        'probe_order = ["http", "yt-dlp", "gallery-dl", "scraper"]\n'
+        f'[api]\nport = {port}\nallowed_output_roots = ["{tmp_path}"]\n'
+        '[[db.connections]]\nname = "local"\nplugin = "sqlite"\n'
+        f'url = "sqlite+aiosqlite:///{db_path}"\n'
+    )
+    log = tmp_path / "serve.log"
+    with log.open("wb") as output:
+        process = subprocess.Popen(  # noqa: S603 - the interpreter running the tests
+            [sys.executable, "-m", "udl", "--config", str(config), "serve"],
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+    url = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                httpx.get(f"{url}/openapi.json", timeout=1).raise_for_status()
+                break
+            except httpx.HTTPError:
+                if process.poll() is not None or time.monotonic() > deadline:
+                    pytest.fail(f"udl serve did not start:\n{log.read_text()}")
+                time.sleep(0.1)
+        response = httpx.post(
+            f"{url}/downloads",
+            json={"urls": [fixture_site.url(Page.SLOW_FILE)], "output_dir": str(tmp_path / "out")},
+            timeout=5,
+        )
+        assert response.status_code == 202, response.text
+        job = DownloadBatch.model_validate(response.json()).jobs[0]
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            listed = httpx.get(f"{url}/downloads", timeout=5)
+            if listed.status_code == 200:
+                downloads = DownloadList.model_validate(listed.json()).downloads
+                if any(
+                    download.id == job.id and download.status is JobStatus.RUNNING
+                    for download in downloads
+                ):
+                    break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the slow download never started")
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=5) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+    import sqlite3
+
+    connection = sqlite3.connect(db_path)
+    try:
+        rows = connection.execute(
+            "select status from download_record where id = ?", (job.id.hex,)
+        ).fetchall()
+    finally:
+        connection.close()
+    assert rows, "the download record was not saved"
+    assert rows[0][0] == JobStatus.CANCELLED
 
 
 def test_with_nobody_listening_stopping_stays_fast_and_a_second_sigterm_changes_nothing(

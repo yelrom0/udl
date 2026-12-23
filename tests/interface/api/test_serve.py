@@ -77,14 +77,6 @@ def test_a_missing_granian_signal_hook_is_a_warning_not_a_start_failure(
     assert isinstance(app.state.stopping, asyncio.Event)
 
 
-def test_the_mcp_sdk_still_exposes_the_session_instances_udl_ends() -> None:
-    import inspect
-
-    from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-
-    assert "_server_instances" in inspect.getsource(StreamableHTTPSessionManager.__init__)
-
-
 def test_serving_beyond_localhost_without_an_api_key_warns(
     granian: type[FakeGranian], caplog: pytest.LogCaptureFixture
 ) -> None:

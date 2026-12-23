@@ -174,8 +174,6 @@ class EventBus:
         self._accounts: dict[UUID, str] = {}
         self.published = asyncio.Event()
         """Set when this bus stores an event (the runtime's dispatcher waits for it)."""
-        self.stopping = asyncio.Event()
-        """Set when the server is stopping: live streams end by themselves before shutdown."""
 
     # -- publishing ----------------------------------------------------------------------------
 
@@ -383,29 +381,20 @@ class EventBus:
         """Tell the listeners a run was queued or changed (the runner does, at each step)."""
         self._notify(BusNotice(NoticeKind.RUN, run=run))
 
-    def stop(self) -> None:
-        """Tell the live streams the server is stopping: every listener wakes and ends."""
-        self.stopping.set()
-        for listener in list(self._listeners):
-            listener.woken.set()
-
     async def notices(self, types: str = "*", runs: bool = True) -> AsyncGenerator[BusNotice]:
         """What happens from now on: the events whose type `types` (a glob) matches, as they
         are stored and dispatched, and (with `runs`) their runs as they change, in order. A
-        listener that falls behind loses the oldest and hears a LAGGED notice. The stream ends
-        by itself when the server is stopping."""
+        listener that falls behind loses the oldest and hears a LAGGED notice."""
         listener = _Listener(types=types, runs=runs)
         self._listeners.append(listener)
         try:
-            while not self.stopping.is_set():
+            while True:
                 await listener.woken.wait()
                 listener.woken.clear()
-                if self.stopping.is_set():
-                    return
                 if listener.lagged:
                     listener.lagged = False
                     yield BusNotice(NoticeKind.LAGGED)
-                while listener.queue and not self.stopping.is_set():
+                while listener.queue:
                     yield listener.queue.popleft()
         finally:
             self._listeners.remove(listener)

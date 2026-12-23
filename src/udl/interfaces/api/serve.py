@@ -34,7 +34,7 @@ from udl.log import configure_logging
 log = logging.getLogger(__name__)
 
 _GRANIAN_LEVELS: Final[dict[int, LogLevels]] = {-1: LogLevels.warning, 0: LogLevels.info}
-_STOPPING_EVENTS: list[asyncio.Event] = []
+_stopping_event: asyncio.Event | None = None
 
 
 class _SignalEvent(Protocol):
@@ -52,7 +52,8 @@ def _hook_granian_signals(stopping: asyncio.Event) -> None:
     one that sets `stopping` and then does what Granian's own handler did (sets its signal
     event). If a future Granian renames it, log a warning rather than refusing to start; the
     test suite fails on the rename."""
-    _STOPPING_EVENTS.append(stopping)
+    global _stopping_event
+    _stopping_event = stopping
     try:
         signals = importlib.import_module("granian._signals")
     except ImportError as error:
@@ -71,8 +72,8 @@ def _hook_granian_signals(stopping: asyncio.Event) -> None:
         signal_event = original(loop)
 
         def tell() -> None:
-            for event in list(_STOPPING_EVENTS):
-                event.set()
+            if _stopping_event is not None:
+                _stopping_event.set()
             signal_event.set()
 
         for sig in (signal.SIGINT, signal.SIGTERM):

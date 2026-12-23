@@ -444,7 +444,6 @@ class UDLService:
     async def close(self) -> None:
         """Cancel the downloads and runs still running (the fetches are left interrupted),
         then close the databases."""
-        self.bus.stop()
         await self.jobs.shutdown()
         await self.runner.shutdown()
         await self.fetches.close(closing=True)

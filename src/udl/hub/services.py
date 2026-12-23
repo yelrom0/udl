@@ -413,11 +413,6 @@ class WorkspaceServices:
             if service is not None:
                 await service.close()
 
-    def stop_listening(self) -> None:
-        """End the live streams of every workspace's cached service."""
-        for service in list(self._services.values()):
-            service.bus.stop()
-
     async def close_all(self) -> None:
         """Close every workspace's service."""
         for name in sorted(set(self._services) | set(self._locks)):

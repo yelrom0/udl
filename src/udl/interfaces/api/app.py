@@ -22,8 +22,8 @@ import importlib.metadata
 import ipaddress
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, suppress
-from typing import Annotated, Final, Protocol
+from contextlib import asynccontextmanager
+from typing import Annotated, Final
 from urllib.parse import urlsplit
 
 # Package Imports
@@ -49,6 +49,7 @@ from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_hub_routes, add_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
+from udl.interfaces.api.stopping import StopRequests
 from udl.interfaces.mcp.server import create_server
 from udl.interfaces.proxy import ForwardedHeaders
 from udl.interfaces.security import (
@@ -75,10 +76,6 @@ from udl.interfaces.web.sessions import (
 from udl.people.sessions import PersonSessions
 
 log = logging.getLogger(__name__)
-
-
-class _McpSession(Protocol):
-    async def terminate(self) -> None: ...
 
 
 _STATUS: Final[dict[ErrorCode, int]] = {
@@ -217,47 +214,18 @@ def create_app(
         )
         workspace_runtimes = WorkspaceRuntimes(workspace_services)
 
-    async def stop_live() -> None:
-        await stopping.wait()
-        service.bus.stop()
-        if workspace_services is not None:
-            workspace_services.stop_listening()
-        # The MCP SDK has no public way to list or end its sessions. Its public
-        # StreamableHTTPServerTransport.terminate() closes a session's streams; the manager's
-        # own shutdown runs only after Granian has waited for open connections. So reach the
-        # transports through the manager's `_server_instances`, and if that name changes log
-        # a warning rather than refusing to stop (a test fails on the rename).
-        instances: dict[str, _McpSession] | None = getattr(
-            mcp.session_manager, "_server_instances", None
-        )
-        if instances is None:
-            log.warning(
-                "mcp session manager has no _server_instances; live MCP streams may hold up "
-                "stopping"
-            )
-            return
-        for session in list(instances.values()):
-            with suppress(Exception):
-                await session.terminate()
-
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        stop_live_task = asyncio.create_task(stop_live())
-        try:
-            async with service, mcp.session_manager.run():
-                if workspace_services is not None and workspace_runtimes is not None:
-                    async with workspace_services, workspace_runtimes:
-                        yield
-                    return
-                if not settings.automations.enabled:
+        async with service, mcp.session_manager.run():
+            if workspace_services is not None and workspace_runtimes is not None:
+                async with workspace_services, workspace_runtimes:
                     yield
-                    return
-                async with AutomationRuntime(service):  # (unless [automations] enabled = false)
-                    yield
-        finally:
-            stop_live_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await stop_live_task
+                return
+            if not settings.automations.enabled:
+                yield
+                return
+            async with AutomationRuntime(service):  # (unless [automations] enabled = false)
+                yield
 
     app = FastAPI(
         title="udl",
@@ -322,6 +290,7 @@ def create_app(
     app.add_middleware(ForwardedHeaders, trusted_proxies=settings.hub.trusted_proxies)
     if is_local(settings.api.host) or (settings.hub.enabled and public_host is not None):
         app.add_middleware(LocalHostsOnly, public_host=public_host)
+    app.add_middleware(StopRequests, stopping=stopping)
     return app
 
 
