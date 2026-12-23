@@ -13,14 +13,15 @@ itself never get the same port twice.
 import fcntl
 import os
 import socket
-import tempfile
 from pathlib import Path
 from typing import Final
 
 _LOWEST: Final[int] = 20000
 _DEFAULT_RANGE_START: Final[int] = 32768
 _RANGE_FILE: Final[Path] = Path("/proc/sys/net/ipv4/ip_local_port_range")
-LOCK_DIR: Final[Path] = Path(tempfile.gettempdir()) / f"udl-test-ports-{os.getuid()}"
+# (A fixed folder, not `tempfile.gettempdir()`: conftest gives each test its own `TMPDIR`, and a
+# process a test starts gets it too, so parent and child would hold different lock files.)
+LOCK_DIR: Final[Path] = Path("/tmp") / f"udl-test-ports-{os.getuid()}"  # noqa: S108
 
 # The open lock files (the flock stays held while the descriptor is open, until this process
 # ends); a port in here is never given again in this process.
@@ -60,8 +61,8 @@ def _try_lock(port: int) -> int | None:
 def free_port() -> int:
     """A free port below the kernel's ephemeral range, reserved for this process.
 
-    It checks that the port can be bound now and holds a lock file for it (in a folder under the
-    temp dir) for as long as this process runs. Raises RuntimeError when none is left."""
+    It checks that the port can be bound now and holds a lock file for it (in a folder under
+    /tmp) for as long as this process runs. Raises RuntimeError when none is left."""
     start = _range_start()
     LOCK_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     for port in range(_LOWEST, start):

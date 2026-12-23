@@ -48,7 +48,49 @@ ALLOWED_BINDS: dict[tuple[str, str], str] = {
 
 
 def test_the_lock_folder_is_this_user_s_own() -> None:
-    assert ports.LOCK_DIR.name == f"udl-test-ports-{os.getuid()}"
+    expected = Path("/tmp") / f"udl-test-ports-{os.getuid()}"  # noqa: S108
+    assert expected == ports.LOCK_DIR
+
+
+def test_a_child_with_another_tmpdir_does_not_get_the_port_this_process_holds(
+    tmp_path: Path,
+) -> None:
+    script = (
+        "import sys\n"
+        "from support import ports\n"
+        "print(ports.free_port(), flush=True)\n"
+        "sys.stdin.read()\n"
+    )
+    (tmp_path / "parent").mkdir()
+    (tmp_path / "child").mkdir()
+    base_env = {"PYTHONPATH": str(TESTS_DIR), "PATH": "/usr/bin:/bin"}
+    parent = subprocess.Popen(  # noqa: S603 - the interpreter running the tests
+        [sys.executable, "-c", script],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**base_env, "TMPDIR": str(tmp_path / "parent")},
+    )
+    try:
+        assert parent.stdout is not None
+        held = int(parent.stdout.readline())
+        child = subprocess.run(  # noqa: S603 - the interpreter running the tests
+            [sys.executable, "-c", script],
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**base_env, "TMPDIR": str(tmp_path / "child")},
+            check=False,
+        )
+        assert child.returncode == 0, child.stderr
+        assert int(child.stdout.strip()) != held
+    finally:
+        if parent.stdin is not None:
+            parent.stdin.close()
+        _, err = parent.communicate(timeout=30)
+        assert parent.returncode == 0, err
 
 
 def test_a_port_is_below_the_kernel_range(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
