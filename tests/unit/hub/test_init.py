@@ -238,6 +238,7 @@ def test_config_lines_round_trip_through_tomllib_and_hub_settings(tmp_path: Path
             "max_active_runtimes": 7,
             "workspaces": {"default": {"local": True}, "acme": {}},
             "auth": {"max_failures": 5, "lockout": "30m"},
+            "oauth": {"registration": "admin_approval"},
         }
     )
 

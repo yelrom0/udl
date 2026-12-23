@@ -176,6 +176,17 @@ def test_the_defaults_ignore_the_environment_and_the_config_file(
     assert settings.config_file is None
 
 
+def test_udl_hub_env_var_is_ignored_but_the_hub_table_still_reads_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("UDL_HUB", "prod")
+    monkeypatch.setenv("UDL_HUB__ENABLED", "true")
+
+    settings = Settings.load()
+
+    assert settings.hub.enabled is True
+
+
 def test_the_orch_table_lists_the_commands_a_command_runner_may_start() -> None:
     write_config('[orch]\nallowed_commands = ["my-agent", "other"]\n')
 

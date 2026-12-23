@@ -23,6 +23,7 @@ from udl.integrations.accounts import token_model
 from udl.integrations.models import AccountInfo, ConnectAccountRequest
 from udl.interfaces.cli import render
 from udl.interfaces.cli.common import (
+    CLIService,
     JsonOption,
     key_values,
     parse,
@@ -104,8 +105,19 @@ def add(
     with its options (-O KEY=VALUE)."""
     levels = [level.strip() for given in access or [] for level in given.split(",") if level]
 
-    async def work(service: UDLService) -> AccountInfo:
-        plugin = service.integrations.plugin(integration)
+    async def work(service: CLIService) -> AccountInfo:
+        from udl.errors import UDLError
+        from udl.interfaces.remote import RemoteService
+
+        if isinstance(service, UDLService):
+            integrations = service.integrations
+        elif isinstance(service, RemoteService):
+            if service.integrations is None:
+                raise UDLError("This remote service has no integrations")
+            integrations = service.integrations
+        else:
+            raise AssertionError("unknown service")
+        plugin = integrations.plugin(integration)
         chosen = method or (ConnectMethod.TOKENS if tokens_stdin else plugin.connect[0])
         tokens = (
             _tokens(plugin, from_stdin=tokens_stdin) if chosen is ConnectMethod.TOKENS else None
@@ -130,7 +142,9 @@ def add(
             soft_wrap=True,
         )
         webbrowser.open(url)
-        return AccountInfo.of(await service.accounts.finished(connection.account.id))
+        if isinstance(service, UDLService):
+            return AccountInfo.of(await service.accounts.finished(connection.account.id))
+        return await service.wait_for_account(connection.account.id)
 
     show(run(ctx, work), as_json, render.account)
 
