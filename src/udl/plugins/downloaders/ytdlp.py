@@ -8,17 +8,28 @@ YoutubeDL is made for every probe and download; cancelling ends the worker.
 """
 
 # System Imports
+from __future__ import annotations
+
 import functools
 import logging
 import urllib.request
 import weakref
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast
 
 # Package Imports
 import yt_dlp
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, NonNegativeInt, PositiveInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    NonNegativeInt,
+    PositiveInt,
+    TypeAdapter,
+    ValidationError,
+)
 from yt_dlp.extractor import gen_extractor_classes
 from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.networking import Response
@@ -30,14 +41,11 @@ from yt_dlp.utils import DownloadError as YtDlpDownloadError
 from udl.errors import Cancelled, DownloadError
 from udl.plugins.downloaders.base import (
     CancelToken,
-    Cookie,
     DownloadContext,
     Downloader,
     DownloaderOptions,
     DownloadProgress,
     DownloadResult,
-    FilenameTemplate,
-    HttpURL,
     MatchResult,
     MediaCandidate,
     MediaKind,
@@ -47,11 +55,17 @@ from udl.plugins.downloaders.base import (
     template_parts,
 )
 from udl.plugins.downloaders.errors import ytdlp_error
-from udl.plugins.downloaders.worker import run_worker
+from udl.plugins.downloaders.worker import (
+    WorkerRequest,
+    cookie_payload,
+    json_object,
+    run_worker,
+)
 from udl.plugins.requirements import Requirement
 
 if TYPE_CHECKING:
     from yt_dlp import _YoutubeDLOptions  # pyright: ignore[reportPrivateUsage]
+    from yt_dlp.extractor.common import _InfoDict  # pyright: ignore[reportPrivateUsage]
 
 log = logging.getLogger(__name__)
 
@@ -74,21 +88,28 @@ class YtDlpOptions(DownloaderOptions):
 
 
 # The parts of yt-dlp's info dict that udl reads.
-class _RequestedDownload(TypedDict, total=False):
+class _RequestedDownload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     filepath: str
 
 
-class _Info(TypedDict, total=False):
-    id: str
-    title: str
-    ext: str
-    url: str
-    webpage_url: str
-    protocol: str
-    filesize: int | None
-    filesize_approx: int | None
-    entries: list[_Info | None]
-    requested_downloads: list[_RequestedDownload]
+_DOWNLOADS: Final[TypeAdapter[list[dict[str, object]]]] = TypeAdapter(list[dict[str, object]])
+
+
+class _Info(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = None
+    title: str | None = None
+    ext: str | None = None
+    url: str | None = None
+    webpage_url: str | None = None
+    protocol: str | None = None
+    filesize: int | None = None
+    filesize_approx: int | None = None
+    entries: list[_Info] | None = None
+    requested_downloads: list[_RequestedDownload] | None = None
 
 
 class YtDlpLogger:
@@ -195,11 +216,19 @@ _KINDS: Final[dict[str, MediaKind]] = {
 }
 
 
+def _parse_info(result: Mapping[str, JsonValue]) -> _Info:
+    """The worker's answer, checked against what udl reads; anything else is an error."""
+    try:
+        return _Info.model_validate(result)
+    except ValidationError as exc:
+        raise DownloadError(f"yt-dlp worker sent an invalid result: {exc}", tool="yt-dlp") from exc
+
+
 def _entries(info: _Info) -> list[_Info]:
     """The videos in a result: a playlist's entries, or the result itself."""
-    if "entries" not in info:
+    if info.entries is None:
         return [info]
-    return [video for entry in info["entries"] if entry for video in _entries(entry)]
+    return [video for entry in info.entries for video in _entries(entry)]
 
 
 class YtDlpDownloader(Downloader[YtDlpOptions]):
@@ -221,13 +250,13 @@ class YtDlpDownloader(Downloader[YtDlpOptions]):
     async def _probe(self, ctx: ProbeContext) -> ProbeResult:
         request = self._request("probe", ctx)
         result = await run_worker("yt-dlp", request, cancel=ctx.cancel, logger=log)
-        info = cast(_Info, result)
+        info = _parse_info(result)
         media = [
             MediaCandidate(
-                url=_http_url(video.get("url"), video.get("webpage_url")) or ctx.url,
-                kind=_KINDS.get(video.get("protocol", ""), MediaKind.FILE),
-                size_bytes=video.get("filesize") or video.get("filesize_approx"),
-                title=video.get("title"),
+                url=_http_url(video.url, video.webpage_url) or ctx.url,
+                kind=_KINDS.get(video.protocol or "", MediaKind.FILE),
+                size_bytes=video.filesize or video.filesize_approx,
+                title=video.title,
                 found_by="yt-dlp",
             )
             for video in _entries(info)
@@ -236,7 +265,7 @@ class YtDlpDownloader(Downloader[YtDlpOptions]):
             tool=self.name,
             ok=True,
             confidence=_SITE_EXTRACTOR if self.match(ctx.url) else _GENERIC_EXTRACTOR,
-            title=info.get("title"),
+            title=info.title,
             media=media,
         )
 
@@ -245,14 +274,13 @@ class YtDlpDownloader(Downloader[YtDlpOptions]):
         result = await run_worker(
             "yt-dlp", request, cancel=ctx.cancel, on_progress=ctx.progress, logger=log
         )
-        info = cast(_Info, result)
+        info = _parse_info(result)
         files = [
-            Path(download["filepath"])
+            Path(download.filepath)
             for video in _entries(info)
-            for download in video.get("requested_downloads", [])
-            if "filepath" in download
+            for download in video.requested_downloads or []
         ]
-        return DownloadResult(tool=self.name, url=ctx.url, files=files, title=info.get("title"))
+        return DownloadResult(tool=self.name, url=ctx.url, files=files, title=info.title)
 
     def _request(
         self, action: Literal["probe", "download"], ctx: ProbeContext
@@ -261,8 +289,8 @@ class YtDlpDownloader(Downloader[YtDlpOptions]):
             "action": action,
             "url": str(ctx.url),
             "headers": dict(ctx.headers),
-            "cookies": [_cookie_payload(cookie) for cookie in ctx.cookies],
-            "options": cast(dict[str, JsonValue], self.options.model_dump(mode="json")),
+            "cookies": [cookie_payload(cookie) for cookie in ctx.cookies],
+            "options": json_object(self.options),
         }
         if isinstance(ctx, DownloadContext):
             payload["output_dir"] = str(ctx.output_dir)
@@ -274,7 +302,7 @@ class YtDlpDownloader(Downloader[YtDlpOptions]):
         ctx: ProbeContext,
         report: ProgressSink | None,
         emit_log: Callable[[str, str], None] | None = None,
-    ) -> _Info:
+    ) -> _InfoDict:
         """Run yt-dlp (in the worker process). It downloads when `report` is given."""
         params = self._params(ctx, report, emit_log)
         try:
@@ -287,7 +315,7 @@ class YtDlpDownloader(Downloader[YtDlpOptions]):
         except YtDlpDownloadError as e:
             ctx.cancel.check()
             raise _error(e) from e
-        return cast(_Info, info)
+        return info
 
     def _params(
         self,
@@ -334,56 +362,39 @@ def _hook(report: ProgressSink, cancel: CancelToken) -> Callable[[Mapping[str, A
     return hook
 
 
-def _cookie_payload(cookie: Cookie) -> dict[str, JsonValue]:
-    """A cookie as JSON for the worker (the value goes over stdin, never argv or a log)."""
-    return {
-        "name": cookie.name,
-        "value": cookie.value.get_secret_value(),
-        "domain": cookie.domain,
-        "path": cookie.path,
-        "secure": cookie.secure,
-        "http_only": cookie.http_only,
-        "expires": cookie.expires.isoformat() if cookie.expires is not None else None,
-    }
-
-
-class _WorkerRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    action: Literal["probe", "download"]
-    url: HttpURL
-    headers: dict[str, str] = Field(default_factory=dict[str, str])
-    cookies: list[Cookie] = Field(default_factory=list[Cookie])
+class _WorkerRequest(WorkerRequest):
     options: YtDlpOptions
-    output_dir: Path | None = None
-    filename_template: FilenameTemplate | None = None
 
 
-def _trim_info(info: _Info) -> dict[str, JsonValue]:
+def _trim_info(info: _InfoDict) -> dict[str, JsonValue]:
     """Only the fields udl reads: a worker's answer cannot grow without bound."""
     trimmed: dict[str, JsonValue] = {}
-    for key in (
-        "id",
-        "title",
-        "ext",
-        "url",
-        "webpage_url",
-        "protocol",
-        "filesize",
-        "filesize_approx",
-    ):
-        if key in info:
-            trimmed[key] = cast(JsonValue, info[key])  # pyright: ignore[reportTypedDictNotRequiredAccess]
-    if "entries" in info:
-        trimmed["entries"] = [
-            None if entry is None else _trim_info(entry) for entry in info["entries"]
-        ]
-    if "requested_downloads" in info:
-        downloads: list[JsonValue] = []
-        for download in info["requested_downloads"]:
-            if "filepath" in download:
-                downloads.append({"filepath": download["filepath"]})
-        trimmed["requested_downloads"] = downloads
+    for key in ("id", "title", "ext", "url", "webpage_url", "protocol"):
+        value = info.get(key)
+        if isinstance(value, str):
+            trimmed[key] = value
+    for key in ("filesize", "filesize_approx"):
+        value = info.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            trimmed[key] = value
+    entries = info.get("entries")
+    if entries is not None:
+        trimmed_entries: list[JsonValue] = []
+        for entry in entries:
+            trimmed_entries.append(_trim_info(entry))
+        trimmed["entries"] = trimmed_entries
+    raw: dict[str, object] = dict(info)
+    try:
+        downloads = _DOWNLOADS.validate_python(raw.get("requested_downloads"))
+    except ValidationError:
+        downloads = []
+    if downloads:
+        trimmed_downloads: list[JsonValue] = []
+        for download in downloads:
+            filepath = download.get("filepath")
+            if isinstance(filepath, str):
+                trimmed_downloads.append({"filepath": filepath})
+        trimmed["requested_downloads"] = trimmed_downloads
     return trimmed
 
 

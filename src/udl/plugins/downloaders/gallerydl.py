@@ -26,25 +26,22 @@ from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from types import ModuleType
-from typing import Any, ClassVar, Final, Literal, cast
+from typing import Any, ClassVar, Final, Literal
 
 # Package Imports
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, NonNegativeInt, PositiveFloat
+from pydantic import Field, JsonValue, NonNegativeInt, PositiveFloat
 
 # Local Imports
 from udl.errors import Cancelled, ExtractionFailed, NetworkError, UDLError, UnsupportedURL
 from udl.http import USER_AGENT, with_user_agent
 from udl.plugins.downloaders.base import (
     CancelToken,
-    Cookie,
     DownloadContext,
     Downloader,
     DownloaderOptions,
     DownloadProgress,
     DownloadResult,
-    FilenameTemplate,
-    HttpURL,
     MatchResult,
     MediaCandidate,
     ProbeContext,
@@ -54,7 +51,13 @@ from udl.plugins.downloaders.base import (
     template_parts,
 )
 from udl.plugins.downloaders.errors import gallerydl_error, http_status_error, httpx_error
-from udl.plugins.downloaders.worker import WorkerApiFailed, run_worker
+from udl.plugins.downloaders.worker import (
+    WorkerApiFailed,
+    WorkerRequest,
+    cookie_payload,
+    json_object,
+    run_worker,
+)
 from udl.plugins.requirements import Requirement
 from udl.process import run_process
 
@@ -456,8 +459,8 @@ class GalleryDlDownloader(Downloader[GalleryDlOptions]):
             "action": action,
             "url": str(ctx.url),
             "headers": dict(ctx.headers),
-            "cookies": [_cookie_payload(cookie) for cookie in ctx.cookies],
-            "options": cast(dict[str, JsonValue], self.options.model_dump(mode="json")),
+            "cookies": [cookie_payload(cookie) for cookie in ctx.cookies],
+            "options": json_object(self.options),
         }
         if isinstance(ctx, DownloadContext):
             payload["output_dir"] = str(ctx.output_dir)
@@ -584,28 +587,8 @@ def _api_failed(error: Exception) -> None:
     )
 
 
-def _cookie_payload(cookie: Cookie) -> dict[str, JsonValue]:
-    return {
-        "name": cookie.name,
-        "value": cookie.value.get_secret_value(),
-        "domain": cookie.domain,
-        "path": cookie.path,
-        "secure": cookie.secure,
-        "http_only": cookie.http_only,
-        "expires": cookie.expires.isoformat() if cookie.expires is not None else None,
-    }
-
-
-class _WorkerRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    action: Literal["probe", "download"]
-    url: HttpURL
-    headers: dict[str, str] = Field(default_factory=dict[str, str])
-    cookies: list[Cookie] = Field(default_factory=list[Cookie])
+class _WorkerRequest(WorkerRequest):
     options: GalleryDlOptions
-    output_dir: Path | None = None
-    filename_template: FilenameTemplate | None = None
 
 
 def run_worker_request(
@@ -629,17 +612,9 @@ def run_worker_request(
                 filename_template=request.filename_template,
                 progress=emit_progress,
             )
-            return cast(
-                dict[str, JsonValue],
-                downloader.download_in_process(ctx, emit_progress, emit_log).model_dump(
-                    mode="json"
-                ),
-            )
+            return json_object(downloader.download_in_process(ctx, emit_progress, emit_log))
         probe_ctx = ProbeContext(url=request.url, headers=request.headers, cookies=request.cookies)
-        return cast(
-            dict[str, JsonValue],
-            downloader.probe_in_process(probe_ctx).model_dump(mode="json"),
-        )
+        return json_object(downloader.probe_in_process(probe_ctx))
     except UDLError:
         raise
     except Exception as e:

@@ -11,17 +11,25 @@ import contextlib
 import json
 import logging
 import os
+import signal
 import sys
 from collections.abc import Callable, Mapping
-from typing import Final
+from pathlib import Path
+from typing import Final, Literal
 
 # Package Imports
-from pydantic import JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 # Local Imports
 from udl.errors import Cancelled, DownloadError, ErrorInfo, error_from_info
-from udl.plugins.downloaders.base import CancelToken, DownloadProgress
-from udl.process import close_pipes, stop_process, wait_ended
+from udl.plugins.downloaders.base import (
+    CancelToken,
+    Cookie,
+    DownloadProgress,
+    FilenameTemplate,
+    HttpURL,
+)
+from udl.process import close_pipes, wait_ended
 
 log = logging.getLogger(__name__)
 
@@ -31,8 +39,9 @@ WORKER_LINE_LIMIT: Final[int] = 16 * 1024 * 1024
 # The worker's soft memory limit (RLIMIT_DATA), in bytes. The hard limit is left as it was.
 # 512 MB broke deno (yt-dlp's JavaScript runtime reserves more virtual memory), so 1 GB.
 WORKER_MEMORY_LIMIT: Final[int] = 1024 * 1024 * 1024
-_GRACE: Final[float] = 3.0
+_GRACE: Final[float] = 1.0
 _TAIL_LIMIT: Final[int] = 64 * 1024
+_LOG_LINE_LIMIT: Final[int] = 2000
 
 # The child's environment is chosen, not inherited: a hub's own environment holds its database
 # password and API key.
@@ -66,6 +75,10 @@ _ENV_KEYS: Final[frozenset[str]] = frozenset(
         "SSL_CERT_DIR",
         "NODE_EXTRA_CA_CERTS",
         "DENO_DIR",
+        # coverage.py's subprocess patch: lets the coverage gate measure _worker.py too.
+        "COVERAGE_PROCESS_START",
+        "COVERAGE_PROCESS_CONFIG",
+        "COVERAGE_CORE",
         "SYSTEMROOT",
         "WINDIR",
         "COMSPEC",
@@ -89,10 +102,44 @@ class WorkerApiFailed(Exception):
     """gallery-dl's Python API failed inside the worker; its command line may be used instead."""
 
 
+class WorkerRequest(BaseModel):
+    """The part of a worker request that every downloader has."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["probe", "download"]
+    url: HttpURL
+    headers: dict[str, str] = Field(default_factory=dict[str, str])
+    cookies: list[Cookie] = Field(default_factory=list[Cookie])
+    output_dir: Path | None = None
+    filename_template: FilenameTemplate | None = None
+
+
+def cookie_payload(cookie: Cookie) -> dict[str, JsonValue]:
+    """A cookie as JSON for the worker (the value goes over stdin, never argv or a log)."""
+    return {
+        "name": cookie.name,
+        "value": cookie.value.get_secret_value(),
+        "domain": cookie.domain,
+        "path": cookie.path,
+        "secure": cookie.secure,
+        "http_only": cookie.http_only,
+        "expires": cookie.expires.isoformat() if cookie.expires is not None else None,
+    }
+
+
+def json_object(model: BaseModel) -> dict[str, JsonValue]:
+    """A model's JSON form, typed without a cast."""
+    found: JsonValue = json.loads(model.model_dump_json())
+    if not isinstance(found, dict):
+        raise TypeError(f"{type(model).__name__} is not a JSON object")
+    return found
+
+
 async def spawn_worker_process(
     module: str, *, env: Mapping[str, str], line_limit: int
 ) -> asyncio.subprocess.Process:
-    """Start a worker module with udl's chosen environment and a bounded line reader."""
+    """Start a worker module in its own process group, with udl's chosen environment."""
     return await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
@@ -102,7 +149,41 @@ async def spawn_worker_process(
         stderr=asyncio.subprocess.PIPE,
         env=dict(env),
         limit=line_limit,
+        start_new_session=True,
     )
+
+
+def _signal_group(pgid: int, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        os.killpg(pgid, sig)
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+async def _end_group(process: asyncio.subprocess.Process, grace: float) -> None:
+    """End the worker and every child it started (its process group): SIGTERM, grace, SIGKILL."""
+    pgid = process.pid
+    _signal_group(pgid, signal.SIGTERM)
+    exited = process.returncode is not None
+    if not exited:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(process.wait(), timeout=grace)
+            exited = True
+    if _group_alive(pgid):
+        if exited:
+            await asyncio.sleep(grace)
+        if _group_alive(pgid):
+            _signal_group(pgid, signal.SIGKILL)
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(process.wait(), timeout=grace)
 
 
 async def run_worker(
@@ -114,9 +195,6 @@ async def run_worker(
     logger: logging.Logger | None = None,
 ) -> dict[str, JsonValue]:
     """Run one probe or download in a worker process; return its result (or raise its error)."""
-    if not hasattr(os, "kill"):
-        # (Windows has no create_subprocess_exec signal handling this way; udl runs on POSIX.)
-        raise DownloadError(f"{tool} workers need a POSIX system", tool=tool)
     payload: dict[str, JsonValue] = {
         "tool": tool,
         "request": request,
@@ -127,7 +205,7 @@ async def run_worker(
         WORKER_MODULE, env=worker_env(), line_limit=WORKER_LINE_LIMIT + 2
     )
     if process.stdin is None or process.stdout is None or process.stderr is None:
-        await stop_process(process, _GRACE)
+        await _end_group(process, _GRACE)
         close_pipes(process)
         raise RuntimeError("the worker process has no pipes")
     stdin, stdout, stderr = process.stdin, process.stdout, process.stderr
@@ -163,7 +241,7 @@ async def run_worker(
             if not raw:
                 code = await wait_ended(process, 5.0)
                 if code is None:
-                    await stop_process(process, _GRACE)
+                    await _end_group(process, _GRACE)
                     code = process.returncode
                 detail = _tail_text(tail)
                 if code is not None and code < 0:
@@ -194,21 +272,20 @@ async def run_worker(
                 level = message.get("level")
                 text = message.get("message")
                 if isinstance(text, str):
+                    clipped = text[:_LOG_LINE_LIMIT]
                     target = logger if logger is not None else log
                     if level == "warning":
-                        target.warning("%s", text)
+                        target.warning("%s", clipped)
                     elif level == "info":
-                        target.info("%s", text)
+                        target.info("%s", clipped)
                     else:
-                        target.debug("%s", text)
+                        target.debug("%s", clipped)
             elif kind == "result":
                 result = message.get("result")
                 if not isinstance(result, dict):
                     raise DownloadError(f"{tool} worker sent an invalid result", tool=tool)
                 result_dict: dict[str, JsonValue] = result
-                code = await wait_ended(process, 5.0)
-                if code is None:
-                    await stop_process(process, _GRACE)
+                await wait_ended(process, 5.0)
                 return result_dict
             elif kind == "error":
                 try:
@@ -223,8 +300,7 @@ async def run_worker(
     finally:
         with contextlib.suppress(OSError):
             stdin.close()
-        if process.returncode is None:
-            await stop_process(process, _GRACE)
+        await _end_group(process, _GRACE)
         if not stderr_task.done():
             stderr_task.cancel()
         await asyncio.gather(stderr_task, return_exceptions=True)
