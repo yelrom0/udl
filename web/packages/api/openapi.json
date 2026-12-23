@@ -969,6 +969,17 @@
             "$ref": "#/components/schemas/Name",
             "description": "What it is called (unique; e.g. deepseek-b)."
           },
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The handle of the user who owns it (None: the server's owner)."
+          },
           "paused": {
             "default": false,
             "description": "Whether a person paused it: nothing is dispatched to it until it is resumed.",
@@ -7269,10 +7280,20 @@
             "format": "date-time",
             "title": "Updated At",
             "type": "string"
+          },
+          "who": {
+            "description": "Whose inbox this is: `me` or `all` (the default the server used).",
+            "enum": [
+              "me",
+              "all"
+            ],
+            "title": "Who",
+            "type": "string"
           }
         },
         "required": [
           "project",
+          "who",
           "merge",
           "updated_at"
         ],
@@ -7293,6 +7314,22 @@
               }
             ],
             "description": "The project it is of (None: the only one, while udl has one)."
+          },
+          "who": {
+            "anyOf": [
+              {
+                "enum": [
+                  "me",
+                  "all"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whose inbox: `me` for the current person's own, `all` for everything. None is `me` for\na person and `all` for the server's owner and agents.",
+            "title": "Who"
           }
         },
         "title": "InboxRequest",
@@ -14262,6 +14299,22 @@
           "name": {
             "$ref": "#/components/schemas/Name",
             "description": "The agent's name (unique)."
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "const": "",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The handle of the user who owns it. Left out: kept, or for a new agent whoever makes it;\n`\"\"`: the server's owner (on a hub with an active admin, orch gives such an agent to the\nfirst admin at its next start).",
+            "title": "Owner"
           },
           "paused": {
             "anyOf": [
@@ -32468,7 +32521,7 @@
     },
     "/plugins/orch/set_agent": {
       "post": {
-        "description": "Create or edit an agent, by its name: what is not given is kept, a new one needs a\ntitle and a runner, and `manager: \"\"` makes it report to the humans (admin).\n\nA manager must be another agent whose role is manager, and no chain of managers may\nreach itself (what storing one checks).",
+        "description": "Create or edit an agent, by its name: what is not given is kept, a new one needs a\ntitle and a runner, and `manager: \"\"` makes it report to the humans (admin).\n\nA new agent belongs to whoever makes it (the person behind an agent or a chat caller).\nOnly a hub admin or the server's owner may give an agent to somebody else; only the\nserver's owner may give it to the server's owner (`owner: \"\"` is None). When the owner\nchanges, the agent's tokens are deleted, since it then acts with the new owner's rights.\nA manager must be another agent whose role is manager, and no chain of managers may\nreach itself (what storing one checks).",
         "operationId": "orch_set_agent",
         "requestBody": {
           "content": {

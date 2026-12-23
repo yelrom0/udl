@@ -34,6 +34,7 @@ from udl.plugins.apps.orch.models import (
     OwnerKind,
 )
 from udl.plugins.apps.orch.records import (
+    Agent,
     Chat,
     ChatToken,
     HumanAction,
@@ -111,12 +112,65 @@ async def has_membership(hub: DBManager, workspace: str, handle: str) -> bool:
     return bool(found)
 
 
-async def is_active_member(hub: DBManager, workspace: str, handle: str) -> bool:
-    """Whether `handle` is an active member of `workspace` on the hub."""
-    if not await has_membership(hub, workspace, handle):
-        return False
+async def member_of(hub: DBManager, workspace: str, handle: str) -> tuple[User | None, str | None]:
+    """The hub user `handle` and their role in `workspace` (None if they are not a member), or
+    (None, None) when there is no such user."""
     users = await hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
-    return bool(users) and users[0].status is UserStatus.ACTIVE
+    if not users:
+        return None, None
+    user = users[0]
+    memberships = await hub.list_records(
+        Membership, RecordQuery(where={"user": handle, "workspace": workspace}, limit=1)
+    )
+    role = str(memberships[0].role) if memberships else None
+    return user, role
+
+
+def may_act(user: User, role: str | None) -> bool:
+    """Whether an active hub user with `role` in the workspace may act there (a hub admin may
+    act without a membership)."""
+    return user.status is UserStatus.ACTIVE and (role is not None or user.hub_admin)
+
+
+async def active_member(
+    hub: DBManager, workspace: str, handle: str
+) -> tuple[User, str | None] | None:
+    """The active hub user `handle` and their role in `workspace`, or None when they cannot act
+    there."""
+    user, role = await member_of(hub, workspace, handle)
+    if user is None or not may_act(user, role):
+        return None
+    return user, role
+
+
+async def is_active_member(hub: DBManager, workspace: str, handle: str) -> bool:
+    """Whether `handle` may act in `workspace` on the hub (an active member or hub admin)."""
+    return await active_member(hub, workspace, handle) is not None
+
+
+async def first_admin_handle(hub: DBManager) -> str | None:
+    """The handle of the hub's first active hub admin, for the agents that have no owner yet
+    (32.8). None when there is no active hub admin: such agents stay with the server's owner."""
+    users = await hub.list_records(User, RecordQuery())
+    admins = [one for one in users if one.hub_admin and one.status is UserStatus.ACTIVE]
+    if not admins:
+        return None
+    return sorted(admins, key=lambda one: (one.created_at, one.handle))[0].handle
+
+
+async def _assign_agent_owners(records: AppRecords, hub: DBManager) -> None:
+    """Give every agent without an owner the hub's first admin (32.8)."""
+    handle = await first_admin_handle(hub)
+    if handle is None:
+        return
+    for agent in await records.list(Agent, RecordQuery()):
+        while not agent.owner:
+            if await records.swap(agent, agent.model_copy(update={"owner": handle})):
+                break
+            again = await records.get(Agent, agent.id)
+            if again is None:
+                break
+            agent = again
 
 
 async def rewrite(
@@ -137,6 +191,8 @@ async def rewrite(
     such a chat goes to `user:owner`. Events and transcripts stay as they are. A chat whose
     token's life (`idle`, 24 hours by default) ran out before `now` is ended first, not
     revived."""
+    if hub is not None:
+        await _assign_agent_owners(records, hub)
     if await is_rewritten(records):
         return False
     resolved: dict[str, str | None] = {}

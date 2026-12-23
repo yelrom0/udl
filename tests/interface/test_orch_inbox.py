@@ -102,9 +102,11 @@ async def test_the_api_s_and_mcp_s_inbox_is_the_snapshot(with_things_to_do: Harn
     assert answer.json() == json.loads(said.text) == _snapshot()
 
 
-def _snapshot() -> Any:
+def _snapshot(who: str = "all") -> Any:
     """The inbox the fixture's udl answers, as each interface prints it (28.4's snapshot)."""
-    return json.loads(SNAPSHOT.read_text())
+    value = json.loads(SNAPSHOT.read_text())
+    value["who"] = who
+    return value
 
 
 async def test_the_inbox_says_what_waits_on_a_person(with_things_to_do: Harness) -> None:
@@ -192,6 +194,21 @@ async def _until(done: Callable[[], bool]) -> None:
             return
         await asyncio.sleep(0.01)
     raise AssertionError("the watch did not draw in time")
+
+
+def test_the_cli_inbox_takes_who(with_things_to_do: Harness) -> None:
+    result = CLI(with_things_to_do)("orch", "inbox", "--who", "me", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == _snapshot("me")
+
+
+async def test_the_api_inbox_takes_who(with_things_to_do: Harness) -> None:
+    async with api_client_for(with_things_to_do) as client:
+        answer = await client.post("/plugins/orch/inbox", json={"who": "me"})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == _snapshot("me")
 
 
 def test_the_inbox_only_reads() -> None:

@@ -68,9 +68,12 @@ from udl.plugins.apps.orch.records import (
     AgentTokenRecords,
     Chat,
     ChatTokenRecords,
+    Feature,
+    HumanAction,
     Project,
     ProjectMember,
     SessionRecords,
+    Task,
 )
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
@@ -815,6 +818,78 @@ async def test_each_role_reaches_what_its_permissions_allow_over_http(tmp_path: 
         assert refused.status_code == 403, (refused.status_code, refused.text)
         refused = await client.post("/plugins/orch/list_projects", json={}, headers=token)
         assert refused.status_code == 403, (refused.status_code, refused.text)
+
+
+async def test_two_users_each_see_only_their_own_inbox_over_http_and_mcp(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        await add_user(hub, "bob", role=Role.MEMBER)
+        records = AppRecords(app.state.service.db)
+        await records.save(Project(name="udl", title="udl"))
+        await records.save(
+            HumanAction(project="udl", key="A-1", title="Alice's", assignee="user:alice")
+        )
+        await records.save(
+            HumanAction(project="udl", key="A-2", title="Bob's", assignee="user:bob")
+        )
+        for handle, mine, theirs in (("alice", "A-1", "A-2"), ("bob", "A-2", "A-1")):
+            headers = {"Authorization": f"Bearer {await token_for(hub, handle)}"}
+            answer = await client.post("/plugins/orch/inbox", json={"who": "me"}, headers=headers)
+            assert answer.status_code == 200, answer.text
+            assert [one["key"] for one in answer.json()["actions"]] == [mine]
+            session = await mcp_session(client, headers)
+            tool = await call_mcp_tool(client, session, "orch_inbox", {"who": "me"})
+            assert tool.status_code == 200, tool.text
+            assert f'"{mine}"' in tool.text
+            assert f'"{theirs}"' not in tool.text
+
+
+async def test_a_member_cannot_assign_pause_or_send_to_somebody_elses_agent_over_http_and_mcp(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        await add_user(hub, "bob", role=Role.MEMBER)
+        await add_user(hub, "carol", role=Role.ADMIN)
+        records = AppRecords(app.state.service.db)
+        await records.save(Project(name="udl", title="udl"))
+        await records.save(ProjectMember(project="udl", user="bob", role=ProjectRole.MAINTAINER))
+        await records.save(Feature(project="udl", key="F-1", title="Feature", spec="x"))
+        await records.save(Task(project="udl", feature="F-1", key="F-1.1", title="Task"))
+        await AgentRecords(records).save_agent(
+            AgentRecord(name="doer", title="Doer", runner="fake", owner="alice")
+        )
+        member = {"Authorization": f"Bearer {await token_for(hub, 'bob')}"}
+        admin = {
+            "Authorization": (
+                f"Bearer {await token_for(hub, 'carol', scopes=('read', 'write', 'admin'))}"
+            )
+        }
+        calls = [
+            (member, "/plugins/orch/assign", {"project": "udl", "key": "F-1.1", "agent": "doer"}),
+            (admin, "/plugins/orch/pause_agent", {"name": "doer"}),
+            (member, "/plugins/orch/send", {"agent": "doer", "text": "Hello"}),
+        ]
+        for headers, path, body in calls:
+            answer = await client.post(path, json=body, headers=headers)
+            assert answer.status_code == 403, (path, answer.status_code, answer.text)
+            assert "owner of 'doer'" in answer.text
+        for headers, name, arguments in (
+            (
+                member,
+                "orch_assign",
+                {"project": "udl", "key": "F-1.1", "agent": "doer"},
+            ),
+            (admin, "orch_pause_agent", {"name": "doer"}),
+            (member, "orch_send", {"agent": "doer", "text": "Hello"}),
+        ):
+            session = await mcp_session(client, headers)
+            answer = await call_mcp_tool(client, session, name, arguments)
+            assert answer.status_code == 200, (name, answer.text)
+            assert '"iserror":true' in answer.text.lower(), (name, answer.text)
+            assert "owner of 'doer'" in answer.text
 
 
 async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
