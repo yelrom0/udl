@@ -867,6 +867,8 @@ async def test_a_member_cannot_assign_pause_or_send_to_somebody_elses_agent_over
             assert answer.status_code == 200, (name, answer.text)
             assert '"iserror":true' in answer.text.lower(), (name, answer.text)
             assert "owner of 'doer'" in answer.text
+
+
 async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
     async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
         owner = await add_user(hub, "own", hub_admin=False, role=Role.OWNER)
