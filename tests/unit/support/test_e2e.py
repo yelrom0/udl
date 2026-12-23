@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Package Imports
@@ -50,7 +51,10 @@ from support.e2e import (
     write_config,
 )
 from support.git import git
-from udl.config import APISettings
+from udl.config import APISettings, Settings
+from udl.plugins.apps.orch.health import issues_of
+from udl.plugins.apps.orch.models import HealthKind, HostHealth
+from udl.plugins.apps.orch.settings import OrchSettings
 
 E2E_PLUGINS = Path(__file__).resolve().parents[2] / "support" / "e2e_plugins"
 # (28.6's scripted runner, which 29.12's chat runs its turns on.)
@@ -115,6 +119,32 @@ def test_the_config_is_what_the_server_reads(tmp_path: Path) -> None:
     assert f'ui_plugin_dirs = ["{E2E_UI_PLUGINS}"' in text
     assert (E2E_UI_PLUGINS / "hello" / "manifest.json").is_file()
     assert (E2E_UI_PLUGINS / "boom" / "manifest.json").is_file()
+
+
+def test_the_harness_health_limits_ignore_a_machine_at_its_worst(tmp_path: Path) -> None:
+    settings = Settings.load(write_config(tmp_path, port=9123))
+    orch = OrchSettings.model_validate(settings.apps.get("orch", {}))
+    worst = HostHealth(
+        host="h",
+        memory_available=1,
+        swap_used=2 * 1024**3,
+        swap_total=2 * 1024**3,
+        io_pressure=100.0,
+        disks=[
+            {
+                "path": "/work",
+                "filesystem": "btrfs",
+                "free": 0,
+                "size": 10**12,
+                "unallocated": 1,
+                "metadata_used": 1,
+                "metadata_total": 1,
+            }
+        ],
+        at=datetime(2026, 12, 23, tzinfo=UTC),
+    )
+    found = issues_of(worst, orch.health)
+    assert [issue.kind for issue in found] == [HealthKind.DISK]
 
 
 def test_a_hub_config_enables_the_hub_and_its_database(tmp_path: Path) -> None:

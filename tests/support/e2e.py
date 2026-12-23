@@ -161,8 +161,14 @@ enabled = true
 
 [apps.orch.health]
 # (29.10: a turn needs a healthy host, and the harness's disks are its temp folder's — a few
-# gigabytes, where a real host's are not. Everything else is the default.)
+# gigabytes, where a real host's are not.)
+# (The machine's load can't stop the browser tests: these limits are ones no machine reaches.)
 disk_min = "1GiB"
+io_pressure_max = 100
+memory_min = 1
+swap_max_ratio = 1.0
+btrfs_unallocated_min = 1
+btrfs_metadata_max_ratio = 1.0
 
 [integrations.scripted]
 dir = "{root}"
