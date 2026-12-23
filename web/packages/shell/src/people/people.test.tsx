@@ -2221,7 +2221,7 @@ describe("the hub's generated pages (32.10)", () => {
 	function hubAccount(overrides: Partial<Account> = {}) {
 		return serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account(overrides));
@@ -2246,7 +2246,7 @@ describe("the hub's generated pages (32.10)", () => {
 				return answer(200, { plugins: [], problems: [] });
 			}
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/sign-in") {
 				signedIn = true;
@@ -2291,7 +2291,7 @@ describe("the hub's generated pages (32.10)", () => {
 				return answer(200, { plugins: [], problems: [] });
 			}
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/sign-in") {
 				signedIn = true;
@@ -2400,7 +2400,7 @@ describe("the hub's generated pages (32.10)", () => {
 		installHubUI();
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(401, { message: "no" });
@@ -2420,7 +2420,7 @@ describe("the hub's generated pages (32.10)", () => {
 		installHubUI();
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: [], manages: ["people"] }));
@@ -2438,7 +2438,7 @@ describe("the hub's generated pages (32.10)", () => {
 		const secret = "udl_pat_supersecret123";
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["people"] }));
@@ -2477,7 +2477,7 @@ describe("the hub's generated pages (32.10)", () => {
 		installHubUI();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(200, account({ reads: ["people"], manages: [] }));
@@ -2502,7 +2502,7 @@ describe("the hub's generated pages (32.10)", () => {
 		installHubUI();
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(
@@ -2545,7 +2545,7 @@ describe("the hub's generated pages (32.10)", () => {
 		installHubUI();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(
@@ -2578,7 +2578,7 @@ describe("the hub's generated pages (32.10)", () => {
 		installHubUI();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(
@@ -2617,7 +2617,7 @@ describe("the hub's generated pages (32.10)", () => {
 		installHubUI();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(401, { message: "no" });
@@ -2651,7 +2651,7 @@ describe("the hub's generated pages (32.10)", () => {
 		installHubUI();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(
@@ -2695,7 +2695,7 @@ describe("the hub's generated pages (32.10)", () => {
 		installHubUI();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account" && call.method === "GET") {
 				return answer(

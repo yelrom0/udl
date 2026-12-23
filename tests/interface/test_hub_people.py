@@ -667,6 +667,7 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
         alice = (await db.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
         bob = (await db.list_records(User, RecordQuery(where={"handle": "bob"})))[0]
         await db.upsert_record(Membership(user="alice", workspace="b", role=Role.ADMIN))
+        await db.upsert_record(Membership(user="alice", workspace="default", role=Role.MEMBER))
         carol = await add("carol", Role.OWNER)
         erin = await add("erin", Role.MEMBER)
         frank = await add("frank", Role.GUEST)
@@ -710,7 +711,7 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
         )
         agent_token = await issue_token(ws, "fake-a")
         chat = await records.save(
-            Chat.model_validate({"owner": "human:alice", "runner": "fake", "title": "A chat"})
+            Chat.model_validate({"owner": "user:alice", "runner": "fake", "title": "A chat"})
         )
         chat_token = f"udl_chat_{secrets.token_urlsafe(24)}"
         await ChatTokenRecords(records).issue(chat, chat_token)
