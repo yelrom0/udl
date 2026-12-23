@@ -74,6 +74,8 @@ READY_TIMEOUT: Final[float] = 30
 # Above the e2e job's timeout-minutes in .github/workflows/ci.yml (30): the job is killed first,
 # never the server failing the tests still to come with "connection refused".
 SELF_STOP: Final[float] = 2400
+# How many ports `main()` may pick for itself when one it picked is taken.
+MAX_PORT_TRIES: Final[int] = 5
 # The API key the e2e server asks for, and the browser tests sign in with.
 API_KEY: Final = "e2e-key"
 # The GitHub the e2e tests merge against: the fake's own token and repository, so a test that
@@ -550,6 +552,12 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def port_taken(port: int) -> bool:
+    """Whether something is already listening on `port`."""
+    with socket.socket() as sock:
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
 def main(
     *,
     port: int | None = None,
@@ -558,9 +566,7 @@ def main(
     make_site: Callable[[], AbstractContextManager[object]] | None = None,
     argv: list[str] | None = None,
 ) -> int:
-    port = port_from(argv, port)
-    if port is None:
-        port = free_port()
+    requested = port_from(argv, port)
     controls = port_for(argv, "--controls", controls)
     if (wrong := half_built()) is not None:
         print(f"e2e: {wrong}", file=sys.stderr, flush=True)  # noqa: T201
@@ -588,13 +594,6 @@ def main(
         record(home)
         control = Control(home)
         with serving(control, controls or 0) as controls_port, repo(home) as made:
-            # (A port somebody else holds is said, not fought over: Playwright passes the free one
-            # it picked in web/playwright.config.ts, so a taken one was taken since.)
-            with socket.socket() as sock:
-                if sock.connect_ex(("127.0.0.1", port)) == 0:
-                    print(f"e2e: {port} is taken", file=sys.stderr, flush=True)  # noqa: T201
-                    return 1
-            config = write_config(home, port)
             gh_url = f"http://127.0.0.1:{gh_port}"
             # (A test's push: what the fake's watcher sees as a new head, so a link is refreshed.)
             control.fake_github = gh
@@ -619,7 +618,8 @@ def main(
             )
             # (udl answers /docs whether or not the UI is built, so it is what says it is up; the
             # shell's own /ui/ comes with 18.3, and until then a test asks for it and gets a 404.)
-            url = f"http://127.0.0.1:{port}/docs"
+            config = home / "config.toml"
+            url = ""
             # (Every process this harness starts, so the one that is running when the harness
             # stops is stopped — including a restart's, which the control server asks for from
             # its own thread.)
@@ -661,13 +661,63 @@ def main(
                         launch()
 
                 control.restart = again
-                # (Said before waiting: a server that is up must say so even if its /docs never
-                # answers, or the test would only time out with nothing to read.)
-                print(f"e2e: udl serve on {url}", file=sys.stdout, flush=True)  # noqa: T201
-                print(f"e2e: github on {gh_url}", flush=True)  # noqa: T201
-                print(f"e2e: controls on :{controls_port}", flush=True)  # noqa: T201
+                tries = MAX_PORT_TRIES if requested is None else 1
                 try:
-                    launch()
+                    for attempt in range(tries):
+                        candidate = requested if requested is not None else free_port()
+                        if port_taken(candidate):
+                            if requested is not None:
+                                print(  # noqa: T201
+                                    f"e2e: {candidate} is taken",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
+                                return 1
+                            if attempt == tries - 1:
+                                print(  # noqa: T201
+                                    f"e2e: no free port after {tries} tries",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
+                                return 1
+                            continue
+                        config = write_config(home, candidate)
+                        url = f"http://127.0.0.1:{candidate}/docs"
+                        try:
+                            launch()
+                        except TimeoutError as e:
+                            print(f"e2e: {e}", file=sys.stderr, flush=True)  # noqa: T201
+                            return 1
+                        except RuntimeError:
+                            # (udl could not bind it: somebody took the port between the check
+                            # and the start. A port asked for is still an error; a picked one
+                            # is tried again.)
+                            if not port_taken(candidate):
+                                raise
+                            stop(running[-1])
+                            if requested is not None:
+                                print(  # noqa: T201
+                                    f"e2e: {candidate} is taken",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
+                                return 1
+                            if attempt == tries - 1:
+                                print(  # noqa: T201
+                                    f"e2e: no free port after {tries} tries",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
+                                return 1
+                            continue
+                        # (Said once it is up: a server that is up must say so even if its /docs
+                        # later goes quiet, or the test would only time out with nothing to read.)
+                        print(  # noqa: T201
+                            f"e2e: udl serve on {url}", file=sys.stdout, flush=True
+                        )
+                        print(f"e2e: github on {gh_url}", flush=True)  # noqa: T201
+                        print(f"e2e: controls on :{controls_port}", flush=True)  # noqa: T201
+                        break
                     # (It ends when Playwright's webServer kills it after a few minutes, or on
                     # its own after `self_stop` — and a udl that never answered is the failure
                     # this try is for; what it started is stopped below either way.)
@@ -677,9 +727,6 @@ def main(
                             file=sys.stderr,
                             flush=True,
                         )
-                except TimeoutError as e:
-                    print(f"e2e: {e}", file=sys.stderr, flush=True)  # noqa: T201
-                    return 1
                 finally:
                     with restarting:
                         done.set()
