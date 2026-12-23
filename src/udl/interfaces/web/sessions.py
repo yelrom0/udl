@@ -566,7 +566,7 @@ def tokens_for_request(request: Request) -> AgentTokens:
     standalone udl)."""
 
     class _RequestTokens:
-        async def principal_for(self, token: str) -> Principal | None:
+        async def principal_for(self, token: str, *, touch: bool = True) -> Principal | None:
             from udl.core.operations import current_workspace
             from udl.core.service import UDLService
             from udl.plugins.apps.orch.tokens import tokens_for
@@ -582,7 +582,7 @@ def tokens_for_request(request: Request) -> AgentTokens:
                     service = await workspaces.get(current_workspace.get() or "default")
                 except DoesNotExist, NotAllowed:
                     return None
-            return await tokens_for(service).principal_for(token)
+            return await tokens_for(service).principal_for(token, touch=touch)
 
     return _RequestTokens()
 
@@ -691,6 +691,67 @@ async def authenticate(
     )
 
 
+async def caller_known(
+    settings: Settings,
+    request: Request,
+    *,
+    tokens: AgentTokens | None = None,
+    people: PeopleAuth | None = None,
+) -> bool:
+    """Whether `request` carries a credential udl knows: the API key, a personal, agent or chat
+    token that resolves, or a cookie of a live session (the server's or a person's). It changes
+    nothing: no session is slid, no token use is noted and current_principal is left alone. A
+    udl without a key and hub knows everybody."""
+    if settings.api.api_key is None and not settings.hub.enabled:
+        return True
+    people_auth = _people_auth(request, people)
+    workspace = current_workspace_name()
+    hub = settings.hub.enabled
+    auth_header = header_value(request.headers, "Authorization")
+    bearer: str | None = None
+    if auth_header is not None:
+        scheme, _, rest = auth_header.partition(" ")
+        token = rest.strip()
+        if scheme.lower() == "bearer":
+            if not token:
+                return False
+            bearer = token
+    key_header = header_value(request.headers, API_KEY_HEADER)
+    if (
+        bearer is not None
+        and key_header is not None
+        and not hmac.compare_digest(bearer.encode(), key_header.encode())
+    ):
+        return False
+    header_token = key_header if key_header is not None else bearer
+    cookie_principal: Principal | None = None
+    try:
+        cookie_principal = await _cookie_principal(
+            settings, request, people_auth, via=Caller.API, note=False
+        )
+    except Unauthorized:
+        cookie_principal = None
+    if header_token is not None:
+        try:
+            principal = await _header_principal(
+                settings,
+                request,
+                header_token,
+                tokens=tokens,
+                people=people_auth,
+                via=Caller.API,
+                workspace=workspace,
+                hub=hub,
+                note=False,
+            )
+        except Unauthorized:
+            return False
+        except NotAllowed:
+            return True  # (the credential resolved; the real check says what it may do)
+        return cookie_principal is None or _same_principal(cookie_principal, principal)
+    return cookie_principal is not None
+
+
 def current_workspace_name() -> str:
     from udl.core.operations import current_workspace
 
@@ -713,25 +774,28 @@ async def _cookie_principal(
     people: PeopleAuth | None,
     *,
     via: Caller,
+    note: bool = True,
 ) -> Principal | None:
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         return None
     if people is not None:
         person, person_slid = await people.sessions.check_and_slide(
-            token, slide=not _is_stream(request)
+            token, slide=note and not _is_stream(request)
         )
         if person is not None:
             user = await people.hub.get_record(User, person.user_id)
             if user is None or user.handle != person.user or user.status is not UserStatus.ACTIVE:
-                await people.sessions.revoke(person.id)
+                if note:
+                    await people.sessions.revoke(person.id)
                 raise Unauthorized(
                     "This account's session is no longer valid",
                     hint="Ask a hub admin to activate the account, or sign in again.",
                 )
             if person_slid:
                 request.state.slid_person_session = token
-            request.state.person_session = person
+            if note:
+                request.state.person_session = person
             workspace = current_workspace_name()
             role: str | None = None
             if settings.hub.enabled:
@@ -754,7 +818,7 @@ async def _cookie_principal(
     store: SessionStore | None = getattr(request.app.state, "sessions", None)
     if store is None:
         return None
-    checked = await store.check(token, slide=not _is_stream(request))
+    checked = await store.check(token, slide=note and not _is_stream(request))
     if not checked.live:
         return None
     if checked.slid:
@@ -790,6 +854,7 @@ async def _header_principal(
     via: Caller,
     workspace: str,
     hub: bool,
+    note: bool = True,
 ) -> Principal:
     if token.startswith(TOKEN_PREFIX):
         if not hub and settings.api.api_key is None:
@@ -800,7 +865,11 @@ async def _header_principal(
                 hint="Use the API key, or run a hub with accounts.",
             )
         access = AccessTokens(people.hub, clock=people.clock)
-        found = await access.use(token, workspace=workspace)
+        found = (
+            await access.use(token, workspace=workspace)
+            if note
+            else await access.verify(token, workspace=workspace)
+        )
         if found is None:
             raise Unauthorized(
                 "That personal token is unknown, expired or revoked",
@@ -833,7 +902,7 @@ async def _header_principal(
             via=via,
             credential=found.prefix,
         )
-    found = await authenticate_request(settings, token, tokens)
+    found = await authenticate_request(settings, token, tokens, touch=note)
     return found.model_copy(update={"via": via, "workspace": workspace if hub else None})
 
 
