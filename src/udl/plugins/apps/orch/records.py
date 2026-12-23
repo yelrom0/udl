@@ -28,6 +28,7 @@ sit over it, so nothing here knows about a database.
 
 # System Imports
 import hashlib
+import json
 import logging
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
@@ -87,6 +88,9 @@ from udl.plugins.apps.orch.models import (
     ActionState,
     ActionWhen,
     BranchName,
+    BugRules,
+    BugSource,
+    BugSummary,
     ChatPermissionState,
     CheckedBranchPattern,
     FeatureStatus,
@@ -101,6 +105,8 @@ from udl.plugins.apps.orch.models import (
     NoteKind,
     OwnerKind,
     Principal,
+    Priority,
+    PriorityBy,
     Promotion,
     PullReader,
     PullState,
@@ -158,6 +164,8 @@ class Project(Record):
     """Whether a merger merges this project's ready pulls by itself (28.7)."""
     merger: str | None = None
     """The agent that merges them (28.7)."""
+    bugs: BugRules = Field(default_factory=BugRules)
+    """Where bugs go and when their reports make one high or urgent (46.1)."""
     decisions: dict[DecisionKind, list[ProjectRole]] = Field(default_factory=_default_decisions)
     """Which project roles may make each decision (32.7): default maintainers."""
 
@@ -274,7 +282,7 @@ class Task(Record):
     Its `state` is set only by `orch.transitions.move()`: no code path writes it directly."""
 
     kind = "orch_task"
-    indexed = ("project", "feature", "key", "assignee", "position")
+    indexed = ("project", "feature", "key", "assignee", "position", "priority")
     unique = (("project", "key"),)
 
     project: Name
@@ -312,6 +320,10 @@ class Task(Record):
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
     """How big it is (None: not sized yet, which is how a task written before 26.8 reads)."""
+    priority: Priority | None = None
+    """How urgent it is (None reads as normal; 46.1)."""
+    priority_by: PriorityBy = "reports"
+    """Who set its priority: a person (never overwritten by reports), or its reports (46.1)."""
     tags: list[Tag] = Field(default_factory=list[Tag])
     """What it is, for finding it again (29.15): lowercase slugs, sorted, without repeats (a set
     in meaning, a list in storage: every database plugin keeps a record as JSON)."""
@@ -330,6 +342,77 @@ class Task(Record):
             tags=["docs", "ui"],
             branch="feat/26.2-projects",
             updated_by="ernie-c",
+        )
+
+
+BUG_FIELDS_MAX: Final = 16 * 1024
+"""What a bug report's `fields`, as JSON in UTF-8, may be (16 KiB)."""
+
+BUG_EXCERPT_MAX: Final = 4 * 1024
+"""What a bug report's `excerpt`, as UTF-8, may be (4 KiB)."""
+
+
+class BugReport(Record):
+    """One report of a bug (46.1): where it came from, who reported it, what they saw, and the
+    fingerprint that groups reports of the same fault.
+
+    The report's personal fields (`reporter`, `summary`, `excerpt` and `fields`) are never
+    shown in its `repr()`; nothing outside the record itself should show them either."""
+
+    kind = "orch_bug_report"
+    indexed = ("project", "task", "source", "external_id", "fingerprint", "received_at")
+    unique = (("project", "source", "external_id"),)
+
+    project: Name
+    """The project the bug is in."""
+    task: Key
+    """The bug (the task it is reported against)."""
+    source: BugSource
+    """Where it came from: a person, an agent, or an email."""
+    external_id: str
+    """The source's own id for it (a mail's Message-ID): one report per project and source."""
+    reporter: str = Field(default="", repr=False)
+    """Who reported it (free text; personal data: never in an event, log, error, note or repr)."""
+    received_at: AwareDatetime = Field(default_factory=utcnow)
+    """When it was received."""
+    summary: BugSummary = Field(default="", repr=False)
+    """What happened, in at most 200 characters (personal data: never in an event or repr)."""
+    fields: JsonObject = Field(default_factory=dict, repr=False)
+    """The fields read from it, at most 16 KiB of JSON (personal data: never in an event or
+    repr)."""
+    excerpt: str = Field(default="", repr=False)
+    """A short excerpt, at most 4 KiB (personal data: never in an event or repr)."""
+    fingerprint: str = ""
+    """The fault's fingerprint, grouping reports of the same bug."""
+
+    @field_validator("excerpt")
+    @classmethod
+    def _excerpt_size(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > BUG_EXCERPT_MAX:
+            raise ValueError(f"is over {BUG_EXCERPT_MAX // 1024} KiB")
+        return value
+
+    @field_validator("fields")
+    @classmethod
+    def _fields_size(cls, value: JsonObject) -> JsonObject:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > BUG_FIELDS_MAX:
+            raise ValueError(f"is over {BUG_FIELDS_MAX // 1024} KiB")
+        return value
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            project="udl",
+            task="46.1",
+            source=BugSource.EMAIL,
+            external_id="<mail-1@example.com>",
+            reporter="A Customer <customer@example.com>",
+            received_at=datetime(2026, 12, 24, 8, 30, tzinfo=UTC),
+            summary="Saving a note fails on a slow connection",
+            fields={"version": "1.2.3", "steps": ["add a note", "save"]},
+            excerpt="Traceback: TimeoutError while saving the note",
+            fingerprint="saving-a-note-times-out",
         )
 
 

@@ -904,6 +904,7 @@ class Orch(AppPlugin[OrchSettings]):
             stored.Message,
             stored.Review,
             stored.HostIssue,
+            stored.BugReport,
             stored.NameRewrite,
         )
 

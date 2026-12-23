@@ -77,6 +77,9 @@ __all__ = [
     "BlockRequest",
     "BranchName",
     "BranchPattern",
+    "BugRules",
+    "BugSource",
+    "BugSummary",
     "ChatPermissionState",
     "CloseQuestionRequest",
     "DeleteProjectRequest",
@@ -136,6 +139,8 @@ __all__ = [
     "OwnerKind",
     "PrStatusRequest",
     "Principal",
+    "Priority",
+    "PriorityBy",
     "Progress",
     "ProgressRequest",
     "Project",
@@ -327,6 +332,33 @@ quota (`limit`)."""
 type FeatureStatus = Literal["planned", "active", "done", "parked"]
 """Where a feature is: its own setting, or what its tasks make it (orch.records)."""
 
+
+class Priority(StrEnum):
+    """How urgent a task is (46.1): a person's choice, or raised by its bug reports."""
+
+    URGENT = "urgent"
+    HIGH = "high"
+    NORMAL = "normal"
+    LOW = "low"
+
+
+class BugSource(StrEnum):
+    """Where a bug report came from (46.1): a person, an agent, or an email."""
+
+    EMAIL = "email"
+    PERSON = "person"
+    AGENT = "agent"
+
+
+type PriorityBy = Literal["person", "reports"]
+"""Who set a task's priority: a person (never overwritten), or its bug reports."""
+
+BUG_SUMMARY_MAX: Final = 200
+"""What a bug report's summary may be (characters)."""
+
+BugSummary = Annotated[str, StringConstraints(max_length=BUG_SUMMARY_MAX)]
+"""A bug report's summary: at most 200 characters."""
+
 type LinkKind = Literal[
     "pull",
     "issue",
@@ -510,6 +542,19 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
 
+class BugRules(_Model):
+    """Where a project's bugs go and when reports make one high or urgent (46.1)."""
+
+    feature: Key = "bugs"
+    """The feature bugs go in (made when the first bug arrives)."""
+    high_at: PositiveInt = 3
+    """How many reports in the window make a bug high."""
+    urgent_at: PositiveInt = 10
+    """How many reports in the window make a bug urgent."""
+    window_days: PositiveInt = 30
+    """How many days of reports count."""
+
+
 class Project(_Model):
     """A body of work (udl, liively): its repos and its merge policy.
 
@@ -536,6 +581,8 @@ class Project(_Model):
     `orch_set_auto_merge`)."""
     merger: str | None = None
     """The agent that merges them: a reviewer or a manager of this project (28.7)."""
+    bugs: BugRules = Field(default_factory=BugRules)
+    """Where bugs go and when their reports make one high or urgent (46.1)."""
 
 
 class ProjectChanged(BaseModel):
@@ -744,6 +791,10 @@ class Task(_Model):
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
     """How big it is (None: not sized yet)."""
+    priority: Priority | None = None
+    """How urgent it is (None reads as normal, 46.1)."""
+    priority_by: PriorityBy = "reports"
+    """Who set its priority: a person (never overwritten by reports), or its reports (46.1)."""
     tags: list[Tag] = Field(default_factory=list)
     """What it is, for finding it again (29.15): lowercase slugs, sorted and without repeats, so
     two tasks with the same tags read the same. A set in meaning; a list in storage, as `needs`
