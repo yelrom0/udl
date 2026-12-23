@@ -45,6 +45,7 @@ from support.e2e import (
     repo,
     serving,
     stop,
+    wait_for_stop,
     wait_until,
     write_config,
 )
@@ -529,6 +530,40 @@ def test_a_server_that_never_answers_is_a_timeout() -> None:
         assert time.monotonic() - started < 10
     finally:
         stop(asleep)
+
+
+def test_wait_for_stop_sees_a_signal_that_arrives_as_the_wait_starts() -> None:
+    """(A signal handler can set the event between `Event.wait`'s check and its wait, and that
+    notification is lost; the wait must not sleep through it.)"""
+
+    class Lost(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            self.set()
+            return False
+
+    stopping = Lost()
+    started = time.monotonic()
+    assert wait_for_stop(stopping, 60) is True
+    assert time.monotonic() - started < 1
+
+
+def test_wait_for_stop_ends_after_its_time() -> None:
+    stopping = threading.Event()
+    started = time.monotonic()
+    assert wait_for_stop(stopping, 0.2) is False
+    assert time.monotonic() - started >= 0.15
+
+
+def test_wait_until_gives_up_when_the_harness_is_stopping() -> None:
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    stopping = threading.Event()
+    stopping.set()
+    try:
+        started = time.monotonic()
+        wait_until("http://127.0.0.1:1/", sleeper, timeout=30, stopping=stopping)
+        assert time.monotonic() - started < 1
+    finally:
+        stop(sleeper)
 
 
 def test_a_server_is_asked_to_stop_and_waited_for() -> None:

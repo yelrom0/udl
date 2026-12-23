@@ -663,15 +663,37 @@ def answering(url: str, process: subprocess.Popen[bytes]) -> bool:
 
 
 def wait_until(
-    url: str, process: subprocess.Popen[bytes], *, timeout: float = READY_TIMEOUT
+    url: str,
+    process: subprocess.Popen[bytes],
+    *,
+    timeout: float = READY_TIMEOUT,
+    stopping: threading.Event | None = None,
 ) -> None:
-    """Wait until udl answers `url`, or fail saying it did not in time."""
+    """Wait until udl answers `url`, or fail saying it did not in time. When `stopping` is set
+    while waiting (the harness was told to stop), stop waiting at once."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if stopping is not None and stopping.is_set():
+            return
         if answering(url, process):
             return
         time.sleep(0.2)
     raise TimeoutError(f"udl serve did not answer {url} in {timeout:g}s")
+
+
+def wait_for_stop(stopping: threading.Event, timeout: float) -> bool:
+    """Wait until `stopping` is set or `timeout` seconds pass; True when it was set.
+
+    The wait is done in short pieces: a signal handler can set the event between `Event.wait`'s
+    check and its condition wait, and that notification is lost. A bounded wait re-checks the
+    flag soon after, so a SIGTERM is never slept through."""
+    deadline = time.monotonic() + timeout
+    while not stopping.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        stopping.wait(min(remaining, 0.1))
+    return True
 
 
 def environment(config: Path, home: Path) -> dict[str, str]:
@@ -818,7 +840,7 @@ def main(
                         stderr=subprocess.STDOUT,
                     )
                     running.append(started)
-                    wait_until(url, started)
+                    wait_until(url, started, stopping=stopping)
 
                 def again() -> None:
                     """Stop udl and start it again (29.10: the dispatcher reads its agents at
@@ -891,6 +913,8 @@ def main(
                             if failed is not None:
                                 return failed
                             continue
+                        if stopping.is_set():
+                            break
                         # (Said once it is up: a server that is up must say so even if its /docs
                         # later goes quiet, or the test would only time out with nothing to read.
                         # The port is only settled after `launch()`, so the lines are printed
@@ -904,7 +928,7 @@ def main(
                     # (It ends when Playwright's webServer kills it after a few minutes, or on
                     # its own after `self_stop` — and a udl that never answered is the failure
                     # this try is for; what it started is stopped below either way.)
-                    if not stopping.wait(self_stop):
+                    if not wait_for_stop(stopping, self_stop):
                         print(  # noqa: T201 - (the log says why the tests got no answer)
                             f"e2e: stopped itself after {self_stop:g}s",
                             file=sys.stderr,
