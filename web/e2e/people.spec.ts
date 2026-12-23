@@ -299,7 +299,7 @@ test("accepts a passkey invitation with a virtual authenticator and signs in wit
 	await signOut(page);
 	await page.getByLabel("Handle or email").fill(handle);
 	await page.getByRole("button", { name: "Use a passkey" }).click();
-	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 });
 
 test("a passkey account protects its only way in, adds another passkey and removes one after asking", async ({
@@ -511,14 +511,13 @@ test("a guest on one project sees that project's board and none of another", asy
 	});
 
 	await page.goto(`${url}/ui/p/orch/board?project=alpha`);
-	const slot = page.locator(".udl-plugin-slot").first();
-	await expect(slot.getByRole("heading", { name: "Board" })).toBeVisible();
-	await expect(slot.getByText("Alpha work")).toBeVisible();
-	await expect(slot.getByText("Beta work")).toHaveCount(0);
+	await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
+	await expect(page.getByText("Alpha work")).toBeVisible();
+	await expect(page.getByText("Beta work")).toHaveCount(0);
 
 	await page.goto(`${url}/ui/p/orch/board?project=beta`);
-	await expect(slot.getByText(/orch\.read is needed here/)).toBeVisible();
-	await expect(slot.getByText("Beta work")).toHaveCount(0);
+	await expect(page.getByText(/needs the orch\.read permission/)).toBeVisible();
+	await expect(page.getByText("Beta work")).toHaveCount(0);
 
 	await page.goto(`${url}/ui/downloads`);
 	await expect(page.getByText("Your role doesn't include this page.")).toBeVisible();
@@ -527,14 +526,15 @@ test("a guest on one project sees that project's board and none of another", asy
 	// (A phone's width: the board fits, and only their project's page is in the drawer.)
 	await page.setViewportSize({ width: 360, height: 800 });
 	await page.goto(`${url}/ui/p/orch/board?project=alpha`);
-	await expect(slot.getByText("Alpha work")).toBeVisible();
+	await expect(page.getByText("Alpha work")).toBeVisible();
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
 		true,
 	);
 	await page.getByRole("button", { name: "Menu" }).click();
-	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible();
-	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
-	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
+	const drawer = page.locator(".drawer-side");
+	await expect(drawer.getByRole("link", { name: "Board", exact: true })).toBeVisible();
+	await expect(drawer.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+	await expect(drawer.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
 });
 
 test("an invalid invitation shows the server's words and no form", async ({ page }) => {

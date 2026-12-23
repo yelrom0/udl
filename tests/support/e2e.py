@@ -28,6 +28,7 @@ import os
 import secrets
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -309,10 +310,30 @@ def create_project(
     from udl.plugins.registry import PluginRegistry
 
     (root / "workspaces").mkdir(parents=True, exist_ok=True)
+    url = f"sqlite:///{root / 'workspaces' / f'{workspace}.db'}"
+    hub_db = root / "hub.db"
+    if hub_db.exists():
+        # (The workspace's database is the node's own [db] when the hub init made it that way,
+        # as `default` is, or the workspace's own connections when it has them.)
+        hub = sqlite3.connect(hub_db)
+        try:
+            row = hub.execute(
+                "select data from record_workspace where name = ?", (workspace,)
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        finally:
+            hub.close()
+        if row is not None:
+            data = json.loads(row[0])
+            if data.get("node_db"):
+                url = f"sqlite:///{root / 'udl.db'}"
+            elif data.get("db"):
+                url = str(data["db"][0]["url"])
     connection = DBConnectionConfig(
         name="workspace",
         plugin="sqlite",
-        url=f"sqlite:///{root / 'workspaces' / f'{workspace}.db'}",
+        url=url,
         primary=True,
     )
     manager = DBManager(

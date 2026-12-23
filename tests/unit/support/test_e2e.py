@@ -466,6 +466,40 @@ def test_create_project_seeds_a_project_and_a_persons_role(tmp_path: Path) -> No
     ]
 
 
+def test_create_project_uses_the_node_database_of_the_default_workspace(
+    tmp_path: Path,
+) -> None:
+    from udl.config import DBConnectionConfig, DBSettings
+    from udl.db.manager import DBManager, DBRole
+    from udl.hub.records import Workspace
+    from udl.plugins.registry import PluginRegistry
+
+    connection = DBConnectionConfig(
+        name="hub", plugin="sqlite", url=f"sqlite:///{tmp_path / 'hub.db'}", primary=True
+    )
+    manager = DBManager(
+        DBSettings(connections=[connection]),
+        PluginRegistry.discover(builtin_only=True),
+        role=DBRole.HUB,
+    )
+
+    async def seed() -> None:
+        async with manager:
+            await manager.upsert_record(Workspace(name="default", node_db=True))
+
+    import asyncio
+
+    asyncio.run(seed())
+    create_project(tmp_path, workspace="default", name="alpha", title="Alpha", user="gina")
+
+    db = sqlite3.connect(tmp_path / "udl.db")
+    try:
+        projects = db.execute("select name from record_orch_project").fetchall()
+    finally:
+        db.close()
+    assert projects == [("alpha",)]
+
+
 def test_the_hub_control_seeds_a_project(tmp_path: Path) -> None:
     control = Control(tmp_path)
     control.hub_root = tmp_path
