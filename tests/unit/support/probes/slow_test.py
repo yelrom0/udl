@@ -6,6 +6,7 @@ import contextlib
 import os
 import threading
 import time
+from unittest.mock import patch
 
 
 def _watchdogs() -> list[threading.Thread]:
@@ -32,3 +33,8 @@ def test_a_quick_test() -> None:
 def test_a_sync_test_that_stands_still() -> None:
     assert len(_watchdogs()) == 1
     time.sleep(float(os.environ.get("PROBE_SLEEP", "0")))
+
+
+def test_a_slow_test_when_collecting_tasks_raises() -> None:
+    with patch("gc.get_objects", side_effect=RuntimeError("odd proxy")):
+        time.sleep(float(os.environ.get("PROBE_SLEEP", "0")))

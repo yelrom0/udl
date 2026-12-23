@@ -8,6 +8,7 @@ Fixtures shared by every test
 
 # System Imports
 import asyncio
+import contextlib
 import gc
 import logging
 import os
@@ -100,8 +101,10 @@ def _running_loops(thread_id: int) -> list[asyncio.AbstractEventLoop]:
     """The event loops running on the test's thread, found without needing that thread."""
     loops: list[asyncio.AbstractEventLoop] = []
     for obj in gc.get_objects():
+        # (type(obj), not isinstance: isinstance also asks the object for its __class__, and a
+        # worker can hold werkzeug proxies that answer oddly.)
         if (
-            isinstance(obj, asyncio.AbstractEventLoop)
+            issubclass(type(obj), asyncio.AbstractEventLoop)
             and getattr(obj, "_thread_id", None) == thread_id
             and obj.is_running()
         ):
@@ -112,23 +115,26 @@ def _running_loops(thread_id: int) -> list[asyncio.AbstractEventLoop]:
 def _slow_test_report(item: pytest.Item, elapsed: float, thread_id: int) -> str:
     """A slow test's node id, its elapsed time, and each asyncio task with its stack."""
     lines = [f"\n=== slow test ({elapsed:.1f}s): {item.nodeid} ===\n"]
-    tasks: list[asyncio.Task[Any]] = []
-    for loop in _running_loops(thread_id):
-        try:
-            tasks.extend(asyncio.all_tasks(loop))
-        except RuntimeError:
-            continue
-    if not tasks:
-        lines.append("asyncio tasks: none\n")
-        return "".join(lines)
-    lines.append(f"asyncio tasks: {len(tasks)}\n")
-    for task in tasks:
-        name, stack = task.get_name(), task.get_stack()
-        lines.append(f"  task {name}:\n")
-        if not stack:
-            lines.append("    (no frames)\n")
-        for frame in stack:
-            lines.extend(traceback.format_stack(frame))
+    try:
+        tasks: list[asyncio.Task[Any]] = []
+        for loop in _running_loops(thread_id):
+            try:
+                tasks.extend(asyncio.all_tasks(loop))
+            except RuntimeError:
+                continue
+        if not tasks:
+            lines.append("asyncio tasks: none\n")
+            return "".join(lines)
+        lines.append(f"asyncio tasks: {len(tasks)}\n")
+        for task in tasks:
+            name, stack = task.get_name(), task.get_stack()
+            lines.append(f"  task {name}:\n")
+            if not stack:
+                lines.append("    (no frames)\n")
+            for frame in stack:
+                lines.extend(traceback.format_stack(frame))
+    except Exception as error:  # noqa: BLE001 - (the watchdog must never fail a test)
+        lines.append(f"asyncio tasks could not be collected: {type(error).__name__}: {error}\n")
     return "".join(lines)
 
 
@@ -156,7 +162,8 @@ def _watch_slow_test(
     delay = after
     while not stop.wait(delay):
         elapsed = time.monotonic() - started
-        _write_real_stderr(item.config, _slow_test_report(item, elapsed, thread_id))
+        with contextlib.suppress(Exception):
+            _write_real_stderr(item.config, _slow_test_report(item, elapsed, thread_id))
         delay = max(0.001, every)
 
 

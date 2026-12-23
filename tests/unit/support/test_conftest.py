@@ -302,3 +302,21 @@ def test_a_quick_test_writes_nothing_for_the_watchdog() -> None:
     assert done.returncode == 0, done.stdout + done.stderr
     assert "slow test" not in done.stderr
     assert f"{SLOW}::test_a_quick_test" not in done.stderr
+
+
+def test_a_slow_test_keeps_naming_itself_when_collecting_tasks_raises() -> None:
+    """(23.17: an object in gc.get_objects can raise; the watchdog writes the test's name
+    first, then what collecting raised in one line, and keeps reporting each interval.)"""
+    env = {
+        **os.environ,
+        "PYTEST_SLOW_TEST_AFTER": "0.15",
+        "PYTEST_SLOW_TEST_EVERY": "0.2",
+        "PROBE_SLEEP": "0.75",
+    }
+    done = child_pytest(f"{SLOW}::test_a_slow_test_when_collecting_tasks_raises", env=env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stderr.count("slow test") >= 2, done.stderr
+    assert f"{SLOW}::test_a_slow_test_when_collecting_tasks_raises" in done.stderr
+    assert "RuntimeError" in done.stderr
+    assert done.stderr.index("=== slow test") < done.stderr.index("RuntimeError")
