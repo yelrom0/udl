@@ -742,6 +742,8 @@ class Task(_Model):
     """The worktree it is done in, once the dispatcher has made one."""
     updated_by: str = ""
     """Who last moved it (a role, or an agent's name)."""
+    updated_at: AwareDatetime
+    """When it was last changed (read-only; the database's own time, not a history read)."""
     size: Size | None = None
     """How big it is (None: not sized yet)."""
     tags: list[Tag] = Field(default_factory=list)

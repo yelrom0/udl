@@ -83,6 +83,7 @@ def _task(*, needs: list[str] | None = None, hold: str | None = None) -> Task:
         title="It",
         needs=needs or [],
         hold=hold,
+        updated_at=AT,
     )
 
 

@@ -32,6 +32,8 @@ function task(over: Partial<Task> & Pick<Task, "key" | "title">): Task {
 		feature: "29",
 		state: "queued",
 		assignee: "deepseek-a",
+		position: null,
+		updated_at: "",
 		size: null,
 		tags: [],
 		needs: [],

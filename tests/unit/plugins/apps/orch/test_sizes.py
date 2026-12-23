@@ -12,6 +12,7 @@ reads (a size it cannot read is a line it could not place).
 """
 
 # System Imports
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Package Imports
@@ -55,7 +56,15 @@ PLAN = Path(__file__).resolve().parents[5] / "planning" / "archive" / "02-agent-
 
 def _shape(key: str, size: Size | None, state: State = OPEN) -> Task:
     """A task, as an operation answers it, with `size` and `state`."""
-    return Task(project="udl", feature="26", key=key, title=key, size=size, state=state)
+    return Task(
+        project="udl",
+        feature="26",
+        key=key,
+        title=key,
+        size=size,
+        state=state,
+        updated_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
 
 
 async def _sized(service: UDLService, key: str, size: Size | None, state: State) -> None:

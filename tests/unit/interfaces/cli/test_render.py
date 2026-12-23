@@ -1183,6 +1183,7 @@ def _feature_info(**fields: object) -> FeatureInfo:
                     "state": "merged",
                     "size": "M",
                     "assignee": "deepseek-a",
+                    "updated_at": "2026-01-01T00:00:00Z",
                 },
                 {
                     "project": "udl",
@@ -1192,6 +1193,7 @@ def _feature_info(**fields: object) -> FeatureInfo:
                     "spec": "Its own spec.",
                     "state": "in_progress",
                     "size": "S",
+                    "updated_at": "2026-01-01T00:00:00Z",
                 },
             ],
             **fields,
@@ -1314,6 +1316,7 @@ def test_an_unsized_task_shows_a_dash_and_a_spec_less_one_prints_nothing() -> No
                     "key": "26.3",
                     "title": "Unsized",
                     "state": "open",
+                    "updated_at": "2026-01-01T00:00:00Z",
                 }
             ]
         ),

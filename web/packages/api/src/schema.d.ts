@@ -12516,6 +12516,12 @@ export interface components {
              */
             title: string;
             /**
+             * Updated At
+             * Format: date-time
+             * @description When it was last changed (read-only; the database's own time, not a history read).
+             */
+            updated_at: string;
+            /**
              * Updated By
              * @description Who last moved it (a role, or an agent's name).
              * @default

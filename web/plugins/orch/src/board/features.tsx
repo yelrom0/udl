@@ -8,12 +8,12 @@ import { TagChips } from "../tagChip";
 import { carry, carrying, drop } from "./drops";
 
 /** Where a task's own page is (`29.5` draws it). */
-function pageOf(key: string): string {
+export function pageOf(key: string): string {
 	return `/ui/p/orch/tasks/${encodeURIComponent(key)}`;
 }
 
 /** The pull a task's card shows while it is open: its URL, from the merge list (Q-8). */
-function pullOf(merge: MergeList, task: string): string | null {
+export function pullOf(merge: MergeList, task: string): string | null {
 	for (const row of [...merge.ready, ...merge.coming, ...merge.held]) {
 		if (row.task === task && row.url !== "") {
 			return row.url;
@@ -23,7 +23,7 @@ function pullOf(merge: MergeList, task: string): string | null {
 }
 
 /** "Assign to…", for a keyboard and a pointer alike: the same call a drop makes. */
-function AssignMenu({
+export function AssignMenu({
 	agents,
 	onAssign,
 }: {

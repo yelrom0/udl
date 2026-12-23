@@ -1,20 +1,18 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useLayoutEffect, useRef } from "react";
 import { BOARD, filterPath, filtersOf } from "./filters";
+import { isState, STATES, type State } from "./states";
 
-/** The states a task can be filtered by, as the board offers them (the Concepts table's). */
-const STATES: readonly string[] = [
-	"open",
-	"queued",
-	"in_progress",
-	"blocked",
-	"ready",
-	"merged",
-	"held",
-	"done",
-];
+/** The quick state filters (45.1): what a person starts, what is under way, and all of it. */
+const OPEN_STATES: readonly State[] = ["open", "queued"];
+const PROGRESS_STATES: readonly State[] = ["in_progress", "blocked", "ready"];
 
-/** The board's filters: a task's state, and text in its title. Each is written into the URL. */
+/** Whether a filter's states are exactly these, in any order. */
+function sameStates(given: readonly State[], wanted: readonly State[]): boolean {
+	return given.length === wanted.length && wanted.every((one) => given.includes(one));
+}
+
+/** The board's filters: its states, text in a task's title, and which view is drawn. */
 export function Filters({
 	search,
 	navigate,
@@ -22,7 +20,7 @@ export function Filters({
 	readonly search: Readonly<Record<string, string>>;
 	readonly navigate?: UIContext["navigate"] | undefined;
 }) {
-	const { state, text } = filtersOf(search);
+	const { states, text, view } = filtersOf(search);
 	const box = useRef<HTMLInputElement>(null);
 	// (The URL is the truth: Back and Forward give the box its text again — when its text changes,
 	// and never on the first draw, where `defaultValue` has already put it there. A passive effect
@@ -44,17 +42,76 @@ export function Filters({
 	const go = (change: Parameters<typeof filterPath>[2]): void => {
 		navigate?.(filterPath(BOARD, search, change));
 	};
+	const single = states.length === 1 ? states[0] : "";
 	return (
 		<div className="flex flex-wrap items-end gap-2">
+			<fieldset aria-label="View" className="m-0 flex flex-wrap items-center gap-1 border-0 p-0">
+				<button
+					aria-pressed={view === "panes"}
+					className="btn btn-xs btn-outline"
+					onClick={() => {
+						go({ view: "panes" });
+					}}
+					type="button"
+				>
+					Panes
+				</button>
+				<button
+					aria-pressed={view === "states"}
+					className="btn btn-xs btn-outline"
+					onClick={() => {
+						go({ view: "states" });
+					}}
+					type="button"
+				>
+					By state
+				</button>
+			</fieldset>
+			<fieldset
+				aria-label="Quick state filters"
+				className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
+			>
+				<button
+					aria-pressed={sameStates(states, OPEN_STATES)}
+					className="btn btn-xs btn-outline"
+					onClick={() => {
+						go({ states: OPEN_STATES });
+					}}
+					type="button"
+				>
+					Open
+				</button>
+				<button
+					aria-pressed={sameStates(states, PROGRESS_STATES)}
+					className="btn btn-xs btn-outline"
+					onClick={() => {
+						go({ states: PROGRESS_STATES });
+					}}
+					type="button"
+				>
+					In progress
+				</button>
+				<button
+					aria-pressed={states.length === 0}
+					className="btn btn-xs btn-outline"
+					onClick={() => {
+						go({ states: [] });
+					}}
+					type="button"
+				>
+					All
+				</button>
+			</fieldset>
 			<label className="flex flex-col gap-1 text-xs">
 				State
 				<select
 					aria-label="State"
 					className="select select-sm select-bordered"
 					onChange={(event) => {
-						go({ state: event.target.value });
+						const value = event.target.value;
+						go({ states: value !== "" && isState(value) ? [value] : [] });
 					}}
-					value={state}
+					value={single}
 				>
 					<option value="">Every state</option>
 					{STATES.map((one) => (

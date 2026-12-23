@@ -156,6 +156,23 @@ async def test_a_task_is_read_with_its_feature_links_notes_and_questions(
     assert found.questions == []
 
 
+async def test_a_task_carries_when_it_was_last_changed(service: UDLService) -> None:
+    # (45.1: the board's Done column keeps the last 14 days, read from the task itself and not
+    # from its history.)
+    records = AppRecords(service.db)
+    stored = await TaskRecords(records).task("udl", "26.1")
+    assert stored is not None
+
+    read = await service.call("orch_get_task", {"key": "26.1"})
+    listed = await service.call("orch_list_tasks", {})
+
+    assert isinstance(read, TaskInfo)
+    assert isinstance(listed, Tasks)
+    assert read.task.updated_at == stored.updated_at
+    found = next(task for task in listed.tasks if task.key == "26.1")
+    assert found.updated_at == stored.updated_at
+
+
 async def test_a_task_that_is_not_there_is_refused(service: UDLService) -> None:
     with pytest.raises(DoesNotExist, match=r"26\.9"):
         await service.call("orch_get_task", {"key": "26.9"})

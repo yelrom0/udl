@@ -16252,6 +16252,12 @@
             "title": "Title",
             "type": "string"
           },
+          "updated_at": {
+            "description": "When it was last changed (read-only; the database's own time, not a history read).",
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
           "updated_by": {
             "default": "",
             "description": "Who last moved it (a role, or an agent's name).",
@@ -16276,6 +16282,7 @@
           "feature",
           "key",
           "title",
+          "updated_at",
           "points"
         ],
         "title": "Task",
