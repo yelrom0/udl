@@ -15,10 +15,11 @@ from typing import Final
 
 # Local Imports
 from udl.core.contracts import PermissionService
+from udl.core.operations import OperationRegistry
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
-from udl.people.permissions import BUILT_IN_ROLES
+from udl.people.permissions import AREAS, BUILT_IN_ROLES, area_of
 from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import Membership, Role
@@ -31,6 +32,7 @@ __all__ = [
     "allowed_anywhere",
     "local_run_refusal",
     "needs_permission_check",
+    "readable_areas",
     "require_local_run",
     "require_permission",
     "require_permission_anywhere",
@@ -147,6 +149,22 @@ def local_run_refusal(statements: Sequence[Statement] | None) -> NotAllowed | No
     if statements is None or evaluate(statements, "local.run", WORKSPACE).allowed:
         return None
     return NotAllowed(LOCAL_RUN_MESSAGE, hint=LOCAL_RUN_HINT)
+
+
+def readable_areas(statements: Sequence[Statement], registry: OperationRegistry) -> list[str]:
+    """The catalogue's areas whose `<area>.read` permission `statements` allow on the
+    workspace, sorted: what the shell shows a person in its navigation."""
+    areas = set(AREAS)
+    areas.update(area_of(op) for op in registry)
+    return sorted(
+        area
+        for area in areas
+        if (
+            evaluate(statements, f"{area}.read", _HUB).allowed
+            if area == _HUB
+            else allowed_anywhere(statements, f"{area}.read")
+        )
+    )
 
 
 async def require_local_run(service: PermissionService) -> None:

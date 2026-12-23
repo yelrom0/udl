@@ -77,6 +77,12 @@ SHELL = Snapshot(
     headers={"content-type": "text/html"},
     body=b'<title>App</title><div id="app"></div><script src="/app.js"></script>',
 )
+EMPTY = Snapshot(
+    url=PAGE_URL,
+    status=200,
+    headers={"content-type": "text/html"},
+    body=b"",
+)
 
 type Answer = Snapshot | DownloadError
 
@@ -127,7 +133,14 @@ class FakeTab:
         self.tabs.visits.append((url, wait_for))
         loads = self.tabs.loads.get(url) or [[status(404)]]
         self.shown = list(loads.pop(0) if len(loads) > 1 else loads[0])
-        return self._next()
+        return await self.settled(wait_for=wait_for)
+
+    async def settled(self, *, wait_for: str | None) -> Snapshot:
+        self.tabs.settled.append(wait_for)
+        answer = self._next()
+        if wait_for is not None and wait_for in self.tabs.missing:
+            return answer.model_copy(update={"missing": wait_for})
+        return answer
 
     async def look(self) -> Snapshot:
         self.tabs.looks += 1
@@ -144,6 +157,8 @@ class FakeTabs:
         self.visits: list[tuple[str, str | None]] = []
         self.headers: list[dict[str, str]] = []
         self.looks = 0
+        self.settled: list[str | None] = []
+        self.missing: set[str] = set()
         self.jar: FakeJar | None = None
         self.flushed_first: list[int | None] = []  # (how often the jar had flushed, at each tab)
 
@@ -435,6 +450,64 @@ async def test_a_check_that_clears_itself_in_the_browser_needs_no_person(ladder:
     assert (outcome.via, outcome.page.title) == (Via.BROWSER, "Cleared")
     assert outcome.challenge is None
     assert ladder.tabs.looks == 2
+
+
+async def test_a_page_that_was_empty_right_after_a_check_is_read_once_it_has_loaded(
+    ladder: Ladder,
+) -> None:
+    ladder.static.script(CHECK)
+    ladder.tabs.script([CHECK, EMPTY, page("Loaded")])
+
+    outcome = await ladder.fetch(via="browser")
+
+    assert outcome.page is not None
+    assert outcome.page.title == "Loaded"
+
+
+async def test_a_check_that_comes_back_after_a_page_keeps_the_loop_going(
+    ladder: Ladder,
+) -> None:
+    ladder.static.script(CHECK)
+    ladder.tabs.script([CHECK, page("Cleared"), CHECK])
+
+    outcome = await ladder.fetch(via="browser")
+
+    assert outcome.page is None
+    assert outcome.challenge is not None
+    assert outcome.challenge.kind is ChallengeKind.CLOUDFLARE
+    assert ladder.tabs.settled.count(None) >= 2
+
+
+async def test_wait_for_is_waited_for_again_after_a_check_has_cleared(ladder: Ladder) -> None:
+    ladder.static.script(CHECK)
+    ladder.tabs.script([CHECK, page("Cleared")])
+
+    await ladder.fetch(via="browser", wait_for="#ready")
+
+    assert ladder.tabs.settled == ["#ready", "#ready"]
+
+
+async def test_a_page_that_never_gets_wait_for_after_a_check_is_extraction_failed(
+    ladder: Ladder,
+) -> None:
+    ladder.static.script(CHECK)
+    ladder.tabs.script([CHECK, page("Cleared")])
+    ladder.tabs.missing.add("#never")
+
+    outcome = await ladder.fetch(via="browser", wait_for="#never")
+
+    assert outcome.page is None
+    assert outcome.error is not None
+    assert outcome.error.code is ErrorCode.EXTRACTION_FAILED
+    assert "#never" in outcome.error.message
+
+
+async def test_a_page_with_no_check_is_not_waited_for_twice(ladder: Ladder) -> None:
+    ladder.tabs.script([page("Plain")])
+
+    await ladder.fetch(via="browser")
+
+    assert ladder.tabs.settled == [None]
 
 
 async def test_a_check_that_does_not_clear_within_its_grace_waits_for_a_person(

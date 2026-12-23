@@ -316,8 +316,8 @@ async def test_answering_writes_the_answer_on_every_task_and_feature_it_names(
 
     assert found.state is QuestionState.ANSWERED
     assert found.answer == "The `api` one."
-    assert found.answered_by == "human:owner"
-    said = f"{asked_about.key}, answered by human:owner: The `api` one."
+    assert found.answered_by == "user:owner"
+    said = f"{asked_about.key}, answered by user:owner: The `api` one."
     for key in ("F-1.1", "F-2.1"):
         assert said in await notes_of(service, OwnerKind.TASK, await task_of(service, key))
     feature = await FeatureRecords(records).feature("udl", "F-2")

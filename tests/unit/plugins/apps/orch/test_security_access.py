@@ -89,7 +89,7 @@ async def test_a_chat_s_token_may_ask_its_own_person_and_nothing_else(
 ) -> None:
     """(O-C15: a chat does the person's work through udl, and the one thing it may call is the
     prompt its own harness asks — not tokens, not chats, not the merge, not a switch.)"""
-    chat = Caller(kind=PrincipalKind.CHAT, name="human:owner", chat=uuid4())
+    chat = Caller(kind=PrincipalKind.CHAT, name="user:owner", chat=uuid4())
     offered = _operations()
     assert "orch_chat_ask_permission" in offered
 
@@ -130,7 +130,7 @@ async def test_the_gate_refuses_an_agent_and_a_chat_through_the_service(
     finally:
         current_principal.reset(agent)
 
-    chat = current_principal.set(Caller(kind=PrincipalKind.CHAT, name="human:owner", chat=uuid4()))
+    chat = current_principal.set(Caller(kind=PrincipalKind.CHAT, name="user:owner", chat=uuid4()))
     try:
         with pytest.raises(NotAllowed, match="chat's token"):
             await service.call("orch_set_auto_merge", {"on": True, "merger": "claude"})

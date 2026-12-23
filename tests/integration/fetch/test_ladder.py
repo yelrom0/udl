@@ -163,6 +163,18 @@ async def test_a_check_that_clears_itself_needs_no_person(
     assert outcome.attempts[0].challenge is ChallengeKind.CLOUDFLARE
 
 
+async def test_a_check_that_clears_itself_waits_for_a_slow_page(
+    ladder: Ladder, antibot: AntiBotSite
+) -> None:
+    antibot.slow_cleared_body = 0.5
+
+    outcome = await ladder.fetch(antibot.url("/auto-checked/slow"))
+
+    assert rungs(outcome) == ["static", "browser"]
+    assert outcome.challenge is None
+    assert "Cleared by itself." in markdown(outcome)
+
+
 async def test_a_check_that_wants_a_person_waits_for_one(
     ladder: Ladder, antibot: AntiBotSite
 ) -> None:

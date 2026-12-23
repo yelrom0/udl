@@ -29,6 +29,26 @@ if TYPE_CHECKING:
     from udl.config import DBConnectionConfig
 
 
+class OAuthRegistration(StrEnum):
+    """How a stranger may register an OAuth client on this hub."""
+
+    OPEN = "open"
+    ADMIN_APPROVAL = "admin_approval"
+    CLOSED = "closed"
+
+
+class OAuthSettings(BaseModel):
+    """The `[hub.oauth]` table: whether remote MCP authorization is on, and how clients may
+    register."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+    enabled: bool = True
+    """Whether the hub's remote MCP OAuth authorization server is on (on by default)."""
+    registration: OAuthRegistration = OAuthRegistration.OPEN
+    """Whether registration is open, needs an admin's approval, or is closed."""
+
+
 class NodeRole(StrEnum):
     """What a node is: a standalone udl, or a hub serving workspaces."""
 
@@ -152,6 +172,9 @@ class HubSettings(BaseModel):
     auth: AuthSettings = Field(default_factory=_default_auth_settings)
     """Failed sign-in lockout settings."""
 
+    oauth: OAuthSettings = Field(default_factory=OAuthSettings)
+    """OAuth client registration settings."""
+
     @model_validator(mode="after")
     def _check(self) -> Self:
         from udl.config import DBSettings
@@ -198,6 +221,7 @@ WorkspaceSettings.model_rebuild(
 HubSettings.model_rebuild(
     _types_namespace={
         "AuthSettings": AuthSettings,
+        "OAuthSettings": OAuthSettings,
         "DBConnectionConfig": DBConnectionConfig,
         "DBSettings": DBSettings,
         "FileOnly": FileOnly,

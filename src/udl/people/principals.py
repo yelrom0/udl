@@ -57,6 +57,9 @@ class Principal(BaseModel):
     scopes: frozenset[str] | None = None
     """What the credential may do: a personal token's scopes; None is not limited (the key, a
     session, an agent or a chat), and an empty set allows nothing."""
+    workspaces: frozenset[str] | None = None
+    """The workspaces a personal token is limited to; None is not limited (the key, a session,
+    an agent or a chat, or a token for all of its user's workspaces)."""
     workspace: str | None = None
     """The workspace the request is for (None for a standalone udl)."""
     via: Caller | None = None

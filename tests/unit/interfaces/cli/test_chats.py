@@ -65,7 +65,7 @@ def a_chat(*, total: int = 0, permission: ChatPermissionInfo | None = None) -> C
     """A chat as `orch_chat_get` answers one, with `total` events in its transcript."""
     return ChatInfo(
         id=UUID("0b9a1f8e-6a5f-4d1f-9a52-2d0e7f1a3c48"),
-        owner="human:owner",
+        owner="user:owner",
         runner="claude-code",
         state=SessionState.IDLE,
         created_at=datetime(2026, 11, 24, 9, 0, tzinfo=UTC),

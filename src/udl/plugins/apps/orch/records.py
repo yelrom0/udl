@@ -35,13 +35,23 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final, Literal, Self
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 # Package Imports
-from pydantic import AwareDatetime, Field, JsonValue, NonNegativeInt, PositiveInt, model_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    JsonValue,
+    NonNegativeInt,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 
 from udl.clock import Clock
 
 # Local Imports
+from udl.db.manager import DBManager
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Name, Record, RecordQuery, RecordScope, SyncRule
 from udl.errors import (
@@ -54,6 +64,7 @@ from udl.errors import (
 )
 from udl.people.records import ProjectRole, UserHandle
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import (
     AgentRole,
     AnAgentEvent,
@@ -286,7 +297,7 @@ class Task(Record):
     repo: str | None = None
     """The repo it is done in (a repo of its project), or None."""
     assignee: str | None = None
-    """An agent's name, or `human:<name>`; None while it is nobody's."""
+    """An agent's name, or `user:<handle>`; None while it is nobody's."""
     position: int | None = None
     """Its place in its assignee's queue."""
     hold: str | None = None
@@ -342,7 +353,7 @@ class Note(Record):
     text: str
     """What it says, as markdown."""
     author: str = "udl"
-    """Who wrote it: an agent's name, `human:<name>`, or `udl`."""
+    """Who wrote it: an agent's name, `user:<handle>`, or `udl`."""
     at: AwareDatetime = Field(default_factory=utcnow)
     """When it was written."""
 
@@ -378,7 +389,7 @@ class StateChange(Record):
     at: AwareDatetime
     """When it went there."""
     by: str
-    """Who moved it: an agent's name, `human:<name>`, or `udl`."""
+    """Who moved it: an agent's name, `user:<handle>`, or `udl`."""
 
     @classmethod
     def example(cls) -> Self:
@@ -450,7 +461,7 @@ class Link(Record):
     state: PullState = Field(default_factory=PullState)
     """What is known about it (for a pull: its state, head sha, checks and review)."""
     added_by: Text = ""
-    """Who added it (an agent, `human:<name>`, `scan`, or empty)."""
+    """Who added it (an agent, `user:<handle>`, `scan`, or empty)."""
 
     @classmethod
     def example(cls) -> Self:
@@ -492,7 +503,7 @@ class HumanAction(Record):
     task: Key | None = None
     """The task it is about, when it is about one."""
     assignee: str | None = None
-    """The person it is for (`human:<name>`), or None."""
+    """The person it is for (`user:<handle>`), or None."""
     state: ActionState = ActionState.OPEN
     """Where it is: open, done or dropped."""
     result: str | None = None
@@ -505,7 +516,7 @@ class HumanAction(Record):
             key="A-1",
             title="Send the OpenRouter key to Liively",
             text="The one from 1Password, for the AI providers.",
-            assignee="human:claude",
+            assignee="user:claude",
         )
 
 
@@ -563,7 +574,7 @@ class Question(Record):
     project: Name
     """The project it belongs to."""
     asked_by: str = ""
-    """Who asked it: an agent's name, or `human:<name>`."""
+    """Who asked it: an agent's name, or `user:<handle>`."""
     to: str = "humans"
     """Who it is asked of: an agent's name (its manager), or `humans`."""
     title: Title
@@ -581,7 +592,7 @@ class Question(Record):
     answer: str | None = None
     """The answer, once there is one."""
     answered_by: str | None = None
-    """Who answered it: an agent's name, or `human:<name>`."""
+    """Who answered it: an agent's name, or `user:<handle>`."""
     outcome: str | None = None
     """What was done about it, when it is closed without an answer."""
     escalated: bool = False
@@ -619,7 +630,7 @@ class Message(Record):
     text: str
     """What it says, as markdown."""
     author: str = ""
-    """Who said it: an agent's name, `human:<name>`, or `udl`."""
+    """Who said it: an agent's name, `user:<handle>`, or `udl`."""
     at: AwareDatetime = Field(default_factory=utcnow)
     """When it was said."""
 
@@ -656,6 +667,52 @@ class Counter(Record):
         return cls(project="udl", prefix="F-", last=26)
 
 
+class NameRewrite(Record):
+    """The mark that orch has rewritten stored person names to `user:<handle>` (32.8).
+
+    One record of this kind in a database means the rewrite ran through, so later starts read
+    nothing. It is a kind of its own, not a counter of a project: deleting a project called
+    `udl` must not take it away."""
+
+    kind = "orch_name_rewrite"
+    indexed = ("mark",)
+    unique = (("mark",),)
+
+    mark: str = "names"
+    """What was rewritten (there is one mark, `names`)."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls()
+
+
+_rewritten: WeakKeyDictionary[DBManager, bool] = WeakKeyDictionary()
+"""Databases whose `NameRewrite` mark has been seen (only a True is cached; a database's entry
+goes when it does)."""
+
+
+async def is_rewritten(records: AppRecords) -> bool:
+    """Whether the rewrite has run through in `records`' database."""
+    if _rewritten.get(records.db) is True:
+        return True
+    found = await records.list(NameRewrite, RecordQuery(limit=1))
+    if found:
+        _rewritten[records.db] = True
+        return True
+    return False
+
+
+async def matching_values(records: AppRecords, wanted: str) -> list[str]:
+    """The stored spellings that match input `wanted`: the new spelling, and the old one while
+    the rewrite has not run through."""
+    normalized = names.normalize(wanted)
+    if not names.is_person(normalized) or await is_rewritten(records):
+        return [normalized]
+    handle = names.handle(normalized) or ""
+    legacy = f"{names.LEGACY_PREFIX}{handle}"
+    return [normalized, legacy] if legacy != normalized else [normalized]
+
+
 class Agent(Record):
     """An agent, as it is stored: what orch.agents.Agent is (one shape, one place for its rules).
 
@@ -664,12 +721,20 @@ class Agent(Record):
     others)."""
 
     kind = "orch_agent"
-    indexed = ("name", "role", "manager")
+    indexed = ("name", "role", "manager", "owner")
     unique = (("name",),)
 
     name: Name
+    owner: Name | None = None
+    """The handle of the user who owns it (None: the server's owner)."""
     title: Title
     runner: Name
+
+    @field_validator("owner", mode="before")
+    @classmethod
+    def _owner_or_none(cls, value: object) -> object:
+        return None if value == "" else value
+
     runner_options: JsonObject = Field(default_factory=dict)
     model: str = ""
     host: HostName = "local"
@@ -694,6 +759,7 @@ class Agent(Record):
     def example(cls) -> Self:
         return cls(
             name="deepseek-b",
+            owner="alice",
             title="deepseek-b",
             runner="opencode",
             runner_options={"args": ["--model", "deepseek-v4"]},
@@ -837,7 +903,7 @@ class Chat(Record):
     sync = SyncRule.NEVER
 
     owner: str
-    """Who it is: `human:<name>` (a person, as questions and actions name them)."""
+    """Who it is: `user:<handle>` (a person, as questions and actions name them)."""
     runner: Name
     """The harness it is in (`claude-code`)."""
     model: str = ""
@@ -870,7 +936,7 @@ class Chat(Record):
     @classmethod
     def example(cls) -> Self:
         return cls(
-            owner="human:claude",
+            owner="user:claude",
             runner="claude-code",
             model="opus",
             permission_mode="manual",
@@ -942,7 +1008,7 @@ class ChatToken(Record):
     chat: UUID
     """The chat it is for."""
     owner: str
-    """Who the chat is (`human:<name>`), so a chat's token says whose it is."""
+    """Who the chat is (`user:<handle>`), so a chat's token says whose it is."""
     hash: str
     """The SHA-256 of the token (hex)."""
 
@@ -950,7 +1016,7 @@ class ChatToken(Record):
     def example(cls) -> Self:
         return cls(
             chat=UUID("0b9a1f8e-6a5f-4d1f-9a52-2d0e7f1a3c48"),
-            owner="human:claude",
+            owner="user:claude",
             hash=hashlib.sha256(b"udl_chat_example").hexdigest(),
         )
 
@@ -1556,9 +1622,15 @@ class TaskRecords:
         where: dict[str, JsonValue] = {"project": project}
         if feature is not None:
             where["feature"] = feature
-        if assignee is not None:
-            where["assignee"] = assignee
-        found = await self._records.list(Task, RecordQuery(where=where))
+        if assignee is None:
+            found = await self._records.list(Task, RecordQuery(where=where))
+        else:
+            found: list[Task] = []
+            values: list[str] = await matching_values(self._records, assignee)
+            for value in values:
+                found.extend(
+                    await self._records.list(Task, RecordQuery(where={**where, "assignee": value}))
+                )
         if state is not None:
             found = [task for task in found if task.state == state]
         return sorted(found, key=lambda task: task.key)
@@ -1953,7 +2025,7 @@ class NoteRecords:
 
     There is no update: a note is never replaced, and a correction is another note. A note's
     `owner` is the record it is about (a task's or a feature's id), so it is found by it
-    whatever that record's key becomes, and `author` is who wrote it — an agent, `human:<name>`,
+    whatever that record's key becomes, and `author` is who wrote it — an agent, `user:<handle>`,
     or `udl` for what udl itself says."""
 
     def __init__(self, records: AppRecords) -> None:
@@ -2099,8 +2171,9 @@ class ChatRecords:
 
     async def of(self, owner: str) -> list[Chat]:
         """The chats of `owner`, the most recently spoken in first."""
+        found = await self._records.list(Chat, RecordQuery(where={"owner": owner}))
         return sorted(
-            await self._records.list(Chat, RecordQuery(where={"owner": owner})),
+            found,
             key=lambda chat: (chat.updated_at, str(chat.id)),
             reverse=True,
         )

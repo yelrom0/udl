@@ -40,6 +40,7 @@ function row(number: number, over: JsonObject = {}): JsonObject {
 function inbox(over: JsonObject = {}): JsonObject {
 	return {
 		project: "udl",
+		who: "me",
 		auto_merge: true,
 		merger: "claude",
 		merge: {
@@ -71,7 +72,7 @@ function inbox(over: JsonObject = {}): JsonObject {
 				when: "now",
 				after: null,
 				task: null,
-				assignee: "human:daniel",
+				assignee: "user:daniel",
 			},
 			{
 				key: "A-4",
@@ -80,7 +81,7 @@ function inbox(over: JsonObject = {}): JsonObject {
 				when: "after",
 				after: "25.3",
 				task: null,
-				assignee: "human:daniel",
+				assignee: "user:daniel",
 			},
 			{
 				key: "A-5",
@@ -89,7 +90,7 @@ function inbox(over: JsonObject = {}): JsonObject {
 				when: "later",
 				after: null,
 				task: null,
-				assignee: "human:daniel",
+				assignee: "user:daniel",
 			},
 		],
 		agents: [
@@ -161,6 +162,58 @@ describe("the inbox (29.3)", () => {
 		const doing = screen.getByRole("group", { name: "To action" });
 		expect(within(doing).getByText("3")).toBeTruthy();
 		expect(doing.textContent).toContain("1 now · 1 after · 1 later");
+	});
+
+	it.each([
+		["me", "Mine", "All"],
+		["all", "All", "Mine"],
+	])("marks the button for the who the server used (%s)", async (who, marked, other) => {
+		await drawn([inbox({ who })]);
+
+		expect(screen.getByRole("button", { name: marked }).getAttribute("aria-pressed")).toBe("true");
+		expect(screen.getByRole("button", { name: other }).getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("asks without who first, then each click sends its who in a new store", async () => {
+		const fake = fakeCtx((_name, request) => inbox({ who: request.who ?? "me" }));
+		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+		});
+
+		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
+			[{}],
+		);
+		const mine = screen.getByRole("button", { name: "Mine" });
+		const all = screen.getByRole("button", { name: "All" });
+		expect(mine.getAttribute("aria-pressed")).toBe("true");
+		expect(all.getAttribute("aria-pressed")).toBe("false");
+
+		fireEvent.click(all);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_inbox")).toHaveLength(2);
+		});
+		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
+			[{}, { who: "all" }],
+		);
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
+		});
+		expect(screen.getByRole("button", { name: "Mine" }).getAttribute("aria-pressed")).toBe("false");
+
+		fireEvent.click(screen.getByRole("button", { name: "Mine" }));
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_inbox")).toHaveLength(3);
+		});
+		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
+			[{}, { who: "all" }, { who: "me" }],
+		);
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Mine" }).getAttribute("aria-pressed")).toBe(
+				"true",
+			);
+		});
+		expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("false");
 	});
 
 	it("pins a blocking question on top, with its options as one-click answers", async () => {

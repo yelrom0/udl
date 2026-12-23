@@ -268,7 +268,7 @@ async def test_a_move_writes_the_note_that_says_so(service: UDLService) -> None:
     assert isinstance(found, TaskInfo)
     # (A system note is udl's own voice, and it says who moved the task.)
     assert [(note.note_kind, note.text, note.author) for note in found.notes] == [
-        ("system", "open → cancelled, by human:owner.", "udl")
+        ("system", "open → cancelled, by user:owner.", "udl")
     ]
 
 

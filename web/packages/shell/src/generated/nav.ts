@@ -55,6 +55,7 @@ export function generatedNav(ui: GeneratedUI | null, infos: readonly UIPluginInf
 			title: asked?.title ?? plugin.title,
 			...(asked?.icon === null || asked?.icon === undefined ? {} : { icon: asked.icon }),
 			to: `/p/${plugin.name}/`,
+			area: plugin.name,
 		});
 	}
 	return entries;

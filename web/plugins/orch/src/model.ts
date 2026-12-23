@@ -124,6 +124,7 @@ export interface AgentLine {
 /** The inbox: what waits on a person, in one answer (28.4). */
 export interface Inbox {
 	readonly project: string;
+	readonly who: "me" | "all";
 	readonly merge: MergeList;
 	readonly questions: readonly Question[];
 	readonly actions: readonly Action[];
@@ -402,7 +403,7 @@ export interface ChatPermission {
 /** A person's chat with their own harness (27.11), as `orch_chat_get` answers it. */
 export interface Chat {
 	readonly id: string;
-	/** Whose it is (`human:<name>`). */
+	/** Whose it is (`user:<name>`). */
 	readonly owner: string;
 	/** The harness it is in (`claude-code`). */
 	readonly runner: string;
@@ -645,6 +646,7 @@ export function inboxOf(value: JsonValue | undefined): Inbox {
 	const inbox = asObject(value);
 	return {
 		project: asText(inbox.project),
+		who: inbox.who === "all" ? "all" : "me",
 		merge: mergeListOf(inbox.merge),
 		questions: asArray(inbox.questions).map(questionOf),
 		actions: asArray(inbox.actions).map(actionOf),

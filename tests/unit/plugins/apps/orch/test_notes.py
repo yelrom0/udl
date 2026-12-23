@@ -164,7 +164,7 @@ async def test_notes_are_kept_apart_by_owner(notes: NoteRecords) -> None:
             owner=TASK_ID,
             note_kind=NoteKind.PROGRESS,
             text="On the feature.",
-            author="human:claude",
+            author="user:claude",
         )
     )
 
@@ -179,12 +179,12 @@ async def test_a_note_of_nothing_is_empty(notes: NoteRecords) -> None:
 
 
 async def test_a_notes_author_is_whoever_wrote_it(notes: NoteRecords) -> None:
-    for author in ("ernie-c", "human:claude", "udl"):
+    for author in ("ernie-c", "user:claude", "udl"):
         await notes.add(note_on(NoteKind.PROGRESS, f"By {author}.", author=author))
 
     assert [one.author for one in await notes.for_owner(OwnerKind.TASK, TASK_ID)] == [
         "ernie-c",
-        "human:claude",
+        "user:claude",
         "udl",
     ]
 
@@ -236,13 +236,13 @@ async def test_a_move_by_a_person_names_them(tasks: TaskRecords, notes: NoteReco
     moved = await tasks.move(
         task.model_copy(update={"state": QUEUED}),
         "cancelled",
-        by=Principal(kind="human", name="human:claude"),
+        by=Principal(kind="human", name="user:claude"),
         note="no longer needed",
     )
 
     history = await notes.for_owner(OwnerKind.TASK, moved.id)
 
-    assert [one.text for one in history] == ["queued → cancelled, by human:claude."]
+    assert [one.text for one in history] == ["queued → cancelled, by user:claude."]
     assert history[0].note_kind is NoteKind.SYSTEM
 
 

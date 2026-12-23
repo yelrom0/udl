@@ -46,7 +46,7 @@ from udl.plugins.apps.orch.records import (
 )
 from udl.plugins.apps.orch.transitions import move
 
-ME = Principal(kind="human", name="human:claude")
+ME = Principal(kind="human", name="user:claude")
 AGENT = Principal(kind="agent", name="deepseek-a")
 
 
@@ -87,7 +87,7 @@ async def test_a_move_is_recorded_with_where_when_and_who(records: AppRecords) -
 
     (recorded,) = await history(records, task)
     assert (recorded.from_state, recorded.to_state) == (OPEN, QUEUED)
-    assert recorded.by == "human:claude"
+    assert recorded.by == "user:claude"
     assert recorded.task == task.id
 
 
@@ -99,7 +99,7 @@ async def test_a_move_s_record_lands_with_its_note(records: AppRecords) -> None:
 
     notes = await NoteRecords(records).for_owner(OwnerKind.TASK, task.id)
     assert [(note.note_kind, note.text) for note in notes] == [
-        (NoteKind.SYSTEM, "open → queued, by human:claude.")
+        (NoteKind.SYSTEM, "open → queued, by user:claude.")
     ]
     assert [one.to_state for one in await history(records, task)] == [QUEUED]
     assert moved.state == QUEUED
