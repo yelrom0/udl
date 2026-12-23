@@ -14,21 +14,35 @@ chat's own.
 """
 
 # System Imports
-from collections.abc import AsyncIterable
+from collections.abc import AsyncGenerator, AsyncIterable
 from contextlib import aclosing
 from typing import Annotated
 from uuid import UUID
 
 # Package Imports
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 # Local Imports
 from udl.automations.bus import BusNotice, NoticeKind
 from udl.automations.models import EventInfo, RunInfo
+from udl.core.contracts import PermissionService
 from udl.interfaces.api.deps import ServiceDep
+from udl.interfaces.streams import guarded_stream, stream_permission
 
 router = APIRouter(tags=["events"])
+
+
+async def _session_stream_resource(request: Request, service: PermissionService) -> str:
+    """The project of the session a stream names, or the workspace when it has none."""
+    from udl.people.policy import WORKSPACE
+    from udl.plugins.apps.base import AppRecords
+    from udl.plugins.apps.orch.records import AgentSession
+
+    session = await AppRecords(service.db).get(AgentSession, request.path_params["session"])
+    if session is not None and session.project:
+        return f"project:{session.project}"
+    return WORKSPACE
 
 
 @router.get(
@@ -41,17 +55,23 @@ router = APIRouter(tags=["events"])
     "`lagged` when this client fell behind and missed some (reload what it shows). A comment "
     "every 15 seconds keeps the connection open. The stream is live only: a client that "
     "reconnects reloads its lists rather than resuming.",
+    dependencies=[Depends(stream_permission("events.read"))],
 )
 async def events_stream(
+    request: Request,
     service: ServiceDep,
     types: Annotated[
         str, Query(description="Only events whose type this glob matches (e.g. gmail.*).")
     ] = "*",
     runs: Annotated[bool, Query(description="Send the runs' changes too.")] = True,
 ) -> AsyncIterable[ServerSentEvent]:
-    async with aclosing(service.bus.notices(types=types, runs=runs)) as notices:
-        async for notice in notices:
-            yield _sent(notice)
+    async def notices() -> AsyncGenerator[ServerSentEvent]:
+        async with aclosing(service.bus.notices(types=types, runs=runs)) as found:
+            async for notice in found:
+                yield _sent(notice)
+
+    async for sent in guarded_stream(request, service, "events.read", notices()):
+        yield sent
 
 
 @router.get(
@@ -65,13 +85,28 @@ async def events_stream(
     "session's), so it is not on this stream: the session's state and `limited_until` are. Live "
     "only: a client that reconnects reloads the transcript (`orch_get_session`) rather than "
     "resuming.",
+    dependencies=[
+        Depends(stream_permission("sessions.read", resource_for=_session_stream_resource))
+    ],
 )
-async def orch_session_stream(service: ServiceDep, session: UUID) -> AsyncIterable[ServerSentEvent]:
-    async with aclosing(service.bus.notices(types="orch.session.*", runs=False)) as notices:
-        async for notice in notices:
-            if notice.event is None or notice.event.data.get("session") != str(session):
-                continue
-            yield _sent(notice)
+async def orch_session_stream(
+    request: Request, service: ServiceDep, session: UUID
+) -> AsyncIterable[ServerSentEvent]:
+    async def notices() -> AsyncGenerator[ServerSentEvent]:
+        async with aclosing(service.bus.notices(types="orch.session.*", runs=False)) as found:
+            async for notice in found:
+                if notice.event is None or notice.event.data.get("session") != str(session):
+                    continue
+                yield _sent(notice)
+
+    async for sent in guarded_stream(
+        request,
+        service,
+        "sessions.read",
+        notices(),
+        resource_for=_session_stream_resource,
+    ):
+        yield sent
 
 
 @router.get(
@@ -83,13 +118,20 @@ async def orch_session_stream(service: ServiceDep, session: UUID) -> AsyncIterab
     "each `orch.chat.*` event it published — that it started, each thing its harness said, what "
     "it asked to do, and that it answered, failed or ended. Live only: a client that reconnects "
     "reloads the chat (`orch_chat_get`) rather than resuming.",
+    dependencies=[Depends(stream_permission("orch.read"))],
 )
-async def orch_chat_stream(service: ServiceDep, chat: UUID) -> AsyncIterable[ServerSentEvent]:
-    async with aclosing(service.bus.notices(types="orch.chat.*", runs=False)) as notices:
-        async for notice in notices:
-            if notice.event is None or notice.event.data.get("chat") != str(chat):
-                continue
-            yield _sent(notice)
+async def orch_chat_stream(
+    request: Request, service: ServiceDep, chat: UUID
+) -> AsyncIterable[ServerSentEvent]:
+    async def notices() -> AsyncGenerator[ServerSentEvent]:
+        async with aclosing(service.bus.notices(types="orch.chat.*", runs=False)) as found:
+            async for notice in found:
+                if notice.event is None or notice.event.data.get("chat") != str(chat):
+                    continue
+                yield _sent(notice)
+
+    async for sent in guarded_stream(request, service, "orch.read", notices()):
+        yield sent
 
 
 def _sent(notice: BusNotice) -> ServerSentEvent:
