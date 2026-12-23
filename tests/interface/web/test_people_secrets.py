@@ -13,6 +13,7 @@ SQLite database, and the workspace's events (and any audit records).
 import base64
 import hashlib
 import logging
+import re
 import secrets
 import sqlite3
 import traceback
@@ -164,15 +165,28 @@ def write_headers(cookie: str) -> dict[str, str]:
     }
 
 
-def enable_all_logging(caplog: pytest.LogCaptureFixture) -> None:
-    """Every logger at DEBUG, propagating to the root that `caplog` captures."""
-    caplog.set_level(logging.DEBUG)
+@pytest.fixture
+def enable_all_logging(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    """Every logger at DEBUG, propagating to the root that `caplog` captures, and put back."""
     root = logging.getLogger()
+    previous_root_level = root.level
+    previous = [
+        (logger, logger.level, logger.propagate)
+        for logger in list(logging.root.manager.loggerDict.values())
+        if isinstance(logger, logging.Logger)
+    ]
+    caplog.set_level(logging.DEBUG)
     root.setLevel(logging.DEBUG)
-    for logger in list(logging.root.manager.loggerDict.values()):
-        if isinstance(logger, logging.Logger):
-            logger.setLevel(logging.DEBUG)
-            logger.propagate = True
+    for logger, _, _ in previous:
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = True
+    try:
+        yield
+    finally:
+        for logger, level, propagate in previous:
+            logger.setLevel(level)
+            logger.propagate = propagate
+        root.setLevel(previous_root_level)
 
 
 def _record_texts(record: logging.LogRecord) -> Iterator[str]:
@@ -184,8 +198,18 @@ def _record_texts(record: logging.LogRecord) -> Iterator[str]:
         yield record.exc_text
 
 
+_DIGITS: Final = re.compile(r"^[0-9]+$")
+
+
+def secret_in_text(secret: str, text: str) -> bool:
+    """Whether a secret is in a text; a six-digit code must stand alone, not inside a hash/time."""
+    if _DIGITS.fullmatch(secret) is not None:
+        return re.search(rf"(?<![0-9A-Za-z.]){re.escape(secret)}(?![0-9A-Za-z])", text) is not None
+    return secret in text
+
+
 def secret_in_logs(secret: str, records: list[logging.LogRecord]) -> bool:
-    return any(secret in text for record in records for text in _record_texts(record))
+    return any(secret_in_text(secret, text) for record in records for text in _record_texts(record))
 
 
 def assert_no_secret_logged(values: dict[str, str], records: list[logging.LogRecord]) -> None:
@@ -223,13 +247,14 @@ def assert_no_secret_in_databases(values: dict[str, str], paths: list[Path]) -> 
             continue
         for label, secret in values.items():
             for table, text in sqlite_texts(path):
-                assert secret not in text, f"the {label} appeared in {path.name}, table {table}"
+                assert not secret_in_text(secret, text), (
+                    f"the {label} appeared in {path.name}, table {table}"
+                )
 
 
 async def test_no_password_code_or_token_is_logged_or_stored(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, enable_all_logging: None
 ) -> None:
-    enable_all_logging(caplog)
     async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
         values: dict[str, str] = {}
 
@@ -666,7 +691,7 @@ async def test_no_password_code_or_token_is_logged_or_stored(
                 refused.text,
             )
             for label, secret in values.items():
-                assert secret not in refused.text, f"the {label} was echoed by {path}"
+                assert not secret_in_text(secret, refused.text), f"the {label} was echoed by {path}"
 
         # (A workspace request makes sure the default workspace database exists too.)
         sites = await client.get("/sites", headers=write_headers(sign_in_cookie))
@@ -689,10 +714,44 @@ async def test_no_password_code_or_token_is_logged_or_stored(
 
 
 def test_the_secret_check_finds_a_value_logged_on_purpose(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, enable_all_logging: None
 ) -> None:
-    enable_all_logging(caplog)
     logged_on_purpose = "logged-on-purpose-32.12-UNIQUE-0006"
     logger = logging.getLogger("udl.test.secrets")
     logger.debug("a value: %s", logged_on_purpose)
     assert secret_in_logs(logged_on_purpose, caplog.records)
+
+
+def test_a_digit_only_secret_is_found_on_its_own_in_a_text() -> None:
+    assert secret_in_text("123456", "the code is 123456")
+    assert secret_in_text("123456", "123456")
+    assert not secret_in_text("123456", "1234567")
+
+
+def test_a_digit_only_secret_is_not_found_inside_a_hash_or_a_time() -> None:
+    assert not secret_in_text("123456", "sha256:deadbeef123456cafe")
+    assert not secret_in_text("123456", "2026-12-24T06:30:12.123456+00:00")
+
+
+@pytest.fixture
+def probe_logger() -> Iterator[logging.Logger]:
+    logger = logging.getLogger("udl.test.secrets.probe")
+    original_level, original_propagate = logger.level, logger.propagate
+    logger.setLevel(logging.WARNING)
+    logger.propagate = False
+    try:
+        yield logger
+    finally:
+        try:
+            assert logger.level == logging.WARNING
+            assert logger.propagate is False
+        finally:
+            logger.setLevel(original_level)
+            logger.propagate = original_propagate
+
+
+def test_enable_all_logging_puts_every_logger_back(
+    probe_logger: logging.Logger, enable_all_logging: None
+) -> None:
+    assert probe_logger.level == logging.DEBUG
+    assert probe_logger.propagate is True
