@@ -27,8 +27,6 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 CONTAINERFILE = ROOT / "Containerfile"
 
-# The review workflow is pinned in a PR of its own (61.4): one that changes it gets no bot review.
-UNPINNED_WORKFLOWS = {"claude-review.yml"}
 # udl's own image: a deployment sets UDL_IMAGE to the build it wants.
 OWN_IMAGE = "${UDL_IMAGE:-ghcr.io/yelrom0/udl:latest}"
 
@@ -87,7 +85,7 @@ def _workflow(path: Path) -> _Workflow:
 
 
 def _workflows() -> list[Path]:
-    return sorted(path for path in WORKFLOWS.iterdir() if path.name not in UNPINNED_WORKFLOWS)
+    return sorted(WORKFLOWS.iterdir())
 
 
 @pytest.mark.parametrize("path", _workflows(), ids=lambda path: path.name)
