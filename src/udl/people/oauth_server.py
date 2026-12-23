@@ -61,6 +61,7 @@ REQUEST_CAPACITY: Final = 1024
 PER_ADDRESS_REQUESTS: Final = 20
 CLIENT_SWEEP: Final = timedelta(hours=24)
 SWEEP_INTERVAL: Final = timedelta(hours=1)
+EXPIRED_DEVICE_MEMORY: Final = 1024
 DEVICE_CLIENT: Final = "udl-cli"
 PUBLIC_AUTH_METHOD: Final = "none"
 ALLOWED_SCOPES: Final[tuple[TokenScope, ...]] = ("read", "write")
@@ -468,6 +469,7 @@ class OAuthServer:
         self._codes: dict[str, AuthorizationCode] = {}
         self._devices: dict[str, DevicePending] = {}
         self._device_codes: dict[str, str] = {}
+        self._expired_devices: dict[str, None] = {}
         self._documents: dict[str, _CachedDocument] = {}
         self._document_fetch_times: dict[str, list[datetime]] = {}
         self._document_in_flight = 0
@@ -985,6 +987,12 @@ class OAuthServer:
         for key in [key for key, one in self._devices.items() if one.expires_at <= now]:
             pending = self._devices.pop(key)
             self._device_codes.pop(pending.user_code, None)
+            self._remember_expired_device(key)
+
+    def _remember_expired_device(self, digest: str) -> None:
+        self._expired_devices[digest] = None
+        while len(self._expired_devices) > EXPIRED_DEVICE_MEMORY:
+            self._expired_devices.pop(next(iter(self._expired_devices)))
 
     async def exchange_code(
         self,
@@ -1382,7 +1390,9 @@ class OAuthServer:
         digest = hash_token(device_code)
         pending = self._devices.get(digest)
         if pending is None:
-            raise OAuthError("expired_token", "This device code has expired or is unknown")
+            if digest in self._expired_devices:
+                raise OAuthError("expired_token", "This device code has expired")
+            raise OAuthError("invalid_grant", "Unknown device code")
         if pending.denied:
             self._devices.pop(digest, None)
             self._device_codes.pop(pending.user_code, None)
@@ -1405,6 +1415,7 @@ class OAuthServer:
         pending.issued = True
         self._devices.pop(digest, None)
         self._device_codes.pop(pending.user_code, None)
+        self._remember_expired_device(digest)
         tokens = AccessTokens(self._hub, clock=self._clock)
         try:
             issued = await tokens.issue(

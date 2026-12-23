@@ -1302,7 +1302,30 @@ async def test_device_route_errors(tmp_path: Path) -> None:
                 "device_code": "unknown",
             },
         )
-        assert unknown.json()["error"] == "expired_token"
+        assert unknown.json()["error"] == "invalid_grant"
+
+
+async def test_an_expired_device_code_stays_expired_token_while_remembered(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, clock, _app):
+        started = await client.post(
+            "/oauth/device_authorization",
+            data={"client_id": "udl-cli", "scope": "read", "name": "old"},
+        )
+        assert started.status_code == 200, started.text
+        device_code = started.json()["device_code"]
+        await clock.advance(timedelta(minutes=10, seconds=1))
+        expired = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "client_id": "udl-cli",
+                "device_code": device_code,
+            },
+        )
+        assert expired.status_code == 400
+        assert expired.json()["error"] == "expired_token"
 
 
 # ---------------------------------------------------------------------------------------------
