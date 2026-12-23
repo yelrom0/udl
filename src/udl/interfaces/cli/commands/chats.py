@@ -21,9 +21,8 @@ from uuid import UUID
 import typer
 
 # Local Imports
-from udl.core.service import UDLService
 from udl.errors import UDLError
-from udl.interfaces.cli.common import run, stdout
+from udl.interfaces.cli.common import CLIService, run, stdout
 from udl.plugins.apps.orch.agents import AnAgentEvent
 from udl.plugins.apps.orch.chat import (
     ChatDecision,
@@ -70,7 +69,7 @@ def chat(
     if new == (chat_id is not None):
         raise typer.BadParameter("Give --chat <id>, or --new to start one, and not both.")
 
-    async def talk(service: UDLService) -> None:
+    async def talk(service: CLIService) -> None:
         await talk_loop(
             service,
             chat_id=chat_id,
@@ -86,7 +85,7 @@ def chat(
 
 
 async def talk_loop(
-    service: UDLService,
+    service: CLIService,
     *,
     chat_id: str | None,
     new: bool,
@@ -200,7 +199,7 @@ def _prompted(found: ChatInfo) -> None:
     stdout().print("allow (o)nce, for this (c)hat, or (d)eny?")
 
 
-async def _answered(service: UDLService, found: ChatInfo, request: UUID, line: str) -> None:
+async def _answered(service: CLIService, found: ChatInfo, request: UUID, line: str) -> None:
     """The person's line, as the answer to what the harness asked."""
     decision, message = decided(line)
     await service.call(
@@ -239,7 +238,7 @@ def decided(typed: str) -> tuple[ChatDecision, str]:
     return ChatDecision.DENY, typed.strip() or "Denied in the terminal."
 
 
-async def _read(service: UDLService, chat_id: str, *, limit: int) -> ChatInfo:
+async def _read(service: CLIService, chat_id: str, *, limit: int) -> ChatInfo:
     """The chat, as `orch_chat_get` answers it (a `UDLError` says what is wrong with the id)."""
     try:
         wanted = UUID(chat_id)
