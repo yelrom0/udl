@@ -14,7 +14,9 @@ import asyncio
 import enum
 import logging
 import re
+import shutil
 import sqlite3
+import sys
 import warnings
 from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
@@ -482,6 +484,208 @@ async def test_two_udls_open_an_old_postgres_database_at_once(postgres_url: str)
         await second.close()
 
 
+def sqlite_columns(database: Database, table_name: str) -> list[str]:
+    with raw_connection(database) as raw:
+        return [column["name"] for column in inspect(raw).get_columns(table_name)]
+
+
+async def test_two_udls_open_an_old_sqlite_file_at_once(tmp_path: Path) -> None:
+    template = tmp_path / "template.db"
+    agent = Agent.example().model_copy(update={"owner": None})
+    template_config = DBConnectionConfig(name="local", plugin="sqlite", url=f"sqlite:///{template}")
+    async with SQLitePlugin(template_config) as db:
+        await db.upsert_record(agent)
+        await make_old(db, Agent, "owner", [agent], forget=True)
+
+    for attempt in range(20):
+        path = tmp_path / f"old-{attempt}.db"
+        shutil.copyfile(template, path)
+        config = DBConnectionConfig(name="local", plugin="sqlite", url=f"sqlite:///{path}")
+        first, second = SQLitePlugin(config), SQLitePlugin(config)
+        try:
+            results = await asyncio.gather(
+                first.connect(), second.connect(), return_exceptions=True
+            )
+            assert results == [None, None], results
+            for db in (first, second):
+                assert await db.get_record(Agent, agent.id) == agent
+                found = await db.list_records(Agent, RecordQuery(where={"owner": None}))
+                assert [one.id for one in found] == [agent.id]
+        finally:
+            await first.close()
+            await second.close()
+        database = Database("sqlite", config)
+        columns = sqlite_columns(database, "record_orch_agent")
+        assert columns.count("owner") == 1, attempt
+
+
+async def test_two_udls_open_a_new_sqlite_file_at_once(tmp_path: Path) -> None:
+    for attempt in range(20):
+        path = tmp_path / f"new-{attempt}.db"
+        config = DBConnectionConfig(name="local", plugin="sqlite", url=f"sqlite:///{path}")
+        first, second = SQLitePlugin(config), SQLitePlugin(config)
+        try:
+            results = await asyncio.gather(
+                first.connect(), second.connect(), return_exceptions=True
+            )
+            assert results == [None, None], results
+            agent = Agent.example()
+            assert await first.upsert_record(agent) == agent
+            assert await second.get_record(Agent, agent.id) == agent
+        finally:
+            await first.close()
+            await second.close()
+        database = Database("sqlite", config)
+        columns = sqlite_columns(database, "record_orch_agent")
+        assert columns.count("owner") == 1, attempt
+
+
+_OPEN_SQLITE = """
+import asyncio
+import sys
+from pathlib import Path
+
+from udl.config import DBConnectionConfig
+from udl.db.records import RecordQuery
+from udl.plugins.apps.orch.records import Agent
+from udl.plugins.databases.sqlite import SQLitePlugin
+
+async def main() -> None:
+    start = Path(sys.argv[2])
+    while not start.exists():
+        await asyncio.sleep(0.001)
+    config = DBConnectionConfig(name="local", plugin="sqlite", url=sys.argv[1])
+    async with SQLitePlugin(config) as db:
+        await db.list_records(Agent, RecordQuery())
+
+asyncio.run(main())
+"""
+
+
+async def open_in_two_processes(tmp_path: Path, url: str) -> None:
+    start = tmp_path / f"start-{uuid4().hex}"
+    processes = [
+        await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            _OPEN_SQLITE,
+            url,
+            str(start),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        for _ in range(2)
+    ]
+    await asyncio.sleep(0.05)
+    start.write_text("go")
+    outputs = await asyncio.gather(*(process.communicate() for process in processes))
+    for process, (_, stderr) in zip(processes, outputs, strict=True):
+        assert process.returncode == 0, stderr.decode()
+
+
+async def test_two_udl_processes_open_an_old_sqlite_file_at_once(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    agent = Agent.example().model_copy(update={"owner": None})
+    config = DBConnectionConfig(name="local", plugin="sqlite", url=f"sqlite:///{path}")
+    async with SQLitePlugin(config) as db:
+        await db.upsert_record(agent)
+        await make_old(db, Agent, "owner", [agent], forget=True)
+
+    await open_in_two_processes(tmp_path, config.url)
+    columns = sqlite_columns(Database("sqlite", config), "record_orch_agent")
+    assert columns.count("owner") == 1
+
+
+async def test_two_udl_processes_open_a_new_sqlite_file_at_once(tmp_path: Path) -> None:
+    path = tmp_path / "new.db"
+    config = DBConnectionConfig(name="local", plugin="sqlite", url=f"sqlite:///{path}")
+    await open_in_two_processes(tmp_path, config.url)
+    columns = sqlite_columns(Database("sqlite", config), "record_orch_agent")
+    assert columns.count("owner") == 1
+
+
+async def test_an_up_to_date_sqlite_file_opens_while_another_connection_holds_the_write_lock(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "udl.db"
+    config = DBConnectionConfig(name="local", plugin="sqlite", url=f"sqlite:///{path}")
+    agent = Agent.example()
+    async with SQLitePlugin(config) as db:
+        await db.upsert_record(agent)
+
+    raw = sqlite3.connect(path, isolation_level=None, timeout=0.1)
+    try:
+        raw.execute("BEGIN IMMEDIATE")
+        db = SQLitePlugin(config)
+        try:
+            await asyncio.wait_for(db.connect(), timeout=2.0)
+            assert await db.get_record(Agent, agent.id) == agent
+        finally:
+            await db.close()
+    finally:
+        raw.rollback()
+        raw.close()
+
+
+async def test_a_long_index_name_is_created_and_opened_without_writes(postgres_url: str) -> None:
+    fresh = f"long_index_{uuid4().hex[:6]}"
+    try:
+
+        class LongIndex(Record):
+            kind = fresh
+            indexed = ("field_name_that_is_long_enough_for_the_index_to_exceed_63",)
+
+            field_name_that_is_long_enough_for_the_index_to_exceed_63: str = "example"
+
+            @classmethod
+            def example(cls) -> Self:
+                return cls()
+
+        table = record_table(LongIndex)
+        index_name = max(
+            (str(index.name) for index in table.indexes if index.name is not None), key=len
+        )
+        assert len(index_name) > 63
+        config = DBConnectionConfig(name="local", plugin="postgres", url=postgres_url)
+        example = LongIndex.example()
+        async with PostgresPlugin(config) as db:
+            await db.upsert_record(example)
+            await make_old_table(db, LongIndex, [example], drop_index=index_name)
+        async with PostgresPlugin(config) as db:
+            found = await db.list_records(
+                LongIndex,
+                RecordQuery(
+                    where={"field_name_that_is_long_enough_for_the_index_to_exceed_63": "example"}
+                ),
+            )
+            assert found == [example]
+            schema = await schema_of(db, table.name)
+            assert any(
+                columns == ("field_name_that_is_long_enough_for_the_index_to_exceed_63",)
+                for _, columns in schema.indexes
+            )
+        async with PostgresPlugin(config) as db:
+            statements: list[str] = []
+
+            def count(
+                conn: Connection,
+                cursor: Any,
+                statement: str,
+                parameters: Any,
+                context: Any,
+                executemany: bool,
+            ) -> None:
+                first = statement.split(None, 1)[0].upper() if statement.strip() else ""
+                if first in {"CREATE", "ALTER", "INSERT", "UPDATE", "DELETE", "DROP"}:
+                    statements.append(statement)
+
+            event.listen(db.engine.sync_engine, "before_cursor_execute", count)
+            await db.migrate()
+            assert statements == []
+    finally:
+        RECORD_KINDS.pop(fresh, None)
+
+
 async def test_a_duplicate_in_a_new_unique_rule_rolls_the_whole_migration_back(
     database: Database,
 ) -> None:
@@ -494,8 +698,16 @@ async def test_a_duplicate_in_a_new_unique_rule_rolls_the_whole_migration_back(
         await db.connect()
     await db.close()
 
-    assert "mark" in str(excinfo.value)
-    assert "names" not in str(excinfo.value)
+    message = str(excinfo.value)
+    assert "'local'" in message
+    assert "record_orch_name_rewrite" in message
+    assert "mark" in message
+    assert "names" not in message
+    assert excinfo.value.hint is not None
+    assert "'local'" in excinfo.value.hint
+    assert "record_orch_name_rewrite" in excinfo.value.hint
+    assert "mark" in excinfo.value.hint
+    assert "names" not in excinfo.value.hint
     with raw_connection(database) as raw:
         columns = [c["name"] for c in inspect(raw).get_columns("record_orch_name_rewrite")]
         assert "mark" not in columns
