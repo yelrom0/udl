@@ -751,6 +751,56 @@ async def test_credentials_in_the_middle_of_a_connection_never_mark_it(
     assert await needs_reauth_events(service) == []
 
 
+async def test_credentials_in_the_middle_of_a_reconnection_give_the_new_credentials(
+    service: UDLService, fakes: Fakes, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service.accounts.callback_url = "http://localhost/accounts/callback"
+    old = issued(fakes.server, clock)
+    before = await connected(service, "work", credentials=old)
+    assert before.connected_at is not None
+    handle = await service.accounts.handle(before)
+    await clock.advance(timedelta(seconds=1))
+    connection = await service.connect_account(
+        ConnectAccountRequest(
+            integration="fake", name="work", method=ConnectMethod.OAUTH, reconnect=True
+        )
+    )
+    assert connection.authorization_url is not None
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_set = service.secrets.set
+
+    async def wait_in_set(ref: SecretRef, value: SecretStr) -> None:
+        entered.set()
+        await release.wait()
+        await original_set(ref, value)
+
+    monkeypatch.setattr(service.secrets, "set", wait_in_set)
+    completing = asyncio.create_task(
+        service.accounts.complete(
+            callback_query(fakes.server.approve(connection.authorization_url))
+        )
+    )
+    await entered.wait()
+    middle = asyncio.create_task(handle.credentials())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not middle.done()
+    assert await needs_reauth_events(service) == []
+    release.set()
+    done = await completing
+    credentials = await middle
+
+    assert done.account.status is AccountStatus.CONNECTED
+    assert credentials is not None
+    assert credentials != old
+    found = await service.accounts.get("fake:work")
+    assert found.status is AccountStatus.CONNECTED
+    assert found.last_error is None
+    assert found.connected_at is not None and found.connected_at > before.connected_at
+    assert credentials == await (await service.accounts.handle(found)).credentials()
+    assert await needs_reauth_events(service) == []
+
+
 async def test_checking_an_account_still_being_connected_does_not_mark_it(
     service: UDLService,
 ) -> None:
