@@ -1495,7 +1495,7 @@ async def test_authorize_and_device_start_are_limited_per_address(tmp_path: Path
         assert refused_device.status_code == 429, refused_device.text
 
 
-async def test_waiting_requests_are_capped_per_address_and_refuse_when_full(
+async def test_waiting_requests_are_capped_per_address_and_evict_from_the_busiest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import udl.people.oauth_server as module
@@ -1522,12 +1522,69 @@ async def test_waiting_requests_are_capped_per_address_and_refuse_when_full(
         monkeypatch.setattr(module, "REQUEST_CAPACITY", 2)
         server._requests.clear()  # pyright: ignore[reportPrivateUsage]
         first = await server.authorize(params, address="10.0.0.1")
-        second = await server.authorize(params, address="10.0.0.2")
-        with pytest.raises(OAuthError) as error:
-            await server.authorize(params, address="10.0.0.3")
-        assert error.value.status == 429
-        assert first.request_id in server._requests  # pyright: ignore[reportPrivateUsage]
+        second = await server.authorize(params, address="10.0.0.1")
+        third = await server.authorize(params, address="10.0.0.2")
+        assert first.request_id not in server._requests  # pyright: ignore[reportPrivateUsage]
         assert second.request_id in server._requests  # pyright: ignore[reportPrivateUsage]
+        assert third.request_id in server._requests  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_ipv6_addresses_are_counted_by_their_64_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import udl.people.oauth_server as module
+
+    async with hub_client(tmp_path) as (client, _clock, app):
+        _hub(app)
+        await _add_user(_hub(app), "ada")
+        client_id = await _register(client)
+        _verifier, challenge = _pkce()
+        server: OAuthServer = app.state.oauth_server
+        params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": "http://localhost:12345/callback",
+            "state": "abc",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": f"{ORIGIN}/w/acme/mcp",
+            "scope": "read write",
+        }
+        for index in range(25):
+            await server.authorize(params, address=f"2001:db8:1:2::{index + 1}")
+        assert len(server._requests) == 20  # pyright: ignore[reportPrivateUsage]
+        monkeypatch.setattr(module, "REQUEST_CAPACITY", 2)
+        server._requests.clear()  # pyright: ignore[reportPrivateUsage]
+        first = await server.authorize(params, address="2001:db8:1:2::1")
+        second = await server.authorize(params, address="2001:db8:1:2::2")
+        third = await server.authorize(params, address="2001:db8:1:3::1")
+        assert first.request_id not in server._requests  # pyright: ignore[reportPrivateUsage]
+        assert second.request_id in server._requests  # pyright: ignore[reportPrivateUsage]
+        assert third.request_id in server._requests  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_device_requests_evict_from_the_busiest_address_when_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import udl.people.oauth_server as module
+
+    async with hub_client(tmp_path) as (_client, _clock, app):
+        _hub(app)
+        await _add_user(_hub(app), "ada")
+        server: OAuthServer = app.state.oauth_server
+        monkeypatch.setattr(module, "REQUEST_CAPACITY", 2)
+        first = await server.device_authorization(
+            client_id="udl-cli", scope="read", name="one", address="10.0.0.1"
+        )
+        second = await server.device_authorization(
+            client_id="udl-cli", scope="read", name="two", address="10.0.0.1"
+        )
+        third = await server.device_authorization(
+            client_id="udl-cli", scope="read", name="three", address="10.0.0.2"
+        )
+        assert first["user_code"] not in server._device_codes  # pyright: ignore[reportPrivateUsage]
+        assert second["user_code"] in server._device_codes  # pyright: ignore[reportPrivateUsage]
+        assert third["user_code"] in server._device_codes  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_document_fetches_are_limited_per_address_and_at_once(

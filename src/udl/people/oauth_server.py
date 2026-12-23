@@ -71,6 +71,35 @@ RELAY_ANYCAST: Final = ipaddress.ip_network("192.88.99.0/24")
 _WORKSPACE_PATH = re.compile(r"^/w/([^/]+)/mcp$")
 
 
+def _address_key(address: str) -> str:
+    """The address a rate limit counts: an IPv6 address by its /64, everything else itself."""
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if isinstance(parsed, ipaddress.IPv6Address):
+        if parsed.ipv4_mapped is not None:
+            return str(parsed.ipv4_mapped)
+        return str(ipaddress.ip_network((parsed, 64), strict=False))
+    return str(parsed)
+
+
+def _oldest_of_busiest[Item](
+    entries: Sequence[tuple[str, Item, datetime]],
+) -> Item | None:
+    """The oldest item in the address group holding the most items (ties: the older group)."""
+    groups: dict[str, list[tuple[datetime, Item]]] = {}
+    for key, item, oldest in entries:
+        groups.setdefault(key, []).append((oldest, item))
+    if not groups:
+        return None
+    busiest = min(
+        groups,
+        key=lambda key: (-len(groups[key]), min(at for at, _item in groups[key])),
+    )
+    return min(groups[busiest], key=lambda pair: pair[0])[1]
+
+
 class OAuthError(Exception):
     """An OAuth token-endpoint refusal, as RFC 6749 error codes."""
 
@@ -771,17 +800,22 @@ class OAuthServer:
         now = self._now()
         self._prune()
         own = [
-            one for one in self._requests.values() if one.address == address and not one.answered
+            one
+            for one in self._requests.values()
+            if _address_key(one.address) == _address_key(address) and not one.answered
         ]
         if len(own) >= PER_ADDRESS_REQUESTS:
             oldest = min(own, key=lambda one: one.expires_at)
             del self._requests[oldest.id]
         if len(self._requests) >= REQUEST_CAPACITY:
-            raise OAuthError(
-                "temporarily_unavailable",
-                "Too many waiting authorization requests: try again later",
-                429,
+            victim = _oldest_of_busiest(
+                [
+                    (_address_key(one.address), one.id, one.expires_at)
+                    for one in self._requests.values()
+                ]
             )
+            if victim is not None:
+                del self._requests[victim]
         request = AuthorizationRequest(
             id=uuid4(),
             client_id=client.client_id,
@@ -1240,17 +1274,25 @@ class OAuthServer:
             raise OAuthError("invalid_request", "name must be 1 to 80 printable characters")
         self._prune()
         now = self._now()
-        own = [one for one in self._devices.values() if one.address == address]
+        own = [
+            one
+            for one in self._devices.values()
+            if _address_key(one.address) == _address_key(address)
+        ]
         if len(own) >= PER_ADDRESS_REQUESTS:
             oldest = min(own, key=lambda one: one.expires_at)
             self._devices.pop(oldest.device_hash, None)
             self._device_codes.pop(oldest.user_code, None)
         if len(self._devices) >= REQUEST_CAPACITY:
-            raise OAuthError(
-                "temporarily_unavailable",
-                "Too many waiting device requests: try again later",
-                429,
+            victim = _oldest_of_busiest(
+                [
+                    (_address_key(one.address), one.device_hash, one.expires_at)
+                    for one in self._devices.values()
+                ]
             )
+            if victim is not None:
+                dropped = self._devices.pop(victim)
+                self._device_codes.pop(dropped.user_code, None)
         user_code = _new_user_code()
         while user_code in self._device_codes:
             user_code = _new_user_code()
