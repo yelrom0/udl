@@ -137,7 +137,7 @@ def _model[M: SQLModel](model_type: type[M], document: Document) -> M:
     return model_type.model_validate({**fields, "id": document["_id"]})
 
 
-def _field_names(value: list[Any] | None) -> set[str]:
+def _field_names(value: object) -> set[str]:
     """The field names in a stored `fields` list (anything else ignored)."""
     if not isinstance(value, list):
         return set()

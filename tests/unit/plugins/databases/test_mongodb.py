@@ -370,8 +370,6 @@ async def test_a_second_start_reads_no_documents_and_warns_once(
 async def test_a_unique_rule_old_documents_break_after_filling_is_a_database_error(
     mongodb_url: str,
 ) -> None:
-    from udl.db.records import Record
-
     marker = "value-that-must-not-be-shown-32.14"
 
     class UniqueOld(Record):
