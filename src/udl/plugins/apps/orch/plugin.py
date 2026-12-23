@@ -2605,9 +2605,6 @@ class Orch(AppPlugin[OrchSettings]):
             )
         return as_shape(Task, await tasks.save_task(found))
 
-    async def _may_size(self, task: stored.Task, *, sized: Size) -> None:
-        await self._may_plan(task, sized=sized)
-
     async def _may_plan(
         self, task: stored.Task, *, sized: Size | None = None, prioritize: bool = False
     ) -> None:
@@ -2739,9 +2736,7 @@ class Orch(AppPlugin[OrchSettings]):
         """A project's bugs (46.1), each with its report counts and when it was first and last
         seen, narrowed and ordered."""
         project = await self._project(request.project)
-        return await bug_ops.bugs(
-            self.records, project=project, request=request, clock=self.clock
-        )
+        return await bug_ops.bugs(self.records, project=project, request=request, clock=self.clock)
 
     async def bug_reports(self, request: BugReportsRequest) -> BugReports:
         """One bug's reports (46.1), oldest first."""
