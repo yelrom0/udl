@@ -9032,8 +9032,8 @@
         "description": "The `[hub.oauth]` table: whether remote MCP authorization is on, and how clients may\nregister.",
         "properties": {
           "enabled": {
-            "default": false,
-            "description": "Whether the hub's remote MCP OAuth authorization server is on (off by default).",
+            "default": true,
+            "description": "Whether the hub's remote MCP OAuth authorization server is on (on by default).",
             "title": "Enabled",
             "type": "boolean"
           },

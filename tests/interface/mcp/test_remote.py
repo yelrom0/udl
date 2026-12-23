@@ -135,7 +135,7 @@ def hub_server(tmp_path: Path) -> Generator[tuple[str, dict[str, str]]]:
 
 
 def _login(local: Harness, url: str, token: str) -> None:
-    result = CLI(local)("login", url, "--name", "prod", stdin=f"{token}\n")
+    result = CLI(local)("login", url, "--name", "prod", "--token", stdin=f"{token}\n")
     assert result.exit_code == 0, result.output
     assert token not in result.output
 
