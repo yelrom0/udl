@@ -171,6 +171,24 @@ class Record(SQLModel):
             found[name] = TypeAdapter[Any](annotation).validate_python(value)
         return found
 
+    @classmethod
+    def before(cls, values: Mapping[str, AwareDatetime]) -> dict[str, datetime]:
+        """`values` (a RecordQuery's before) as indexed datetime fields. Raises ValueError for a
+        field that is not indexed or not a datetime."""
+        found: dict[str, datetime] = {}
+        for name, value in values.items():
+            if name not in cls.indexed:
+                raise ValueError(
+                    f"{cls.kind} records are not looked up by {name!r} "
+                    f"(only by {', '.join(cls.indexed) or 'their id'})"
+                )
+            annotation = cls.model_fields[name].rebuild_annotation()
+            checked = TypeAdapter[Any](annotation).validate_python(value)
+            if not isinstance(checked, datetime):
+                raise ValueError(f"{cls.kind} records' {name!r} is not a time")
+            found[name] = checked
+        return found
+
 
 def record_kinds() -> list[type[Record]]:
     """Every kind of record (udl's and those defined since), by name."""
@@ -258,6 +276,8 @@ class RecordQuery(BaseModel):
 
     where: dict[str, Any] = pydantic.Field(default_factory=dict[str, Any])
     """Only those whose indexed fields have these values (None: those without one)."""
+    before: dict[str, AwareDatetime] = pydantic.Field(default_factory=dict[str, AwareDatetime])
+    """Only those whose indexed time fields are before these times."""
     since: AwareDatetime | None = None
     """Only those created at this time or later."""
     until: AwareDatetime | None = None
