@@ -694,7 +694,7 @@ def main(
             if hub:
                 # (A hub's serve refuses a database `udl hub init` has not made; the harness
                 # makes it in its own home, as a person would before serving.)
-                subprocess.run(  # noqa: S603 - (the harness's own command)
+                subprocess.run(
                     [sys.executable, "-m", "udl", "hub", "init"],
                     cwd=ROOT,
                     env=environment(config, home),

@@ -117,9 +117,7 @@ def test_a_hub_config_enables_the_hub_and_its_database(tmp_path: Path) -> None:
 
     assert "[hub]\nenabled = true" in text
     assert 'public_url = "http://localhost:9123"' in text
-    assert (
-        f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"' in text
-    )
+    assert f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"' in text
     assert "[[hub.db]]" in text
     assert f'url = "sqlite:///{tmp_path / "hub.db"}"' in text
 
