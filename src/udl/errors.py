@@ -82,6 +82,19 @@ class UDLError(Exception):
         return ErrorInfo(code=self.code, message=self.message, hint=self.hint)
 
 
+class RequestTooLarge(UDLError):
+    """A request's body is larger than this route allows."""
+
+    code = ErrorCode.REQUEST_TOO_LARGE
+
+
+class ServerBusy(UDLError):
+    """Too much request body is being held right now; retry shortly."""
+
+    code = ErrorCode.SERVER_BUSY
+    retryable = True
+
+
 class ConfigError(UDLError):
     """The config file or UDL_* environment variables are invalid."""
 
