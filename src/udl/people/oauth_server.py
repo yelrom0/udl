@@ -226,8 +226,6 @@ def is_public_address(value: str) -> bool:
 
 async def resolve_public_addresses(host: str, port: int) -> list[str]:
     """The addresses of `host`; raises OAuthFetchError when any is not public."""
-    import asyncio
-
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -831,7 +829,7 @@ class OAuthServer:
             address=address,
         )
         self._requests[request.id] = request
-        client = await self.note_client_used(client)
+        await self.note_client_used(client)
         return AuthorizeStart(redirect_url=f"/ui/authorize#{request.id}", request_id=request.id)
 
     def _error_redirect(
@@ -1052,7 +1050,7 @@ class OAuthServer:
         if found.reused:
             await self._hub.delete_record(OAuthGrant, grant.id)
             raise OAuthError("invalid_grant", "This authorization code was already used")
-        client = await self.note_client_used(client)
+        await self.note_client_used(client)
         return response
 
     async def _new_grant(
@@ -1154,7 +1152,7 @@ class OAuthServer:
                 }
             )
             if await self._hub.swap_record(grant, updated):
-                client = await self.note_client_used(client)
+                await self.note_client_used(client)
                 return {
                     "access_token": access,
                     "token_type": "Bearer",
