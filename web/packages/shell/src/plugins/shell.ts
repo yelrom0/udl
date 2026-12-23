@@ -30,7 +30,7 @@ export function registerPlugin(info: UIPluginInfo): void {
 			title: item.title,
 			to: `/p/${info.name}/${item.route}`,
 			route: item.route,
-			area: info.plugin ?? info.name,
+			area: info.plugin ?? null,
 			...(item.icon === null || item.icon === undefined ? {} : { icon: item.icon }),
 		});
 	}

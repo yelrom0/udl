@@ -7,15 +7,25 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
+import { landingPath } from "../people/nav";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
+import { plugins } from "../stores/plugins";
 import { SignInError, session, signIn } from "../stores/session";
+
+/** Where this person's navigation says to go now: the dashboard if readable, else the first
+ * page they may read, else Account. */
+function landing(): string {
+	const { viewer, reads, hubAdmin } = usePeople.getState();
+	const { nav, manifests } = plugins.getState();
+	return landingPath(nav, manifests, reads, hubAdmin, viewer === "person");
+}
 
 export const Route = createFileRoute("/login")({
 	beforeLoad: () => {
-		// (A page already signed in has nothing to do here: the dashboard is where it goes.)
+		// (A page already signed in has nothing to do here: it goes on to where it may read.)
 		if (session.getState().state === "signed-in") {
-			throw redirect({ to: "/" });
+			throw redirect({ to: landing() });
 		}
 	},
 	component: LoginPage,
@@ -119,7 +129,7 @@ function HubLogin() {
 
 	const goOn = async () => {
 		await usePeople.getState().identify();
-		void navigate({ to: "/" });
+		void navigate({ to: landing() });
 	};
 
 	const signInWithPassword = () => {

@@ -7,7 +7,7 @@ import { BASE } from "../router";
 import { routeTree } from "../routeTree.gen";
 import { setGenerated } from "../stores/generated";
 import { clear } from "../stores/live";
-import { plugins } from "../stores/plugins";
+import { plugins, setPlugins, type UIPluginInfo } from "../stores/plugins";
 import { session } from "../stores/session";
 import { QuietEventSource, startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import type { Account } from "./api";
@@ -146,7 +146,7 @@ beforeEach(() => {
 	localStorage.clear();
 	registerPlugins([]);
 	setGenerated(null, null);
-	plugins.setState({ counts: {}, loaded: true });
+	plugins.setState({ counts: {}, loaded: true, manifests: [], problems: [], errors: [] });
 	shellRegistry.nav.length = 0;
 });
 
@@ -332,6 +332,172 @@ describe("signing in to a hub", () => {
 			code: "123456",
 		});
 		expect(session.getState().state).toBe("signed-in");
+	});
+
+	it("lands a guest without the dashboard on their first readable page", async () => {
+		let signedIn = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "gina" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["events"] }));
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		const router = draw("/ui/login");
+
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "gina" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		await waitFor(() => expect(router.state.location.pathname.endsWith("/events")).toBe(true));
+		expect(await screen.findByRole("heading", { level: 1, name: "Events" })).toBeTruthy();
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
+	});
+
+	it("lands a guest with no readable pages on their account", async () => {
+		let signedIn = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "gina" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: [] }));
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		const router = draw("/ui/login");
+
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "gina" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		await waitFor(() => expect(router.state.location.pathname.endsWith("/account")).toBe(true));
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
+	});
+
+	it("goes to the account when the plugin list has not loaded and only plugin pages are readable", async () => {
+		let signedIn = false;
+		plugins.setState({ loaded: false });
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "gina" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["orch"] }));
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		const router = draw("/ui/login");
+
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "gina" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		await waitFor(() => expect(router.state.location.pathname.endsWith("/account")).toBe(true));
+	});
+
+	it("sends a signed-in guest from /login to their first readable page", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["events"] }));
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		const router = draw("/ui/login");
+
+		await waitFor(() => expect(router.state.location.pathname.endsWith("/events")).toBe(true));
+		expect(await screen.findByRole("heading", { level: 1, name: "Events" })).toBeTruthy();
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
+	});
+
+	it("sends a signed-in guest with no readable pages from /login to Account", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: [] }));
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		const router = draw("/ui/login");
+
+		await waitFor(() => expect(router.state.location.pathname.endsWith("/account")).toBe(true));
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
+	});
+
+	it("sends a signed-in guest from /login to a readable plugin page", async () => {
+		const orch: UIPluginInfo = {
+			name: "orch",
+			version: "0.1.0",
+			base_url: "/ui/plugins/orch/",
+			entry_url: "/ui/plugins/orch/index.js",
+			styles: [],
+			isolation: "none",
+			contributes: { nav: [{ title: "Board", route: "board" }] },
+			plugin: "orch",
+		};
+		setPlugins([orch], []);
+		registerPlugins([orch]);
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["orch"] }));
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		const router = draw("/ui/login");
+
+		await waitFor(() =>
+			expect(router.state.location.pathname.endsWith("/p/orch/board")).toBe(true),
+		);
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
 	});
 
 	it("shows the server's refusal and when to try again", async () => {
@@ -1021,6 +1187,32 @@ describe("the account page", () => {
 		hubAccount({ reads: [] });
 		draw("/ui/p/orch/");
 		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
+	});
+
+	it("a UI-only plugin's page is open to everybody and stays in the navigation", async () => {
+		const uiOnly: UIPluginInfo = {
+			name: "pages",
+			version: "0.1.0",
+			base_url: "/ui/plugins/pages/",
+			entry_url: "/ui/plugins/pages/index.js",
+			styles: [],
+			isolation: "shadow",
+			contributes: { nav: [{ title: "Pages", route: "home" }] },
+			plugin: null,
+		};
+		setPlugins([uiOnly], []);
+		registerPlugins([uiOnly]);
+		hubAccount({ reads: [] });
+		draw("/ui/p/pages/");
+		expect(await screen.findByRole("link", { name: "Pages" })).toBeTruthy();
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
+	});
+
+	it("shows the usual not-found page for an address that does not exist", async () => {
+		hubAccount({ reads: ["downloads"] });
+		draw("/ui/nowhere");
+		expect(await screen.findByText("Not Found")).toBeTruthy();
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
 	});
 
 	it("opens no events stream without events.read, and reloads lists when the page comes back", async () => {

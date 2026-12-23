@@ -67,6 +67,16 @@ describe("registering a plugin", () => {
 		expect(shellRegistry.nav[0]?.area).toBe("gmail");
 	});
 
+	it("gives a UI-only plugin's pages the null area, so everybody may open them", () => {
+		registerPlugin({ ...GMAIL, name: "templar", plugin: null });
+
+		expect(shellRegistry.nav.map((item) => item.to)).toEqual([
+			"/p/templar/inbox",
+			"/p/templar/sent",
+		]);
+		expect(shellRegistry.nav[0]?.area).toBeNull();
+	});
+
 	it("puts each of its contributions under the key its point uses", () => {
 		registerPlugin(GMAIL);
 

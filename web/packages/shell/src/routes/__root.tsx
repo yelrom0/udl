@@ -24,7 +24,7 @@ import { HeaderPoint } from "../components/HeaderPoint";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { startLive } from "../live/connection";
-import { ACCOUNT_PAGE, pageArea } from "../people/nav";
+import { mayReadArea, pageArea, visiblePages } from "../people/nav";
 import { usePeople } from "../people/store";
 import { useLive } from "../stores/live";
 import { useNav, usePlugins } from "../stores/plugins";
@@ -70,17 +70,9 @@ function Layout() {
 	// key and a hub admin see all of them.)
 	const isPerson = viewer === "person";
 	const area = pageArea(path, pages, manifests);
-	const mayRead =
-		!isPerson || hubAdmin || area === null || (area !== undefined && reads.includes(area));
-	const shownPages = isPerson
-		? [
-				...pages.filter(
-					(page) => hubAdmin || (page.area !== undefined && reads.includes(page.area)),
-				),
-				ACCOUNT_PAGE,
-			]
-		: pages;
-	const canReadEvents = !isPerson || hubAdmin || reads.includes("events");
+	const mayRead = mayReadArea(area, reads, hubAdmin, isPerson);
+	const shownPages = visiblePages(pages, reads, hubAdmin, isPerson);
+	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
 
 	useEffect(() => {
 		applyTheme(theme);

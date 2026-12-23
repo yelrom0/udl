@@ -18,7 +18,6 @@ interface PeopleStore {
 	reads: readonly string[];
 	loadMethods: () => Promise<boolean>;
 	identify: () => Promise<Viewer>;
-	setPerson: (hubAdmin: boolean) => void;
 	resetViewer: () => void;
 	resetPeople: () => void;
 }
@@ -82,10 +81,6 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			set({ identifyError: peopleApi.said(error) });
 			return "unknown";
 		}
-	},
-
-	setPerson: (hubAdmin: boolean) => {
-		set({ viewer: "person", hubAdmin, reads: [], identifyError: null });
 	},
 
 	resetViewer: () => {
