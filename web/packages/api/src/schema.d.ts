@@ -4647,6 +4647,14 @@ export interface components {
         };
         ByteSize: number | string;
         /**
+         * CLISettings
+         * @description The [cli] table: what the command line does by default.
+         */
+        CLISettings: {
+            /** Hub */
+            hub?: string | null;
+        };
+        /**
          * CandidateSource
          * @description Why a downloader was tried on a URL.
          * @enum {string}
@@ -11609,6 +11617,7 @@ export interface components {
             };
             automations?: components["schemas"]["AutomationsSettings"];
             browser?: components["schemas"]["BrowserSettings"];
+            cli?: components["schemas"]["CLISettings"];
             /** Cookies From Browser */
             cookies_from_browser?: string | null;
             db?: components["schemas"]["DBSettings"];
