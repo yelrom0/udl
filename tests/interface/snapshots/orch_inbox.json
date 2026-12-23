@@ -1,5 +1,6 @@
 {
   "project": "udl",
+  "who": "all",
   "merge": {
     "ready": [],
     "coming": [],
