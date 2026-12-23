@@ -8,6 +8,7 @@ access token in the secret store (32.6).
 """
 
 # System Imports
+import contextlib
 import sys
 from typing import Annotated
 
@@ -16,7 +17,7 @@ import typer
 from pydantic import SecretStr, ValidationError
 
 # Local Imports
-from udl.errors import ConfigError, DoesNotExist
+from udl.errors import ConfigError, DoesNotExist, NotAllowed
 from udl.interfaces.cli.common import Runtime, fail, run_async, usage_error
 from udl.interfaces.remote import (
     RemoteHub,
@@ -80,7 +81,10 @@ def login(
         try:
             remote = RemoteService(hub, SecretStr(token), operations=local.operations)
             async with remote:
-                await remote.call("get_status", {})
+                # (The hub knew the token and refused the operation: a valid token whose role,
+                # scopes or policy allow nothing yet (a plain member before 32.7).)
+                with contextlib.suppress(NotAllowed):
+                    await remote.call("get_status", {})
             await save_hub(local.db, hub)
             await local.secrets.set(token_ref(hub.name), SecretStr(token))
         finally:
