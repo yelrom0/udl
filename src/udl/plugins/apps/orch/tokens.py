@@ -34,7 +34,6 @@ from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError
 from udl.interfaces.security import AGENT_PREFIX
 from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.chat import chat_secret_ref
 from udl.plugins.apps.orch.managers import switched_on
@@ -306,7 +305,7 @@ class OrchTokens:
             log.info("a call with the chat %s's token, for %s", chat.id, chat.owner)
             return Principal(
                 kind=PrincipalKind.CHAT,
-                name=names.normalize(kept.owner),
+                name=kept.owner,
                 chat=kept.chat,
                 credential=str(kept.id),
             )

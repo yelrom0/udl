@@ -166,6 +166,19 @@ async def test_chat_for_finds_a_chats_own_token_and_refuses_another(
         await chat_for(records, other.id, own)
 
 
+async def test_a_chat_with_the_old_spelling_belongs_to_nobody_before_the_rewrite(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.plugins.apps.orch.plugin import chat_for
+
+    service, _ = hub_service
+    records = AppRecords(service.db)
+    chat = await records.save(Chat(owner="human:alice", runner="fake"))
+    who = Principal(kind=PrincipalKind.USER, name="alice")
+    with pytest.raises(DoesNotExist, match=r"There is no chat"):
+        await chat_for(records, chat.id, who)
+
+
 async def test_a_member_called_owner_does_not_get_the_owners_chat(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:

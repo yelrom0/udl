@@ -4399,10 +4399,8 @@ async def chat_for(
     person = _behind(who)
     if person is not None and person.kind is principals.PrincipalKind.USER:
         handle = _name_of(person)
-        if handle != "owner":
-            expected = names.make(handle)
-            if found.owner in await name_rewrite.matching_values(records, expected):
-                return found
+        if handle != "owner" and found.owner == names.make(handle):
+            return found
     raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.")
 
 
