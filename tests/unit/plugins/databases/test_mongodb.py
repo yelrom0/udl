@@ -244,26 +244,25 @@ async def test_a_field_another_udl_wrote_meanwhile_is_kept(
     old = old_note(record, "status")
     with raw(mongodb_url) as client:
         client.get_default_database()["record_test_note"].insert_one(old)
-    original = AsyncCollection[dict[str, Any]].update_one
+    original = AsyncCollection[dict[str, Any]].bulk_write
     wrote = False
 
-    async def update_one_with_other_udl(
+    async def bulk_write_with_other_udl(
         self: AsyncCollection[dict[str, Any]],
-        query: dict[str, Any],
-        update: dict[str, Any],
+        requests: Any,
         *args: Any,
         **kwargs: Any,
     ) -> Any:
         nonlocal wrote
-        if not wrote and "status" in update.get("$set", {}):
+        if not wrote:
             wrote = True
             with raw(mongodb_url) as client:
                 client.get_default_database()["record_test_note"].update_one(
                     {"_id": str(record.id)}, {"$set": {"status": "done"}}
                 )
-        return await original(self, query, update, *args, **kwargs)
+        return await original(self, requests, *args, **kwargs)
 
-    monkeypatch.setattr(AsyncCollection, "update_one", update_one_with_other_udl)
+    monkeypatch.setattr(AsyncCollection, "bulk_write", bulk_write_with_other_udl)
 
     async with MongoDBPlugin(connection(mongodb_url)) as db:
         found = await db.get_record(Note, record.id)
@@ -312,3 +311,99 @@ async def test_an_up_to_date_database_gets_no_update(
         pass
 
     assert "update" not in listener.names
+
+
+class _CommandsOn(CommandListener):
+    def __init__(self) -> None:
+        self.events: list[CommandStartedEvent] = []
+
+    def started(self, event: CommandStartedEvent) -> None:
+        self.events.append(event)
+
+    def succeeded(self, event: CommandSucceededEvent) -> None:
+        del event
+
+    def failed(self, event: CommandFailedEvent) -> None:
+        del event
+
+
+async def test_a_second_start_reads_no_documents_and_warns_once(
+    mongodb_url: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    good = Note(topic="inbox", slug="good-once", due=T0, created_at=T0, updated_at=T0)
+    bad_id = uuid4()
+    with raw(mongodb_url) as client:
+        client.get_default_database()["record_test_note"].insert_many(
+            [
+                old_note(good, "status"),
+                {"_id": str(bad_id), "topic": "inbox", "slug": "bad", "count": "not-a-number"},
+            ]
+        )
+    with caplog.at_level(logging.WARNING, logger="udl.plugins.databases.mongodb"):
+        async with MongoDBPlugin(connection(mongodb_url)):
+            pass
+    warnings = [one for one in caplog.records if "could not be read" in one.getMessage()]
+    assert len(warnings) == 1
+
+    listener = _CommandsOn()
+    original = pymongo.AsyncMongoClient
+
+    def client_with_listener(*args: Any, **kwargs: Any) -> Any:
+        kwargs["event_listeners"] = [listener]
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pymongo, "AsyncMongoClient", client_with_listener)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="udl.plugins.databases.mongodb"):
+        async with MongoDBPlugin(connection(mongodb_url)):
+            pass
+    assert not [one for one in caplog.records if "could not be read" in one.getMessage()]
+    finds = [
+        event
+        for event in listener.events
+        if event.command_name == "find" and event.command.get("find") == "record_test_note"
+    ]
+    assert finds == []
+    assert "update" not in [event.command_name for event in listener.events]
+
+
+async def test_a_unique_rule_old_documents_break_after_filling_is_a_database_error(
+    mongodb_url: str,
+) -> None:
+    from udl.db.records import Record
+
+    marker = "value-that-must-not-be-shown-32.14"
+
+    class UniqueOld(Record):
+        kind = "test_unique_old_fill"
+        indexed = ("code",)
+        unique = (("code",),)
+
+        code: str = marker
+
+        @classmethod
+        def example(cls) -> UniqueOld:
+            return cls()
+
+    with raw(mongodb_url) as client:
+        collection = client.get_default_database()["record_test_unique_old_fill"]
+        collection.insert_many(
+            [
+                {"_id": str(uuid4()), "created_at": T0.isoformat(), "updated_at": T0.isoformat()},
+                {"_id": str(uuid4()), "created_at": T0.isoformat(), "updated_at": T0.isoformat()},
+            ]
+        )
+
+    db = MongoDBPlugin(connection(mongodb_url))
+    try:
+        with pytest.raises(DatabaseError) as caught:
+            await db.connect()
+    finally:
+        await db.close()
+
+    message = str(caught.value)
+    assert "shared" in message
+    assert "record_test_unique_old_fill" in message
+    assert "code" in message
+    assert caught.value.hint is not None and "Remove one" in caught.value.hint
+    assert marker not in message

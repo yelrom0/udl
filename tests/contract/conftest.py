@@ -9,7 +9,7 @@ it (by entry point), on a fresh, empty database
 
 # System Imports
 import enum
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 # Package Imports
@@ -18,15 +18,17 @@ from pymongo import AsyncMongoClient
 from sqlalchemy import Column, Connection, Index, MetaData, Table, UniqueConstraint
 
 # Local Imports
-from support.databases import CONNECTIONS
+from support.databases import CONNECTIONS, OlderRecordHook
 from udl.config import DBConnectionConfig
 from udl.db.records import Record
 from udl.plugins.databases.base import DatabasePlugin
-from udl.plugins.databases.mongodb import MongoDBPlugin
+from udl.plugins.databases.mongodb import (
+    _FILL_COLLECTION,  # pyright: ignore[reportPrivateUsage]
+    MongoDBPlugin,
+    _collection,  # pyright: ignore[reportPrivateUsage]
+)
 from udl.plugins.databases.sqlalchemy import SQLAlchemyDatabase, record_table
 from udl.plugins.registry import DATABASES, PluginRegistry
-
-type _StoreOlder = Callable[[DatabasePlugin, type[Record], Record, Sequence[str]], Awaitable[None]]
 
 
 @pytest.fixture(params=sorted(CONNECTIONS))
@@ -96,59 +98,72 @@ def _older_table(table: Table, missing: Sequence[str]) -> Table:
     return old
 
 
-async def _store_older_memory(
-    db: DatabasePlugin, kind: type[Record], record: Record, missing: Sequence[str]
-) -> None:
-    del db, kind, record, missing
-    pytest.skip("memory stores whole models, so a record cannot lack an indexed field")
+def _store_older_memory(db: DatabasePlugin) -> OlderRecordHook:
+    del db
+
+    async def store(kind: type[Record], record: Record, missing: Sequence[str]) -> None:
+        del kind, record, missing
+        pytest.skip("memory stores whole models, so a record cannot lack an indexed field")
+
+    return store
 
 
-async def _store_older_sql(
-    db: DatabasePlugin, kind: type[Record], record: Record, missing: Sequence[str]
-) -> None:
+def _store_older_sql(db: DatabasePlugin) -> OlderRecordHook:
     """Rebuild the kind's table as an older udl made it and insert `record` into it."""
     if not isinstance(db, SQLAlchemyDatabase):
         raise TypeError(f"{db.name} is not a SQL database")
-    table = record_table(kind)
 
-    def change(conn: Connection) -> None:
-        old = _older_table(table, missing)
-        table.drop(conn)
-        old.create(conn)
-        data = record.model_dump(mode="json", include=set(record.own_fields()))
-        for name in missing:
-            data.pop(name, None)
-        values: dict[str, Any] = {
-            "id": record.id,
-            "created_at": record.created_at,
-            "updated_at": record.updated_at,
-            "data": data,
-        }
-        for field in kind.indexed:
-            if field not in missing:
-                values[field] = _column_value(getattr(record, field))
-        conn.execute(old.insert().values(values))
+    async def store(kind: type[Record], record: Record, missing: Sequence[str]) -> None:
+        table = record_table(kind)
 
-    async with db.engine.begin() as conn:
-        await conn.run_sync(change)
+        def change(conn: Connection) -> None:
+            old = _older_table(table, missing)
+            table.drop(conn)
+            old.create(conn)
+            data = record.model_dump(mode="json", include=set(record.own_fields()))
+            for name in missing:
+                data.pop(name, None)
+            values: dict[str, Any] = {
+                "id": record.id,
+                "created_at": record.created_at,
+                "updated_at": record.updated_at,
+                "data": data,
+            }
+            for field in kind.indexed:
+                if field not in missing:
+                    values[field] = _column_value(getattr(record, field))
+            conn.execute(old.insert().values(values))
+
+        async with db.engine.begin() as conn:
+            await conn.run_sync(change)
+
+    return store
 
 
-async def _store_older_mongodb(
-    db: DatabasePlugin, kind: type[Record], record: Record, missing: Sequence[str]
-) -> None:
+def _store_older_mongodb(db: DatabasePlugin) -> OlderRecordHook:
     """Store `record` as the plugin does, then remove the missing indexed fields."""
     if not isinstance(db, MongoDBPlugin):
         raise TypeError(f"{db.name} is not a MongoDB database")
-    await db.upsert_record(record)
-    client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(db.connection.url)
-    try:
-        collection = client.get_default_database()[f"record_{kind.kind}"]
-        await collection.update_one({"_id": str(record.id)}, {"$unset": dict.fromkeys(missing, "")})
-    finally:
-        await client.close()
+
+    async def store(kind: type[Record], record: Record, missing: Sequence[str]) -> None:
+        await db.upsert_record(record)
+        client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(db.connection.url)
+        try:
+            database = client.get_default_database()
+            collection = database[_collection(kind)]
+            await collection.update_one(
+                {"_id": str(record.id)}, {"$unset": dict.fromkeys(missing, "")}
+            )
+            await database[_FILL_COLLECTION].update_one(
+                {"_id": kind.kind}, {"$pull": {"fields": {"$in": list(missing)}}}
+            )
+        finally:
+            await client.close()
+
+    return store
 
 
-_STORE_OLDER: dict[str, _StoreOlder] = {
+_STORE_OLDER: dict[str, Callable[[DatabasePlugin], OlderRecordHook]] = {
     "memory": _store_older_memory,
     "sqlite": _store_older_sql,
     "postgres": _store_older_sql,
@@ -157,13 +172,6 @@ _STORE_OLDER: dict[str, _StoreOlder] = {
 
 
 @pytest.fixture
-def store_older(
-    connection: DBConnectionConfig, db: DatabasePlugin
-) -> Callable[[type[Record], Record, Sequence[str]], Awaitable[None]]:
+def store_older(connection: DBConnectionConfig, db: DatabasePlugin) -> OlderRecordHook:
     """A hook that stores a record as an older udl did, without the named indexed fields."""
-    hook = _STORE_OLDER[connection.plugin]
-
-    async def store(kind: type[Record], record: Record, missing: Sequence[str]) -> None:
-        await hook(db, kind, record, missing)
-
-    return store
+    return _STORE_OLDER[connection.plugin](db)
