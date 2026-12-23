@@ -65,7 +65,8 @@ export async function holdInbox(page: Page): Promise<HeldInbox> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// A hub, invitations, passkeys' TOTP and OAuth (shared by oauth.spec.ts and phase32.spec.ts)
+// A hub, invitations, passkeys, TOTP and OAuth (shared by people.spec.ts, oauth.spec.ts and
+// phase32.spec.ts)
 // ---------------------------------------------------------------------------------------------
 
 /** The hub harness's address and its control API, from the environment Playwright gave the run. */
@@ -183,14 +184,51 @@ export async function acceptPasswordInvite(
 	await page.getByLabel("Code from your authenticator app").fill(totp(secret));
 	await page.getByRole("button", { name: "Create account" }).click();
 	await expect(page.getByRole("heading", { name: "You're in" })).toBeVisible();
-	const codes = await page
-		.getByRole("list", { name: "Recovery codes" })
-		.getByRole("listitem")
-		.allTextContents();
+	const list = page.getByRole("list", { name: "Recovery codes" });
+	await expect(list).toBeVisible();
+	await expect(page.getByRole("button", { name: "Copy" })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Download" })).toBeVisible();
+	const codes = await list.getByRole("listitem").allTextContents();
 	expect(codes.length).toBeGreaterThan(0);
 	await page.getByRole("button", { name: "I've saved my recovery codes" }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 	return codes;
+}
+
+/** Seed an orch project in a workspace and, when `user` is given, that person's viewer role. */
+export async function seedProject(
+	page: Page,
+	url: string,
+	workspace: string,
+	project: string,
+	feature: string,
+	featureTitle: string,
+	taskTitle: string,
+	user?: string,
+): Promise<void> {
+	const controls = hub().controls;
+	const made = await fetch(`${controls}/project`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({
+			workspace,
+			name: project,
+			title: project,
+			...(user === undefined ? {} : { user, role: "viewer" }),
+		}),
+	});
+	expect(made.status, await made.text()).toBe(200);
+	const key = { "X-API-Key": API_KEY };
+	const featureAnswer = await page.request.post(`${url}/plugins/orch/set_feature`, {
+		headers: key,
+		data: { project, key: feature, title: featureTitle },
+	});
+	expect(featureAnswer.ok(), await featureAnswer.text()).toBe(true);
+	const taskAnswer = await page.request.post(`${url}/plugins/orch/set_task`, {
+		headers: key,
+		data: { project, key: `${feature}.1`, feature, title: taskTitle },
+	});
+	expect(taskAnswer.ok(), await taskAnswer.text()).toBe(true);
 }
 
 /** Sign out from the account page's button. */

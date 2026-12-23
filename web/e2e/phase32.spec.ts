@@ -3,9 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import {
-	API_KEY,
 	acceptPasswordInvite,
 	addVirtualAuthenticator,
 	hub,
@@ -15,6 +14,7 @@ import {
 	registerClient,
 	SIGNED_OUT,
 	section,
+	seedProject,
 	signOut,
 	startAuthorization,
 	unique,
@@ -30,41 +30,6 @@ import {
 test.use({ storageState: SIGNED_OUT });
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-
-async function seedProject(
-	page: Page,
-	url: string,
-	workspace: string,
-	project: string,
-	feature: string,
-	featureTitle: string,
-	taskTitle: string,
-	user?: string,
-): Promise<void> {
-	const controls = hub().controls;
-	const made = await fetch(`${controls}/project`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({
-			workspace,
-			name: project,
-			title: project,
-			...(user === undefined ? {} : { user, role: "viewer" }),
-		}),
-	});
-	expect(made.status, await made.text()).toBe(200);
-	const key = { "X-API-Key": API_KEY };
-	const featureAnswer = await page.request.post(`${url}/plugins/orch/set_feature`, {
-		headers: key,
-		data: { project, key: feature, title: featureTitle },
-	});
-	expect(featureAnswer.ok(), await featureAnswer.text()).toBe(true);
-	const taskAnswer = await page.request.post(`${url}/plugins/orch/set_task`, {
-		headers: key,
-		data: { project, key: `${feature}.1`, feature, title: taskTitle },
-	});
-	expect(taskAnswer.ok(), await taskAnswer.text()).toBe(true);
-}
 
 function runCli(
 	args: string[],
@@ -283,7 +248,8 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 		expect(returned.searchParams.get("state")).toBe("phase32-oauth");
 
 		const exchange = await playwright.request.newContext({ baseURL: url });
-		let accessToken: string;
+		let accessToken = "";
+		let refreshToken = "";
 		try {
 			const exchanged = await exchange.post(serverMetadata.token_endpoint, {
 				form: {
@@ -297,7 +263,14 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 			});
 			const exchangedText = await exchanged.text();
 			expect(exchanged.status(), exchangedText).toBe(200);
-			accessToken = (JSON.parse(exchangedText) as { access_token: string }).access_token;
+			const granted = JSON.parse(exchangedText) as {
+				access_token: string;
+				refresh_token: string;
+			};
+			accessToken = granted.access_token;
+			refreshToken = granted.refresh_token;
+			expect(accessToken).not.toBe("");
+			expect(refreshToken).not.toBe("");
 
 			const started = await mcpInitialize(playwright, url, accessToken);
 			expect(started.status).toBe(200);
@@ -331,6 +304,29 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 			const answer = JSON.stringify(result);
 			expect(answer).toContain("Alpha work");
 			expect(answer).not.toContain("Beta work");
+
+			// Refresh before the disable: the new access token works for one call, and the
+			// rotated refresh token is the one that must fail after the person is disabled.
+			const refreshed = await exchange.post(serverMetadata.token_endpoint, {
+				form: {
+					grant_type: "refresh_token",
+					refresh_token: refreshToken,
+					client_id: clientId,
+					resource: `${url}/w/default/mcp`,
+				},
+			});
+			const refreshedText = await refreshed.text();
+			expect(refreshed.status(), refreshedText).toBe(200);
+			const rotated = JSON.parse(refreshedText) as {
+				access_token: string;
+				refresh_token: string;
+			};
+			accessToken = rotated.access_token;
+			refreshToken = rotated.refresh_token;
+			expect(accessToken).not.toBe("");
+			expect(refreshToken).not.toBe("");
+			const refreshedCall = await mcpInitialize(playwright, url, accessToken);
+			expect(refreshedCall.status).toBe(200);
 		} finally {
 			await exchange.dispose();
 		}
@@ -343,7 +339,16 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 			has: adminPage.getByRole("heading", { name: "Disable a user" }),
 		});
 		await disableCard.getByRole("textbox", { name: "User" }).fill(handle);
-		await disableCard.getByRole("button", { name: "Run" }).click();
+		const [disableResponse] = await Promise.all([
+			adminPage.waitForResponse(
+				(response) =>
+					response.url().endsWith(`/hub/users/${handle}/disable`) &&
+					response.request().method() === "POST",
+			),
+			disableCard.getByRole("button", { name: "Run" }).click(),
+		]);
+		const disableText = await disableResponse.text();
+		expect(disableResponse.status(), disableText).toBe(200);
 		await expect(disableCard.getByRole("alert")).toHaveCount(0);
 
 		const sessionRefused = await page.request.get(`${url}/auth/account`);
@@ -355,6 +360,22 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 		);
 		const programRefused = await mcpInitialize(playwright, url, accessToken);
 		expect(programRefused.status).toBe(401);
+		const refreshContext = await playwright.request.newContext({ baseURL: url });
+		try {
+			const refusedRefresh = await refreshContext.post(serverMetadata.token_endpoint, {
+				form: {
+					grant_type: "refresh_token",
+					refresh_token: refreshToken,
+					client_id: clientId,
+					resource: `${url}/w/default/mcp`,
+				},
+			});
+			const refusedText = await refusedRefresh.text();
+			expect(refusedRefresh.status(), refusedText).toBe(400);
+			expect((JSON.parse(refusedText) as { error?: string }).error).toBe("invalid_grant");
+		} finally {
+			await refreshContext.dispose();
+		}
 	} finally {
 		await adminContext.close();
 		if (cliRoot !== null) {
