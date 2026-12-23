@@ -64,6 +64,7 @@ from udl.interfaces.security import (
     authenticate as authenticate_request,
 )
 from udl.interfaces.web.app import add_web_routes
+from udl.interfaces.web.passkeys import add_passkey_routes
 from udl.interfaces.web.sessions import (
     add_session_routes,
     authenticate,
@@ -252,6 +253,8 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     # (Before /accounts/{account}; and a route of Starlette's, so no API key is asked for: the
     # authorization's one-time state is what it is checked by.)
     app.router.routes.insert(0, Route(CALLBACK_PATH, accounts.callback, methods=["GET"]))
+    if settings.hub.enabled:
+        add_passkey_routes(app, settings)  # (passkey registration and sign-in on a hub)
     if settings.web.enabled:
         add_web_routes(app, settings)  # (the web UI at /ui, which needs no API key)
         add_session_routes(app, settings)  # (signing in, which cannot need the key)

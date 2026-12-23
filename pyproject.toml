@@ -32,6 +32,7 @@ dependencies = [
     "tldextract>=5.4.0",
     "trafilatura>=2.3.1",
     "typer>=0.27.3",
+    "webauthn>=3.1.0",
     "yt-dlp>=2026.8.19",
 ]
 
