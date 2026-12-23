@@ -36,6 +36,7 @@ export async function inbox(page: Page): Promise<InboxAnswer> {
 	return (await response.json()) as InboxAnswer;
 }
 
+/** A held inbox: `held` resolves once a request is held, and `release` lets it go on. */
 export type HeldInbox = { held: Promise<void>; release: () => void };
 
 /** Holds every inbox answer the browser asks for until `release` is called (after the test has
