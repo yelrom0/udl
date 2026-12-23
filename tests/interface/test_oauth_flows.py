@@ -34,7 +34,7 @@ from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
-from udl.people.oauth_server import OAuthError, OAuthFetchError, OAuthServer
+from udl.people.oauth_server import OAuthClientError, OAuthError, OAuthFetchError, OAuthServer
 from udl.people.records import (
     AccessToken,
     Membership,
@@ -552,6 +552,22 @@ async def test_authorize_unknown_client_or_redirect_is_an_error_page_never_a_red
         )
         assert other_port.status_code == 302
         assert other_port.headers["location"].startswith("/ui/authorize#")
+
+
+async def test_an_authorize_error_message_is_html_escaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        server: OAuthServer = app.state.oauth_server
+
+        async def refuse(params: Mapping[str, str], *, address: str = "") -> None:
+            raise OAuthClientError("<script>alert(1)</script>")
+
+        monkeypatch.setattr(server, "authorize", refuse)
+        response = await client.get("/oauth/authorize")
+        assert response.status_code == 400
+        assert "<script>alert(1)</script>" not in response.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in response.text
 
 
 async def test_exchange_requires_the_verifier_redirect_and_resource(tmp_path: Path) -> None:
