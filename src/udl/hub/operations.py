@@ -85,6 +85,7 @@ from udl.people.operations import (
     OAuthGrantRevoked,
     OAuthGrantSummary,
     RemoveMemberRequest,
+    ResetSignInRequest,
     RevokeInviteRequest,
     RevokeOAuthGrantRequest,
     RevokeSessionRequest,
@@ -95,6 +96,7 @@ from udl.people.operations import (
     SetHubAdminRequest,
     SetMembershipRequest,
     SetOAuthClientRequest,
+    SignInResetLink,
     TokenIssued,
     TokenList,
     TokenRevoked,
@@ -105,12 +107,14 @@ from udl.people.operations import (
 from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.people.records import (
     INVITE_LIFETIME,
+    RESET_LIFETIME,
     AccessToken,
     Invite,
     Membership,
     OAuthClient,
     OAuthGrant,
     Role,
+    SignInReset,
     User,
     UserHandle,
     UserStatus,
@@ -542,27 +546,35 @@ class HubOperations:
         if hub_admin:
             await self._require_hub(who, "invite_user")
 
-    async def invite_stands(self, invite: Invite) -> bool:
-        """Whether the link still works: unused, unexpired, and its sender may still make it."""
-        if invite.used_by is not None or invite.expires_at <= self.services.clock.now():
-            return False
-        if invite.created_by == "owner":
-            return True
-        found = await self.hub.list_records(
-            User, RecordQuery(where={"handle": invite.created_by}, limit=1)
-        )
+    async def _sender_principal(
+        self, handle: str, *, workspace: str | None = None
+    ) -> Principal | None:
+        """The sender named by a link, as a principal, or None when they are not active."""
+        if handle == "owner":
+            return OWNER
+        found = await self.hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
         if not found:
-            return False
+            return None
         user = found[0]
         if user.status is not UserStatus.ACTIVE:
-            return False
-        who = Principal(
+            return None
+        return Principal(
             kind=PrincipalKind.USER,
             name=user.handle,
             user_id=user.id,
             hub_admin=user.hub_admin,
-            workspace=invite.workspace,
+            workspace=workspace,
         )
+
+    async def invite_stands(self, invite: Invite) -> bool:
+        """Whether the link still works: unused, unexpired, and its sender may still make it."""
+        if invite.used_by is not None or invite.expires_at <= self.services.clock.now():
+            return False
+        who = await self._sender_principal(invite.created_by, workspace=invite.workspace)
+        if who is None:
+            return False
+        if who.is_owner:
+            return True
         try:
             await self._require_invite(who, invite.workspace, invite.role, invite.hub_admin)
         except NotAllowed, DoesNotExist:
@@ -623,6 +635,74 @@ class HubOperations:
             email=stored.email,
             role=stored.role,
             hub_admin=stored.hub_admin,
+            link=link,
+            expires_at=stored.expires_at,
+        )
+
+    async def reset_stands(self, reset: SignInReset) -> bool:
+        """Whether the reset link still works: unused, unexpired, and its sender may still
+        reset a person's sign-in."""
+        if reset.used or reset.expires_at <= self.services.clock.now():
+            return False
+        who = await self._sender_principal(reset.created_by)
+        if who is None:
+            return False
+        if who.is_owner:
+            return True
+        try:
+            await self._require_hub(who, "reset_sign_in")
+        except NotAllowed, DoesNotExist:
+            return False
+        return True
+
+    async def reset_sign_in(self, request: ResetSignInRequest) -> SignInResetLink:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get()
+        if who is not None and not (
+            who.kind is PrincipalKind.OWNER
+            or (who.kind is PrincipalKind.USER and who.scopes is None)
+        ):
+            raise NotAllowed(
+                "A personal token cannot make a sign-in reset link",
+                hint="Create it from a browser session, or with the server's owner's key.",
+            )
+        user = await self._user(request.user)
+        if user.status is not UserStatus.ACTIVE:
+            raise NotAllowed(
+                "Only an active account can reset its sign-in",
+                hint="Enable the account first.",
+            )
+        public_url = self.settings.hub.public_url
+        if public_url is None:
+            raise ConfigError(
+                "A sign-in reset needs the hub's public URL",
+                hint="Set hub.public_url in the hub's config so the link is complete.",
+            )
+        base = str(public_url).rstrip("/")
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        created_by = who.name if who is not None and who.kind is PrincipalKind.USER else "owner"
+        # (A second reset link for the same person replaces the first.)
+        previous = await self.hub.list_records(
+            SignInReset, RecordQuery(where={"user": user.handle})
+        )
+        for reset in previous:
+            if not reset.used:
+                await self.hub.delete_record(SignInReset, reset.id)
+        stored = await self.hub.upsert_record(
+            SignInReset(
+                user=user.handle,
+                user_id=user.id,
+                token_hash=digest,
+                expires_at=self.services.clock.now() + RESET_LIFETIME,
+                created_by=created_by,
+            )
+        )
+        link = f"{base}/ui/reset#{token}"
+        return SignInResetLink(
+            id=stored.id,
+            user=stored.user,
             link=link,
             expires_at=stored.expires_at,
         )
@@ -701,6 +781,10 @@ class HubOperations:
         await PersonSessions(self.services.hub, clock=self.services.clock).sign_out_everywhere(
             user.id
         )
+        for reset in await self.hub.list_records(
+            SignInReset, RecordQuery(where={"user": user.handle})
+        ):
+            await self.hub.delete_record(SignInReset, reset.id)
         tokens = AccessTokens(self.services.hub, clock=self.services.clock)
         for token in await tokens.list(user.handle):
             if token.user_id == user.id:
@@ -1707,6 +1791,21 @@ def _make_hub_operations() -> dict[str, Operation]:
             api=APISpec("DELETE", "/hub/invites/{invite_id}", status=200),
             hints=OperationHints(destructive=True, admin=True),
             hub_rule="workspace",
+        ),
+        Operation(
+            name="reset_sign_in",
+            title="Give a person a new way in",
+            request=ResetSignInRequest,
+            response=SignInResetLink,
+            summary="Give a person a new way in",
+            description=(
+                "Make a one-use link that lets a person replace their sign-in methods and "
+                "sign in again."
+            ),
+            method=HubOperations.reset_sign_in,
+            api=APISpec("POST", "/hub/users/{user}/reset-sign-in", status=201),
+            hints=OperationHints(admin=True, mcp=False, permission="hub.admin"),
+            hub_rule="hub",
         ),
         Operation(
             name="set_membership",

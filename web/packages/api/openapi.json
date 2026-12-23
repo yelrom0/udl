@@ -15674,6 +15674,41 @@
         "title": "SetupRunnerRequest",
         "type": "object"
       },
+      "SignInResetLink": {
+        "additionalProperties": false,
+        "description": "A new way in, and the link that opens it.",
+        "properties": {
+          "expires_at": {
+            "description": "When the link stops working.",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "description": "The reset's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "link": {
+            "description": "The link to send them: its secret is in the fragment.",
+            "title": "Link",
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserHandle",
+            "description": "The user whose sign-in will be reset."
+          }
+        },
+        "required": [
+          "id",
+          "user",
+          "link",
+          "expires_at"
+        ],
+        "title": "SignInResetLink",
+        "type": "object"
+      },
       "Site": {
         "description": "A website, identified by its key: the registrable domain (eTLD+1), e.g. `example.co.uk`.",
         "properties": {
@@ -25313,6 +25348,105 @@
           }
         ],
         "summary": "Set whether a user is a hub admin",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/users/{user}/reset-sign-in": {
+      "post": {
+        "description": "Make a one-use link that lets a person replace their sign-in methods and sign in again.",
+        "operationId": "reset_sign_in",
+        "parameters": [
+          {
+            "description": "The user's handle.",
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserHandle",
+              "description": "The user's handle."
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInResetLink"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Give a person a new way in",
         "tags": [
           "hub"
         ]

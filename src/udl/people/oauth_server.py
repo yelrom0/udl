@@ -147,6 +147,8 @@ class AuthorizationRequest:
     expires_at: datetime
     address: str = ""
     answered: bool = False
+    user_id: UUID | None = None
+    user_handle: str | None = None
 
 
 @dataclass
@@ -875,6 +877,8 @@ class OAuthServer:
         self, request_id: UUID, user: User, *, address: str = ""
     ) -> dict[str, object]:
         request = self._request(request_id)
+        request.user_id = user.id
+        request.user_handle = str(user.handle)
         client = await self._client(request.client_id, address=address, persist=True)
         workspaces = await self._active_workspaces(user)
         named = self.workspace_of_resource(request.resource)
@@ -912,6 +916,8 @@ class OAuthServer:
         address: str = "",
     ) -> str:
         request = self._request(request_id)
+        request.user_id = user.id
+        request.user_handle = str(user.handle)
         client = await self._client(request.client_id, address=address, persist=True)
         if not allow:
             request.answered = True
@@ -1001,6 +1007,24 @@ class OAuthServer:
         if grant is None or grant.user_id != user.id:
             return False
         return await self._hub.delete_record(OAuthGrant, grant_id)
+
+    def forget_person(self, user_id: UUID, handle: str) -> None:
+        """Drop a person's in-memory OAuth requests, codes and approved devices (32.16): after
+        their sign-in is reset, nothing approved before can be exchanged for a new grant."""
+        self._codes = {
+            key: code
+            for key, code in self._codes.items()
+            if code.user_id != user_id and code.user_handle != handle
+        }
+        self._requests = {
+            key: request
+            for key, request in self._requests.items()
+            if request.user_id != user_id and request.user_handle != handle
+        }
+        for digest, pending in list(self._devices.items()):
+            if pending.user_id == user_id or pending.user_handle == handle:
+                self._devices.pop(digest, None)
+                self._device_codes.pop(pending.user_code, None)
 
     def _choose_scopes(
         self, requested: Sequence[str] | None, allowed: Sequence[TokenScope]

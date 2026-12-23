@@ -170,6 +170,7 @@ export const operations = {
 	probe_url: { method: "post", path: "/probe" },
 	remove_member: { method: "delete", path: "/hub/members/{user}" },
 	replay_event: { method: "post", path: "/events/{id}/replay" },
+	reset_sign_in: { method: "post", path: "/hub/users/{user}/reset-sign-in" },
 	resume_workspace: { method: "post", path: "/hub/workspaces/{name}/resume" },
 	retry_fetch: { method: "post", path: "/fetches/{id}/retry" },
 	revoke_invite: { method: "delete", path: "/hub/invites/{invite_id}" },
