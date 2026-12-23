@@ -163,6 +163,7 @@ class Passkeys:
         self._clock = clock or SystemClock()
         self._secrets = secrets
         self._registration: dict[str, _Pending] = {}
+        self._invitations: dict[str, _Pending] = {}
         self._sign_in: dict[str, _Pending] = {}
         self._sign_in_by_client: dict[str, deque[str]] = {}
         self._fake_key_value: bytes | None = None
@@ -199,6 +200,9 @@ class Passkeys:
         for user, pending in list(self._registration.items()):
             if pending.expires_at <= now:
                 del self._registration[user]
+        for key, pending in list(self._invitations.items()):
+            if pending.expires_at <= now:
+                del self._invitations[key]
         for key, pending in list(self._sign_in.items()):
             if pending.expires_at <= now:
                 del self._sign_in[key]
@@ -241,8 +245,8 @@ class Passkeys:
         )
         queue.append(key)
 
-    def _take(self, credential: JsonObject, kind: Kind, user: str | None) -> _Pending:
-        """The pending challenge the credential answers, consumed so it works only once."""
+    @staticmethod
+    def _credential_challenge(credential: JsonObject) -> bytes:
         try:
             response = credential["response"]
             if not isinstance(response, dict):
@@ -251,16 +255,21 @@ class Passkeys:
             if not isinstance(client_data_json, str):
                 raise ValueError("clientDataJSON is not a string")
             client_data = parse_client_data_json(unb64url(client_data_json))
+            return client_data.challenge
         except Exception as exc:
             raise Unauthorized(
                 "The passkey challenge is invalid", hint="Start the passkey flow again."
             ) from exc
-        challenge_key = b64url(client_data.challenge)
+
+    def _take(self, credential: JsonObject, kind: Kind, user: str | None) -> _Pending:
+        """The pending challenge the credential answers, consumed so it works only once."""
+        challenge = self._credential_challenge(credential)
+        challenge_key = b64url(challenge)
         pending: _Pending | None = None
         if kind == "registration":
             if user is not None:
                 candidate = self._registration.get(user)
-                if candidate is not None and candidate.challenge == client_data.challenge:
+                if candidate is not None and candidate.challenge == challenge:
                     pending = self._registration.pop(user, None)
         else:
             pending = self._sign_in.pop(challenge_key, None)
@@ -301,8 +310,8 @@ class Passkeys:
 
     async def _require_signer(self, user: str) -> User:
         found = await self._require_user(user)
-        if found.status is not UserStatus.ACTIVE or not found.hub_admin:
-            raise NotAllowed("Only an active hub admin can sign in with a passkey")
+        if found.status is not UserStatus.ACTIVE:
+            raise NotAllowed("Only an active user can sign in with a passkey")
         return found
 
     async def _credentials(
@@ -430,6 +439,101 @@ class Passkeys:
         )
         return await self._hub.upsert_record(record)
 
+    async def invitation_registration_options(
+        self,
+        key: str,
+        user_id: UUID,
+        handle: str,
+        display_name: str,
+    ) -> JsonObject:
+        """WebAuthn registration options for an invited person, before their user exists.
+
+        The challenge is kept under `key` (the invitation's id), with the prospective user's id."""
+        self._prune()
+        challenge = secrets.token_bytes(32)
+        options = generate_registration_options(
+            rp_id=self.rp_id,
+            rp_name="udl",
+            user_name=handle,
+            user_id=user_id.bytes,
+            user_display_name=display_name or handle,
+            challenge=challenge,
+            attestation=AttestationConveyancePreference.NONE,
+            authenticator_selection=AuthenticatorSelectionCriteria(
+                resident_key=ResidentKeyRequirement.PREFERRED,
+                user_verification=UserVerificationRequirement.REQUIRED,
+            ),
+            exclude_credentials=[],
+        )
+        self._invitations[key] = _Pending(
+            challenge=challenge,
+            user=None,
+            kind="registration",
+            expires_at=self._clock.now() + CHALLENGE_LIFETIME,
+        )
+        return _JSON.validate_json(options_to_json(options))
+
+    async def verify_invitation_registration(
+        self,
+        key: str,
+        user_id: UUID,
+        handle: str,
+        credential: JsonObject,
+        *,
+        name: str = "Passkey",
+    ) -> PasskeyCredential:
+        """Verify an invited person's registration response and return their passkey record
+        (not stored: the caller creates the user and passkey together)."""
+        if not 1 <= len(name) <= 100:
+            raise ValueError("A passkey's name must be 1 to 100 characters")
+        pending = self._take_invitation(credential, key)
+        try:
+            verified = verify_registration_response(
+                credential=credential,
+                expected_challenge=pending.challenge,
+                expected_rp_id=self.rp_id,
+                expected_origin=self.origin,
+                require_user_verification=True,
+            )
+        except InvalidRegistrationResponse as exc:
+            raise Unauthorized(f"Passkey registration refused: {exc}") from exc
+        if len(verified.credential_id) > 1023:
+            raise ValueError("The passkey's credential ID is too long")
+        credential_id = b64url(verified.credential_id)
+        if await self.get(credential_id) is not None:
+            raise DuplicateKey("A passkey with this credential ID is already registered")
+        public_key = b64url(verified.credential_public_key)
+        if len(public_key) > 4096:
+            raise ValueError("The passkey's public key is too long")
+        transports = self._transports(credential)
+        if len(transports) > 16 or any(len(value) > 64 for value in transports):
+            raise ValueError("The passkey's transports are not valid")
+        return PasskeyCredential(
+            user=handle,
+            user_id=user_id,
+            credential_id=credential_id,
+            public_key=public_key,
+            sign_count=verified.sign_count,
+            transports=transports,
+            name=name,
+            rp_id=self.rp_id,
+        )
+
+    def _take_invitation(self, credential: JsonObject, key: str) -> _Pending:
+        challenge = self._credential_challenge(credential)
+        pending = self._invitations.get(key)
+        if pending is None or pending.challenge != challenge:
+            raise Unauthorized(
+                "The passkey challenge is unknown or was already used",
+                hint="Start the passkey flow again.",
+            )
+        self._invitations.pop(key, None)
+        if pending.expires_at <= self._clock.now():
+            raise Unauthorized(
+                "The passkey challenge has expired", hint="Start the passkey flow again."
+            )
+        return pending
+
     async def _fake_key(self) -> bytes:
         """The hub's own fake-credential key, kept in its secret store so it survives a restart.
 
@@ -554,7 +658,7 @@ class Passkeys:
             passkeys = await self._credentials(user, rp=self.rp_id, user_id=found_user[0].id)
             password = await self._hub.list_records(
                 PasswordCredential,
-                RecordQuery(where={"user": user}, limit=1),
+                RecordQuery(where={"user": user, "user_id": found_user[0].id}, limit=1),
             )
             if len(passkeys) <= 1 and not password:
                 raise NotAllowed(

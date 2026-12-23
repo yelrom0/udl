@@ -12,6 +12,7 @@ environment, its folder, and how much of its output is kept
 import asyncio
 import contextlib
 import gc
+import logging
 import os
 import signal
 import sys
@@ -24,7 +25,14 @@ import pytest
 
 # Local Imports
 from udl.errors import Cancelled, ToolUnavailable
-from udl.process import CancelToken, ProcessResult, _stop, run_process  # pyright: ignore[reportPrivateUsage]
+from udl.process import (
+    CancelToken,
+    ProcessResult,
+    _stop,  # pyright: ignore[reportPrivateUsage]
+    run_process,
+    stop_process,
+    wait_ended,
+)
 
 
 def python(code: str) -> list[str]:
@@ -176,16 +184,15 @@ async def test_cancelling_the_task_stops_a_program_whose_child_holds_its_output(
     token = CancelToken()
     pid_file = tmp_path / "child-pid"
     code = f"sleep 30 & echo $! > {pid_file}; wait"
-    task = asyncio.create_task(
-        run_process(["/bin/sh", "-c", code], cancel=token, interval=0.05, grace=0.5)
-    )
+    task = asyncio.create_task(run_process(["/bin/sh", "-c", code], cancel=token, interval=0.05))
     try:
         await asyncio.to_thread(wait_for, pid_file)
         start = time.monotonic()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 5)
-        assert time.monotonic() - start < 2
+        elapsed = time.monotonic() - start
+        assert elapsed < 2, f"Python {sys.version}; stopping took {elapsed:.3f}s"
     finally:
         if pid_file.exists():
             with contextlib.suppress(ProcessLookupError, ValueError):
@@ -208,6 +215,170 @@ async def test_stopping_a_program_that_has_already_ended_closes_its_pipes() -> N
         del process
         gc.collect()
     assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+
+
+@pytest.mark.parametrize("limit", [2.0, None])
+async def test_wait_ended_sees_returncode_when_wait_is_not_woken(
+    monkeypatch: pytest.MonkeyPatch,
+    limit: float | None,
+) -> None:
+    """(On Python 3.14.4, wait() is woken only when the pipes close, so a child holding the
+    output leaves a waiter asleep after the program has ended: returncode is set by then.)"""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(0.1)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    async def never_wakes() -> int:
+        return await asyncio.Future[int]()
+
+    monkeypatch.setattr(process, "wait", never_wakes)
+    start = time.monotonic()
+    ended = await wait_ended(process, limit)
+    elapsed = time.monotonic() - start
+
+    assert ended == 0
+    assert elapsed < 1.5, f"Python {sys.version}; wait_ended took {elapsed:.3f}s"
+
+
+async def test_a_cancelled_caller_of_wait_ended_is_really_cancelled() -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        task = asyncio.create_task(wait_ended(process, 10.0))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelled()
+    finally:
+        process.kill()
+        await process.wait()
+
+
+async def test_stop_process_logs_a_warning_when_a_killed_program_still_does_not_end(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    async def never_ends(
+        proc: asyncio.subprocess.Process, limit: float | None = None
+    ) -> int | None:
+        return None
+
+    monkeypatch.setattr("udl.process.wait_ended", never_ends)
+    try:
+        with caplog.at_level(logging.WARNING, logger="udl.process"):
+            await stop_process(process, grace=0.01)
+        assert "did not end after being killed" in caplog.text
+    finally:
+        process.kill()
+        await process.wait()
+
+
+async def test_wait_ended_waits_without_a_limit_when_none_is_given() -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(0.05)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    assert await wait_ended(process) == 0
+
+
+async def test_wait_ended_returns_none_after_its_limit() -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        start = time.monotonic()
+        ended = await wait_ended(process, 0.2)
+        elapsed = time.monotonic() - start
+        assert ended is None
+        assert 0.15 <= elapsed < 1.5
+    finally:
+        process.kill()
+        await process.wait()
+
+
+async def test_stop_process_waits_by_returncode_when_wait_is_not_woken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    async def never_wakes() -> int:
+        return await asyncio.Future[int]()
+
+    monkeypatch.setattr(process, "wait", never_wakes)
+    start = time.monotonic()
+    await asyncio.wait_for(stop_process(process, grace=2.0), 3)
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 1.5, f"Python {sys.version}; stop_process took {elapsed:.3f}s"
+
+
+async def test_stopping_a_program_uses_stop_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    calls: list[tuple[float, bool]] = []
+    original = stop_process
+
+    async def spy(
+        proc: asyncio.subprocess.Process, grace: float, *, terminate: bool = True
+    ) -> None:
+        calls.append((grace, terminate))
+        await original(proc, grace, terminate=terminate)
+
+    monkeypatch.setattr("udl.process.stop_process", spy)
+    await _stop(process, grace=1.0)
+
+    assert calls == [(1.0, True)]
+
+
+async def test_stop_process_leaves_an_ended_program_alone() -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(0.05)",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    await process.wait()
+
+    await stop_process(process, grace=0.01)
+
+    assert process.returncode == 0
 
 
 async def test_cancelling_the_token_stops_a_program_whose_output_has_ended(

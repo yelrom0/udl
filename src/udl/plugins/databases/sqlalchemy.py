@@ -618,10 +618,13 @@ class SQLAlchemyDatabase(DatabasePlugin):
 
     async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
         where = kind.where(query.where)
+        before = kind.before(query.before)
         table = await self._records_of(kind)
         statement = sa.select(table).order_by(table.c.created_at.desc(), table.c.id.desc())
         for name, value in where.items():
             statement = statement.where(table.c[name] == _column_value(value))
+        for name, value in before.items():
+            statement = statement.where(table.c[name] < value)
         if query.since is not None:
             statement = statement.where(table.c.created_at >= query.since)
         if query.until is not None:

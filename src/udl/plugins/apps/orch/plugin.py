@@ -1099,7 +1099,7 @@ class Orch(AppPlugin[OrchSettings]):
         """Start a chat with your own harness (27.11): your runner, your folder, your model, and
         `manual` permissions so it asks udl before it acts. Only udl's owner starts chats."""
         who = _caller()
-        if who is not None and not who.is_owner:
+        if who is not None and not (who.is_owner or who.is_hub_admin):
             raise NotAllowed(
                 "Only udl's owner starts a chat",
                 hint="A chat is a person's own harness; its token reaches that one chat.",
@@ -1114,12 +1114,16 @@ class Orch(AppPlugin[OrchSettings]):
     async def chat_list(self, request: ListChatsRequest) -> ChatList:
         """Your chats (only udl's owner asks for every chat: a chat's token sees its own)."""
         who = _caller()
-        if request.all and who is not None and not who.is_owner:
+        if request.all and who is not None and not (who.is_owner or who.is_hub_admin):
             raise NotAllowed(
                 "Only udl's owner lists every chat",
                 hint="A chat's token reads that one chat.",
             )
-        owner = None if request.all and (who is None or who.is_owner) else f"human:{_name_of(who)}"
+        owner = (
+            None
+            if request.all and (who is None or who.is_owner or who.is_hub_admin)
+            else f"human:{_name_of(who)}"
+        )
         found = (
             await self.records.list(stored.Chat, RecordQuery())
             if owner is None
@@ -1718,7 +1722,7 @@ class Orch(AppPlugin[OrchSettings]):
         project — and turning it off keeps the one stored, so on again is the same merger. It is
         the only writer of both fields: `orch_set_project` and the importer refuse a change."""
         who = _caller()
-        if who is not None and not who.is_owner:
+        if who is not None and not (who.is_owner or who.is_hub_admin):
             # (A chat's token is the person's, but it is a harness's to spend: it is refused
             # here as an agent's is, 27.11's rule for what a chat may not do.)
             raise NotAllowed(

@@ -12,6 +12,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 
 # Package Imports
 import pytest
@@ -26,6 +27,8 @@ from udl.db.manager import DBManager
 from udl.people.credentials import check_totp, consume_recovery_code, consume_totp
 from udl.people.records import PasswordCredential, TotpCredential
 from udl.plugins.secrets.base import SecretRef
+
+ALICE_ID = UUID("00000000-0000-0000-0000-000000000001")
 
 
 @pytest.fixture
@@ -44,7 +47,11 @@ def test_a_password_credential_keeps_only_a_hash() -> None:
 
 
 def test_a_totp_credential_refers_to_the_hub_secret_store() -> None:
-    credential = TotpCredential(user="alice", secret=SecretRef.of("hub", "auth", "alice", "totp"))
+    credential = TotpCredential(
+        user="alice",
+        user_id=ALICE_ID,
+        secret=SecretRef.of("hub", "auth", "alice", "totp"),
+    )
 
     assert credential.secret == SecretRef.of("hub", "auth", "alice", "totp")
     assert credential.confirmed is False
@@ -61,7 +68,11 @@ def test_a_totp_credential_can_record_its_first_good_code() -> None:
 def test_a_totp_credential_is_confirmed_by_its_first_good_code() -> None:
     secret = generate_secret()
     at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
-    credential = TotpCredential(user="alice", secret=SecretRef.of("hub", "auth", "alice", "totp"))
+    credential = TotpCredential(
+        user="alice",
+        user_id=ALICE_ID,
+        secret=SecretRef.of("hub", "auth", "alice", "totp"),
+    )
 
     assert check_totp(credential, secret, "000000", at=at) is None
 
@@ -100,7 +111,11 @@ async def test_consuming_a_totp_code_writes_its_step_only_once(db: DBManager) ->
     secret = generate_secret()
     at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     credential = await db.upsert_record(
-        TotpCredential(user="alice", secret=SecretRef.of("hub", "auth", "alice", "totp"))
+        TotpCredential(
+            user="alice",
+            user_id=ALICE_ID,
+            secret=SecretRef.of("hub", "auth", "alice", "totp"),
+        )
     )
     code = totp(secret, at=at)
 
@@ -122,6 +137,7 @@ async def test_consuming_a_recovery_code_writes_only_once(db: DBManager) -> None
     credential = await db.upsert_record(
         TotpCredential(
             user="alice",
+            user_id=ALICE_ID,
             secret=SecretRef.of("hub", "auth", "alice", "totp"),
             recovery_hashes=[hash_recovery_code(code) for code in codes],
         )
@@ -146,6 +162,7 @@ async def test_an_unknown_recovery_code_leaves_the_credential_unchanged(db: DBMa
     credential = await db.upsert_record(
         TotpCredential(
             user="alice",
+            user_id=ALICE_ID,
             secret=SecretRef.of("hub", "auth", "alice", "totp"),
             recovery_hashes=[hash_recovery_code(code) for code in codes],
         )
