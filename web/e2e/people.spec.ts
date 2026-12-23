@@ -69,13 +69,13 @@ function totp(secret: string, at = Date.now()): string {
 	return String(value % 1_000_000).padStart(6, "0");
 }
 
-async function addVirtualAuthenticator(page: Page): Promise<void> {
+async function addVirtualAuthenticator(page: Page, transport = "internal"): Promise<void> {
 	const cdp = await page.context().newCDPSession(page);
 	await cdp.send("WebAuthn.enable");
 	await cdp.send("WebAuthn.addVirtualAuthenticator", {
 		options: {
 			protocol: "ctap2",
-			transport: "internal",
+			transport,
 			hasResidentKey: true,
 			hasUserVerification: true,
 			isUserVerified: true,
@@ -319,6 +319,7 @@ test("a passkey account protects its only way in, adds another passkey and remov
 	await expect(section(page, "Password").getByText("This account has no password.")).toBeVisible();
 	await expect(section(page, "Second factor")).toHaveCount(0);
 
+	await addVirtualAuthenticator(page, "usb"); // (another device: this one's passkey is excluded)
 	await passkeys.getByLabel("Passkey name").fill("Phone");
 	await passkeys.getByRole("button", { name: "Add a passkey" }).click();
 	await expect(page.getByText("Passkey added.")).toBeVisible();
