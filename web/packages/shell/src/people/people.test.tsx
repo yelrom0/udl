@@ -1206,6 +1206,26 @@ describe("using a sign-in reset link", () => {
 		expect(calls.some((call) => call.path === "/auth/reset/lookup")).toBe(false);
 	});
 
+	it("says what a reset ends before the choice", async () => {
+		window.history.replaceState({}, "", "/ui/reset#good-token");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/reset/lookup") {
+				return answer(200, reset);
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/reset");
+
+		const warning = await screen.findByText(
+			"Your old passkeys, password, authenticator app and recovery codes stop working, you are signed out everywhere, and programs you connected must be connected again.",
+		);
+		const button = screen.getByRole("button", { name: "Use a passkey (recommended)" });
+		expect(warning.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
 	it("resets with a new password and authenticator app, showing recovery codes only after accepting", async () => {
 		window.history.replaceState({}, "", "/ui/reset#good-token");
 		const calls = serve((call) => {
