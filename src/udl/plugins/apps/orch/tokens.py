@@ -29,11 +29,13 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 # Local Imports
 from udl.clock import Clock, SystemClock
-from udl.db.records import Name
-from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError
+from udl.db.records import Name, RecordQuery
+from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError, Unauthorized
 from udl.interfaces.security import AGENT_PREFIX
 from udl.people.principals import OWNER, Principal, PrincipalKind
+from udl.people.records import Membership, User, UserStatus
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.chat import chat_secret_ref
 from udl.plugins.apps.orch.managers import switched_on
@@ -264,6 +266,57 @@ class OrchTokens:
             self._idle = timedelta(hours=hours)
         return self._idle
 
+    async def _person(self, handle: str, *, subject: str) -> Principal:
+        """The person `handle`, as a principal for this workspace, read now (32.8): the server's
+        owner for `owner`, otherwise the hub user, active and a member of this workspace (or a
+        hub admin). Raises Unauthorized with the reason when they are gone, disabled or no
+        longer a member."""
+        if handle == "owner":
+            return OWNER
+        service = self._service
+        hub = getattr(service, "hub_db", None) if service is not None else None
+        if hub is None:
+            return OWNER
+        users = await hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
+        if not users:
+            raise Unauthorized(
+                f"{subject} {handle!r} is no longer on this hub",
+                hint="Have a hub admin set the agent's owner to an active member.",
+            )
+        user = users[0]
+        if user.status is not UserStatus.ACTIVE:
+            reason = (
+                "is disabled"
+                if user.status is UserStatus.DISABLED
+                else (f"is not active ({user.status})")
+            )
+            raise Unauthorized(
+                f"{subject} {handle!r} {reason}",
+                hint="Have a hub admin activate the account, or set the agent's owner.",
+            )
+        workspace = service.workspace if service is not None else None
+        role: str | None = None
+        if workspace is not None:
+            memberships = await hub.list_records(
+                Membership,
+                RecordQuery(where={"user": handle, "workspace": workspace}, limit=1),
+            )
+            if memberships:
+                role = str(memberships[0].role)
+            elif not user.hub_admin:
+                raise Unauthorized(
+                    f"{subject} {handle!r} is not a member of workspace {workspace!r}",
+                    hint="Have a workspace admin invite them, or set the agent's owner.",
+                )
+        return Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            hub_admin=user.hub_admin,
+            role=role,
+            workspace=workspace,
+        )
+
     async def principal_for(self, token: str, *, touch: bool = True) -> Principal | None:
         """Who the token belongs to, or None when no token has that hash (it was rotated, or udl
         never issued it). Using one notes when it was last used (unless `touch` is False).
@@ -303,22 +356,26 @@ class OrchTokens:
                 log.info("ended the chat %s: untouched since %s", chat.id, chat.updated_at)
                 return None
             log.info("a call with the chat %s's token, for %s", chat.id, chat.owner)
+            handle = names.handle(chat.owner) or "owner"
+            person = await self._person(handle, subject=f"the person of chat {chat.id}")
             return Principal(
                 kind=PrincipalKind.CHAT,
                 name=kept.owner,
                 chat=kept.chat,
+                on_behalf_of=person,
                 credential=str(kept.id),
             )
         agent = await self._agents.agent(found.agent)
         if agent is None:
             return None  # (the agent is gone: its token goes with it)
+        person = await self._person(agent.owner or "owner", subject=f"the owner of {agent.name!r}")
         if touch:
             await self._tokens.touch(found)
         return Principal(
             kind=PrincipalKind.AGENT,
             name=agent.name,
             role=str(agent.role),
-            on_behalf_of=OWNER,
+            on_behalf_of=person,
             credential=str(found.id),
         )
 

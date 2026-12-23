@@ -20,7 +20,8 @@ from support.engine import settings
 from support.orch import orch_registry
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
-from udl.errors import NotAllowed
+from udl.db.records import RecordQuery
+from udl.errors import NotAllowed, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -42,6 +43,9 @@ from udl.plugins.apps.orch.records import (
     Task,
     TaskRecords,
 )
+from udl.plugins.apps.orch.tokens import tokens_for
+
+TOKEN = "udl_agent_test_owner_token"  # noqa: S105 - (a fake's own)
 
 
 def hub_settings() -> HubSettings:
@@ -97,6 +101,94 @@ async def add_user(
     await hub.upsert_record(user)
     await hub.upsert_record(Membership(user=handle, workspace="acme", role=role))
     return user
+
+
+async def _agent_with_token(service: UDLService, hub: DBManager, name: str, owner: str) -> None:
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(
+        Agent(name=name, title=name.title(), runner="fake", owner=owner)
+    )
+    await tokens_for(service).issue(name, TOKEN)
+
+
+async def test_an_agents_token_acts_for_its_owner(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.MEMBER)
+    await _agent_with_token(service, hub, "doer", "alice")
+
+    found = await tokens_for(service).principal_for(TOKEN)
+
+    assert found is not None
+    assert found.kind is PrincipalKind.AGENT
+    assert found.name == "doer"
+    assert found.on_behalf_of is not None
+    assert found.on_behalf_of.kind is PrincipalKind.USER
+    assert found.on_behalf_of.name == "alice"
+    assert found.on_behalf_of.role == "member"
+    assert found.on_behalf_of.workspace == "acme"
+    assert found.on_behalf_of.hub_admin is False
+
+
+async def test_an_agents_token_is_refused_when_its_owner_is_disabled(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", role=Role.MEMBER)
+    await _agent_with_token(service, hub, "doer", "alice")
+    await hub.upsert_record(alice.model_copy(update={"status": UserStatus.DISABLED}))
+
+    with pytest.raises(Unauthorized, match="disabled"):
+        await tokens_for(service).principal_for(TOKEN)
+
+
+async def test_an_agents_token_is_refused_when_its_owner_is_removed(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.MEMBER)
+    await _agent_with_token(service, hub, "doer", "alice")
+    memberships = await hub.list_records(Membership, RecordQuery())
+    for membership in memberships:
+        await hub.delete_record(Membership, membership.id)
+
+    with pytest.raises(Unauthorized, match="not a member"):
+        await tokens_for(service).principal_for(TOKEN)
+
+
+async def test_an_agents_token_follows_a_change_of_owner(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.MEMBER)
+    await add_user(hub, "bob", role=Role.GUEST)
+    await _agent_with_token(service, hub, "doer", "alice")
+    agents = AgentRecords(AppRecords(service.db))
+    found = await agents.agent("doer")
+    assert found is not None
+    await agents.save_agent(found.model_copy(update={"owner": "bob"}))
+
+    who = await tokens_for(service).principal_for(TOKEN)
+
+    assert who is not None
+    assert who.on_behalf_of is not None
+    assert who.on_behalf_of.name == "bob"
+    assert who.on_behalf_of.role == "guest"
+
+
+async def test_an_agent_with_no_owner_acts_for_the_server_owner(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.ADMIN)
+    await _agent_with_token(service, hub, "doer", "")
+
+    who = await tokens_for(service).principal_for(TOKEN)
+
+    assert who is not None
+    assert who.on_behalf_of is not None
+    assert who.on_behalf_of.is_owner
 
 
 async def test_an_agent_needs_an_owner_on_a_hub(
