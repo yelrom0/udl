@@ -21,7 +21,7 @@ holds them as records, with the same fields, so a stored agent is the same shape
 """
 
 # System Imports
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Final, Literal
@@ -37,9 +37,11 @@ from pydantic import (
     PositiveInt,
     TypeAdapter,
     field_validator,
+    model_validator,
 )
 
 # Local Imports
+from udl.config import Duration
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Name
 from udl.plugins.apps.orch import names
@@ -169,6 +171,12 @@ class Agent(_Model):
     """What its runner is given (its own options' fields; a secret is a reference)."""
     model: str = ""
     """The model it runs (empty: its runner's default)."""
+    fallbacks: list[str] = Field(default_factory=list[str])
+    """Other models to try, in order, when this one is out of quota or gone (44.1)."""
+    fallback_after: Duration = timedelta(minutes=10)
+    """How long a limit may be before another model is tried (44.1): a shorter one waits."""
+    fallback_retry: Duration = timedelta(hours=1)
+    """How long an outage lasts when the harness gave no time (44.1)."""
     host: HostName = "local"
     """The host it runs on (udl.hosts; local is where udl runs)."""
     role: AgentRole = AgentRole.IMPLEMENTER
@@ -187,6 +195,16 @@ class Agent(_Model):
     """Whether udl starts sessions for it at all."""
     paused: bool = False
     """Whether a person paused it: nothing is dispatched to it until it is resumed."""
+
+    @model_validator(mode="after")
+    def _fallbacks_are_models(self) -> Agent:
+        if any(not one.strip() for one in self.fallbacks):
+            raise ValueError("a fallback model must not be empty")
+        if len(set(self.fallbacks)) != len(self.fallbacks):
+            raise ValueError("fallback models must not repeat")
+        if self.model and self.model in self.fallbacks:
+            raise ValueError("the model cannot also be one of its fallbacks")
+        return self
 
     def status(
         self,
@@ -239,6 +257,10 @@ class AgentSession(_Model):
     """How many times it has been nudged towards finishing."""
     limited_until: AwareDatetime | None = None
     """When its harness's quota is back, when it said (None: it did not say)."""
+    model: str = ""
+    """What model this session was started with (44.1)."""
+    switched_from: str = ""
+    """The model this session took over from, when it switched (44.1)."""
     tokens_in: NonNegativeInt = 0
     """The tokens it was given, over its turns."""
     tokens_out: NonNegativeInt = 0
@@ -287,6 +309,10 @@ class SessionInfo(_Model):
     """How many times it has been nudged."""
     limited_until: AwareDatetime | None = None
     """When its harness's quota is back, when it said."""
+    model: str = ""
+    """What model this session was started with (44.1)."""
+    switched_from: str = ""
+    """The model this session took over from, when it switched (44.1)."""
     tokens_in: NonNegativeInt = 0
     """The tokens it was given, over its turns."""
     tokens_out: NonNegativeInt = 0
@@ -367,6 +393,12 @@ class SetAgentRequest(_Model):
     """What its runner is given (its own options' fields; a secret is a reference)."""
     model: str | None = None
     """The model it runs (empty: its runner's default)."""
+    fallbacks: list[str] | None = None
+    """Other models to try, in order, when its own is out of quota or gone (44.1)."""
+    fallback_after: Duration | None = None
+    """How long a limit may be before another model is tried (44.1)."""
+    fallback_retry: Duration | None = None
+    """How long an outage lasts when the harness gave no time (44.1)."""
     host: HostName | None = None
     """The host it runs on."""
     role: AgentRole | None = None
@@ -385,6 +417,23 @@ class SetAgentRequest(_Model):
     """Whether udl starts sessions for it at all."""
     paused: bool | None = None
     """Whether a person paused it."""
+
+    @field_validator("fallbacks")
+    @classmethod
+    def _no_repeats(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if any(not one.strip() for one in value):
+            raise ValueError("a fallback model must not be empty")
+        if len(set(value)) != len(value):
+            raise ValueError("fallback models must not repeat")
+        return value
+
+    @model_validator(mode="after")
+    def _model_not_a_fallback(self) -> SetAgentRequest:
+        if self.model is not None and self.fallbacks is not None and self.model in self.fallbacks:
+            raise ValueError("the model cannot also be one of its fallbacks")
+        return self
 
 
 class DeleteAgentRequest(_Model):

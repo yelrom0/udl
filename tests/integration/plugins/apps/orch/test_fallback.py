@@ -1,0 +1,461 @@
+"""
+--------------------------------
+- test_fallback.py -
+--------------------------------
+
+44.1: the fallback list and switching to the next model, end to end through the dispatcher
+with a scripted runner: a long limit or a model-gone failure moves the agent to the next model
+on a new session with a handover; a short limit waits; a switched session does not go back
+mid-session; all models out waits; a spent shared free allowance skips free models.
+"""
+
+# System Imports
+import asyncio
+import contextlib
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import ClassVar
+
+# Package Imports
+import pytest
+from pydantic import SecretStr
+
+# Local Imports
+from support.clock import FakeClock
+from support.databases import PLUGINS
+from support.engine import registry, settings
+from support.runners import FakeRunner, FakeRunnerOptions, Sessions, Turn
+from udl.config import APISettings, DBConnectionConfig
+from udl.core.service import UDLService
+from udl.errors import NotAllowed
+from udl.hosts.shell import HostShell
+from udl.people.principals import Principal as Caller
+from udl.people.principals import PrincipalKind, current_principal
+from udl.plugins.apps.base import AppContext, AppEvents, AppRecords
+from udl.plugins.apps.orch.agents import Agent as AgentShape
+from udl.plugins.apps.orch.agents import AgentRole, SessionState, an_event
+from udl.plugins.apps.orch.dispatcher import Dispatcher
+from udl.plugins.apps.orch.events import MODEL_SWITCHED
+from udl.plugins.apps.orch.models import QUEUED, Principal
+from udl.plugins.apps.orch.plugin import Orch
+from udl.plugins.apps.orch.records import (
+    Agent,
+    AgentRecords,
+    AgentSession,
+    Feature,
+    FeatureRecords,
+    ModelOutageRecords,
+    Project,
+    ProjectRecords,
+    SessionEvent,
+    SessionRecords,
+    Task,
+    TaskRecords,
+)
+from udl.plugins.apps.orch.settings import OrchSettings
+from udl.plugins.databases.base import DatabasePlugin
+from udl.plugins.registry import APPS, RUNNERS, PluginRegistry
+from udl.plugins.runners.base import (
+    AgentEvent,
+    RunnerFailed,
+    RunnerLimited,
+    SessionRef,
+    SessionSpec,
+    TextDelta,
+    TurnEnded,
+    TurnReason,
+    Usage,
+)
+
+SCRIPT: dict[str, list[Turn]] = {}
+"""The scripted turns, by model (a list consumed in order)."""
+STORE: Sessions = Sessions()
+PROMPTS: list[tuple[str, str]] = []
+"""Every prompt a session was sent: (its model, the prompt)."""
+AGENT: str = "deepseek-b"
+TASK: str = "F-1.1"
+
+
+class FallbackRunner(FakeRunner):
+    """`FakeRunner`, scripted by the session's model rather than by its prompt."""
+
+    name: ClassVar[str] = "fake"
+
+    def __init__(self, options: FakeRunnerOptions, *, shell: HostShell, clock: FakeClock) -> None:
+        super().__init__(options, shell=shell, clock=clock, store=STORE)
+
+    def send(self, session: SessionRef, prompt: str) -> AsyncIterator[AgentEvent]:
+        spec = STORE.specs.get(session.id)
+        model = (spec.model if spec is not None else None) or ""
+        PROMPTS.append((model, prompt))
+        return self._send(session, model)
+
+    async def _send(self, session: SessionRef, model: str) -> AsyncIterator[AgentEvent]:
+        STORE.turns += 1
+        turns = SCRIPT.get(model)
+        if turns:
+            turn = turns.pop(0)
+            async for event in turn(self, session):
+                yield event
+            return
+        yield TextDelta(text=f"done on {model}")
+        yield TurnEnded(reason=TurnReason.DONE, text=f"done on {model}")
+
+
+def orch_registry(databases: Sequence[type[DatabasePlugin]] = ()) -> PluginRegistry:
+    plugins = registry(databases=databases)
+    plugins.register(APPS, Orch)
+    plugins.register(RUNNERS, FallbackRunner)
+    return plugins
+
+
+async def fake_prepare(task: Task, agent: Agent) -> Task:
+    return task.model_copy(
+        update={"worktree": f"/work/{task.key}", "branch": f"feat/{task.key}-{task.title}"}
+    )
+
+
+def service_for(tmp_path: Path, connection: DBConnectionConfig) -> UDLService:
+    return UDLService(
+        settings(
+            tmp_path,
+            api=APISettings(api_key=SecretStr("test-key")),
+            connections=[connection],
+        ),
+        registry=orch_registry(databases=[PLUGINS[connection.plugin]]),
+    )
+
+
+@pytest.fixture(autouse=True)
+def clean() -> Iterator[None]:
+    SCRIPT.clear()
+    STORE.specs.clear()
+    STORE.stopped.clear()
+    STORE.turns = 0
+    PROMPTS.clear()
+    yield
+    SCRIPT.clear()
+    STORE.specs.clear()
+    STORE.stopped.clear()
+    STORE.turns = 0
+    PROMPTS.clear()
+
+
+@pytest.fixture
+async def service(tmp_path: Path) -> AsyncGenerator[UDLService]:
+    async with service_for(
+        tmp_path,
+        DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True),
+    ) as running:
+        records = AppRecords(running.db)
+        await ProjectRecords(records).save_project(Project(name="udl", title="udl"))
+        await FeatureRecords(records).save_feature(Feature(project="udl", key="F-1", title="It"))
+        await AgentRecords(records).save_agent(
+            Agent(
+                name=AGENT,
+                title=AGENT,
+                runner="fake",
+                host="local",
+                model="one",
+                fallbacks=["two"],
+                brief="Build it.",
+            )
+        )
+        tasks = TaskRecords(records)
+        task = Task(project="udl", feature="F-1", key=TASK, title="It", assignee=AGENT)
+        await tasks.save_task(task)
+        await tasks.move(task, QUEUED, by=Principal(kind="system", role="assign"))
+        yield running
+
+
+async def run_ticks(
+    service: UDLService,
+    clock: FakeClock,
+    *,
+    ticks: int = 4,
+    step: timedelta = timedelta(seconds=31),
+) -> None:
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    ctx = AppContext(
+        app=app,
+        service=service,
+        records=AppRecords(service.db),
+        events=AppEvents(service.bus, "orch", Orch.event_types()),
+        secrets=service.secrets,
+        clock=clock,
+        settings=OrchSettings(),
+        stop=asyncio.Event(),
+    )
+    found = Dispatcher(
+        ctx,
+        harnesses=app.harnesses,
+        prepare=fake_prepare,
+        tick=timedelta(seconds=30),
+    )
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(ticks):
+            await clock.advance(step)
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+
+def limit_turn(until: datetime | None, *, text: str = "working") -> Turn:
+    async def turn(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        yield TextDelta(text=text)
+        yield RunnerLimited(until=until, message="out of quota")
+        yield TurnEnded(reason=TurnReason.LIMITED, text="out of quota")
+
+    return turn
+
+
+def gone_turn(message: str = "model not found") -> Turn:
+    async def turn(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        yield RunnerFailed(message=message, model_gone=True)
+        yield TurnEnded(reason=TurnReason.ERROR, text=message)
+
+    return turn
+
+
+def done_turn(text: str = "did it") -> Turn:
+    async def turn(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        yield TextDelta(text=text)
+        yield TurnEnded(reason=TurnReason.DONE, text=text)
+
+    return turn
+
+
+async def sessions_of(service: UDLService) -> list[AgentSession]:
+    found = await SessionRecords(AppRecords(service.db)).sessions(AGENT)
+    return sorted(found, key=lambda one: one.created_at)
+
+
+async def test_a_long_limit_switches_to_the_next_model_on_a_new_session(
+    service: UDLService,
+) -> None:
+    clock = FakeClock()
+    until = clock.now() + timedelta(hours=2)
+    SCRIPT["one"] = [limit_turn(until, text="I was working on F-1.1.")]
+    SCRIPT["two"] = [done_turn("continued on two")]
+
+    await run_ticks(service, clock, ticks=6)
+
+    sessions = await sessions_of(service)
+    assert [one.model for one in sessions] == ["one", "two"]
+    assert sessions[0].state is SessionState.ENDED
+    assert sessions[1].switched_from == "one"
+    second_prompts = [prompt for model, prompt in PROMPTS if model == "two"]
+    assert second_prompts
+    assert "F-1.1" in second_prompts[0]
+    assert "Another model began this task" in second_prompts[0]
+    assert "previous session" in second_prompts[0]
+    outages = await ModelOutageRecords(AppRecords(service.db)).outages(AGENT)
+    assert [(one.model, one.until) for one in outages] == [("one", until)]
+    published = await service.call("list_events", {"type": MODEL_SWITCHED.name, "limit": 20})
+    assert published.events  # type: ignore[union-attr]
+
+
+async def test_a_short_limit_is_waited_on_the_same_model(service: UDLService) -> None:
+    clock = FakeClock()
+    SCRIPT["one"] = [limit_turn(clock.now() + timedelta(minutes=5)), done_turn("same model")]
+
+    await run_ticks(service, clock, ticks=2)
+    assert len(PROMPTS) == 1
+    await run_ticks(service, clock, ticks=12, step=timedelta(minutes=1))
+
+    sessions = await sessions_of(service)
+    assert len(sessions) == 1
+    assert sessions[0].model == "one"
+    assert await ModelOutageRecords(AppRecords(service.db)).outages(AGENT) == []
+    assert len(PROMPTS) >= 2
+    assert all(model == "one" for model, _ in PROMPTS)
+
+
+async def test_a_model_gone_failure_goes_to_the_next_model(service: UDLService) -> None:
+    clock = FakeClock()
+    SCRIPT["one"] = [gone_turn()]
+    SCRIPT["two"] = [done_turn("continued on two")]
+
+    await run_ticks(service, clock, ticks=6)
+
+    sessions = await sessions_of(service)
+    assert [one.model for one in sessions] == ["one", "two"]
+    assert sessions[1].switched_from == "one"
+    outages = await ModelOutageRecords(AppRecords(service.db)).outages(AGENT)
+    assert [one.model for one in outages] == ["one"]
+    assert outages[0].until - outages[0].since == timedelta(hours=1)
+
+
+async def test_a_switched_session_does_not_come_back_to_the_first_model(
+    service: UDLService,
+) -> None:
+    clock = FakeClock()
+    SCRIPT["one"] = [limit_turn(clock.now() + timedelta(minutes=20), text="first work")]
+    SCRIPT["two"] = [done_turn("two a"), done_turn("two b"), done_turn("two c")]
+
+    await run_ticks(service, clock, ticks=3)
+    # Past the first model's outage, while the second session is still the current one.
+    SCRIPT["two"] = [done_turn("two more")]
+    await run_ticks(service, clock, ticks=3, step=timedelta(minutes=15))
+
+    sessions = await sessions_of(service)
+    assert [one.model for one in sessions] == ["one", "two"]
+    assert any(model == "two" for model, _ in PROMPTS[-2:])
+
+
+async def test_when_every_model_is_out_it_waits_until_the_earliest_then_carries_on(
+    service: UDLService,
+) -> None:
+    clock = FakeClock()
+    SCRIPT["one"] = [limit_turn(clock.now() + timedelta(hours=2))]
+    SCRIPT["two"] = [gone_turn(), done_turn("two is back")]
+
+    await run_ticks(service, clock, ticks=6)
+    sessions = await sessions_of(service)
+    assert [one.model for one in sessions] == ["one", "two"]
+    assert len(PROMPTS) == 2
+    assert sessions[1].state is SessionState.LIMITED
+    await run_ticks(service, clock, ticks=3, step=timedelta(minutes=25))
+    assert len(PROMPTS) >= 3
+    assert PROMPTS[2][0] == "two"
+
+
+async def test_an_agent_with_no_fallbacks_and_no_time_tries_again_after_the_retry(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    found = await agents.agent(AGENT)
+    assert found is not None
+    await agents.save_agent(found.model_copy(update={"fallbacks": []}))
+    clock = FakeClock()
+    SCRIPT["one"] = [limit_turn(None), done_turn("tried again")]
+
+    await run_ticks(service, clock, ticks=2)
+    sessions = await sessions_of(service)
+    assert len(sessions) == 1
+    assert sessions[0].state is SessionState.LIMITED
+    assert sessions[0].limited_until is not None
+    outages = await ModelOutageRecords(records).outages(AGENT)
+    assert [one.until for one in outages] == [sessions[0].limited_until]
+    assert outages[0].until - outages[0].since == timedelta(hours=1)
+    assert len(PROMPTS) == 1
+    await run_ticks(service, clock, ticks=3, step=timedelta(minutes=25))
+    assert len(PROMPTS) >= 2
+    assert PROMPTS[1][0] == "one"
+    assert [one.model for one in await sessions_of(service)] == ["one"]
+
+
+async def test_the_next_task_goes_back_to_the_first_model(service: UDLService) -> None:
+    clock = FakeClock()
+    until = clock.now() + timedelta(hours=2)
+    SCRIPT["one"] = [limit_turn(until)]
+    SCRIPT["two"] = [done_turn("finished task one"), done_turn("finished task two")]
+
+    await run_ticks(service, clock, ticks=4)
+    sessions = await sessions_of(service)
+    assert [one.model for one in sessions] == ["one", "two"]
+    # Finish the first task and open a second one after the outage has passed.
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    first = await tasks.task("udl", TASK)
+    assert first is not None
+    await tasks.move(first, "cancelled", by=Principal(kind="system", role="cancel"))
+    await tasks.save_task(
+        Task(project="udl", feature="F-1", key="F-1.2", title="Next", assignee=AGENT)
+    )
+    second = await tasks.task("udl", "F-1.2")
+    assert second is not None
+    await tasks.move(second, QUEUED, by=Principal(kind="system", role="assign"))
+    await clock.advance(timedelta(hours=2))
+    await run_ticks(service, clock, ticks=3)
+
+    sessions = await sessions_of(service)
+    assert sessions[-1].model == "one"
+    assert sessions[-1].task == "F-1.2"
+
+
+async def test_a_spent_shared_free_allowance_skips_the_free_models(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    found = await agents.agent(AGENT)
+    assert found is not None
+    await agents.save_agent(
+        found.model_copy(
+            update={
+                "model": "openrouter/a/free",
+                "fallbacks": ["openrouter/b/free", "paid/model"],
+            }
+        )
+    )
+    # A finished session today with the whole allowance spent (50 Usage events).
+    ref = await FallbackRunner(
+        FakeRunnerOptions(), shell=await service.hosts.shell("local"), clock=FakeClock()
+    ).start(SessionSpec(cwd="/w"))
+    sessions = SessionRecords(records)
+    old = await sessions.save_session(
+        AgentSession(agent=AGENT, task=TASK, ref=ref, state=SessionState.ENDED, turns=50)
+    )
+    for number in range(50):
+        await sessions.save_event(
+            SessionEvent(
+                agent=AGENT,
+                session=old.id,
+                turn=number,
+                event=an_event(Usage(input_tokens=1, output_tokens=1)),
+            )
+        )
+    clock = FakeClock()
+    SCRIPT["paid/model"] = [done_turn("paid work")]
+
+    await run_ticks(service, clock, ticks=5)
+
+    made = [one for one in await sessions_of(service) if one.id != old.id]
+    assert [one.model for one in made] == ["paid/model"]
+    assert all(model == "paid/model" for model, _ in PROMPTS)
+
+
+async def test_more_switches_than_the_list_allows_in_an_hour_waits(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    found = await agents.agent(AGENT)
+    assert found is not None
+    await agents.save_agent(found.model_copy(update={"fallback_retry": timedelta(minutes=1)}))
+    SCRIPT["one"] = [gone_turn(), gone_turn(), gone_turn(), gone_turn()]
+    SCRIPT["two"] = [gone_turn(), gone_turn(), gone_turn(), gone_turn()]
+    clock = FakeClock()
+
+    for _ in range(4):
+        await run_ticks(service, clock, ticks=1, step=timedelta(minutes=2))
+
+    sessions = await sessions_of(service)
+    assert [one.model for one in sessions] == ["one", "two", "one", "two"]
+    assert sessions[-1].state is SessionState.LIMITED
+    assert len(PROMPTS) == 7
+
+
+async def test_fallbacks_are_set_by_a_person_and_refused_for_an_agent(
+    service: UDLService,
+) -> None:
+    edited = await service.call("orch_set_agent", {"name": AGENT, "fallbacks": ["two", "three"]})
+    assert isinstance(edited, AgentShape)
+    assert edited.fallbacks == ["two", "three"]
+    token = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name=AGENT, role=AgentRole.IMPLEMENTER.value)
+    )
+    try:
+        with pytest.raises(NotAllowed, match="not one of the operations"):
+            await service.call("orch_set_agent", {"name": AGENT, "fallbacks": ["four"]})
+    finally:
+        current_principal.reset(token)
+    found = await AgentRecords(AppRecords(service.db)).agent(AGENT)
+    assert found is not None
+    assert found.fallbacks == ["two", "three"]

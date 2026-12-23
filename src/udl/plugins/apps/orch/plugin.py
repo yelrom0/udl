@@ -114,6 +114,7 @@ from udl.plugins.apps.orch.events import (
     AGENT_IDLE,
     HOST_HEALTHY,
     HOST_UNHEALTHY,
+    MODEL_SWITCHED,
     QUESTION_ANSWERED,
     QUESTION_ASKED,
     TASK_BLOCKED,
@@ -260,7 +261,11 @@ from udl.plugins.apps.orch.models import (
 )
 from udl.plugins.apps.orch.readiness import TASK_READY, Pull, TaskReady
 from udl.plugins.apps.orch.readiness import readiness as assess
-from udl.plugins.apps.orch.records import UsageAlert, UsageAlertRecords, scan_links
+from udl.plugins.apps.orch.records import (
+    UsageAlert,
+    UsageAlertRecords,
+    scan_links,
+)
 from udl.plugins.apps.orch.reporting import Reporting
 from udl.plugins.apps.orch.sessions import (
     AGENT_LIMITED,
@@ -905,6 +910,7 @@ class Orch(AppPlugin[OrchSettings]):
             stored.Review,
             stored.HostIssue,
             stored.NameRewrite,
+            stored.ModelOutage,
         )
 
     async def issue_token(
@@ -941,6 +947,7 @@ class Orch(AppPlugin[OrchSettings]):
             USAGE_OUT,
             AGENT_IDLE,
             AGENT_CHANGED,
+            MODEL_SWITCHED,
             HOST_UNHEALTHY,
             HOST_HEALTHY,
             SESSION_STARTED,
@@ -1965,6 +1972,7 @@ class Orch(AppPlugin[OrchSettings]):
             clock=self.clock,
             settings=self.settings,
             database=service.db,
+            service=service,
         )
         ran = await turns.one(agent, found, request.text, wait=False)
         if ran is None:
@@ -2125,6 +2133,8 @@ class Orch(AppPlugin[OrchSettings]):
             turns=session.turns,
             nudges=session.nudges,
             limited_until=session.limited_until,
+            model=session.model,
+            switched_from=session.switched_from,
             tokens_in=session.tokens_in,
             tokens_out=session.tokens_out,
             cost=session.cost,

@@ -3998,6 +3998,21 @@ export interface components {
              */
             enabled: boolean;
             /**
+             * @description How long a limit may be before another model is tried (44.1): a shorter one waits.
+             * @default PT10M
+             */
+            fallback_after: components["schemas"]["Duration-Output"];
+            /**
+             * @description How long an outage lasts when the harness gave no time (44.1).
+             * @default PT1H
+             */
+            fallback_retry: components["schemas"]["Duration-Output"];
+            /**
+             * Fallbacks
+             * @description Other models to try, in order, when this one is out of quota or gone (44.1).
+             */
+            fallbacks?: string[];
+            /**
              * Host
              * @description The host it runs on (udl.hosts; local is where udl runs).
              * @default local
@@ -4161,6 +4176,12 @@ export interface components {
              */
             limited_until?: string | null;
             /**
+             * Model
+             * @description What model this session was started with (44.1).
+             * @default
+             */
+            model: string;
+            /**
              * Nudges
              * @description How many times it has been nudged towards finishing.
              * @default 0
@@ -4173,6 +4194,12 @@ export interface components {
              * @default starting
              */
             state: components["schemas"]["SessionState"];
+            /**
+             * Switched From
+             * @description The model this session took over from, when it switched (44.1).
+             * @default
+             */
+            switched_from: string;
             /**
              * Task
              * @description The task it works (a task's key; empty: its manager's standing session).
@@ -10268,6 +10295,12 @@ export interface components {
              * @description What went wrong.
              */
             message: string;
+            /**
+             * Model Gone
+             * @description Whether the failure says the model itself does not exist or is no longer available (44.1).
+             * @default false
+             */
+            model_gone: boolean;
         };
         /**
          * RunnerHealth
@@ -11001,6 +11034,12 @@ export interface components {
              */
             limited_until?: string | null;
             /**
+             * Model
+             * @description What model this session was started with (44.1).
+             * @default
+             */
+            model: string;
+            /**
              * Nudges
              * @description How many times it has been nudged.
              * @default 0
@@ -11016,6 +11055,12 @@ export interface components {
             ref: components["schemas"]["SessionRef"];
             /** @description Where it is. */
             state: components["schemas"]["SessionState"];
+            /**
+             * Switched From
+             * @description The model this session took over from, when it switched (44.1).
+             * @default
+             */
+            switched_from: string;
             /**
              * Task
              * @description The task it works (empty: its manager's standing session).
@@ -11237,6 +11282,15 @@ export interface components {
              * @description Whether udl starts sessions for it at all.
              */
             enabled?: boolean | null;
+            /** @description How long a limit may be before another model is tried (44.1). */
+            fallback_after?: components["schemas"]["Duration-Input"] | null;
+            /** @description How long an outage lasts when the harness gave no time (44.1). */
+            fallback_retry?: components["schemas"]["Duration-Input"] | null;
+            /**
+             * Fallbacks
+             * @description Other models to try, in order, when its own is out of quota or gone (44.1).
+             */
+            fallbacks?: string[] | null;
             /**
              * Host
              * @description The host it runs on.

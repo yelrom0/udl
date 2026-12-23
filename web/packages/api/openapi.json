@@ -929,6 +929,24 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "fallback_after": {
+            "$ref": "#/components/schemas/Duration-Output",
+            "default": "PT10M",
+            "description": "How long a limit may be before another model is tried (44.1): a shorter one waits."
+          },
+          "fallback_retry": {
+            "$ref": "#/components/schemas/Duration-Output",
+            "default": "PT1H",
+            "description": "How long an outage lasts when the harness gave no time (44.1)."
+          },
+          "fallbacks": {
+            "description": "Other models to try, in order, when this one is out of quota or gone (44.1).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Fallbacks",
+            "type": "array"
+          },
           "host": {
             "default": "local",
             "description": "The host it runs on (udl.hosts; local is where udl runs).",
@@ -1201,6 +1219,12 @@
             "description": "When its harness's quota is back, when it said (None: it did not say).",
             "title": "Limited Until"
           },
+          "model": {
+            "default": "",
+            "description": "What model this session was started with (44.1).",
+            "title": "Model",
+            "type": "string"
+          },
           "nudges": {
             "default": 0,
             "description": "How many times it has been nudged towards finishing.",
@@ -1216,6 +1240,12 @@
             "$ref": "#/components/schemas/SessionState",
             "default": "starting",
             "description": "Where it is."
+          },
+          "switched_from": {
+            "default": "",
+            "description": "The model this session took over from, when it switched (44.1).",
+            "title": "Switched From",
+            "type": "string"
           },
           "task": {
             "default": "",
@@ -12084,6 +12114,12 @@
             "description": "What went wrong.",
             "title": "Message",
             "type": "string"
+          },
+          "model_gone": {
+            "default": false,
+            "description": "Whether the failure says the model itself does not exist or is no longer available (44.1).",
+            "title": "Model Gone",
+            "type": "boolean"
           }
         },
         "required": [
@@ -13316,6 +13352,12 @@
             "description": "When its harness's quota is back, when it said.",
             "title": "Limited Until"
           },
+          "model": {
+            "default": "",
+            "description": "What model this session was started with (44.1).",
+            "title": "Model",
+            "type": "string"
+          },
           "nudges": {
             "default": 0,
             "description": "How many times it has been nudged.",
@@ -13336,6 +13378,12 @@
           "state": {
             "$ref": "#/components/schemas/SessionState",
             "description": "Where it is."
+          },
+          "switched_from": {
+            "default": "",
+            "description": "The model this session took over from, when it switched (44.1).",
+            "title": "Switched From",
+            "type": "string"
           },
           "task": {
             "default": "",
@@ -13718,6 +13766,43 @@
             ],
             "description": "Whether udl starts sessions for it at all.",
             "title": "Enabled"
+          },
+          "fallback_after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Duration-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long a limit may be before another model is tried (44.1)."
+          },
+          "fallback_retry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Duration-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long an outage lasts when the harness gave no time (44.1)."
+          },
+          "fallbacks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Other models to try, in order, when its own is out of quota or gone (44.1).",
+            "title": "Fallbacks"
           },
           "host": {
             "anyOf": [

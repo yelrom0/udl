@@ -40,6 +40,7 @@ from udl.plugins.runners import opencode
 from udl.plugins.runners.base import (
     AgentEvent,
     McpEndpoint,
+    RunnerFailed,
     RunnerLimited,
     SessionRef,
     SessionSpec,
@@ -1203,6 +1204,51 @@ async def test_a_failure_that_is_not_a_limit_is_an_error(service: FakeOpenCode) 
     events = await _turn(runner, session)
 
     assert events == [TurnEnded(reason=TurnReason.ERROR, text="ProviderError")]
+
+
+async def test_a_gone_model_status_is_a_runner_failed_that_says_so(
+    service: FakeOpenCode,
+) -> None:
+    service.turn(
+        event(
+            "session.execution.failed",
+            0,
+            {
+                "sessionID": "ses",
+                "error": {"type": "ProviderError", "message": "no such model", "status": 404},
+            },
+        )
+    )
+    runner = _runner(service, FakeShell())
+    session = await runner.start(SPEC)
+
+    events = await _turn(runner, session)
+
+    assert isinstance(events[0], RunnerFailed)
+    assert events[0].model_gone is True
+    assert events[-1] == TurnEnded(reason=TurnReason.ERROR, text="no such model")
+
+
+async def test_a_gone_model_message_is_a_runner_failed_even_without_a_status(
+    service: FakeOpenCode,
+) -> None:
+    service.turn(
+        event(
+            "session.execution.failed",
+            0,
+            {
+                "sessionID": "ses",
+                "error": {"type": "ProviderError", "message": "the model is not available"},
+            },
+        )
+    )
+    runner = _runner(service, FakeShell())
+    session = await runner.start(SPEC)
+
+    events = await _turn(runner, session)
+
+    assert isinstance(events[0], RunnerFailed)
+    assert events[0].model_gone is True
 
 
 async def test_what_a_turn_cost_is_a_usageevent(service: FakeOpenCode) -> None:

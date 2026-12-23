@@ -71,6 +71,7 @@ __all__ = [
     "TurnReason",
     "Usage",
     "lines",
+    "says_model_gone",
 ]
 
 
@@ -285,6 +286,34 @@ class RunnerFailed(AgentEvent):
     kind: Literal["runner_failed"] = "runner_failed"
     message: str
     """What went wrong."""
+    model_gone: bool = False
+    """Whether the failure says the model itself does not exist or is no longer available (44.1)."""
+
+
+_MODEL_GONE: tuple[str, ...] = (
+    "model not found",
+    "model is not available",
+    "model isn't available",
+    "model unavailable",
+    "unknown model",
+    "no such model",
+    "model does not exist",
+    "no endpoints found",
+    "model is not there",
+    "selected model",
+    "may not exist",
+    "does not exist or you do not have access",
+    "invalid model",
+    "model not supported",
+    "model is not supported",
+)
+"""Phrases a harness's failure uses when the model itself is gone (44.1)."""
+
+
+def says_model_gone(message: str) -> bool:
+    """Whether a harness's failure message says the model itself is gone (44.1)."""
+    lower = message.lower()
+    return any(phrase in lower for phrase in _MODEL_GONE)
 
 
 class RunnerHealth(_Model):

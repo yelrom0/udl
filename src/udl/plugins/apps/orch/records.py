@@ -30,7 +30,7 @@ sit over it, so nothing here knows about a database.
 import hashlib
 import logging
 from collections.abc import Collection, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Final, Literal, Self
@@ -49,6 +49,7 @@ from pydantic import (
 )
 
 from udl.clock import Clock
+from udl.config import Duration
 
 # Local Imports
 from udl.db.manager import DBManager
@@ -737,6 +738,12 @@ class Agent(Record):
 
     runner_options: JsonObject = Field(default_factory=dict)
     model: str = ""
+    fallbacks: list[str] = Field(default_factory=list[str])
+    """Other models to try, in order, when this one is out of quota or gone (44.1)."""
+    fallback_after: Duration = timedelta(minutes=10)
+    """How long a limit may be before another model is tried (44.1): a shorter one waits."""
+    fallback_retry: Duration = timedelta(hours=1)
+    """How long an outage lasts when the harness gave no time (44.1)."""
     host: HostName = "local"
     role: AgentRole = AgentRole.IMPLEMENTER
     manager: Name | None = None
@@ -754,6 +761,16 @@ class Agent(Record):
     last_merge_news: str = ""
     """What a merger was last told about its ready pulls (28.7): the same list again is no turn
     (kept apart from `last_news`, so a manager's quiet tick does not wipe it)."""
+
+    @model_validator(mode="after")
+    def _fallbacks_are_models(self) -> Agent:
+        if any(not one.strip() for one in self.fallbacks):
+            raise ValueError("a fallback model must not be empty")
+        if len(set(self.fallbacks)) != len(self.fallbacks):
+            raise ValueError("fallback models must not repeat")
+        if self.model and self.model in self.fallbacks:
+            raise ValueError("the model cannot also be one of its fallbacks")
+        return self
 
     @classmethod
     def example(cls) -> Self:
@@ -799,6 +816,10 @@ class AgentSession(Record):
     limits: NonNegativeInt = 0
     """How many times its runner limited it (a limited turn is not a turn, so this is what tells
     one limit from the next, 27.7)."""
+    model: str = ""
+    """What model this session was started with (44.1)."""
+    switched_from: str = ""
+    """The model this session took over from, when it switched (44.1)."""
     tokens_in: NonNegativeInt = 0
     tokens_out: NonNegativeInt = 0
     cost: Decimal | None = None
@@ -821,6 +842,36 @@ class AgentSession(Record):
             tokens_out=340,
             cost=Decimal("0.03"),
             last_text="Tests first: the record contract covers the three kinds.",
+        )
+
+
+class ModelOutage(Record):
+    """A model this agent cannot use for now (44.1): a live outage keeps it out of `choose`,
+    and an expired one is ignored. Unique on the agent and model, so a new outage replaces it."""
+
+    kind = "orch_model_outage"
+    indexed = ("agent", "model")
+    unique = (("agent", "model"),)
+
+    agent: Name
+    """The agent it is of."""
+    model: str
+    """The model that is out."""
+    until: AwareDatetime
+    """When it may be used again."""
+    why: str = ""
+    """What the harness said was wrong."""
+    since: AwareDatetime
+    """When the outage began."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            agent="deepseek-b",
+            model="openrouter/deepseek/deepseek-v4.1-flash:free",
+            until=utcnow() + timedelta(hours=1),
+            why="model not found",
+            since=utcnow(),
         )
 
 
@@ -1832,6 +1883,8 @@ class AgentRecords:
         await self.tokens.delete_for(name)
         for alert in await self._records.list(UsageAlert, RecordQuery(where={"agent": name})):
             await self._records.delete(UsageAlert, alert.id)
+        for outage in await self._records.list(ModelOutage, RecordQuery(where={"agent": name})):
+            await self._records.delete(ModelOutage, outage.id)
         return await self._records.delete(Agent, agent.id)
 
     async def _check_hierarchy(self, agent: Agent) -> None:
@@ -2289,6 +2342,50 @@ class SessionRecords:
         count cannot sum across databases without counting a mirrored record twice."""
         found = await self._records.list(SessionEvent, RecordQuery(where={"session": session}))
         return sorted(found, key=lambda one: (one.turn, one.created_at))
+
+
+class ModelOutageRecords:
+    """Where orch keeps the models each agent cannot use for now (44.1)."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    @property
+    def records(self) -> AppRecords:
+        """The records the outages are kept in."""
+        return self._records
+
+    async def outages(self, agent: str) -> list[ModelOutage]:
+        """Every outage stored for `agent` (expired ones too: the choice ignores them)."""
+        return await self._records.list(ModelOutage, RecordQuery(where={"agent": agent}))
+
+    async def outage(self, agent: str, model: str) -> ModelOutage | None:
+        """The outage of `agent` for `model`, if one is stored."""
+        found = await self._records.list(
+            ModelOutage, RecordQuery(where={"agent": agent, "model": model})
+        )
+        return found[0] if found else None
+
+    async def record(
+        self, agent: str, model: str, *, until: AwareDatetime, why: str, since: AwareDatetime
+    ) -> ModelOutage:
+        """Store or replace the outage of `agent` for `model` (unique on the two)."""
+        found = await self.outage(agent, model)
+        if found is not None:
+            return await self._records.save(
+                found.model_copy(update={"until": until, "why": why, "since": since})
+            )
+        return await self._records.save(
+            ModelOutage(agent=agent, model=model, until=until, why=why, since=since)
+        )
+
+    async def clear(self, agent: str, model: str) -> bool:
+        """Delete the outage of `agent` for `model`; whether there was one."""
+        found = await self.outage(agent, model)
+        if found is None:
+            return False
+        await self._records.delete(ModelOutage, found.id)
+        return True
 
 
 async def _delete_actions(records: AppRecords, project: str, key: str | None = None) -> None:
