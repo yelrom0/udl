@@ -759,6 +759,36 @@ async def test_a_stranger_cannot_hold_body_bytes(tmp_path: Path, who: str) -> No
         stall.set()
 
 
+async def test_a_refused_caller_stays_refused_on_the_next_receive() -> None:
+    seen: list[BaseException] = []
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        for _ in range(2):
+            try:
+                await receive()
+            except BaseException as exc:  # noqa: BLE001 - _UnknownCaller is a BaseException
+                seen.append(exc)
+        if seen:
+            raise seen[0]
+
+    async def unknown(scope: Scope) -> bool:
+        return False
+
+    limit = BodyLimit(app, caller_known=unknown)
+    status, headers, payload, _ = await _call(
+        limit,
+        "/downloads",
+        headers={"Content-Length": str(2 * 1024 * 1024)},
+        body=b"x" * CHUNK,
+    )
+    assert len(seen) == 2
+    assert all(type(exc).__name__ == "_UnknownCaller" for exc in seen)
+    assert status == 401
+    assert headers.get("connection") == "close"
+    assert ErrorInfo.model_validate(payload).code is ErrorCode.UNAUTHORIZED
+    assert limit.held_bytes == 0
+
+
 async def test_a_large_body_without_a_credential_gets_a_401_with_connection_close(
     tmp_path: Path,
 ) -> None:

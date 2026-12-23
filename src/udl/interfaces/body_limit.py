@@ -153,6 +153,7 @@ class BodyLimit:
         overflowed = False
         over_capacity = False
         caller_checked = False
+        caller_ok = False
 
         def release() -> None:
             nonlocal counted
@@ -161,13 +162,18 @@ class BodyLimit:
                 counted = 0
 
         async def check_caller() -> None:
-            nonlocal caller_checked
+            nonlocal caller_checked, caller_ok
             if caller_checked:
+                if not caller_ok:
+                    release()
+                    raise _UnknownCaller
                 return
             caller_checked = True
-            if self._caller_known is not None and not await self._caller_known(scope):
-                release()
-                raise _UnknownCaller
+            if self._caller_known is None or await self._caller_known(scope):
+                caller_ok = True
+                return
+            release()
+            raise _UnknownCaller
 
         async def limited_receive() -> Message:
             nonlocal total, counted, overflowed, over_capacity
