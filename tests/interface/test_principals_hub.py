@@ -826,7 +826,8 @@ async def test_a_member_cannot_assign_pause_or_send_to_somebody_elses_agent_over
 ) -> None:
     async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
         await add_user(hub, "alice", role=Role.MEMBER)
-        await add_user(hub, "bob", role=Role.ADMIN)
+        await add_user(hub, "bob", role=Role.MEMBER)
+        await add_user(hub, "carol", role=Role.ADMIN)
         records = AppRecords(app.state.service.db)
         await records.save(Project(name="udl", title="udl"))
         await records.save(ProjectMember(project="udl", user="bob", role=ProjectRole.MAINTAINER))
@@ -835,26 +836,31 @@ async def test_a_member_cannot_assign_pause_or_send_to_somebody_elses_agent_over
         await AgentRecords(records).save_agent(
             AgentRecord(name="doer", title="Doer", runner="fake", owner="alice")
         )
-        headers = {
+        member = {"Authorization": f"Bearer {await token_for(hub, 'bob')}"}
+        admin = {
             "Authorization": (
-                f"Bearer {await token_for(hub, 'bob', scopes=('read', 'write', 'admin'))}"
+                f"Bearer {await token_for(hub, 'carol', scopes=('read', 'write', 'admin'))}"
             )
         }
         calls = [
-            ("/plugins/orch/assign", {"project": "udl", "key": "F-1.1", "agent": "doer"}),
-            ("/plugins/orch/pause_agent", {"name": "doer"}),
-            ("/plugins/orch/send", {"agent": "doer", "text": "Hello"}),
+            (member, "/plugins/orch/assign", {"project": "udl", "key": "F-1.1", "agent": "doer"}),
+            (admin, "/plugins/orch/pause_agent", {"name": "doer"}),
+            (member, "/plugins/orch/send", {"agent": "doer", "text": "Hello"}),
         ]
-        for path, body in calls:
+        for headers, path, body in calls:
             answer = await client.post(path, json=body, headers=headers)
             assert answer.status_code == 403, (path, answer.status_code, answer.text)
             assert "owner of 'doer'" in answer.text
-        session = await mcp_session(client, headers)
-        for name, arguments in (
-            ("orch_assign", {"project": "udl", "key": "F-1.1", "agent": "doer"}),
-            ("orch_pause_agent", {"name": "doer"}),
-            ("orch_send", {"agent": "doer", "text": "Hello"}),
+        for headers, name, arguments in (
+            (
+                member,
+                "orch_assign",
+                {"project": "udl", "key": "F-1.1", "agent": "doer"},
+            ),
+            (admin, "orch_pause_agent", {"name": "doer"}),
+            (member, "orch_send", {"agent": "doer", "text": "Hello"}),
         ):
+            session = await mcp_session(client, headers)
             answer = await call_mcp_tool(client, session, name, arguments)
             assert answer.status_code == 200, (name, answer.text)
             assert '"iserror":true' in answer.text.lower(), (name, answer.text)
