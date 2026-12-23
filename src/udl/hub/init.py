@@ -111,6 +111,14 @@ def config_lines(
                 lines.append(_REDACTED_COMMENT)
             lines.append(f"workspace_db = {_toml(workspace_db)}")
             continue
+        if name == "oauth":
+            oauth = hub.oauth
+            if oauth == _field_default(name):
+                continue
+            lines.append("")
+            lines.append("[hub.oauth]")
+            lines.append(f"registration = {_toml_value(oauth.registration.value)}")
+            continue
         if name == "auth":
             auth = hub.auth
             if auth == _field_default(name):

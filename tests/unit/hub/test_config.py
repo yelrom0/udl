@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 # Local Imports
 from udl.config import Settings, data_dir
-from udl.hub.config import HubSettings, NodeRole, schema_name, workspace_url
+from udl.hub.config import HubSettings, NodeRole, OAuthRegistration, schema_name, workspace_url
 
 
 def test_the_hub_is_off_by_default_and_the_node_is_standalone(isolated_user_dirs: Path) -> None:
@@ -138,3 +138,17 @@ def test_a_workspace_name_elsewhere_in_the_template_keeps_its_hyphens() -> None:
         )
         == "postgresql://udl@db/udl?application_name=udl-acme-corp&udl_schema=ws_acme_corp"
     )
+
+
+def test_oauth_registration_defaults_to_open_and_can_be_admin_approval_or_closed() -> None:
+    assert HubSettings().oauth.registration is OAuthRegistration.OPEN
+    assert (
+        HubSettings.model_validate({"oauth": {"registration": "admin_approval"}}).oauth.registration
+        is OAuthRegistration.ADMIN_APPROVAL
+    )
+    assert (
+        HubSettings.model_validate({"oauth": {"registration": "closed"}}).oauth.registration
+        is OAuthRegistration.CLOSED
+    )
+    with pytest.raises(ValidationError):
+        HubSettings.model_validate({"oauth": {"registration": "anyone"}})

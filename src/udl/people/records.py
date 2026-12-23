@@ -34,6 +34,12 @@ type UserHandle = Annotated[str, StringConstraints(pattern=USER_HANDLE_PATTERN)]
 INVITE_LIFETIME = timedelta(days=7)
 """How long an invitation works."""
 
+OAUTH_ACCESS_PREFIX: Final = "udl_oat_"  # noqa: S105 - (a prefix, not a key)
+"""What every OAuth access token starts with."""
+
+OAUTH_REFRESH_PREFIX: Final = "udl_ort_"  # noqa: S105 - (a prefix, not a key)
+"""What every OAuth refresh token starts with: `udl_ort_<family>.<secret>`."""
+
 TOKEN_PREFIX: Final = "udl_pat_"  # noqa: S105 - (a prefix, not a key)
 """What every personal access token starts with."""
 
@@ -353,4 +359,85 @@ class TotpCredential(Record):
             confirmed=True,
             last_step=1,
             recovery_hashes=[hash_recovery_code(code) for code in generate_recovery_codes()],
+        )
+
+
+class OAuthClientSource(StrEnum):
+    """Where an OAuth client's metadata came from."""
+
+    DOCUMENT = "document"
+    REGISTERED = "registered"
+
+
+class OAuthClient(Record):
+    """An OAuth client (32.9): a document client (CIMD) or one registered through
+    `/oauth/register`, with its redirect addresses and whether an admin has allowed it."""
+
+    kind = "oauth_client"
+    indexed = ("client_id", "source", "approved", "last_used_at")
+    unique = (("client_id",),)
+    scope = RecordScope.HUB
+
+    client_id: Annotated[str, Field(min_length=1, max_length=2048)]
+    name: Annotated[str, Field(max_length=80)] = ""
+    redirect_uris: Annotated[list[str], Field(min_length=1, max_length=20)]
+    source: OAuthClientSource
+    approved: bool = False
+    last_used_at: AwareDatetime | None = None
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            client_id="https://client.example/oauth/client.json",
+            name="Example client",
+            redirect_uris=["http://localhost:12345/callback"],
+            source=OAuthClientSource.DOCUMENT,
+            approved=True,
+        )
+
+
+class OAuthGrant(Record):
+    """An OAuth grant (32.9): one person, client, workspace and MCP resource, with the hashes
+    of its current access token and its rotating refresh token's family and secret."""
+
+    kind = "oauth_grant"
+    indexed = (
+        "user_id",
+        "client_id",
+        "workspace",
+        "family_hash",
+        "access_hash",
+        "refresh_hash",
+        "access_expires_at",
+        "refresh_expires_at",
+    )
+    unique = (("family_hash",), ("access_hash",), ("refresh_hash",))
+    scope = RecordScope.HUB
+
+    user_id: UUID
+    client_id: Annotated[str, Field(min_length=1, max_length=2048)]
+    workspace: WorkspaceName
+    scopes: Annotated[list[TokenScope], Field(min_length=1)]
+    resource: Annotated[str, Field(min_length=1, max_length=2048)]
+    access_hash: TokenHash
+    access_expires_at: AwareDatetime
+    refresh_hash: TokenHash
+    refresh_expires_at: AwareDatetime
+    family_hash: TokenHash
+    last_used_at: AwareDatetime | None = None
+
+    @classmethod
+    def example(cls) -> Self:
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        return cls(
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            client_id="https://client.example/oauth/client.json",
+            workspace="acme",
+            scopes=["read", "write"],
+            resource="https://hub.example.com/w/acme/mcp",
+            access_hash=hashlib.sha256(b"example-access").hexdigest(),
+            access_expires_at=now + timedelta(hours=1),
+            refresh_hash=hashlib.sha256(b"example-refresh").hexdigest(),
+            refresh_expires_at=now + timedelta(days=30),
+            family_hash=hashlib.sha256(b"example-family").hexdigest(),
         )

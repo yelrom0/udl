@@ -24,6 +24,8 @@ from udl.people.records import (
     AccessToken,
     Invite,
     Membership,
+    OAuthClient,
+    OAuthGrant,
     PasskeyCredential,
     PasswordCredential,
     Role,
@@ -608,6 +610,8 @@ async def test_people_records_round_trip_their_examples(db: DatabasePlugin) -> N
         PasswordCredential,
         TotpCredential,
         PasskeyCredential,
+        OAuthClient,
+        OAuthGrant,
     ):
         example = kind.example()
         assert await db.upsert_record(example) == example
