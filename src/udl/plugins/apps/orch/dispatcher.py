@@ -291,6 +291,78 @@ def _described(error: Exception) -> str:
     return f"{type(error).__name__}: {error}"
 
 
+async def _allowances_for(
+    records: AppRecords,
+    settings: OrchSettings,
+    clock: Clock,
+    agent: stored.Agent,
+    candidates: Sequence[str],
+) -> dict[str, models.Allowance]:
+    """What each free candidate of `agent` has left today, from udl's own usage (27.14)."""
+    from udl.plugins.apps.orch.plugin import allowance_of  # (avoids an import cycle)
+
+    if not any(models.is_free(model) for model in candidates):
+        return {}
+    found = await stored.AgentRecords(records).agents()
+    shapes = [as_shape(AgentShape, one) for one in found]
+    rows = await usage_of.usage_of_all(
+        records,
+        shapes,
+        allowance_for={one.name: allowance_of(settings, one.model) for one in shapes},
+        clock=clock,
+    )
+    out: dict[str, models.Allowance] = {}
+    for row in rows:
+        if row.free is not None:
+            out[models.provider_of(row.model)] = models.Allowance(
+                left=row.free.left, resets_at=row.free.resets_at
+            )
+    for model in candidates:
+        if not models.is_free(model) or models.provider_of(model) in out:
+            continue
+        others = [one for one in shapes if one.name != agent.name]
+        shape = as_shape(AgentShape, agent)
+        copy = shape.model_copy(update={"model": model})
+        synthetic = [*others, copy]
+        rows = await usage_of.usage_of_all(
+            records,
+            synthetic,
+            allowance_for={one.name: allowance_of(settings, one.model) for one in synthetic},
+            clock=clock,
+        )
+        row = next((one for one in rows if one.agent == agent.name), None)
+        if row is not None and row.free is not None:
+            out[models.provider_of(model)] = models.Allowance(
+                left=row.free.left, resets_at=row.free.resets_at
+            )
+    return out
+
+
+async def choose_model(
+    records: AppRecords,
+    settings: OrchSettings,
+    agent: stored.Agent,
+    clock: Clock,
+    *,
+    current_model: str | None = None,
+) -> models.Use | models.Wait:
+    """Which model the agent should run now (44.1), from its outages and allowances: the one
+    choice both a turn and the dispatcher use. A healthy current model is kept mid-task; a
+    model that is out lets the choice walk the agent's list afresh."""
+    shape = as_shape(AgentShape, agent)
+    outages = await stored.ModelOutageRecords(records).outages(agent.name)
+    now = clock.now()
+    if current_model and current_model != agent.model:
+        proxy = shape.model_copy(update={"model": current_model, "fallbacks": []})
+        allowances = await _allowances_for(records, settings, clock, agent, [current_model])
+        keep = models.choose(proxy, outages, allowances, now)
+        if isinstance(keep, models.Use):
+            return keep
+    candidates = [agent.model, *agent.fallbacks]
+    allowances = await _allowances_for(records, settings, clock, agent, candidates)
+    return models.choose(shape, outages, allowances, now)
+
+
 class Dispatcher:
     """The dispatcher: one loop per enabled agent, until udl's app stops (the lease going)."""
 
@@ -324,7 +396,6 @@ class Dispatcher:
             settings=self._settings,
             place=self._turns,
             database=ctx.service.db,
-            service=ctx.service,
         )
         self._prepare = prepare if prepare is not None else self._prepared
         self._release = release
@@ -937,6 +1008,20 @@ class Dispatcher:
         for a person (the card's 6)."""
         if session.state is SessionState.LIMITED:
             if session.limited_until is None or session.limited_until > self._clock.now():
+                now = self._clock.now()
+                recent = [
+                    one
+                    for one in await stored.SessionRecords(self._records).sessions(agent.name)
+                    if one.task == session.task
+                    and one.switched_from
+                    and one.switched_at is not None
+                    and one.switched_at > now - timedelta(hours=1)
+                ]
+                if len(recent) > len(agent.fallbacks) + 1:
+                    task = await self._task_of(session)
+                    if task is not None:
+                        await stored.WaitRecords(self._records).opening(task.id, "limit", at=now)
+                    return None
                 current_model = session.model or agent.model
                 picked = await self._choose_model(agent, current_model=current_model)
                 if isinstance(picked, models.Use) and picked.model != current_model:
@@ -1044,7 +1129,12 @@ class Dispatcher:
         raise PluginError(f"Which repo? {task.project!r} has {len(every)}: name the task's repo")
 
     async def _session_for(
-        self, agent: stored.Agent, task: stored.Task, *, model: str | None = None
+        self,
+        agent: stored.Agent,
+        task: stored.Task,
+        *,
+        model: str | None = None,
+        end_current: bool = True,
     ) -> stored.AgentSession | None:
         """The agent's session on `task`: the one it is in for that task, or a new one (one
         session per agent and task, the card's 2). None when it cannot be started (all its
@@ -1052,7 +1142,8 @@ class Dispatcher:
         sessions = stored.SessionRecords(self._records)
         current = await sessions.current(agent.name)
         if (
-            current is not None
+            model is None
+            and current is not None
             and current.task == task.key
             and current.state
             not in (
@@ -1068,7 +1159,7 @@ class Dispatcher:
                 await self._wait_outages(agent, picked.until)
                 return None
             chosen = picked.model
-        if current is not None:
+        if end_current and current is not None:
             await self._end(agent, current)
         project = await self._project_of(task)
         spec = SessionSpec(
@@ -1113,62 +1204,17 @@ class Dispatcher:
         )
         return made
 
-    async def _allowances(self, agent: stored.Agent) -> dict[str, models.Allowance]:
-        """What each of the agent's free models has left today, from udl's own usage (27.14)."""
-        from udl.plugins.apps.orch.plugin import allowance_of  # (avoids an import cycle)
-
-        records = await stored.AgentRecords(self._records).agents()
-        agents = [as_shape(AgentShape, one) for one in records]
-        rows = await usage_of.usage_of_all(
-            self._records,
-            agents,
-            allowance_for={one.name: allowance_of(self._settings, one.model) for one in agents},
-            clock=self._clock,
-        )
-        out: dict[str, models.Allowance] = {}
-        for row in rows:
-            if row.free is not None:
-                out[models.provider_of(row.model)] = models.Allowance(
-                    left=row.free.left, resets_at=row.free.resets_at
-                )
-        candidates = [agent.model, *agent.fallbacks]
-        for model in candidates:
-            if not models.is_free(model) or models.provider_of(model) in out:
-                continue
-            others = [one for one in agents if one.name != agent.name]
-            shape = as_shape(AgentShape, agent)
-            copy = shape.model_copy(update={"model": model})
-            synthetic = [*others, copy]
-            rows = await usage_of.usage_of_all(
-                self._records,
-                synthetic,
-                allowance_for={
-                    one.name: allowance_of(self._settings, one.model) for one in synthetic
-                },
-                clock=self._clock,
-            )
-            row = next((one for one in rows if one.agent == agent.name), None)
-            if row is not None and row.free is not None:
-                out[models.provider_of(model)] = models.Allowance(
-                    left=row.free.left, resets_at=row.free.resets_at
-                )
-        return out
-
     async def _choose_model(
         self, agent: stored.Agent, *, current_model: str | None = None
     ) -> models.Use | models.Wait:
         """Which model the agent should run now (44.1), from its outages and allowances."""
-        outages = await stored.ModelOutageRecords(self._records).outages(agent.name)
-        allowances = await self._allowances(agent)
-        now = self._clock.now()
-        if current_model and current_model != agent.model:
-            # (Never leave a healthy model mid-task: keep the current one while it works, and
-            # choose afresh only when it is out.)
-            proxy = agent.model_copy(update={"model": current_model, "fallbacks": []})
-            keep = models.choose(proxy, outages, allowances, now)
-            if isinstance(keep, models.Use):
-                return keep
-        return models.choose(agent, outages, allowances, now)
+        return await choose_model(
+            self._records,
+            self._settings,
+            agent,
+            self._clock,
+            current_model=current_model,
+        )
 
     async def _wait_outages(self, agent: stored.Agent, until: datetime) -> None:
         """Record an outage until `until` for every candidate without a live one (44.1): a
@@ -1208,14 +1254,17 @@ class Dispatcher:
             for one in await sessions.sessions(agent.name)
             if one.task == task.key
             and one.switched_from
-            and one.created_at > now - timedelta(hours=1)
+            and one.switched_at is not None
+            and one.switched_at > now - timedelta(hours=1)
         ]
         old_model = session.model or agent.model
         picked = await self._choose_model(agent, current_model=old_model)
         if isinstance(picked, models.Wait) or picked.model == old_model:
             return None, None
         if len(recent) > len(agent.fallbacks) + 1:
-            until = min(one.created_at for one in recent) + timedelta(hours=1)
+            until = min(
+                one.switched_at for one in recent if one.switched_at is not None
+            ) + timedelta(hours=1)
             current = await sessions.session(session.id)
             if current is not None and current.state is not SessionState.ENDED:
                 await sessions.save_session(
@@ -1224,12 +1273,22 @@ class Dispatcher:
                     )
                 )
             return None, None
-        await self._end(agent, session)
         last_text = await self._last_said(session)
-        made = await self._session_for(agent, task, model=picked.model)
+        made = await self._session_for(agent, task, model=picked.model, end_current=False)
         if made is None:
             return None, None
-        made = await sessions.save_session(made.model_copy(update={"switched_from": old_model}))
+        await self._end(agent, session)
+        made = await sessions.save_session(
+            made.model_copy(
+                update={
+                    "switched_from": old_model,
+                    "switched_at": now,
+                    # (A switch is not a failure, and it does not hand out fresh nudges.)
+                    "failures": session.failures,
+                    "nudges": session.nudges,
+                }
+            )
+        )
         outage = await stored.ModelOutageRecords(self._records).outage(agent.name, old_model)
         await self._live(
             "orch.agent.model_switched",
@@ -1260,7 +1319,7 @@ class Dispatcher:
             if found is not None and found.state not in (SessionState.ENDED, SessionState.FAILED):
                 await sessions.save_session(
                     found.model_copy(
-                        update={"state": SessionState.IDLE, "limited_until": picked.until}
+                        update={"state": SessionState.LIMITED, "limited_until": picked.until}
                     )
                 )
             return session, None, False
@@ -1918,11 +1977,8 @@ class Turns:
         settings: OrchSettings,
         place: asyncio.Semaphore | None = None,
         database: DBManager | None = None,
-        service: object | None = None,
     ) -> None:
         self._records = records
-        self._service = service
-        """The service a turn reads usage through (None in a test's own Turns without one)."""
         self._events = events
         self._harnesses = harnesses
         self._clock = clock
@@ -2062,32 +2118,13 @@ class Turns:
         self, agent: stored.Agent, session: stored.AgentSession
     ) -> models.Use | models.Wait:
         """Which model the agent should run now (44.1), from its outages and allowances."""
-        from udl.plugins.apps.orch.plugin import allowance_of  # (avoids an import cycle)
-
-        records = await stored.AgentRecords(self._records).agents()
-        agents = [as_shape(AgentShape, one) for one in records]
-        rows = await usage_of.usage_of_all(
+        return await choose_model(
             self._records,
-            agents,
-            allowance_for={one.name: allowance_of(self._settings, one.model) for one in agents},
-            clock=self._clock,
+            self._settings,
+            agent,
+            self._clock,
+            current_model=session.model or agent.model,
         )
-        allowances: dict[str, models.Allowance] = {}
-        for row in rows:
-            if row.free is not None:
-                allowances[models.provider_of(row.model)] = models.Allowance(
-                    left=row.free.left, resets_at=row.free.resets_at
-                )
-        current = session.model or agent.model
-        shape = as_shape(AgentShape, agent)
-        outages = await stored.ModelOutageRecords(self._records).outages(agent.name)
-        now = self._clock.now()
-        if current != agent.model:
-            proxy = shape.model_copy(update={"model": current, "fallbacks": []})
-            keep = models.choose(proxy, outages, allowances, now)
-            if isinstance(keep, models.Use):
-                return keep
-        return models.choose(shape, outages, allowances, now)
 
     async def _ended(
         self,

@@ -1241,6 +1241,19 @@
             "default": "starting",
             "description": "Where it is."
           },
+          "switched_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it switched (the clock's time, 44.1).",
+            "title": "Switched At"
+          },
           "switched_from": {
             "default": "",
             "description": "The model this session took over from, when it switched (44.1).",
@@ -13378,6 +13391,19 @@
           "state": {
             "$ref": "#/components/schemas/SessionState",
             "description": "Where it is."
+          },
+          "switched_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it switched (the clock's time, 44.1).",
+            "title": "Switched At"
           },
           "switched_from": {
             "default": "",

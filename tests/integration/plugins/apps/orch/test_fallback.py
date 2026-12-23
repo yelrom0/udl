@@ -28,7 +28,7 @@ from support.engine import registry, settings
 from support.runners import FakeRunner, FakeRunnerOptions, Sessions, Turn
 from udl.config import APISettings, DBConnectionConfig
 from udl.core.service import UDLService
-from udl.errors import NotAllowed
+from udl.errors import ConfigError, NotAllowed, PluginFailed
 from udl.hosts.shell import HostShell
 from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
@@ -70,6 +70,8 @@ from udl.plugins.runners.base import (
 
 SCRIPT: dict[str, list[Turn]] = {}
 """The scripted turns, by model (a list consumed in order)."""
+FAIL_START: set[str] = set()
+"""Models whose next session start fails once (the harness cannot start it)."""
 STORE: Sessions = Sessions()
 PROMPTS: list[tuple[str, str]] = []
 """Every prompt a session was sent: (its model, the prompt)."""
@@ -84,6 +86,12 @@ class FallbackRunner(FakeRunner):
 
     def __init__(self, options: FakeRunnerOptions, *, shell: HostShell, clock: FakeClock) -> None:
         super().__init__(options, shell=shell, clock=clock, store=STORE)
+
+    async def start(self, spec: SessionSpec) -> SessionRef:
+        if spec.model in FAIL_START:
+            FAIL_START.remove(spec.model)
+            raise PluginFailed(f"cannot start a session on {spec.model}")
+        return await super().start(spec)
 
     def send(self, session: SessionRef, prompt: str) -> AsyncIterator[AgentEvent]:
         spec = STORE.specs.get(session.id)
@@ -130,12 +138,14 @@ def service_for(tmp_path: Path, connection: DBConnectionConfig) -> UDLService:
 @pytest.fixture(autouse=True)
 def clean() -> Iterator[None]:
     SCRIPT.clear()
+    FAIL_START.clear()
     STORE.specs.clear()
     STORE.stopped.clear()
     STORE.turns = 0
     PROMPTS.clear()
     yield
     SCRIPT.clear()
+    FAIL_START.clear()
     STORE.specs.clear()
     STORE.stopped.clear()
     STORE.turns = 0
@@ -259,6 +269,27 @@ async def test_a_long_limit_switches_to_the_next_model_on_a_new_session(
     assert published.events  # type: ignore[union-attr]
 
 
+async def test_a_switch_keeps_the_failures_and_nudges_as_they_were(
+    service: UDLService,
+) -> None:
+    clock = FakeClock()
+    until = clock.now() + timedelta(hours=2)
+    SCRIPT["one"] = [done_turn("first")]
+    await run_ticks(service, clock, ticks=1)
+    old = (await sessions_of(service))[0]
+    await SessionRecords(AppRecords(service.db)).save_session(
+        old.model_copy(update={"failures": 2, "nudges": 3})
+    )
+    SCRIPT["one"] = [limit_turn(until)]
+    SCRIPT["two"] = [limit_turn(until)]
+    await run_ticks(service, clock, ticks=4)
+
+    sessions = await sessions_of(service)
+    assert [one.model for one in sessions] == ["one", "two"]
+    assert sessions[1].nudges == 3
+    assert sessions[1].failures == 2
+
+
 async def test_a_short_limit_is_waited_on_the_same_model(service: UDLService) -> None:
     clock = FakeClock()
     SCRIPT["one"] = [limit_turn(clock.now() + timedelta(minutes=5)), done_turn("same model")]
@@ -319,6 +350,10 @@ async def test_when_every_model_is_out_it_waits_until_the_earliest_then_carries_
     assert [one.model for one in sessions] == ["one", "two"]
     assert len(PROMPTS) == 2
     assert sessions[1].state is SessionState.LIMITED
+    assert sessions[1].limited_until is not None
+    before = sessions[1].model_dump()
+    await run_ticks(service, clock, ticks=1, step=timedelta(minutes=1))
+    assert (await sessions_of(service))[1].model_dump() == before
     await run_ticks(service, clock, ticks=3, step=timedelta(minutes=25))
     assert len(PROMPTS) >= 3
     assert PROMPTS[2][0] == "two"
@@ -440,6 +475,20 @@ async def test_more_switches_than_the_list_allows_in_an_hour_waits(
     assert [one.model for one in sessions] == ["one", "two", "one", "two"]
     assert sessions[-1].state is SessionState.LIMITED
     assert len(PROMPTS) == 7
+    switched = [one for one in sessions if one.switched_from]
+    assert all(one.switched_at is not None for one in switched)
+    first_switch = min(one.switched_at for one in switched if one.switched_at is not None)
+    assert sessions[-1].limited_until == first_switch + timedelta(hours=1)
+    before = sessions[-1].model_dump()
+    await run_ticks(service, clock, ticks=1, step=timedelta(minutes=1))
+    held = (await sessions_of(service))[-1]
+    assert held.model_dump() == before
+    assert len(PROMPTS) == 7
+    SCRIPT["two"].append(done_turn("after the hour"))
+    await clock.advance(timedelta(hours=1, minutes=1))
+    await run_ticks(service, clock, ticks=1, step=timedelta(seconds=1))
+    assert len(PROMPTS) > 7
+    assert PROMPTS[7][0] == "two"
 
 
 async def test_fallbacks_are_set_by_a_person_and_refused_for_an_agent(
@@ -459,3 +508,95 @@ async def test_fallbacks_are_set_by_a_person_and_refused_for_an_agent(
     found = await AgentRecords(AppRecords(service.db)).agent(AGENT)
     assert found is not None
     assert found.fallbacks == ["two", "three"]
+
+
+async def test_set_agent_refuses_a_model_in_its_fallbacks_both_ways(
+    service: UDLService,
+) -> None:
+    with pytest.raises(ConfigError, match="'one'"):
+        await service.call("orch_set_agent", {"name": AGENT, "fallbacks": ["one"]})
+    with pytest.raises(ConfigError, match="'two'"):
+        await service.call("orch_set_agent", {"name": AGENT, "model": "two"})
+    with pytest.raises(ConfigError, match="'one'"):
+        await service.call(
+            "orch_set_agent",
+            {
+                "name": "newbie",
+                "title": "New",
+                "runner": "fake",
+                "model": "one",
+                "fallbacks": ["one"],
+            },
+        )
+
+
+async def test_a_turn_and_the_dispatcher_agree_on_a_spent_free_fallback(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    found = await agents.agent(AGENT)
+    assert found is not None
+    await agents.save_agent(
+        found.model_copy(update={"model": "one", "fallbacks": ["openrouter/b/free"]})
+    )
+    ref = await FallbackRunner(
+        FakeRunnerOptions(), shell=await service.hosts.shell("local"), clock=FakeClock()
+    ).start(SessionSpec(cwd="/w"))
+    sessions = SessionRecords(records)
+    old = await sessions.save_session(
+        AgentSession(agent=AGENT, task=TASK, ref=ref, state=SessionState.ENDED, turns=50)
+    )
+    for number in range(50):
+        await sessions.save_event(
+            SessionEvent(
+                agent=AGENT,
+                session=old.id,
+                turn=number,
+                event=an_event(Usage(input_tokens=1, output_tokens=1)),
+            )
+        )
+    clock = FakeClock()
+    SCRIPT["one"] = [limit_turn(clock.now() + timedelta(hours=2))]
+
+    await run_ticks(service, clock, ticks=6)
+
+    made = [one for one in await sessions_of(service) if one.id != old.id]
+    assert [one.model for one in made] == ["one"]
+    assert made[-1].state is SessionState.LIMITED
+    assert made[-1].limited_until is not None
+    assert all(model != "openrouter/b/free" for model, _ in PROMPTS)
+
+
+async def test_no_usage_is_read_when_no_candidate_is_free(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import usage as usage_module
+
+    async def fail(*args: object, **kwargs: object) -> list[AgentShape]:
+        raise AssertionError("usage_of_all was read for paid models only")
+
+    monkeypatch.setattr(usage_module, "usage_of_all", fail)
+    clock = FakeClock()
+    SCRIPT["one"] = [done_turn("done")]
+    await run_ticks(service, clock, ticks=2)
+    assert PROMPTS
+    assert PROMPTS[0][0] == "one"
+
+
+async def test_a_failed_start_keeps_the_old_session_and_its_handover(
+    service: UDLService,
+) -> None:
+    clock = FakeClock()
+    FAIL_START.add("two")
+    SCRIPT["one"] = [gone_turn("I was working on F-1.1.")]
+    SCRIPT["two"] = [done_turn("continued on two")]
+
+    await run_ticks(service, clock, ticks=6)
+
+    sessions = await sessions_of(service)
+    assert [one.model for one in sessions] == ["one", "two"]
+    assert sessions[1].switched_from == "one"
+    two_prompts = [prompt for model, prompt in PROMPTS if model == "two"]
+    assert two_prompts
+    assert "I was working on F-1.1." in two_prompts[0]

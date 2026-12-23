@@ -261,6 +261,8 @@ class AgentSession(_Model):
     """What model this session was started with (44.1)."""
     switched_from: str = ""
     """The model this session took over from, when it switched (44.1)."""
+    switched_at: AwareDatetime | None = None
+    """When it switched (the clock's time, 44.1)."""
     tokens_in: NonNegativeInt = 0
     """The tokens it was given, over its turns."""
     tokens_out: NonNegativeInt = 0
@@ -313,6 +315,8 @@ class SessionInfo(_Model):
     """What model this session was started with (44.1)."""
     switched_from: str = ""
     """The model this session took over from, when it switched (44.1)."""
+    switched_at: AwareDatetime | None = None
+    """When it switched (the clock's time, 44.1)."""
     tokens_in: NonNegativeInt = 0
     """The tokens it was given, over its turns."""
     tokens_out: NonNegativeInt = 0
@@ -428,12 +432,6 @@ class SetAgentRequest(_Model):
         if len(set(value)) != len(value):
             raise ValueError("fallback models must not repeat")
         return value
-
-    @model_validator(mode="after")
-    def _model_not_a_fallback(self) -> SetAgentRequest:
-        if self.model is not None and self.fallbacks is not None and self.model in self.fallbacks:
-            raise ValueError("the model cannot also be one of its fallbacks")
-        return self
 
 
 class DeleteAgentRequest(_Model):

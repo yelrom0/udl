@@ -124,5 +124,3 @@ def test_an_agent_refuses_bad_fallback_lists() -> None:
     for fallbacks in ([""], ["one", "one"]):
         with pytest.raises(ValidationError):
             SetAgentRequest(name="a", fallbacks=fallbacks)
-    with pytest.raises(ValidationError):
-        SetAgentRequest(name="a", model="one", fallbacks=["one"])

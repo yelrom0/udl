@@ -820,6 +820,8 @@ class AgentSession(Record):
     """What model this session was started with (44.1)."""
     switched_from: str = ""
     """The model this session took over from, when it switched (44.1)."""
+    switched_at: AwareDatetime | None = None
+    """When it switched (the clock's time, 44.1)."""
     tokens_in: NonNegativeInt = 0
     tokens_out: NonNegativeInt = 0
     cost: Decimal | None = None

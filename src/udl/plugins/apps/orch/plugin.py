@@ -1798,6 +1798,11 @@ class Orch(AppPlugin[OrchSettings]):
                 given["owner"] = new_owner
             elif maker is not None:
                 given["owner"] = maker
+            if request.model and request.fallbacks and request.model in request.fallbacks:
+                raise ConfigError(
+                    f"The model {request.model!r} cannot also be one of "
+                    f"{request.name!r}'s fallbacks"
+                )
             found = stored.Agent(name=request.name, **given)
         else:
             if owner_given and new_owner != found.owner:
@@ -1817,6 +1822,10 @@ class Orch(AppPlugin[OrchSettings]):
             found = found.model_copy(update=given)
         if request.manager is not None:
             found = found.model_copy(update={"manager": request.manager or None})
+        if found.model and found.model in found.fallbacks:
+            raise ConfigError(
+                f"The model {found.model!r} cannot also be one of {found.name!r}'s fallbacks"
+            )
         if owner_changed:
             # (Delete the old owner's tokens before saving: if that fails, the owner stays as it
             # was. The old owner could issue a token in between, so delete them again after.)
@@ -1972,7 +1981,6 @@ class Orch(AppPlugin[OrchSettings]):
             clock=self.clock,
             settings=self.settings,
             database=service.db,
-            service=service,
         )
         ran = await turns.one(agent, found, request.text, wait=False)
         if ran is None:
@@ -2135,6 +2143,7 @@ class Orch(AppPlugin[OrchSettings]):
             limited_until=session.limited_until,
             model=session.model,
             switched_from=session.switched_from,
+            switched_at=session.switched_at,
             tokens_in=session.tokens_in,
             tokens_out=session.tokens_out,
             cost=session.cost,

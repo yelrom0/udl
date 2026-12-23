@@ -22,6 +22,7 @@ tests/contract/test_runner_contract.py is the behaviour every runner must have.
 """
 
 # System Imports
+import re
 import shlex
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -300,8 +301,6 @@ _MODEL_GONE: tuple[str, ...] = (
     "model does not exist",
     "no endpoints found",
     "model is not there",
-    "selected model",
-    "may not exist",
     "does not exist or you do not have access",
     "invalid model",
     "model not supported",
@@ -313,7 +312,17 @@ _MODEL_GONE: tuple[str, ...] = (
 def says_model_gone(message: str) -> bool:
     """Whether a harness's failure message says the model itself is gone (44.1)."""
     lower = message.lower()
-    return any(phrase in lower for phrase in _MODEL_GONE)
+    if any(phrase in lower for phrase in _MODEL_GONE):
+        return True
+    if "may not exist" in lower and "model" in lower:
+        # (The phrase alone fits "the file may not exist"; a model has to be near it.)
+        return bool(re.search(r"(model.{0,60}may not exist|may not exist.{0,60}model)", lower))
+    if "selected model" in lower:
+        return any(
+            word in lower
+            for word in ("not ", "unavailable", "unknown", "invalid", "gone", "no such")
+        )
+    return False
 
 
 class RunnerHealth(_Model):

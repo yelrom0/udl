@@ -4195,6 +4195,11 @@ export interface components {
              */
             state: components["schemas"]["SessionState"];
             /**
+             * Switched At
+             * @description When it switched (the clock's time, 44.1).
+             */
+            switched_at?: string | null;
+            /**
              * Switched From
              * @description The model this session took over from, when it switched (44.1).
              * @default
@@ -11055,6 +11060,11 @@ export interface components {
             ref: components["schemas"]["SessionRef"];
             /** @description Where it is. */
             state: components["schemas"]["SessionState"];
+            /**
+             * Switched At
+             * @description When it switched (the clock's time, 44.1).
+             */
+            switched_at?: string | null;
             /**
              * Switched From
              * @description The model this session took over from, when it switched (44.1).
