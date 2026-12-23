@@ -13,11 +13,13 @@ it is given are the project's own text.
 """
 
 # System Imports
+import json
 import string
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Protocol, Self, get_args
+from uuid import UUID
 
 # Package Imports
 from pydantic import (
@@ -30,6 +32,7 @@ from pydantic import (
     PositiveInt,
     StringConstraints,
     computed_field,
+    field_validator,
 )
 
 # Local Imports
@@ -77,9 +80,16 @@ __all__ = [
     "BlockRequest",
     "BranchName",
     "BranchPattern",
+    "Bug",
+    "BugOrder",
+    "BugReportInfo",
+    "BugReports",
+    "BugReportsRequest",
     "BugRules",
     "BugSource",
+    "BugStart",
     "BugSummary",
+    "Bugs",
     "ChatPermissionState",
     "CloseQuestionRequest",
     "DeleteProjectRequest",
@@ -121,15 +131,19 @@ __all__ = [
     "LinkKind",
     "Links",
     "ListActionsRequest",
+    "ListBugsRequest",
     "ListFeaturesRequest",
     "ListProjectsRequest",
     "ListQuestionsRequest",
     "ListTasksRequest",
     "ManagerVerdict",
+    "MergeBugsRequest",
     "MergePolicy",
+    "MergedBugs",
     "MergerState",
     "Message",
     "ModelRow",
+    "MoveReportRequest",
     "MoveTaskRequest",
     "MyTaskNote",
     "MyTaskRequest",
@@ -161,6 +175,8 @@ __all__ = [
     "ReorderQueueRequest",
     "ReplyRequest",
     "Repo",
+    "ReportBugRequest",
+    "ReportedBug",
     "ReviewVerdict",
     "Role",
     "SeriesPoint",
@@ -358,6 +374,12 @@ BUG_SUMMARY_MAX: Final = 200
 
 BugSummary = Annotated[str, StringConstraints(max_length=BUG_SUMMARY_MAX)]
 """A bug report's summary: at most 200 characters."""
+
+BUG_FIELDS_MAX: Final = 16 * 1024
+"""What a bug report's fields may be (bytes of JSON)."""
+
+BUG_EXCERPT_MAX: Final = 4 * 1024
+"""What a bug report's excerpt may be (bytes)."""
 
 type LinkKind = Literal[
     "pull",
@@ -2293,6 +2315,8 @@ class SetTaskRequest(_Model):
     """Why it is held (built now, merged later)."""
     size: Size | None = None
     """How big it is: S, M, L or XL (an agent sets it only with the `plan` power, 26.8)."""
+    priority: Priority | None = None
+    """How urgent it is (46.1); setting it marks it a person's choice (`priority_by = "person"`)."""
     tags: set[Tag] | None = None
     """What it is, for finding it again (29.15), as a set: what is given replaces what it had,
     and an empty set clears them (none given keeps them)."""
@@ -2443,3 +2467,205 @@ class AddNoteRequest(_Model):
     """What kind of note it is (not `system`: that is udl's own)."""
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
+
+
+# ---------------------------------------------------------------------------------------------
+# Bugs and their reports (46.1)
+# ---------------------------------------------------------------------------------------------
+
+type BugStart = Literal["open", "held"]
+"""How a new bug starts: open, or held for triage (46.1)."""
+
+type BugOrder = Literal["reports", "last_seen", "priority"]
+"""How `orch_bugs` orders its bugs (46.1)."""
+
+
+class ReportBugRequest(_Model):
+    """Reporting a bug (46.1): one report of a fault, attached to a bug or making one."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    title: Title
+    """What the bug is, in a line (the new bug's title)."""
+    summary: BugSummary = Field(default="", repr=False)
+    """What happened, in at most 200 characters."""
+    fields: JsonObject = Field(default_factory=dict, repr=False)
+    """The fields read from the report, at most 16 KiB of JSON."""
+    excerpt: str = Field(default="", repr=False)
+    """A short excerpt, at most 4 KiB."""
+    source: BugSource = BugSource.PERSON
+    """Where the report came from."""
+    reporter: str = Field(default="", repr=False)
+    """Who reported it (free text; personal data: never in an event, log, error, note or repr)."""
+    received_at: AwareDatetime | None = None
+    """When it was received (None: now)."""
+    external_id: str | None = None
+    """The source's own id for it (one report per project and source)."""
+    fingerprint: str = ""
+    """The fault's fingerprint, grouping reports of the same bug."""
+    task: Key | None = None
+    """The bug it is about, when it is known."""
+    start: BugStart = "open"
+    """Whether a new bug starts open or held for triage."""
+
+    @field_validator("external_id")
+    @classmethod
+    def _external_id_not_empty(cls, value: str | None) -> str | None:
+        if value == "":
+            raise ValueError("external_id cannot be empty")
+        return value
+
+    @field_validator("excerpt")
+    @classmethod
+    def _excerpt_size(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > BUG_EXCERPT_MAX:
+            raise ValueError(f"is over {BUG_EXCERPT_MAX // 1024} KiB")
+        return value
+
+    @field_validator("fields")
+    @classmethod
+    def _fields_size(cls, value: JsonObject) -> JsonObject:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > BUG_FIELDS_MAX:
+            raise ValueError(f"is over {BUG_FIELDS_MAX // 1024} KiB")
+        return value
+
+
+class ReportedBug(_Model):
+    """What reporting a bug answered (46.1)."""
+
+    task: Key
+    """The bug's key."""
+    new: bool
+    """Whether this report made a new bug."""
+    reports: NonNegativeInt
+    """How many reports the bug has now."""
+
+
+class Bug(Task):
+    """A bug, as `orch_bugs` answers with it (46.1): a task tagged `bug`, with its reports."""
+
+    reports: NonNegativeInt = 0
+    """How many reports it has."""
+    reports_in_window: NonNegativeInt = 0
+    """How many of them were received in the project's window."""
+    first_seen: AwareDatetime | None = None
+    """When its first report was received."""
+    last_seen: AwareDatetime | None = None
+    """When its latest report was received."""
+
+
+class ListBugsRequest(_Model):
+    """Asking for a project's bugs (46.1), narrowed and ordered."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    state: State | None = None
+    """Only the bugs in this state."""
+    priority: Priority | None = None
+    """Only the bugs of this priority (None reads as normal)."""
+    text: str | None = None
+    """Only the bugs whose title or spec holds this text."""
+    order: BugOrder = "reports"
+    """How to order them: most reports, last seen, or priority first."""
+
+
+class Bugs(_Model):
+    """A project's bugs, in the order asked for (46.1)."""
+
+    project: str
+    """The project they are of."""
+    bugs: list[Bug] = Field(default_factory=list[Bug])
+    """The bugs themselves."""
+
+
+class BugReportsRequest(_Model):
+    """Asking for one bug's reports (46.1)."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    task: Key
+    """The bug's key."""
+
+
+class BugReportInfo(_Model):
+    """One report of a bug, as `orch_bug_reports` answers with it (46.1)."""
+
+    id: UUID
+    """The report's id."""
+    source: BugSource
+    """Where it came from."""
+    external_id: str | None = None
+    """The source's own id for it."""
+    reporter: str = Field(default="", repr=False)
+    """Who reported it (personal data: never in an event or a log)."""
+    received_at: AwareDatetime
+    """When it was received."""
+    summary: BugSummary = Field(default="", repr=False)
+    """What happened, in at most 200 characters (personal data)."""
+    fields: JsonObject = Field(default_factory=dict, repr=False)
+    """The fields read from it (personal data)."""
+    excerpt: str = Field(default="", repr=False)
+    """A short excerpt (personal data)."""
+    fingerprint: str = ""
+    """The fault's fingerprint."""
+
+
+class BugReports(_Model):
+    """One bug's reports, oldest first (46.1)."""
+
+    project: str
+    """The project it is of."""
+    task: Key
+    """The bug's key."""
+    reports: list[BugReportInfo] = Field(default_factory=list[BugReportInfo])
+    """Its reports."""
+
+
+class MergeBugsRequest(_Model):
+    """Merging one bug into another (46.1): its reports move, and it is cancelled."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    source: Key
+    """The bug whose reports move."""
+    into: Key
+    """The bug they move into."""
+
+
+class MergedBugs(_Model):
+    """What merging two bugs answered (46.1)."""
+
+    project: str
+    """The project they are of."""
+    source: Key
+    """The bug that was cancelled."""
+    into: Key
+    """The bug that took its reports."""
+    reports: NonNegativeInt
+    """How many reports `into` has now."""
+
+
+class MoveReportRequest(_Model):
+    """Moving one report to another bug, or to a new one (46.1)."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    report: UUID | None = None
+    """The report's id."""
+    id: UUID | None = None
+    """The report's id (another name for `report`)."""
+    external_id: str | None = None
+    """The report's source id, when its id is not given."""
+    source: BugSource | None = None
+    """The report's source, with `external_id`."""
+    to: Key | None = None
+    """The bug it moves to (None: a new bug)."""
+    task: Key | None = None
+    """The bug it moves to (another name for `to`)."""
+    into: Key | None = None
+    """The bug it moves to (another name for `to`)."""
+    title: Title | None = None
+    """The new bug's title (None: the old bug's title)."""

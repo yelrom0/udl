@@ -28,6 +28,8 @@ from udl.automations.events import EventType
 __all__ = [
     "ACTION_NEEDED",
     "AGENT_IDLE",
+    "BUG_PRIORITY_CHANGED",
+    "BUG_REPORTED",
     "HOST_HEALTHY",
     "HOST_UNHEALTHY",
     "QUESTION_ANSWERED",
@@ -36,6 +38,8 @@ __all__ = [
     "TASK_CHANGED",
     "ActionNeeded",
     "AgentIdle",
+    "BugPriorityChanged",
+    "BugReported",
     "HostHealthy",
     "HostUnhealthy",
     "QuestionAnswered",
@@ -295,3 +299,59 @@ HOST_HEALTHY: Final = EventType(
     source="orch",
 )
 """What orch publishes when a check finds a host healthy again (27.13)."""
+
+
+# ---------------------------------------------------------------------------------------------
+# Bugs and their reports (46.1)
+# ---------------------------------------------------------------------------------------------
+
+
+class BugReported(_Model):
+    """A bug was reported (46.1): what happened to the bug, never who reported it or its text."""
+
+    project: str
+    """The project the bug is in."""
+    task: str
+    """The bug's key."""
+    new: bool = False
+    """Whether the report made a new bug."""
+    reports: int = 0
+    """How many reports the bug has now."""
+    priority: str = "normal"
+    """The bug's priority now."""
+
+
+class BugPriorityChanged(_Model):
+    """A bug's priority changed (46.1), usually raised by its reports."""
+
+    project: str
+    """The project the bug is in."""
+    task: str
+    """The bug's key."""
+    priority: str = "normal"
+    """The bug's priority now."""
+    previous: str = "normal"
+    """The bug's priority before."""
+
+
+BUG_REPORTED: Final = EventType(
+    name="orch.bug.reported",
+    data=BugReported,
+    summary="A bug was reported",
+    example=BugReported(project="udl", task="bugs.1", new=True, reports=1, priority="normal"),
+    subject=lambda event: (
+        f"Bug {event.task} reported" + (" (new)" if event.new else f" ({event.reports} reports)")
+    ),
+    source="orch",
+)
+"""What orch publishes when a bug report arrives (46.1)."""
+
+BUG_PRIORITY_CHANGED: Final = EventType(
+    name="orch.bug.priority_changed",
+    data=BugPriorityChanged,
+    summary="A bug's priority changed",
+    example=BugPriorityChanged(project="udl", task="bugs.1", priority="high", previous="normal"),
+    subject=lambda event: f"Bug {event.task} is now {event.priority}",
+    source="orch",
+)
+"""What orch publishes when a bug's priority changes (46.1)."""

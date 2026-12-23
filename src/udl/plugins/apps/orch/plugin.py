@@ -16,6 +16,7 @@ module does.
 import asyncio
 import contextlib
 import logging
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -41,6 +42,7 @@ from udl.db.records import Record, RecordQuery
 from udl.errors import (
     ConfigError,
     DoesNotExist,
+    DuplicateKey,
     NotAllowed,
     PluginError,
     SecretStoreError,
@@ -60,6 +62,7 @@ from udl.plugins.apps.base import (
 )
 from udl.plugins.apps.orch import actions as acted
 from udl.plugins.apps.orch import agents as agents_shape
+from udl.plugins.apps.orch import bugs as bug_rules
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
 from udl.plugins.apps.orch import merge as merged
@@ -112,6 +115,8 @@ from udl.plugins.apps.orch.events import (
     ACTION_NEEDED,
     AGENT_CHANGED,
     AGENT_IDLE,
+    BUG_PRIORITY_CHANGED,
+    BUG_REPORTED,
     HOST_HEALTHY,
     HOST_UNHEALTHY,
     QUESTION_ANSWERED,
@@ -119,6 +124,8 @@ from udl.plugins.apps.orch.events import (
     TASK_BLOCKED,
     TASK_CHANGED,
     AgentChanged,
+    BugPriorityChanged,
+    BugReported,
 )
 from udl.plugins.apps.orch.importer import (
     PLAN_KEY,
@@ -160,6 +167,13 @@ from udl.plugins.apps.orch.models import (
     AskRequest,
     AssignTaskRequest,
     BlockRequest,
+    Bug,
+    BugReportInfo,
+    BugReports,
+    BugReportsRequest,
+    BugRules,
+    Bugs,
+    BugSource,
     CloseQuestionRequest,
     DeleteProjectRequest,
     DeleteRepoRequest,
@@ -189,12 +203,15 @@ from udl.plugins.apps.orch.models import (
     Link,
     Links,
     ListActionsRequest,
+    ListBugsRequest,
     ListFeaturesRequest,
     ListProjectsRequest,
     ListQuestionsRequest,
     ListTasksRequest,
     ManagerVerdict,
+    MergeBugsRequest,
     Merged,
+    MergedBugs,
     MergeList,
     MergeListRequest,
     MergePolicy,
@@ -202,6 +219,7 @@ from udl.plugins.apps.orch.models import (
     MergeRow,
     MergerState,
     Message,
+    MoveReportRequest,
     MoveTaskRequest,
     MyTaskNote,
     MyTaskRequest,
@@ -236,6 +254,8 @@ from udl.plugins.apps.orch.models import (
     ReorderQueueRequest,
     ReplyRequest,
     Repo,
+    ReportBugRequest,
+    ReportedBug,
     Reviewed,
     ReviewRequest,
     SearchRequest,
@@ -490,6 +510,9 @@ _AGENTS: tuple[str, ...] = ("orch", "agents")
 
 _QUEUE: tuple[str, ...] = ("orch", "queue")
 """The CLI words the queue's operations live under: `udl orch queue [add|set|rm|show|mine]`."""
+
+_BUGS: tuple[str, ...] = ("orch", "bugs")
+"""The CLI words the bugs' operations live under: `udl orch bugs [report|reports|merge|move]`."""
 
 _CHATS: tuple[str, ...] = ("orch", "chats")
 """The CLI words a person's chats live under: `udl orch chats [start|send|show|stop|rm|allow]`."""
@@ -750,6 +773,11 @@ _PROJECT_OPERATIONS: Final = (
     "remove_link",
     "add_note",
     "import_plan",
+    "report_bug",
+    "bugs",
+    "bug_reports",
+    "merge_bugs",
+    "move_report",
 )
 """Operations with a project field: that project, else orch's only project, else workspace."""
 
@@ -905,6 +933,7 @@ class Orch(AppPlugin[OrchSettings]):
             stored.Review,
             stored.HostIssue,
             stored.BugReport,
+            stored.BugFingerprint,
             stored.NameRewrite,
         )
 
@@ -929,6 +958,8 @@ class Orch(AppPlugin[OrchSettings]):
         return (
             LINK_CHANGED,
             PROJECT_CHANGED,
+            BUG_REPORTED,
+            BUG_PRIORITY_CHANGED,
             TASK_CHANGED,
             TASK_READY,
             TASK_BLOCKED,
@@ -1287,6 +1318,36 @@ class Orch(AppPlugin[OrchSettings]):
                 "split_task",
                 title="Split a task into several",
                 cli=CLISpec(path=(*_TASKS, "split"), arguments=("key",)),
+            ),
+            cls.operation(
+                "report_bug",
+                title="Report a bug",
+                hints=OperationHints(idempotent=True),
+                cli=CLISpec(path=(*_BUGS, "report")),
+            ),
+            cls.operation(
+                "bugs",
+                title="List a project's bugs",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=_BUGS),
+            ),
+            cls.operation(
+                "bug_reports",
+                title="One bug's reports",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=(*_BUGS, "reports"), arguments=("task",)),
+            ),
+            cls.operation(
+                "merge_bugs",
+                title="Merge one bug into another",
+                hints=OperationHints(destructive=True, idempotent=True),
+                cli=CLISpec(path=(*_BUGS, "merge"), arguments=("source", "into")),
+            ),
+            cls.operation(
+                "move_report",
+                title="Move a report to another bug",
+                hints=OperationHints(idempotent=True),
+                cli=CLISpec(path=(*_BUGS, "move")),
             ),
             cls.operation(
                 "add_link",
@@ -2496,6 +2557,8 @@ class Orch(AppPlugin[OrchSettings]):
         tasks = stored.TaskRecords(self.records)
         found = await tasks.task(project, request.key) if request.key is not None else None
         given = request.model_dump(exclude={"project", "key", "feature"}, exclude_none=True)
+        if request.priority is not None:
+            given["priority_by"] = "person"
         if request.tags is not None:
             # (A set in meaning, a list in storage, and the same list for the same tags: sorted,
             # without repeats, so two tasks tagged alike read alike.)
@@ -2530,6 +2593,8 @@ class Orch(AppPlugin[OrchSettings]):
             found = found.model_copy(update=given)
         if request.size is not None:
             await self._may_size(found, sized=request.size)
+        if request.priority is not None:
+            await self._may_priority(found)
         return as_shape(Task, await tasks.save_task(found))
 
     async def _may_size(self, task: stored.Task, *, sized: Size) -> None:
@@ -2633,6 +2698,555 @@ class Orch(AppPlugin[OrchSettings]):
         )
         saved = await tasks.save_all(pieces, also=[note])
         return Tasks(project=project, tasks=[as_shape(Task, one) for one in saved])
+
+    # -- bugs and their reports (46.1) ---------------------------------------------------------
+
+    async def report_bug(self, request: ReportBugRequest) -> ReportedBug:
+        """Report a bug (46.1): attach one report to an open bug, or make one (with a link and a
+        note when the bug it was last seen on is finished), raising its priority by the reports
+        in the project's window. The report's own text and reporter stay in the report record."""
+        project = await self._project(request.project)
+        found_project = await stored.ProjectRecords(self.records).require(project)
+        rules = found_project.bugs
+        now = self.clock.now()
+        received = request.received_at or now
+        tasks = stored.TaskRecords(self.records)
+        bug_records = stored.BugRecords(self.records)
+
+        if request.external_id is not None:
+            existing = await bug_records.report(project, request.source, request.external_id)
+            if existing is not None:
+                found = await self._require_task(project, existing.task)
+                return ReportedBug(
+                    task=found.key,
+                    new=False,
+                    reports=len(await bug_records.reports(project, found.key)),
+                )
+
+        target: stored.Task | None = None
+        previous: stored.Task | None = None
+        fingerprint_record: stored.BugFingerprint | None = None
+        if request.task is not None:
+            given = await self._require_task(project, request.task)
+            if given.state in (DONE, MERGED):
+                previous = given
+            else:
+                target = given
+        if target is None and request.fingerprint:
+            fp = await bug_records.fingerprint(project, request.fingerprint)
+            if fp is not None:
+                pointed = await tasks.task(project, fp.task)
+                if pointed is not None and pointed.state not in (DONE, MERGED):
+                    target = pointed
+                    fingerprint_record = fp
+                elif pointed is not None:
+                    previous = pointed
+                    fingerprint_record = fp
+        if target is not None:
+            return await self._add_report(
+                project,
+                target,
+                request,
+                received=received,
+                rules=rules,
+                new=False,
+                previous=None,
+                fingerprint_record=fingerprint_record,
+            )
+
+        if request.external_id is not None:
+            existing = await bug_records.report(project, request.source, request.external_id)
+            if existing is not None:
+                found = await self._require_task(project, existing.task)
+                return ReportedBug(
+                    task=found.key,
+                    new=False,
+                    reports=len(await bug_records.reports(project, found.key)),
+                )
+
+        feature = await self._bugs_feature(project, found_project)
+        key = await self._next_key(tasks, project, feature)
+        hold = bug_rules.TRIAGE_HOLD if request.start == "held" else None
+        new_task = stored.Task(
+            project=project,
+            feature=feature,
+            key=key,
+            title=previous.title if previous is not None else request.title,
+            tags=["bug"],
+            hold=hold,
+        )
+        report = self._bug_report(project, key, request, received=received)
+        priority = bug_rules.priority_after_report(
+            None, priority_by="reports", reports_in_window=1, rules=rules
+        )
+        new_task = new_task.model_copy(update={"priority": priority})
+        fp_new = (
+            stored.BugFingerprint(project=project, fingerprint=request.fingerprint, task=key)
+            if request.fingerprint and fingerprint_record is None
+            else None
+        )
+        if fingerprint_record is not None:
+            await tasks.save_task(new_task)
+            updated = fingerprint_record.model_copy(update={"task": key})
+            if not await self.records.swap(fingerprint_record, updated):
+                await self.records.delete(stored.Task, new_task.id)
+                fresh = await bug_records.fingerprint(project, request.fingerprint)
+                winner = await tasks.task(project, fresh.task) if fresh is not None else None
+                if winner is None:
+                    raise NotAllowed(
+                        f"Fingerprint {request.fingerprint!r} moved while reporting",
+                        hint="Report it again: it points at a bug that is no longer there.",
+                    )
+                return await self._add_report(
+                    project,
+                    winner,
+                    request,
+                    received=received,
+                    rules=rules,
+                    new=False,
+                    previous=None,
+                    fingerprint_record=fresh,
+                )
+            try:
+                await bug_records.save(report)
+            except DuplicateKey:
+                await self.records.delete(stored.Task, new_task.id)
+                existing = await bug_records.report(project, request.source, request.external_id)
+                if existing is not None:
+                    found = await self._require_task(project, existing.task)
+                    return ReportedBug(
+                        task=found.key,
+                        new=False,
+                        reports=len(await bug_records.reports(project, found.key)),
+                    )
+                raise
+        else:
+            batch: list[Record] = [new_task, report]
+            if fp_new is not None:
+                batch.append(fp_new)
+            try:
+                await self.records.save_all(batch)
+            except DuplicateKey:
+                if request.fingerprint:
+                    fresh = await bug_records.fingerprint(project, request.fingerprint)
+                    if fresh is not None:
+                        winner = await tasks.task(project, fresh.task)
+                        if winner is not None:
+                            return await self._add_report(
+                                project,
+                                winner,
+                                request,
+                                received=received,
+                                rules=rules,
+                                new=False,
+                                previous=None,
+                                fingerprint_record=fresh,
+                            )
+                existing = await bug_records.report(project, request.source, request.external_id)
+                if existing is not None:
+                    found = await self._require_task(project, existing.task)
+                    return ReportedBug(
+                        task=found.key,
+                        new=False,
+                        reports=len(await bug_records.reports(project, found.key)),
+                    )
+                raise
+
+        if previous is not None:
+            await stored.NoteRecords(self.records).add(
+                stored.Note(
+                    owner_kind=OwnerKind.TASK,
+                    owner=new_task.id,
+                    note_kind=NoteKind.SYSTEM,
+                    text=f"Reported again after {previous.key} was finished",
+                    author="udl",
+                )
+            )
+            await stored.LinkRecords(self.records).add(
+                project=project,
+                owner_kind=OwnerKind.TASK,
+                owner=key,
+                kind="task",
+                url=f"udl:task/{project}/{previous.key}",
+                title=previous.title,
+                added_by="udl",
+            )
+        await self._emit_bug(
+            BUG_REPORTED,
+            BugReported(
+                project=project,
+                task=key,
+                new=True,
+                reports=1,
+                priority=bug_rules.effective_priority(new_task.priority),
+            ),
+            key=f"{project}:{key}:{report.id}",
+        )
+        return ReportedBug(task=key, new=True, reports=1)
+
+    def _bug_report(
+        self,
+        project: str,
+        task: str,
+        request: ReportBugRequest,
+        *,
+        received: datetime,
+    ) -> stored.BugReport:
+        return stored.BugReport(
+            project=project,
+            task=task,
+            source=request.source,
+            external_id=request.external_id,
+            reporter=request.reporter,
+            received_at=received,
+            summary=request.summary,
+            fields=request.fields,
+            excerpt=request.excerpt,
+            fingerprint=request.fingerprint,
+        )
+
+    async def _add_report(
+        self,
+        project: str,
+        target: stored.Task,
+        request: ReportBugRequest,
+        *,
+        received: datetime,
+        rules: BugRules,
+        new: bool,
+        previous: stored.Task | None,
+        fingerprint_record: stored.BugFingerprint | None,
+    ) -> ReportedBug:
+        """Add `request` as a report of `target`, raising its priority if the reports make it
+        strictly higher, and publish what happened."""
+        tasks = stored.TaskRecords(self.records)
+        bug_records = stored.BugRecords(self.records)
+        report = self._bug_report(project, target.key, request, received=received)
+        try:
+            await bug_records.save(report)
+        except DuplicateKey:
+            existing = await bug_records.report(project, request.source, request.external_id)
+            if existing is not None:
+                found = await self._require_task(project, existing.task)
+                return ReportedBug(
+                    task=found.key,
+                    new=False,
+                    reports=len(await bug_records.reports(project, found.key)),
+                )
+            raise
+        if (
+            request.fingerprint
+            and fingerprint_record is None
+            and await bug_records.fingerprint(project, request.fingerprint) is None
+        ):
+            with contextlib.suppress(DuplicateKey):
+                await bug_records.save_fingerprint(
+                    stored.BugFingerprint(
+                        project=project, fingerprint=request.fingerprint, task=target.key
+                    )
+                )
+        reports = await bug_records.reports(project, target.key)
+        now = self.clock.now()
+        old = target.priority
+        raised = bug_rules.priority_after_report(
+            old,
+            priority_by=target.priority_by,
+            reports_in_window=bug_rules.reports_in_window(reports, now=now, rules=rules),
+            rules=rules,
+        )
+        if raised != old:
+            target = await tasks.save_task(target.model_copy(update={"priority": raised}))
+            await self._emit_bug(
+                BUG_PRIORITY_CHANGED,
+                BugPriorityChanged(
+                    project=project,
+                    task=target.key,
+                    priority=bug_rules.effective_priority(raised),
+                    previous=bug_rules.effective_priority(old),
+                ),
+                key=f"{project}:{target.key}:{raised}:{len(reports)}",
+            )
+        await self._emit_bug(
+            BUG_REPORTED,
+            BugReported(
+                project=project,
+                task=target.key,
+                new=new,
+                reports=len(reports),
+                priority=bug_rules.effective_priority(target.priority),
+            ),
+            key=f"{project}:{target.key}:{report.id}",
+        )
+        return ReportedBug(task=target.key, new=new, reports=len(reports))
+
+    async def _bugs_feature(self, project: str, found_project: stored.Project) -> str:
+        """The feature a project's bugs are filed under, made the first time."""
+        features = stored.FeatureRecords(self.records)
+        key = found_project.bugs.feature
+        if await features.feature(project, key) is not None:
+            return key
+        existing = await features.features(project)
+        order = max((one.order for one in existing), default=-1) + 1
+        await features.save_feature(
+            stored.Feature(project=project, key=key, title="Bugs", status="active", order=order)
+        )
+        return key
+
+    async def _emit_bug(
+        self, event_type: Any, data: BugReported | BugPriorityChanged, *, key: str
+    ) -> None:
+        if self.service is None:
+            return
+        events = AppEvents(self.service.bus, self.name, self.event_types())
+        await events.emit(event_type.name, data, dedupe_key=key)
+
+    async def bugs(self, request: ListBugsRequest) -> Bugs:
+        """A project's bugs (46.1), each with its report counts and when it was first and last
+        seen, narrowed and ordered."""
+        project = await self._project(request.project)
+        found_project = await stored.ProjectRecords(self.records).require(project)
+        rules = found_project.bugs
+        tasks = await stored.TaskRecords(self.records).tasks(project, state=request.state)
+        bug_records = stored.BugRecords(self.records)
+        reports = await bug_records.all(project)
+        by_task: dict[str, list[stored.BugReport]] = defaultdict(list)
+        for report in reports:
+            by_task[report.task].append(report)
+        now = self.clock.now()
+        found: list[Bug] = []
+        for task in tasks:
+            if "bug" not in task.tags:
+                continue
+            if request.priority is not None and (
+                bug_rules.effective_priority(task.priority) != request.priority
+            ):
+                continue
+            if request.text is not None:
+                needle = request.text.casefold()
+                if needle not in task.title.casefold() and needle not in task.spec.casefold():
+                    continue
+            its = by_task.get(task.key, [])
+            shape = as_shape(Task, task)
+            found.append(
+                Bug(
+                    **{name: getattr(shape, name) for name in Task.model_fields},
+                    reports=len(its),
+                    reports_in_window=bug_rules.reports_in_window(its, now=now, rules=rules),
+                    first_seen=its[0].received_at if its else None,
+                    last_seen=its[-1].received_at if its else None,
+                )
+            )
+
+        def natural(bug: Bug) -> tuple[object, ...]:
+            return tuple(
+                int(part) if part.isdigit() else part
+                for part in __import__("re").split(r"(\d+)", bug.key)
+            )
+
+        def rank(bug: Bug) -> int:
+            return {"low": 0, "normal": 1, "high": 2, "urgent": 3}[
+                bug_rules.effective_priority(bug.priority)
+            ]
+
+        if request.order == "last_seen":
+            found.sort(
+                key=lambda bug: (
+                    -(bug.last_seen.timestamp() if bug.last_seen is not None else 0.0),
+                    natural(bug),
+                )
+            )
+        elif request.order == "priority":
+            found.sort(key=lambda bug: (-rank(bug), -bug.reports, natural(bug)))
+        else:
+            found.sort(key=lambda bug: (-bug.reports, natural(bug)))
+        return Bugs(project=project, bugs=found)
+
+    async def bug_reports(self, request: BugReportsRequest) -> BugReports:
+        """One bug's reports (46.1), oldest first."""
+        project = await self._project(request.project)
+        task = await self._require_task(project, request.task)
+        found = await stored.BugRecords(self.records).reports(project, task.key)
+        return BugReports(
+            project=project,
+            task=task.key,
+            reports=[
+                BugReportInfo(
+                    id=one.id,
+                    source=one.source,
+                    external_id=one.external_id,
+                    reporter=one.reporter,
+                    received_at=one.received_at,
+                    summary=one.summary,
+                    fields=one.fields,
+                    excerpt=one.excerpt,
+                    fingerprint=one.fingerprint,
+                )
+                for one in found
+            ],
+        )
+
+    async def merge_bugs(self, request: MergeBugsRequest) -> MergedBugs:
+        """Merge one bug into another (46.1): its reports move, its priority is not lowered, and
+        it is cancelled with a link to the bug that took them."""
+        self._require_person("merge bugs")
+        project = await self._project(request.project)
+        tasks = stored.TaskRecords(self.records)
+        bug_records = stored.BugRecords(self.records)
+        source = await self._require_task(project, request.source)
+        into = await self._require_task(project, request.into)
+        if source.key == into.key:
+            raise NotAllowed(
+                f"{source.key!r} cannot be merged into itself",
+                hint="Name another bug to take its reports.",
+            )
+        found_project = await stored.ProjectRecords(self.records).require(project)
+        rules = found_project.bugs
+        for report in await bug_records.reports(project, source.key):
+            await bug_records.move(report, into.key)
+        for fingerprint in await self.records.list(
+            stored.BugFingerprint,
+            RecordQuery(where={"project": project, "task": source.key}),
+        ):
+            await self.records.save(fingerprint.model_copy(update={"task": into.key}))
+        reports = await bug_records.reports(project, into.key)
+        await self._raise_priority(project, into, reports, rules)
+        await tasks.move(source, CANCELLED, by=_by(_caller()))
+        await stored.LinkRecords(self.records).add(
+            project=project,
+            owner_kind=OwnerKind.TASK,
+            owner=source.key,
+            kind="task",
+            url=f"udl:task/{project}/{into.key}",
+            title=into.title,
+            added_by="udl",
+        )
+        return MergedBugs(project=project, source=source.key, into=into.key, reports=len(reports))
+
+    async def move_report(self, request: MoveReportRequest) -> ReportedBug:
+        """Move one report to another bug, or to a new one (46.1)."""
+        self._require_person("move a report")
+        project = await self._project(request.project)
+        tasks = stored.TaskRecords(self.records)
+        bug_records = stored.BugRecords(self.records)
+        found_project = await stored.ProjectRecords(self.records).require(project)
+        rules = found_project.bugs
+        report_id = request.report if request.report is not None else request.id
+        report: stored.BugReport | None = None
+        if report_id is not None:
+            report = await bug_records.by_id(project, report_id)
+        elif request.external_id is not None:
+            source = request.source or BugSource.PERSON
+            report = await bug_records.report(project, source, request.external_id)
+        if report is None:
+            raise DoesNotExist(
+                f"There is no report {request.report or request.id or request.external_id!r} "
+                f"in {project!r}"
+            )
+        old_task = await self._require_task(project, report.task)
+        new_bug = False
+        target_key = request.to or request.task or request.into
+        if target_key is not None:
+            target = await self._require_task(project, target_key)
+            if target.key == old_task.key:
+                raise NotAllowed(
+                    f"{report.id} is already a report of {target.key!r}",
+                    hint="Name another bug, or none for a new one.",
+                )
+        else:
+            feature = await self._bugs_feature(project, found_project)
+            key = await self._next_key(tasks, project, feature)
+            target = stored.Task(
+                project=project,
+                feature=feature,
+                key=key,
+                title=request.title or old_task.title,
+                tags=["bug"],
+            )
+            await tasks.save_task(target)
+            new_bug = True
+        await bug_records.move(report, target.key)
+        reports = await bug_records.reports(project, target.key)
+        await self._raise_priority(project, target, reports, rules)
+        if new_bug:
+            await self._emit_bug(
+                BUG_REPORTED,
+                BugReported(
+                    project=project,
+                    task=target.key,
+                    new=True,
+                    reports=len(reports),
+                    priority=bug_rules.effective_priority(target.priority),
+                ),
+                key=f"{project}:{target.key}:{report.id}",
+            )
+        return ReportedBug(task=target.key, new=new_bug, reports=len(reports))
+
+    async def _raise_priority(
+        self,
+        project: str,
+        task: stored.Task,
+        reports: list[stored.BugReport],
+        rules: BugRules,
+    ) -> stored.Task:
+        """Raise `task`'s priority if its reports in the window make it strictly higher."""
+        old = task.priority
+        raised = bug_rules.priority_after_report(
+            old,
+            priority_by=task.priority_by,
+            reports_in_window=bug_rules.reports_in_window(
+                reports, now=self.clock.now(), rules=rules
+            ),
+            rules=rules,
+        )
+        if raised == old:
+            return task
+        saved = await stored.TaskRecords(self.records).save_task(
+            task.model_copy(update={"priority": raised})
+        )
+        await self._emit_bug(
+            BUG_PRIORITY_CHANGED,
+            BugPriorityChanged(
+                project=project,
+                task=saved.key,
+                priority=bug_rules.effective_priority(raised),
+                previous=bug_rules.effective_priority(old),
+            ),
+            key=f"{project}:{saved.key}:{raised}:{len(reports)}",
+        )
+        return saved
+
+    def _require_person(self, what: str) -> None:
+        who = _caller()
+        if who is not None and (who.is_agent or who.is_chat):
+            raise NotAllowed(
+                f"only a person may {what}",
+                hint="An agent reports and reads bugs; merging and moving reports are a person's.",
+            )
+
+    async def _may_priority(self, task: stored.Task) -> None:
+        """Whether the caller may set a task's priority (46.1): a person may; an agent only
+        with the `plan` power, never on its own task, and only within its own subtree."""
+        from udl.core.service import principal  # (the caller's, as each interface set it)
+
+        caller = principal()
+        if caller is None or caller.kind is not principals.PrincipalKind.AGENT:
+            return
+        agent = await stored.AgentRecords(self.records).agent(caller.name)
+        if agent is None or agent.role is not AgentRole.MANAGER or not agent.manages.plan:
+            raise NotAllowed(
+                f"{caller.name!r} does not set the priority of {task.key!r}: "
+                "it takes the `plan` power",
+                hint="A manager's `plan` power plans work; a person may prioritize anything.",
+            )
+        if task.assignee == caller.name:
+            raise NotAllowed(
+                f"{task.key!r} is {caller.name!r}'s own task, so it does not prioritize it",
+                hint="Who does the work does not say how urgent it is: its manager, or a person.",
+            )
+        if task.assignee:
+            await self._in_subtree(task.assignee)
+        else:
+            await self._plans_in(task.project, task.feature)
 
     async def add_link(self, request: AddLinkRequest) -> Link:
         """Link something to a feature or a task (one URL is one link: adding it
@@ -4430,6 +5044,11 @@ class Orch(AppPlugin[OrchSettings]):
                 await self._may_control_agent(found_agent)
         await self._in_subtree(agent)
         held = await tasks.task(project, request.key)
+        if held is not None and held.hold == bug_rules.TRIAGE_HOLD:
+            raise NotAllowed(
+                f"{held.key!r} is waiting for triage",
+                hint="A person clears its hold before it is assigned.",
+            )
         if held is not None and held.assignee:
             # (A task another manager's report or a person holds is not the caller's to move:
             # moving it would stop that report's session, 27.8.)

@@ -95,7 +95,11 @@ def test_reports_raise_priority_and_never_lower_it() -> None:
 
     assert (
         bugs.priority_after_report(None, priority_by="reports", reports_in_window=1, rules=rules)
-        == "normal"
+        is None
+    )
+    assert (
+        bugs.priority_after_report(None, priority_by="reports", reports_in_window=3, rules=rules)
+        == "high"
     )
     assert (
         bugs.priority_after_report("low", priority_by="reports", reports_in_window=1, rules=rules)

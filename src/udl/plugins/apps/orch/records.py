@@ -48,6 +48,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from sqlmodel._compat import SQLModelConfig
 
 from udl.clock import Clock
 
@@ -362,6 +363,7 @@ class BugReport(Record):
     kind = "orch_bug_report"
     indexed = ("project", "task", "source", "external_id", "fingerprint", "received_at")
     unique = (("project", "source", "external_id"),)
+    model_config = SQLModelConfig(hide_input_in_errors=True)
 
     project: Name
     """The project the bug is in."""
@@ -369,8 +371,9 @@ class BugReport(Record):
     """The bug (the task it is reported against)."""
     source: BugSource
     """Where it came from: a person, an agent, or an email."""
-    external_id: str
-    """The source's own id for it (a mail's Message-ID): one report per project and source."""
+    external_id: str | None = None
+    """The source's own id for it (a mail's Message-ID): one report per project and source
+    (None never counts as the same, so a hand-made report need not give one)."""
     reporter: str = Field(default="", repr=False)
     """Who reported it (free text; personal data: never in an event, log, error, note or repr)."""
     received_at: AwareDatetime = Field(default_factory=utcnow)
@@ -384,6 +387,13 @@ class BugReport(Record):
     """A short excerpt, at most 4 KiB (personal data: never in an event or repr)."""
     fingerprint: str = ""
     """The fault's fingerprint, grouping reports of the same bug."""
+
+    @field_validator("external_id")
+    @classmethod
+    def _external_id_not_empty(cls, value: str | None) -> str | None:
+        if value == "":
+            raise ValueError("external_id cannot be empty")
+        return value
 
     @field_validator("excerpt")
     @classmethod
@@ -414,6 +424,26 @@ class BugReport(Record):
             excerpt="Traceback: TimeoutError while saving the note",
             fingerprint="saving-a-note-times-out",
         )
+
+
+class BugFingerprint(Record):
+    """The bug a fault's fingerprint currently points at (46.1): one per project and
+    fingerprint, so two reports of the same fault arriving at once make one bug."""
+
+    kind = "orch_bug_fingerprint"
+    indexed = ("project", "fingerprint", "task")
+    unique = (("project", "fingerprint"),)
+
+    project: Name
+    """The project the fingerprint is of."""
+    fingerprint: str
+    """The fault's fingerprint."""
+    task: Key
+    """The bug the fingerprint points at."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(project="udl", fingerprint="saving-a-note-times-out", task="bugs.1")
 
 
 class Note(Record):
@@ -1185,7 +1215,7 @@ class ProjectRecords:
             return False
         await _delete_actions(self._records, name)
         await _delete_questions(self._records, name)
-        for kind in (Repo, Feature, Task, Counter):
+        for kind in (Repo, Feature, Task, Counter, BugReport, BugFingerprint):
             for record in await self._records.list(kind, RecordQuery(where={"project": name})):
                 if isinstance(record, Task):
                     await _delete_notes(self._records, "task", record.id)
@@ -2451,3 +2481,70 @@ class UsageAlertRecords:
         return await self._records.save(
             alert if found is None else alert.model_copy(update={"id": found.id})
         )
+
+
+class BugRecords:
+    """Where orch keeps bugs' reports (46.1): over an app's records, looked up by bug, by
+    fingerprint and by a source's own id."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def save(self, report: BugReport) -> BugReport:
+        """Store `report` (raises DuplicateKey when its project, source and external id are
+        already stored)."""
+        return await self._records.save(report)
+
+    async def report(
+        self, project: str, source: BugSource, external_id: str | None
+    ) -> BugReport | None:
+        """The report with this project, source and external id, or None (None never matches)."""
+        if external_id is None:
+            return None
+        found = await self._records.list(
+            BugReport,
+            RecordQuery(
+                where={"project": project, "source": source.value, "external_id": external_id}
+            ),
+        )
+        return found[0] if found else None
+
+    async def fingerprint(self, project: str, fingerprint: str) -> BugFingerprint | None:
+        """The fingerprint record of `project` for this fingerprint, or None."""
+        found = await self._records.list(
+            BugFingerprint,
+            RecordQuery(where={"project": project, "fingerprint": fingerprint}),
+        )
+        return found[0] if found else None
+
+    async def save_fingerprint(self, found: BugFingerprint) -> BugFingerprint:
+        """Store a fingerprint record (raises DuplicateKey when another has the same one)."""
+        return await self._records.save(found)
+
+    async def by_id(self, project: str, report_id: UUID) -> BugReport | None:
+        """The report of `project` with this id, or None."""
+        found = await self._records.list(BugReport, RecordQuery(where={"project": project}))
+        return next((one for one in found if one.id == report_id), None)
+
+    async def reports(self, project: str, task: str) -> list[BugReport]:
+        """Every report of one bug, oldest first (then by when it was stored)."""
+        found = await self._records.list(
+            BugReport, RecordQuery(where={"project": project, "task": task})
+        )
+        return sorted(found, key=lambda one: (one.received_at, one.created_at))
+
+    async def all(self, project: str) -> list[BugReport]:
+        """Every report of a project, oldest first."""
+        found = await self._records.list(BugReport, RecordQuery(where={"project": project}))
+        return sorted(found, key=lambda one: (one.received_at, one.created_at))
+
+    async def for_fingerprint(self, project: str, fingerprint: str) -> list[BugReport]:
+        """Every report of a project with this fingerprint, oldest first."""
+        found = await self._records.list(
+            BugReport, RecordQuery(where={"project": project, "fingerprint": fingerprint})
+        )
+        return sorted(found, key=lambda one: (one.received_at, one.created_at))
+
+    async def move(self, report: BugReport, task: str) -> BugReport:
+        """Move `report` to the bug called `task`."""
+        return await self._records.save(report.model_copy(update={"task": task}))

@@ -70,8 +70,11 @@ def priority_after_report(
     reports_in_window: int,
     rules: BugRules,
 ) -> Priority | None:
-    """The bug's priority after a report: a person's choice stays as it is; otherwise the
-    higher of what it has and what its reports in the window make it, never lower."""
+    """The bug's priority after a report: a person's choice stays as it is; otherwise what the
+    reports in the window make it when that is strictly higher, else what it already has (None
+    stays None when one report only reads as normal)."""
     if priority_by == "person":
         return priority
-    return higher(priority, priority_for(reports_in_window, rules))
+    raised = priority_for(reports_in_window, rules)
+    current = effective_priority(priority)
+    return raised if _PRIORITY_RANK[raised] > _PRIORITY_RANK[current] else priority
