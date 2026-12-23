@@ -44,6 +44,7 @@ from pydantic import (
     JsonValue,
     NonNegativeInt,
     PositiveInt,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -71,6 +72,7 @@ from udl.plugins.apps.orch.agents import (
     AnAgentEvent,
     ManagerPowers,
     SessionState,
+    fallback_problem,
 )
 from udl.plugins.apps.orch.events import (
     TASK_BLOCKED,
@@ -764,13 +766,17 @@ class Agent(Record):
 
     @model_validator(mode="after")
     def _fallbacks_are_models(self) -> Agent:
-        if any(not one.strip() for one in self.fallbacks):
-            raise ValueError("a fallback model must not be empty")
-        if len(set(self.fallbacks)) != len(self.fallbacks):
-            raise ValueError("fallback models must not repeat")
-        if self.model and self.model in self.fallbacks:
-            raise ValueError("the model cannot also be one of its fallbacks")
+        problem = fallback_problem(self.model, self.fallbacks)
+        if problem is not None:
+            raise ValueError(problem)
         return self
+
+    @field_validator("fallback_after", "fallback_retry")
+    @classmethod
+    def _positive_fallback_duration(cls, value: timedelta, info: ValidationInfo) -> timedelta:
+        if value <= timedelta(0):
+            raise ValueError(f"{info.field_name} must be greater than zero")
+        return value
 
     @classmethod
     def example(cls) -> Self:

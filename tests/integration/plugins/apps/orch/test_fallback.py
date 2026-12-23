@@ -12,7 +12,7 @@ mid-session; all models out waits; a spent shared free allowance skips free mode
 # System Imports
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar, cast
@@ -26,6 +26,8 @@ from support.clock import FakeClock
 from support.databases import PLUGINS
 from support.engine import registry, settings
 from support.runners import FakeRunner, FakeRunnerOptions, Sessions, Turn
+from udl.automations.models import EventList
+from udl.clock import Clock
 from udl.config import APISettings, DBConnectionConfig
 from udl.core.service import UDLService
 from udl.errors import ConfigError, NotAllowed, PluginFailed
@@ -33,6 +35,7 @@ from udl.hosts.shell import HostShell
 from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.base import AppContext, AppEvents, AppRecords
+from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AgentInfo, AgentRole, SessionState, an_event
 from udl.plugins.apps.orch.dispatcher import Dispatcher
@@ -48,10 +51,12 @@ from udl.plugins.apps.orch.records import (
     ModelOutageRecords,
     Project,
     ProjectRecords,
+    QuestionRecords,
     SessionEvent,
     SessionRecords,
     Task,
     TaskRecords,
+    WaitRecords,
 )
 from udl.plugins.apps.orch.settings import OrchSettings
 from udl.plugins.databases.base import DatabasePlugin
@@ -223,10 +228,24 @@ def limit_turn(until: datetime | None, *, text: str = "working") -> Turn:
     return turn
 
 
-def gone_turn(message: str = "model not found") -> Turn:
+def gone_turn(message: str = "model not found", *, text: str | None = None) -> Turn:
     async def turn(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        if text is not None:
+            yield TextDelta(text=text)
         yield RunnerFailed(message=message, model_gone=True)
         yield TurnEnded(reason=TurnReason.ERROR, text=message)
+
+    return turn
+
+
+def streaming_limit_turn(
+    until: datetime | None, pieces: Sequence[str], *, message: str = "out of quota"
+) -> Turn:
+    async def turn(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        for piece in pieces:
+            yield TextDelta(text=piece)
+        yield RunnerLimited(until=until, message=message)
+        yield TurnEnded(reason=TurnReason.LIMITED, text=message)
 
     return turn
 
@@ -263,10 +282,13 @@ async def test_a_long_limit_switches_to_the_next_model_on_a_new_session(
     assert "F-1.1" in second_prompts[0]
     assert "Another model began this task" in second_prompts[0]
     assert "previous session" in second_prompts[0]
+    assert "I was working on F-1.1." in second_prompts[0]
+    assert "out of quota" not in second_prompts[0]
     outages = await ModelOutageRecords(AppRecords(service.db)).outages(AGENT)
     assert [(one.model, one.until) for one in outages] == [("one", until)]
     published = await service.call("list_events", {"type": MODEL_SWITCHED.name, "limit": 20})
-    assert published.events  # type: ignore[union-attr]
+    assert isinstance(published, EventList)
+    assert published.events
 
 
 async def test_a_switch_keeps_the_failures_and_nudges_as_they_were(
@@ -479,6 +501,13 @@ async def test_more_switches_than_the_list_allows_in_an_hour_waits(
     assert all(one.switched_at is not None for one in switched)
     first_switch = min(one.switched_at for one in switched if one.switched_at is not None)
     assert sessions[-1].limited_until == first_switch + timedelta(hours=1)
+    task = await TaskRecords(records).task("udl", TASK)
+    assert task is not None
+    waits = await WaitRecords(records).open_for(task.id)
+    assert any(one.wait_kind == "limit" for one in waits)
+    limited_events = await service.call("list_events", {"type": "orch.agent.limited", "limit": 20})
+    assert isinstance(limited_events, EventList)
+    assert limited_events.events
     before = sessions[-1].model_dump()
     await run_ticks(service, clock, ticks=1, step=timedelta(minutes=1))
     held = (await sessions_of(service))[-1]
@@ -545,7 +574,14 @@ async def test_a_turn_and_the_dispatcher_agree_on_a_spent_free_fallback(
     ).start(SessionSpec(cwd="/w"))
     sessions = SessionRecords(records)
     old = await sessions.save_session(
-        AgentSession(agent=AGENT, task=TASK, ref=ref, state=SessionState.ENDED, turns=50)
+        AgentSession(
+            agent=AGENT,
+            task=TASK,
+            ref=ref,
+            state=SessionState.ENDED,
+            turns=50,
+            model="openrouter/b/free",
+        )
     )
     for number in range(50):
         await sessions.save_event(
@@ -573,10 +609,10 @@ async def test_no_usage_is_read_when_no_candidate_is_free(
 ) -> None:
     from udl.plugins.apps.orch import usage as usage_module
 
-    async def fail(*args: object, **kwargs: object) -> list[AgentShape]:
-        raise AssertionError("usage_of_all was read for paid models only")
+    async def fail(*args: object, **kwargs: object) -> dict[str, object]:
+        raise AssertionError("free_allowances was read for paid models only")
 
-    monkeypatch.setattr(usage_module, "usage_of_all", fail)
+    monkeypatch.setattr(usage_module, "free_allowances", fail)
     clock = FakeClock()
     SCRIPT["one"] = [done_turn("done")]
     await run_ticks(service, clock, ticks=2)
@@ -589,7 +625,7 @@ async def test_a_failed_start_keeps_the_old_session_and_its_handover(
 ) -> None:
     clock = FakeClock()
     FAIL_START.add("two")
-    SCRIPT["one"] = [gone_turn("I was working on F-1.1.")]
+    SCRIPT["one"] = [gone_turn("model not found", text="I was working on F-1.1.")]
     SCRIPT["two"] = [done_turn("continued on two")]
 
     await run_ticks(service, clock, ticks=6)
@@ -600,6 +636,113 @@ async def test_a_failed_start_keeps_the_old_session_and_its_handover(
     two_prompts = [prompt for model, prompt in PROMPTS if model == "two"]
     assert two_prompts
     assert "I was working on F-1.1." in two_prompts[0]
+    assert "model not found" not in two_prompts[0]
+
+
+async def test_a_broken_turn_s_handover_joins_its_text_deltas_and_never_the_error(
+    service: UDLService,
+) -> None:
+    clock = FakeClock()
+    until = clock.now() + timedelta(hours=2)
+    SCRIPT["one"] = [streaming_limit_turn(until, ["I was ", "working on ", "F-1.1."])]
+    SCRIPT["two"] = [done_turn("continued on two")]
+
+    await run_ticks(service, clock, ticks=6)
+
+    two_prompts = [prompt for model, prompt in PROMPTS if model == "two"]
+    assert two_prompts
+    assert "I was working on F-1.1." in two_prompts[0]
+    assert "out of quota" not in two_prompts[0]
+
+
+async def test_a_switch_at_the_top_keeps_answers_and_pull_news(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    ref = await FallbackRunner(
+        FakeRunnerOptions(), shell=await service.hosts.shell("local"), clock=FakeClock()
+    ).start(SessionSpec(cwd="/w", model="one"))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            task=TASK,
+            ref=ref,
+            state=SessionState.IDLE,
+            turns=1,
+            model="one",
+        )
+    )
+    question = await asked.ask(
+        QuestionRecords(records), project="udl", task=TASK, title="Which repo?", asked_by=AGENT
+    )
+    token = current_principal.set(Caller(kind=PrincipalKind.OWNER, name="owner"))
+    try:
+        await service.call(
+            "orch_answer", {"project": "udl", "key": question.key, "answer": "The api one."}
+        )
+    finally:
+        current_principal.reset(token)
+    clock = FakeClock()
+    await ModelOutageRecords(records).record(
+        AGENT, "one", until=clock.now() + timedelta(hours=2), why="out", since=clock.now()
+    )
+    SCRIPT["two"] = [done_turn("continued on two")]
+
+    await run_ticks(service, clock, ticks=1)
+
+    two_prompts = [prompt for model, prompt in PROMPTS if model == "two"]
+    assert two_prompts
+    assert "The api one." in two_prompts[0]
+    assert "it has no pull yet" in two_prompts[0]
+    assert "Another model began this task" in two_prompts[0]
+    delivered = await QuestionRecords(records).question("udl", question.key)
+    assert delivered is not None
+    assert delivered.delivered
+
+
+async def test_free_allowances_are_read_once_per_tick_or_turn(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import usage as usage_module
+
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    found = await agents.agent(AGENT)
+    assert found is not None
+    await agents.save_agent(
+        found.model_copy(update={"model": "openrouter/a/free", "fallbacks": ["paid/model"]})
+    )
+    calls = 0
+    real = usage_module.free_allowances
+
+    async def counted(
+        records: AppRecords,
+        agents: Sequence[AgentShape],
+        *,
+        allowance_for: Mapping[str, int | None] | None = None,
+        clock: Clock,
+        sessions: SessionRecords | None = None,
+        models: Sequence[str] = (),
+    ) -> dict[str, usage_module.FreeUsage]:
+        nonlocal calls
+        calls += 1
+        return await real(
+            records,
+            agents,
+            allowance_for=allowance_for,
+            clock=clock,
+            sessions=sessions,
+            models=models,
+        )
+
+    monkeypatch.setattr(usage_module, "free_allowances", counted)
+    clock = FakeClock()
+    SCRIPT["openrouter/a/free"] = [limit_turn(clock.now() + timedelta(hours=2))]
+    SCRIPT["paid/model"] = [done_turn("paid")]
+
+    await run_ticks(service, clock, ticks=1)
+
+    assert calls == 1
 
 
 async def test_get_agent_answers_its_model_and_outages(service: UDLService) -> None:

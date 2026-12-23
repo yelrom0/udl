@@ -1522,3 +1522,52 @@ async def test_a_capped_service_with_continue_says_nothing_is_wrong(
     health = await _runner(service, shell).health()
 
     assert health.problems == []
+
+
+async def test_a_429_that_names_a_model_keeps_its_retry_time(service: FakeOpenCode) -> None:
+    service.turn(
+        event(
+            "session.execution.failed",
+            0,
+            {
+                "sessionID": "ses",
+                "error": {
+                    "type": "ProviderError",
+                    "message": "the selected model is not available",
+                    "status": 429,
+                    "retryAfterMs": 60_000,
+                },
+            },
+        )
+    )
+    runner = _runner(service, FakeShell())
+    session = await runner.start(SPEC)
+
+    events = await _turn(runner, session)
+
+    assert events[0] == RunnerLimited(
+        until=T0 + timedelta(seconds=60), message="the selected model is not available"
+    )
+    assert events[-1] == TurnEnded(
+        reason=TurnReason.LIMITED, text="the selected model is not available"
+    )
+
+
+async def test_a_payment_required_status_is_model_gone(service: FakeOpenCode) -> None:
+    service.turn(
+        event(
+            "session.execution.failed",
+            0,
+            {
+                "sessionID": "ses",
+                "error": {"type": "ProviderError", "message": "no credit", "status": 402},
+            },
+        )
+    )
+    runner = _runner(service, FakeShell())
+    session = await runner.start(SPEC)
+
+    events = await _turn(runner, session)
+
+    assert isinstance(events[0], RunnerFailed)
+    assert events[0].model_gone is True

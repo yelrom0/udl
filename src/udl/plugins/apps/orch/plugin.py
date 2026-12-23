@@ -1792,6 +1792,20 @@ class Orch(AppPlugin[OrchSettings]):
                 await self._check_owner(new_owner)
         maker = self._maker_handle()
         owner_changed = False
+        merged_model = (
+            (request.model or "")
+            if found is None
+            else (found.model if request.model is None else request.model)
+        )
+        merged_fallbacks = (
+            (request.fallbacks or [])
+            if found is None
+            else (found.fallbacks if request.fallbacks is None else request.fallbacks)
+        )
+        if merged_model and merged_model in merged_fallbacks:
+            raise ConfigError(
+                f"The model {merged_model!r} cannot also be one of {request.name!r}'s fallbacks"
+            )
         if found is None:
             if request.title is None or request.runner is None:
                 raise NotAllowed(
@@ -1812,11 +1826,6 @@ class Orch(AppPlugin[OrchSettings]):
                 given["owner"] = new_owner
             elif maker is not None:
                 given["owner"] = maker
-            if request.model and request.fallbacks and request.model in request.fallbacks:
-                raise ConfigError(
-                    f"The model {request.model!r} cannot also be one of "
-                    f"{request.name!r}'s fallbacks"
-                )
             found = stored.Agent(name=request.name, **given)
         else:
             if owner_given and new_owner != found.owner:
@@ -1836,10 +1845,6 @@ class Orch(AppPlugin[OrchSettings]):
             found = found.model_copy(update=given)
         if request.manager is not None:
             found = found.model_copy(update={"manager": request.manager or None})
-        if found.model and found.model in found.fallbacks:
-            raise ConfigError(
-                f"The model {found.model!r} cannot also be one of {found.name!r}'s fallbacks"
-            )
         if owner_changed:
             # (Delete the old owner's tokens before saving: if that fails, the owner stays as it
             # was. The old owner could issue a token in between, so delete them again after.)
