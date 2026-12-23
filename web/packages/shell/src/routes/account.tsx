@@ -79,28 +79,38 @@ function AccountPage() {
 	const viewer = usePeople((people) => people.viewer);
 	const [account, setAccount] = useState<Account | null>(null);
 	const [grants, setGrants] = useState<OAuthGrantInfo[]>([]);
+	const [grantsProblem, setGrantsProblem] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [problem, setProblem] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 
 	const reload = useCallback(async () => {
-		try {
-			const [fresh, connected] = await Promise.all([getAccount(), getOAuthGrants()]);
-			setAccount(fresh);
-			setGrants(connected);
-			setProblem(null);
-		} catch (error) {
-			if (
-				error instanceof PeopleError &&
-				error.status === 401 &&
-				usePeople.getState().viewer === "person"
-			) {
-				usePeople.getState().resetViewer();
-				session.setState({ state: "signed-out" });
-				return;
-			}
-			setProblem(said(error));
-		}
+		const loadAccount = getAccount()
+			.then((fresh) => {
+				setAccount(fresh);
+				setProblem(null);
+			})
+			.catch((error: unknown) => {
+				if (
+					error instanceof PeopleError &&
+					error.status === 401 &&
+					usePeople.getState().viewer === "person"
+				) {
+					usePeople.getState().resetViewer();
+					session.setState({ state: "signed-out" });
+					return;
+				}
+				setProblem(said(error));
+			});
+		const loadGrants = getOAuthGrants()
+			.then((connected) => {
+				setGrants(connected);
+				setGrantsProblem(null);
+			})
+			.catch((error: unknown) => {
+				setGrantsProblem(said(error));
+			});
+		await Promise.all([loadAccount, loadGrants]);
 	}, []);
 
 	useEffect(() => {
@@ -217,6 +227,7 @@ function AccountPage() {
 			/>
 			<ConnectedProgramsSection
 				grants={grants}
+				problem={grantsProblem}
 				reload={reload}
 				onProblem={setProblem}
 				onNotice={setNotice}
@@ -717,11 +728,13 @@ function SessionsSection({
 
 function ConnectedProgramsSection({
 	grants,
+	problem,
 	reload,
 	onProblem,
 	onNotice,
 }: {
 	grants: readonly OAuthGrantInfo[];
+	problem: string | null;
 	reload: () => Promise<void>;
 	onProblem: (text: string | null) => void;
 	onNotice: (text: string | null) => void;
@@ -752,7 +765,11 @@ function ConnectedProgramsSection({
 
 	return (
 		<Card title="Connected programs">
-			{grants.length === 0 ? (
+			{problem !== null ? (
+				<p role="alert" className="text-sm text-error">
+					{problem}
+				</p>
+			) : grants.length === 0 ? (
 				<p className="text-sm opacity-75">No connected programs yet.</p>
 			) : (
 				<ul className="space-y-2">

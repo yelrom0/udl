@@ -14,7 +14,7 @@ export const Route = createFileRoute("/device")({
 	component: DevicePage,
 });
 
-type Stage = "enter" | "loading" | "form" | "done" | "error";
+type Stage = "enter" | "loading" | "form" | "done";
 
 function DevicePage() {
 	const [stage, setStage] = useState<Stage>("enter");
@@ -46,7 +46,7 @@ function DevicePage() {
 			})
 			.catch((error: unknown) => {
 				setProblem(said(error));
-				setStage("error");
+				setStage("enter");
 			});
 	}, []);
 
@@ -76,7 +76,10 @@ function DevicePage() {
 			.catch((error: unknown) => {
 				setProblem(said(error));
 				if (error instanceof PeopleError && error.code === "does_not_exist") {
-					setStage("error");
+					setActiveCode("");
+					setInfo(null);
+					setCodeInput("");
+					setStage("enter");
 				}
 			})
 			.finally(() => setBusy(false));
@@ -103,19 +106,6 @@ function DevicePage() {
 		);
 	}
 
-	if (stage === "error") {
-		return (
-			<div className="flex min-h-screen items-center justify-center p-4">
-				<div className="card w-full max-w-md bg-base-200 p-6 shadow">
-					<h1 className="card-title text-xl">Connect a program</h1>
-					<p role="alert" className="mt-3 text-error">
-						{problem ?? "This code is not valid or has expired."}
-					</p>
-				</div>
-			</div>
-		);
-	}
-
 	if (stage === "done") {
 		return (
 			<div className="flex min-h-screen items-center justify-center p-4">
@@ -136,6 +126,11 @@ function DevicePage() {
 			<div className="flex min-h-screen items-center justify-center p-4">
 				<div className="card w-full max-w-md bg-base-200 p-6 shadow">
 					<h1 className="card-title text-xl">Connect a program</h1>
+					{problem === null ? null : (
+						<p role="alert" className="mt-3 text-error">
+							{problem}
+						</p>
+					)}
 					<form
 						className="mt-4 space-y-3"
 						onSubmit={(event) => {

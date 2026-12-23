@@ -2116,7 +2116,7 @@ describe("the device sign-in page", () => {
 		expect(posted?.body).toEqual({ user_code: "CODE-99", allow: false });
 	});
 
-	it("shows the server's words for an expired code and offers no buttons", async () => {
+	it("shows the server's words above the code field and keeps what was typed", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -2135,11 +2135,16 @@ describe("the device sign-in page", () => {
 		draw("/ui/device");
 		fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "BAD" } });
 		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-		expect(await screen.findByRole("alert")).toHaveProperty(
+		const alert = await screen.findByRole("alert");
+		const field = screen.getByLabelText("Code") as HTMLInputElement;
+		expect(alert).toHaveProperty(
 			"textContent",
 			"This device code is not valid or has expired (Run `udl login` again for a new code.)",
 		);
-		expect(screen.queryByRole("button")).toBeNull();
+		expect(field.value).toBe("BAD");
+		expect(alert.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Don't allow" })).toBeNull();
 	});
 
 	it("keeps Allow disabled when the account has no workspace", async () => {
@@ -2195,7 +2200,7 @@ describe("the device sign-in page", () => {
 		expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
 	});
 
-	it("clears the buttons when answering says the code is gone", async () => {
+	it("returns to an empty code field when answering says the code is gone", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -2220,11 +2225,13 @@ describe("the device sign-in page", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 		await screen.findByRole("heading", { name: "Allow laptop to sign in?" });
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		expect(await screen.findByRole("alert")).toHaveProperty(
-			"textContent",
-			"This device code is not valid or has expired",
-		);
-		expect(screen.queryByRole("button")).toBeNull();
+		const alert = await screen.findByRole("alert");
+		const field = screen.getByLabelText("Code") as HTMLInputElement;
+		expect(alert).toHaveProperty("textContent", "This device code is not valid or has expired");
+		expect(field.value).toBe("");
+		expect(alert.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Don't allow" })).toBeNull();
 	});
 
 	it("ignores a broken fragment and asks nothing", async () => {
@@ -2294,6 +2301,32 @@ describe("connected programs on the account page", () => {
 				(call) => call.method === "DELETE" && call.path === "/auth/account/oauth/grants/g1",
 			),
 		).toBe(true);
+	});
+
+	it("keeps the account when the connected programs cannot be read", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants" && call.method === "GET") {
+				return answer(500, { message: "The programs database is away" });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByText("Alice")).toBeTruthy();
+		expect(screen.getByRole("heading", { name: "Sessions" })).toBeTruthy();
+		expect(screen.getByRole("heading", { name: "Personal tokens" })).toBeTruthy();
+		const section = screen.getByRole("heading", { name: "Connected programs" }).closest("section");
+		expect(section).not.toBeNull();
+		const alert = await within(section as HTMLElement).findByRole("alert");
+		expect(alert.textContent).toContain("The programs database is away");
+		expect(within(section as HTMLElement).queryByText("No connected programs yet.")).toBeNull();
 	});
 });
 
