@@ -843,8 +843,8 @@ async def _cookie_principal(
 
 
 def _is_mcp_path(request: Request) -> bool:
-    path = getattr(getattr(request, "url", None), "path", "") or ""
-    return path == "/mcp" or (path.startswith("/w/") and path.rstrip("/").endswith("/mcp"))
+    path = (getattr(getattr(request, "url", None), "path", "") or "").rstrip("/")
+    return path == "/mcp" or (path.startswith("/w/") and path.endswith("/mcp"))
 
 
 def _token_route_allowed(request: Request) -> bool:
