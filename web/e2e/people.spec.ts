@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { type APIRequestContext, expect, type Page, type Playwright, test } from "@playwright/test";
-import { API_KEY, SIGNED_OUT } from "./helpers";
+import { API_KEY, addVirtualAuthenticator, SIGNED_OUT } from "./helpers";
 
 /**
  * 32.4's people pages, on a real hub: a second `udl serve --hub` that the Playwright config
@@ -71,21 +71,6 @@ function totp(secret: string, at = Date.now()): string {
 		((digest[offset + 2] ?? 0) << 8) |
 		(digest[offset + 3] ?? 0);
 	return String(value % 1_000_000).padStart(6, "0");
-}
-
-async function addVirtualAuthenticator(page: Page, transport = "internal"): Promise<void> {
-	const cdp = await page.context().newCDPSession(page);
-	await cdp.send("WebAuthn.enable");
-	await cdp.send("WebAuthn.addVirtualAuthenticator", {
-		options: {
-			protocol: "ctap2",
-			transport,
-			hasResidentKey: true,
-			hasUserVerification: true,
-			isUserVerified: true,
-			automaticPresenceSimulation: true,
-		},
-	});
 }
 
 async function signOut(page: Page): Promise<void> {

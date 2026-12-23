@@ -78,6 +78,22 @@ export function hub(): { url: string; controls: string } {
 	return { url: `http://localhost:${port}`, controls: `http://127.0.0.1:${controls}` };
 }
 
+/** A software passkey authenticator on the page, for passkey sign-up and sign-in. */
+export async function addVirtualAuthenticator(page: Page, transport = "internal"): Promise<void> {
+	const cdp = await page.context().newCDPSession(page);
+	await cdp.send("WebAuthn.enable");
+	await cdp.send("WebAuthn.addVirtualAuthenticator", {
+		options: {
+			protocol: "ctap2",
+			transport,
+			hasResidentKey: true,
+			hasUserVerification: true,
+			isUserVerified: true,
+			automaticPresenceSimulation: true,
+		},
+	});
+}
+
 /** A short unique suffix for handles and emails, so runs never meet in the hub's database. */
 export function unique(prefix: string): string {
 	return `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1_000_000).toString(36)}`;
@@ -232,12 +248,13 @@ export async function startAuthorization(
 	url: string,
 	clientId: string,
 	state: string,
+	options: { endpoint?: string } = {},
 ): Promise<{ requestId: string; verifier: string }> {
 	const context = await playwright.request.newContext({ baseURL: url, maxRedirects: 0 });
 	try {
 		const verifier = randomBytes(48).toString("base64url");
 		const challenge = createHash("sha256").update(verifier).digest("base64url");
-		const start = await context.get("/oauth/authorize", {
+		const start = await context.get(options.endpoint ?? "/oauth/authorize", {
 			params: {
 				response_type: "code",
 				client_id: clientId,

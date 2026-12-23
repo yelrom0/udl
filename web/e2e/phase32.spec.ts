@@ -7,6 +7,7 @@ import { expect, type Page, test } from "@playwright/test";
 import {
 	API_KEY,
 	acceptPasswordInvite,
+	addVirtualAuthenticator,
 	hub,
 	INITIALIZE,
 	MCP_HEADERS,
@@ -29,21 +30,6 @@ import {
 test.use({ storageState: SIGNED_OUT });
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-
-async function addVirtualAuthenticator(page: Page, transport = "internal"): Promise<void> {
-	const cdp = await page.context().newCDPSession(page);
-	await cdp.send("WebAuthn.enable");
-	await cdp.send("WebAuthn.addVirtualAuthenticator", {
-		options: {
-			protocol: "ctap2",
-			transport,
-			hasResidentKey: true,
-			hasUserVerification: true,
-			isUserVerified: true,
-			automaticPresenceSimulation: true,
-		},
-	});
-}
 
 async function seedProject(
 	page: Page,
@@ -91,6 +77,7 @@ function runCli(
 		env,
 		encoding: "utf8",
 		input,
+		timeout: 30_000,
 	});
 	return {
 		status: result.status ?? -1,
@@ -190,8 +177,11 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 		cliRoot = mkdtempSync(join(tmpdir(), "udl-phase32-"));
 		const configDir = join(cliRoot, "config", "udl");
 		const dataDir = join(cliRoot, "data", "udl");
-		mkdirSync(configDir, { recursive: true });
-		mkdirSync(dataDir, { recursive: true });
+		const stateDir = join(cliRoot, "state");
+		const runtimeDir = join(cliRoot, "runtime");
+		for (const directory of [configDir, dataDir, stateDir, runtimeDir]) {
+			mkdirSync(directory, { recursive: true });
+		}
 		const config = join(cliRoot, "config.toml");
 		// (A memory secret store cannot survive from `udl login` to the next process; the file
 		// store lives in this test's own temporary home and is removed below.)
@@ -199,12 +189,18 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 			config,
 			`[secrets]\nstore = "file"\nfile = ${JSON.stringify(join(cliRoot, "secrets.json"))}\n`,
 		);
+		// (Another machine: no UDL_* variable from this one, and every XDG folder of its own.)
+		const inherited = Object.fromEntries(
+			Object.entries(process.env).filter(([name]) => !name.startsWith("UDL_")),
+		);
 		const cliEnv: NodeJS.ProcessEnv = {
-			...process.env,
+			...inherited,
 			HOME: cliRoot,
 			XDG_CONFIG_HOME: join(cliRoot, "config"),
 			XDG_DATA_HOME: join(cliRoot, "data"),
 			XDG_CACHE_HOME: join(cliRoot, "cache"),
+			XDG_STATE_HOME: stateDir,
+			XDG_RUNTIME_DIR: runtimeDir,
 			UDL_CONFIG: config,
 		};
 		const loggedIn = runCli(
@@ -213,6 +209,8 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 			`${personalToken}\n`,
 		);
 		expect(loggedIn.status, `${loggedIn.stdout}\n${loggedIn.stderr}`).toBe(0);
+		expect(loggedIn.stdout).not.toContain(personalToken);
+		expect(loggedIn.stderr).not.toContain(personalToken);
 		const listed = runCli(["--hub", "phasehub", "orch", "tasks", "--json"], cliEnv);
 		expect(listed.status, `${listed.stdout}\n${listed.stderr}`).toBe(0);
 		const tasks = JSON.parse(listed.stdout) as {
@@ -229,6 +227,11 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 		// call.
 		const unauthenticated = await playwright.request.newContext({ baseURL: url });
 		let clientId: string;
+		let serverMetadata = {
+			registration_endpoint: "",
+			authorization_endpoint: "",
+			token_endpoint: "",
+		};
 		try {
 			const refused = await unauthenticated.post("/w/default/mcp", {
 				headers: MCP_HEADERS,
@@ -253,11 +256,7 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 			);
 			const serverText = await server.text();
 			expect(server.status(), serverText).toBe(200);
-			const serverMetadata = JSON.parse(serverText) as {
-				registration_endpoint: string;
-				authorization_endpoint: string;
-				token_endpoint: string;
-			};
+			serverMetadata = JSON.parse(serverText) as typeof serverMetadata;
 			clientId = await registerClient(playwright, url, {
 				endpoint: serverMetadata.registration_endpoint,
 				name: "Phase 32 app",
@@ -270,6 +269,7 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 			url,
 			clientId,
 			"phase32-oauth",
+			{ endpoint: serverMetadata.authorization_endpoint },
 		);
 		await page.goto(`${url}/ui/authorize#${requestId}`);
 		await expect(
@@ -285,7 +285,7 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 		const exchange = await playwright.request.newContext({ baseURL: url });
 		let accessToken: string;
 		try {
-			const exchanged = await exchange.post("/oauth/token", {
+			const exchanged = await exchange.post(serverMetadata.token_endpoint, {
 				form: {
 					grant_type: "authorization_code",
 					code,
