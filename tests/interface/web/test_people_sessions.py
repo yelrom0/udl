@@ -1128,9 +1128,9 @@ async def test_auth_methods_says_people_only_on_a_hub(tmp_path: Path) -> None:
     ):
         standalone = await client.get("/auth/methods")
     assert hub_answer.status_code == 200
-    assert hub_answer.json() == {"people": True}
+    assert hub_answer.json() == {"people": True, "oauth": True}
     assert standalone.status_code == 200
-    assert standalone.json() == {"people": False}
+    assert standalone.json() == {"people": False, "oauth": False}
 
 
 async def test_account_says_whether_there_is_a_password_and_codes_left(tmp_path: Path) -> None:

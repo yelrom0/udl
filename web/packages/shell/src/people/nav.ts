@@ -93,7 +93,9 @@ export function pageArea(
 		clean === "/invite" ||
 		clean === "/login" ||
 		clean === "/pair" ||
-		clean === "/panel"
+		clean === "/panel" ||
+		clean === "/authorize" ||
+		clean === "/device"
 	) {
 		return null;
 	}

@@ -159,7 +159,7 @@ async def test_oauth_routes_are_404_without_a_hub_public_url(tmp_path: Path, pat
         assert answer.status_code == 404, answer.text
 
 
-async def test_oauth_routes_are_404_and_mcp_keeps_its_401_when_oauth_is_off_by_default(
+async def test_oauth_routes_are_404_and_mcp_keeps_its_401_when_oauth_is_off(
     tmp_path: Path,
 ) -> None:
     clock = FakeClock()
@@ -173,6 +173,7 @@ async def test_oauth_routes_are_404_and_mcp_keeps_its_401_when_oauth_is_off_by_d
                 "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
                 "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
                 "public_url": ORIGIN,
+                "oauth": {"enabled": False},
             }
         ),
         web=WebSettings(enabled=True),

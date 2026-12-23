@@ -53,8 +53,8 @@ describe("the area a page reads", () => {
 		expect(pageArea("/p/unknown/page", PAGES, [])).toBe("unknown");
 	});
 
-	it("is null for the account, sign-in and pairing pages, which every person may read", () => {
-		for (const path of ["/account", "/invite", "/login", "/pair"]) {
+	it("is null for the account, sign-in, pairing and OAuth pages, which every person may read", () => {
+		for (const path of ["/account", "/invite", "/login", "/pair", "/authorize", "/device"]) {
 			expect(pageArea(path, PAGES, [])).toBeNull();
 		}
 	});
