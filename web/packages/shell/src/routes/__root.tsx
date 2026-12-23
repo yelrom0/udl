@@ -23,8 +23,9 @@ import { ConfirmHost } from "../components/ConfirmHost";
 import { HeaderPoint } from "../components/HeaderPoint";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
+import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
 import { startLive } from "../live/connection";
-import { mayReadArea, pageArea, visiblePages } from "../people/nav";
+import { mayReadArea, pageRule, visiblePages } from "../people/nav";
 import { usePeople } from "../people/store";
 import { useLive } from "../stores/live";
 import { useNav, usePlugins } from "../stores/plugins";
@@ -38,6 +39,9 @@ export const Route = createRootRoute({
 		const state = known === "unknown" ? await check() : known;
 		if (state === "signed-in") {
 			await usePeople.getState().identify();
+			if (needsGeneratedRetry()) {
+				await loadGeneratedAfterSignIn();
+			}
 		} else {
 			usePeople.getState().resetViewer();
 			await usePeople.getState().loadMethods();
@@ -60,6 +64,7 @@ function Layout() {
 	const identifyError = usePeople((people) => people.identifyError);
 	const hubAdmin = usePeople((people) => people.hubAdmin);
 	const reads = usePeople((people) => people.reads);
+	const manages = usePeople((people) => people.manages);
 	const manifests = usePlugins();
 	const nav = useRef<HTMLInputElement>(null);
 	const at = useLocation({ select: (location) => location.pathname });
@@ -69,9 +74,9 @@ function Layout() {
 	// (32.7: a person sees the pages whose area they have a read permission for; the owner's
 	// key and a hub admin see all of them.)
 	const isPerson = viewer === "person";
-	const area = pageArea(path, pages, manifests);
-	const mayRead = mayReadArea(area, reads, hubAdmin, isPerson);
-	const shownPages = visiblePages(pages, reads, hubAdmin, isPerson);
+	const rule = pageRule(path, pages, manifests);
+	const mayRead = mayReadArea(rule.area, reads, hubAdmin, isPerson, rule.needs, manages);
+	const shownPages = visiblePages(pages, reads, hubAdmin, isPerson, manages);
 	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
 
 	useEffect(() => {

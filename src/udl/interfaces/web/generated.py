@@ -15,8 +15,8 @@ test's API routes (the OpenAPI schema's) do not list it.
 
 # System Imports
 import logging
-from collections.abc import Iterable
-from typing import Final, Protocol, cast
+from collections.abc import Iterable, Mapping
+from typing import Final, Literal, Protocol, cast
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -148,6 +148,12 @@ class GeneratedPlugin(_Frozen):
     """The event types it publishes."""
     problems: list[str] = Field(default_factory=list[str])
     """What its UI plugin's guidance names that it has not (24.7): said, never fatal."""
+    area: str | None = None
+    """The permission area whose rule lets a person see this page (`None`: everybody may open
+    it). A plugin's own is its name; the hub's pages name the area they belong to."""
+    needs: Literal["read", "admin"] = "read"
+    """Whether a person needs the area's `<area>.read` permission (the default) or its
+    `<area>.admin` permission to see this page."""
 
 
 class GeneratedUI(_Frozen):
@@ -157,12 +163,18 @@ class GeneratedUI(_Frozen):
     """`udl` first, then by name."""
 
 
-def generated(ops: OperationRegistry, plugins: PluginRegistry) -> GeneratedUI:
+def generated(
+    ops: OperationRegistry,
+    plugins: PluginRegistry,
+    hub_ops: Mapping[str, Operation] | None = None,
+) -> GeneratedUI:
     """The generated UI's JSON: udl's own operations under `udl`, then each plugin's, with its
-    settings form, its accounts and its event types."""
+    settings form, its accounts and its event types; on a hub, the four hub pages."""
     found = [_of_udl(ops)]
     for info, cls in plugins.entries():
         found.append(_of_plugin(info, cls, ops))
+    if hub_ops is not None:
+        found.extend(_hub_pages(hub_ops))
     return GeneratedUI(plugins=found)
 
 
@@ -174,6 +186,101 @@ def _of_udl(ops: OperationRegistry) -> GeneratedPlugin:
         summary="udl's own operations: the ones no plugin adds.",
         operations=[GeneratedOperation.of(op) for op in ops.in_namespace(None)],
     )
+
+
+_HUB_PAGES: Final[
+    tuple[
+        tuple[
+            str,
+            str,
+            str,
+            str | None,
+            Literal["read", "admin"],
+            tuple[tuple[str, tuple[str, ...]], ...],
+        ],
+        ...,
+    ]
+] = (
+    (
+        "hub-members",
+        "Members",
+        "The people in this hub and their workspaces.",
+        "people",
+        "read",
+        (("Members", ("list_users", "set_membership", "remove_member")),),
+    ),
+    (
+        "hub-invitations",
+        "Invitations",
+        "Invite people to a workspace and see or revoke invitations.",
+        "people",
+        "admin",
+        (("Invitations", ("invite_user", "list_invites", "revoke_invite")),),
+    ),
+    (
+        "hub-tokens",
+        "Tokens",
+        "Your personal tokens, sessions and OAuth grants.",
+        None,
+        "read",
+        (
+            (
+                "Tokens",
+                ("list_tokens", "create_token", "revoke_token"),
+            ),
+            (
+                "Sessions",
+                ("list_my_sessions", "revoke_session"),
+            ),
+            (
+                "OAuth grants",
+                ("list_oauth_grants", "revoke_oauth_grant"),
+            ),
+        ),
+    ),
+    (
+        "hub-admin",
+        "Hub",
+        "Administer the hub's people and OAuth programs.",
+        "hub",
+        "read",
+        (
+            (
+                "People",
+                ("get_user", "disable_user", "enable_user", "set_hub_admin"),
+            ),
+            (
+                "OAuth programs",
+                ("list_oauth_clients", "set_oauth_client", "delete_oauth_client"),
+            ),
+        ),
+    ),
+)
+"""The four pages a hub adds to the shell (32.10): their name, title, summary, area, needs and
+their operation groups with the operations in order."""
+
+
+def _hub_pages(hub_ops: Mapping[str, Operation]) -> list[GeneratedPlugin]:
+    """The four hub pages: members, invitations, tokens and hub administration."""
+    pages: list[GeneratedPlugin] = []
+    for name, title, summary, area, needs, groups in _HUB_PAGES:
+        operations: list[GeneratedOperation] = []
+        for group, names in groups:
+            for order, op_name in enumerate(names):
+                made = GeneratedOperation.of(hub_ops[op_name])
+                ui = made.ui.model_copy(update={"group": group, "order": order})
+                operations.append(made.model_copy(update={"ui": ui}))
+        pages.append(
+            GeneratedPlugin(
+                name=name,
+                title=title,
+                summary=summary,
+                operations=operations,
+                area=area,
+                needs=needs,
+            )
+        )
+    return pages
 
 
 def _of_plugin(info: PluginInfo, cls: type[object], ops: OperationRegistry) -> GeneratedPlugin:
@@ -192,6 +299,7 @@ def _of_plugin(info: PluginInfo, cls: type[object], ops: OperationRegistry) -> G
         accounts=_accounts_of(cls) if integration else None,
         event_types=_event_types(cls),
         problems=_guidance_problems(cls, [op.name for op in found]),
+        area=info.name,
     )
 
 

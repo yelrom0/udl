@@ -70,6 +70,7 @@ const account = {
 		},
 	],
 	reads: ["downloads", "events"],
+	manages: [],
 };
 
 describe("people API answers", () => {

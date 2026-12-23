@@ -99,6 +99,9 @@ export interface NavEntry {
 	/** The area whose `<area>.read` permission lets a person see this page (32.7); `null` for a
 	 * page that reads nothing of its own (Account, sign-in, a UI-only plugin's pages). */
 	readonly area?: string | null;
+	/** Whether a person needs the area's `<area>.read` permission (the default) or its
+	 * `<area>.admin` permission to see this page (32.10). */
+	readonly needs?: "read" | "admin";
 }
 
 /**

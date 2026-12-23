@@ -48,6 +48,10 @@ const hubPort = process.env.UDL_E2E_HUB_PORT
 	? Number(process.env.UDL_E2E_HUB_PORT)
 	: await freePort();
 process.env.UDL_E2E_HUB_PORT = String(hubPort);
+const hubControls = process.env.UDL_E2E_HUB_CONTROLS
+	? Number(process.env.UDL_E2E_HUB_CONTROLS)
+	: await freePort();
+process.env.UDL_E2E_HUB_CONTROLS = String(hubControls);
 const hubGithubFile =
 	process.env.UDL_E2E_HUB_GITHUB ?? join(tmpdir(), `udl-e2e-hub-github-${hubPort}.json`);
 process.env.UDL_E2E_HUB_GITHUB = hubGithubFile;
@@ -96,7 +100,7 @@ export default defineConfig({
 			timeout: 120_000,
 		},
 		{
-			command: `PYTHONPATH=tests ${resolve(repo, ".venv/bin/python")} -u -m support.e2e --port ${hubPort} --hub`,
+			command: `PYTHONPATH=tests ${resolve(repo, ".venv/bin/python")} -u -m support.e2e --port ${hubPort} --controls ${hubControls} --hub`,
 			url: `http://127.0.0.1:${hubPort}/docs`,
 			cwd: repo,
 			env: { ...process.env, UDL_E2E_GITHUB: hubGithubFile },

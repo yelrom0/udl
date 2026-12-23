@@ -32,6 +32,7 @@ from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
+from udl.hub.operations import hub_operations
 from udl.hub.records import Workspace
 from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
@@ -811,3 +812,84 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
         bob_now = await db.get_record(User, bob.id)
         assert bob_now is not None
         assert bob_now.hub_admin is False
+
+
+async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
+    async with hub.client() as client:
+        answer = await client.get("/ui/generated.json")
+        assert answer.status_code == 200, answer.text
+        plugins = {found["name"]: found for found in answer.json()["plugins"]}
+        members = plugins["hub-members"]
+        assert (members["title"], members["area"], members["needs"]) == (
+            "Members",
+            "people",
+            "read",
+        )
+        assert [op["name"] for op in members["operations"]] == [
+            "list_users",
+            "set_membership",
+            "remove_member",
+        ]
+        invitations = plugins["hub-invitations"]
+        assert (invitations["title"], invitations["area"], invitations["needs"]) == (
+            "Invitations",
+            "people",
+            "admin",
+        )
+        assert [op["name"] for op in invitations["operations"]] == [
+            "invite_user",
+            "list_invites",
+            "revoke_invite",
+        ]
+        tokens = plugins["hub-tokens"]
+        assert (tokens["title"], tokens["area"], tokens["needs"]) == ("Tokens", None, "read")
+        assert [op["name"] for op in tokens["operations"]] == [
+            "list_tokens",
+            "create_token",
+            "revoke_token",
+            "list_my_sessions",
+            "revoke_session",
+            "list_oauth_grants",
+            "revoke_oauth_grant",
+        ]
+        admin = plugins["hub-admin"]
+        assert (admin["title"], admin["area"], admin["needs"]) == ("Hub", "hub", "read")
+        assert [op["name"] for op in admin["operations"]] == [
+            "get_user",
+            "disable_user",
+            "enable_user",
+            "set_hub_admin",
+            "list_oauth_clients",
+            "set_oauth_client",
+            "delete_oauth_client",
+        ]
+        listed = {op["name"] for page in plugins.values() for op in page["operations"]}
+        assert "get_me" not in listed
+        get_me_ui = hub_operations()["get_me"].ui
+        assert get_me_ui is not None
+        assert get_me_ui.hidden is True
+        invite = next(op for op in invitations["operations"] if op["name"] == "invite_user")
+        props = invite["request_schema"]["properties"]
+        assert props["email"]["x-udl-ui"]["label"] == "Email address"
+        assert props["workspace"]["x-udl-ui"]["placeholder"] == "default"
+        assert props["role"]["x-udl-ui"]["widget"] == "select"
+        assert props["hub_admin"]["x-udl-ui"]["widget"] == "switch"
+        assert props["hub_admin"]["x-udl-ui"]["advanced"] is True
+        token_op = next(op for op in tokens["operations"] if op["name"] == "create_token")
+        token_props = token_op["request_schema"]["properties"]
+        assert token_props["name"]["x-udl-ui"]["placeholder"] == "e.g. laptop-cli"
+        assert token_props["scopes"]["x-udl-ui"]["widget"] == "multiselect"
+        assert token_props["workspaces"]["x-udl-ui"]["widget"] == "multiselect"
+        assert token_props["expires_at"]["x-udl-ui"]["widget"] == "datetime"
+        assert token_props["user"]["x-udl-ui"]["advanced"] is True
+
+
+async def test_generated_ui_has_no_hub_pages_without_a_hub(tmp_path: Path) -> None:
+    # (Standalone udl's generated UI has only its own and its plugins' pages.)
+    from support.interfaces import Harness
+    from udl.interfaces.web.generated import generated
+
+    harness = Harness(tmp_path)
+    service = harness.service()
+    found = generated(service.operations, harness.registry)
+    assert not any(plugin.name.startswith("hub-") for plugin in found.plugins)

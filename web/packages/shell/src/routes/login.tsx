@@ -19,9 +19,9 @@ import { SignInError, session, signIn } from "../stores/session";
  * a plugin's page is in the navigation; a list that cannot be read leaves the shell's own pages. */
 async function landing(): Promise<string> {
 	await loadPluginsOnce().catch(() => {});
-	const { viewer, reads, hubAdmin } = usePeople.getState();
+	const { viewer, reads, manages, hubAdmin } = usePeople.getState();
 	const { nav, manifests } = plugins.getState();
-	return landingPath(nav, manifests, reads, hubAdmin, viewer === "person");
+	return landingPath(nav, manifests, reads, hubAdmin, viewer === "person", manages);
 }
 
 export const Route = createFileRoute("/login")({

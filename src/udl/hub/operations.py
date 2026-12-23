@@ -39,6 +39,7 @@ from udl.core.operations import (
     APISpec,
     Operation,
     OperationHints,
+    UISpec,
     checks_paths,
     refuse_scopes,
     valid_name,
@@ -865,7 +866,7 @@ class HubOperations:
         return OAuthClientList(
             clients=[
                 self._oauth_client_summary(client)
-                for client in sorted(clients, key=lambda found: found.client_id)
+                for client in sorted(clients, key=lambda found: (found.approved, found.client_id))
             ]
         )
 
@@ -894,8 +895,12 @@ class HubOperations:
                 hint="List the clients with `udl oauth clients` (or GET /hub/oauth/clients).",
             )
         client = found[0]
+        changes: dict[str, object] = {"approved": request.approved}
+        if request.approved:
+            # (An approval is a use: it keeps the client from the unused-client sweep.)
+            changes["last_used_at"] = self.services.clock.now()
         for _ in range(5):
-            updated = client.model_copy(update={"approved": request.approved})
+            updated = client.model_copy(update=changes)
             if await self.services.hub.swap_record(client, updated):
                 client = updated
                 break
@@ -1583,6 +1588,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             method=HubOperations.get_me,
             api=APISpec("GET", "/hub/me", status=200),
             hints=OperationHints(read_only=True, idempotent=True),
+            ui=UISpec(hidden=True),
             hub_rule="own",
         ),
         Operation(

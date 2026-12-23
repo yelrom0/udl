@@ -69,7 +69,7 @@ from udl.people.account import (
     revoke_own_token,
 )
 from udl.people.credentials import consume_recovery_code, consume_totp
-from udl.people.grants import readable_areas, statements_for
+from udl.people.grants import manageable_areas, readable_areas, statements_for
 from udl.people.lockout import Lockout
 from udl.people.principals import current_principal
 from udl.people.records import (
@@ -736,6 +736,12 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 "sessions": [_session_json(item, session.id) for item in sessions],
                 "tokens": [_token_json(item) for item in tokens],
                 "reads": readable_areas(
+                    statements,
+                    workspace_service.operations
+                    if workspace_service is not None
+                    else app.state.service.operations,
+                ),
+                "manages": manageable_areas(
                     statements,
                     workspace_service.operations
                     if workspace_service is not None

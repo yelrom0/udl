@@ -10,12 +10,13 @@ import { API_KEY, SIGNED_OUT } from "./helpers";
 
 test.use({ storageState: SIGNED_OUT });
 
-function hub(): { url: string } {
+function hub(): { url: string; controls: string } {
 	const port = process.env.UDL_E2E_HUB_PORT;
-	if (port === undefined) {
+	const controls = process.env.UDL_E2E_HUB_CONTROLS;
+	if (port === undefined || controls === undefined) {
 		throw new Error("the harness did not say where the hub is");
 	}
-	return { url: `http://localhost:${port}` };
+	return { url: `http://localhost:${port}`, controls: `http://127.0.0.1:${controls}` };
 }
 
 function unique(prefix: string): string {
@@ -424,6 +425,74 @@ test("makes a personal token, shows it once, and revokes it after asking", async
 	await dialog.getByRole("button", { name: "Revoke token" }).click();
 	await expect(page.getByText("Token revoked.")).toBeVisible();
 	await expect(tokens.getByText("No personal tokens yet.")).toBeVisible();
+});
+
+test("an admin invites a person and makes a token from the hub's generated pages, each secret shown once", async ({
+	page,
+}) => {
+	const handle = unique("ada");
+	await acceptPasswordInvite(page, handle, "correct horse battery", "Ada", "admin");
+	for (const name of ["Members", "Invitations", "Tokens", "Account"]) {
+		await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
+	}
+	await expect(page.getByRole("link", { name: "Hub", exact: true })).toHaveCount(0);
+
+	await page.getByRole("link", { name: "Invitations", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Invitations", level: 2 })).toBeVisible();
+	const inviteCard = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "Invite somebody" }),
+	});
+	const invitee = `${unique("new")}@example.com`;
+	await inviteCard.getByLabel("Workspace").fill("default");
+	await inviteCard.getByLabel("Email address").fill(invitee);
+	await inviteCard.getByLabel("Role").selectOption("member");
+	await inviteCard.getByRole("button", { name: "Run" }).click();
+	await expect(inviteCard).toContainText("/ui/invite#");
+	const inviteText = (await inviteCard.textContent()) ?? "";
+	const inviteSecret = inviteText.split("/ui/invite#")[1]?.split('"')[0] ?? "";
+	expect(inviteSecret.length).toBeGreaterThan(10);
+
+	const inviteList = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List a workspace's invitations" }),
+	});
+	await inviteList.getByLabel("Workspace").fill("default");
+	await inviteList.getByRole("button", { name: "Run" }).click();
+	await expect(inviteList.getByText(invitee)).toBeVisible();
+	await page.reload();
+	await expect(page.getByText(inviteSecret)).toHaveCount(0);
+	const inviteListAgain = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List a workspace's invitations" }),
+	});
+	await inviteListAgain.getByLabel("Workspace").fill("default");
+	await inviteListAgain.getByRole("button", { name: "Run" }).click();
+	await expect(inviteListAgain).toContainText(invitee);
+
+	await page.getByRole("link", { name: "Tokens", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Tokens", level: 2 })).toBeVisible();
+	const tokenCard = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "Create a personal token" }),
+	});
+	await tokenCard.getByLabel("Name").fill("e2e-laptop");
+	await tokenCard.getByLabel("read", { exact: true }).check();
+	await tokenCard.getByRole("button", { name: "Run" }).click();
+	await expect(tokenCard).toContainText("udl_pat_");
+	const tokenText = (await tokenCard.textContent()) ?? "";
+	const tokenSecret = /udl_pat_[A-Za-z0-9_-]+/.exec(tokenText)?.[0] ?? "";
+	expect(tokenSecret.length).toBeGreaterThan(10);
+	const tokenList = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List personal tokens" }),
+	});
+	await tokenList.getByRole("button", { name: "Refresh" }).click();
+	await expect(tokenList.getByText("e2e-laptop")).toBeVisible();
+	await page.reload();
+	await expect(page.getByText(tokenSecret)).toHaveCount(0);
+	await expect(
+		page.locator("article").filter({
+			has: page.getByRole("heading", { name: "List personal tokens" }),
+		}),
+	).toContainText("e2e-laptop");
+	expect(page.url()).not.toContain(tokenSecret);
+	expect(page.url()).not.toContain(inviteSecret);
 });
 
 async function seedProject(

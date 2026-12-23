@@ -279,6 +279,7 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("DELETE", "/hub/invites/{invite_id}"): {"params": {"workspace": "default"}},
     ("DELETE", "/hub/members/{user}"): {"params": {"workspace": "default"}},
     ("DELETE", "/hub/oauth/clients"): {"params": {"client_id": "x"}},
+    ("PATCH", "/hub/oauth/clients"): {"json": {"client_id": "x", "approved": True}},
     ("GET", "/hub/invites"): {"params": {"workspace": "default"}},
     ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
     ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
@@ -846,6 +847,14 @@ async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
             assert answer.status_code == 200, answer.text
             return answer.json()["reads"]
 
+        async def manages_of(user: User) -> list[str]:
+            session = await PersonSessions(hub).sign_in(user)
+            answer = await client.get(
+                "/auth/account", headers={"Cookie": f"{SESSION_COOKIE}={session}"}
+            )
+            assert answer.status_code == 200, answer.text
+            return answer.json()["manages"]
+
         # (The workspace roles that cover every operation area get every area but the hub's;
         # the hub's own operations stay for hub admins and the server's owner.)
         workspace_areas = [area for area in all_areas if area != "hub"]
@@ -857,6 +866,16 @@ async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
         assert await reads_of(guest_proj) == ["orch"]
         assert await reads_of(guest_none) == []
         assert await reads_of(nomem) == []
+        # (The areas whose `<area>.admin` permission each role holds: workspace owners and
+        # admins administer every workspace area, members and guests none, and a hub admin
+        # the hub's own too.)
+        assert await manages_of(owner) == workspace_areas
+        assert await manages_of(admin) == workspace_areas
+        assert await manages_of(member) == []
+        assert await manages_of(hub_admin) == all_areas
+        assert await manages_of(guest_proj) == []
+        assert await manages_of(guest_none) == []
+        assert await manages_of(nomem) == []
 
 
 async def test_a_removed_members_session_is_refused_at_the_next_request(

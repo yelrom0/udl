@@ -957,6 +957,30 @@ async def test_a_person_lists_and_revokes_only_their_own_oauth_grants(hub: Hub) 
             await call(hub, "list_oauth_grants", ListOAuthGrantsRequest(), outsider)
 
 
+async def test_the_admin_programs_list_shows_waiting_clients_first(hub: Hub) -> None:
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    for client_id, approved in (
+        ("https://a-approved.example/client.json", True),
+        ("https://z-waiting.example/client.json", False),
+    ):
+        await hub.db.upsert_record(
+            OAuthClient(
+                client_id=client_id,
+                name="App",
+                redirect_uris=["http://localhost/callback"],
+                source=OAuthClientSource.REGISTERED,
+                approved=approved,
+            )
+        )
+    listed = await call(hub, "list_oauth_clients", ListOAuthClientsRequest(), root_who)
+    assert isinstance(listed, OAuthClientList)
+    assert [found.client_id for found in listed.clients] == [
+        "https://z-waiting.example/client.json",
+        "https://a-approved.example/client.json",
+    ]
+
+
 async def test_only_a_hub_admin_lists_and_deletes_oauth_clients(hub: Hub) -> None:
     alice = await add_user(hub, "alice", Role.ADMIN)
     root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
@@ -1038,6 +1062,7 @@ async def test_only_a_hub_admin_approves_or_refuses_an_oauth_client(hub: Hub) ->
             SetOAuthClientRequest(client_id=client.client_id, approved=True),
             alice_who,
         )
+    await hub.clock.advance(timedelta(hours=25))
     approved = await call(
         hub,
         "set_oauth_client",
@@ -1046,6 +1071,8 @@ async def test_only_a_hub_admin_approves_or_refuses_an_oauth_client(hub: Hub) ->
     )
     assert isinstance(approved, OAuthClientSummary)
     assert approved.approved is True
+    # (Approving counts as a use: the client is not swept as unused right after.)
+    assert approved.last_used_at == hub.clock.now()
     refused = await call(
         hub,
         "set_oauth_client",
