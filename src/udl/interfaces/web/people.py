@@ -409,7 +409,8 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                     await hub.swap_record(current, invite)
             raise
         created_user = created[0]
-        assert isinstance(created_user, User)
+        if not isinstance(created_user, User):
+            raise RuntimeError("the created record is not a user")
         return created_user
 
     async def check_totp(
