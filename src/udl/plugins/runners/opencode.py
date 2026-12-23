@@ -56,6 +56,7 @@ from udl.plugins.requirements import Requirement
 from udl.plugins.runners.base import (
     AgentEvent,
     AgentRunner,
+    RunnerFailed,
     RunnerHealth,
     RunnerLimited,
     RunnerModel,
@@ -69,6 +70,7 @@ from udl.plugins.runners.base import (
     TurnReason,
     Usage,
     lines,
+    says_model_gone,
 )
 
 log = logging.getLogger(__name__)
@@ -1004,15 +1006,23 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
     def _failed(self, error: object) -> list[AgentEvent]:
         """A failed execution: the turn ended, or — out of quota — the limit and then its end."""
         failure = _failure(error)
+        text = _failure_text(failure)
         if failure.limited:
             until = None
             if failure.retry_after_ms is not None:
                 until = self.clock.now() + timedelta(milliseconds=failure.retry_after_ms)
             return [
-                RunnerLimited(until=until, message=_failure_text(failure)),
-                TurnEnded(reason=TurnReason.LIMITED, text=_failure_text(failure)),
+                RunnerLimited(until=until, message=text),
+                TurnEnded(reason=TurnReason.LIMITED, text=text),
             ]
-        return [TurnEnded(reason=TurnReason.ERROR, text=_failure_text(failure))]
+        # (402: one account's credit at one provider, not OpenCode's whole quota; 404: the
+        # provider's answer inside the execution's log, never OpenCode's own about a path.)
+        if failure.status in (402, 404) or says_model_gone(text):
+            return [
+                RunnerFailed(message=text, model_gone=True),
+                TurnEnded(reason=TurnReason.ERROR, text=text),
+            ]
+        return [TurnEnded(reason=TurnReason.ERROR, text=text)]
 
     async def _watch_permissions(self, api: httpx.AsyncClient, session: SessionRef) -> None:
         """Refuse every permission the session asks, for as long as its turn runs.
