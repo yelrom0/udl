@@ -957,13 +957,7 @@ class UDLService:
         chain is the same, its counts are kept, and so is its source when it is imported (an
         exported chain imported again stays as the user set it)."""
         # (raises PluginError or ConfigError)
-        downloader = self.toolbox.get(chain.tool, chain=chain)
-        if self.settings.hub.enabled and raw_option_fields(downloader.options_model) & set(
-            chain.model_dump(mode="json")
-        ):
-            from udl.people.grants import require_local_run
-
-            await require_local_run(self)
+        self.toolbox.get(chain.tool, chain=chain)
         await self.db.upsert_site(await self.db.get_site(site) or Site(key=site))
         same = next(
             (
