@@ -6,6 +6,7 @@
 
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { loadGeneratedAfterSignIn } from "../generated/load";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
 import { landingPath } from "../people/nav";
 import { usePeople } from "../people/store";
@@ -15,10 +16,14 @@ import { plugins } from "../stores/plugins";
 import { SignInError, session, signIn } from "../stores/session";
 
 /** Where this person's navigation says to go now: the dashboard if readable, else the first
- * page they may read, else Account. Waits for the one plugin-list request the page started, so
- * a plugin's page is in the navigation; a list that cannot be read leaves the shell's own pages. */
+ * page they may read, else Account. Waits for the one plugin-list request and the one
+ * generated-pages request the page started, so a plugin's page is in the navigation; a list
+ * that cannot be read leaves the shell's own pages. */
 async function landing(): Promise<string> {
-	await loadPluginsOnce().catch(() => {});
+	await Promise.all([
+		loadPluginsOnce().catch(() => {}),
+		loadGeneratedAfterSignIn().catch(() => {}),
+	]);
 	const { viewer, reads, manages, hubAdmin } = usePeople.getState();
 	const { nav, manifests } = plugins.getState();
 	return landingPath(nav, manifests, reads, hubAdmin, viewer === "person", manages);

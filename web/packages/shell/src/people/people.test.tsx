@@ -1,6 +1,7 @@
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetGeneratedLoads, loadGeneratedOnce } from "../generated/load";
 import type { GeneratedOperation, GeneratedPlugin, GeneratedUI } from "../generated/spec";
 import { forgetPluginsList } from "../plugins/list";
 import { onNavigate, routerNavigation } from "../plugins/navigation";
@@ -156,6 +157,7 @@ beforeEach(() => {
 	setGenerated(null, null);
 	plugins.setState({ counts: {}, loaded: true, manifests: [], problems: [], errors: [] });
 	forgetPluginsList();
+	forgetGeneratedLoads();
 	shellRegistry.nav.length = 0;
 });
 
@@ -2217,6 +2219,96 @@ describe("the hub's generated pages (32.10)", () => {
 			return answer(200, EMPTY);
 		});
 	}
+
+	it("waits for the generated pages before landing a person on one after signing in", async () => {
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let signedIn = false;
+		const ui = hubUI();
+		const calls = serve(async (call) => {
+			if (call.path === "/ui/generated.json") {
+				await gate;
+				return answer(200, ui);
+			}
+			if (call.path === "/ui/plugins.json") {
+				return answer(200, { plugins: [], problems: [] });
+			}
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["people"], manages: [] }));
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		void loadGeneratedOnce();
+		const router = draw("/ui/login");
+
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		await waitFor(() =>
+			expect(calls.some((call) => call.path === "/ui/generated.json")).toBe(true),
+		);
+		expect(router.state.location.pathname).not.toMatch(/\/p\/hub-members\/?$/);
+		release();
+		await waitFor(() => expect(router.state.location.pathname).toMatch(/\/p\/hub-members\/?$/));
+		expect(await screen.findByRole("heading", { name: "Members" })).toBeTruthy();
+	});
+
+	it("lands a person on Account when the generated pages cannot be read", async () => {
+		let signedIn = false;
+		serve((call) => {
+			if (call.path === "/ui/generated.json") {
+				return answer(500, { message: "down" });
+			}
+			if (call.path === "/ui/plugins.json") {
+				return answer(200, { plugins: [], problems: [] });
+			}
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["people"], manages: [] }));
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		void loadGeneratedOnce();
+		const router = draw("/ui/login");
+
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		await waitFor(() => expect(router.state.location.pathname.endsWith("/account")).toBe(true));
+	});
 
 	it("gives a guest the open tokens page and Account, and refuses the members page", async () => {
 		installHubUI();
