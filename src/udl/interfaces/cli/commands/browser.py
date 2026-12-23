@@ -23,11 +23,14 @@ import typer
 # Local Imports
 from udl.core.service import UDLService
 from udl.core.urls import URL
+from udl.errors import ConfigError
 from udl.fetch.models import ImportCookiesRequest
 from udl.interfaces.cli import render
 from udl.interfaces.cli.common import (
+    EXIT_USAGE,
     JsonOption,
     Runtime,
+    fail,
     parse,
     parse_url,
     run,
@@ -98,6 +101,14 @@ def login(
     when you have signed in."""
     page = parse_url(url)
     runtime = Runtime.of(ctx)
+    if runtime.hub_explicit:
+        fail(
+            ConfigError(
+                "udl browser login runs on this machine, not on a hub",
+                hint="Run it without --hub or $UDL_HUB.",
+            ),
+            EXIT_USAGE,
+        )
     node_profile = runtime.settings.browser.profile_dir
 
     async def sign_in(service: UDLService) -> list[Cookie]:
@@ -110,7 +121,7 @@ def login(
         )
         return await login_on(page, profile_dir)
 
-    cookies = run(ctx, sign_in)
+    cookies = run(ctx, sign_in, local=True)
     stdout().print(f"udl's browser profile has {len(cookies)} cookies for {page.site_key}.")
 
 

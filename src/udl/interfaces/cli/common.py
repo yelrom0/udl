@@ -50,6 +50,7 @@ class Runtime:
     verbosity: int  # -q: -1, -v: 1, -vv: 2...
     workspace: str | None = None  # --workspace / $UDL_WORKSPACE (on a hub; default: default)
     hub: str | None = None  # --hub / $UDL_HUB (a logged-in hub; None: this udl)
+    hub_explicit: bool = False  # --hub / $UDL_HUB was given (not only [cli] hub)
 
     @classmethod
     def of(cls, ctx: typer.Context) -> Self:
@@ -151,6 +152,7 @@ def run[T](
     *,
     settings: Settings | None = None,
     node: bool = False,
+    local: bool = False,
 ) -> T: ...
 
 
@@ -161,6 +163,7 @@ def run[T](
     *,
     settings: Settings | None = None,
     node: bool = False,
+    local: bool = False,
 ) -> T: ...
 
 
@@ -170,6 +173,7 @@ def run[T](
     *,
     settings: Settings | None = None,
     node: bool = False,
+    local: bool = False,
 ) -> T:
     """Run `work` on a service (with `settings`, else udl's), started and closed around it.
 
@@ -184,7 +188,7 @@ def run[T](
 
     async def main() -> T:
         current_caller.set(Caller.CLI)  # (for this run's context only)
-        if runtime.hub is not None:
+        if runtime.hub is not None and not local:
             from udl.interfaces.remote import open_remote
 
             workspace = runtime.workspace or "default"

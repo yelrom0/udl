@@ -189,14 +189,47 @@ def default_hub_name(url: str) -> str:
     return cleaned[:100]
 
 
+def _validation_problems(error: ValidationError, *, field: str = "answer") -> str:
+    """A ValidationError's fields and messages, never the values that were sent."""
+    return "; ".join(
+        f"{'.'.join(map(str, problem['loc'])) or field}: {problem['msg']}"
+        for problem in error.errors(include_url=False, include_input=False)
+    )
+
+
+class _RequestProblem(BaseModel):
+    loc: list[str | int] = []
+    msg: str
+
+
+class _RequestProblems(BaseModel):
+    detail: list[_RequestProblem]
+
+
+def _request_problems(text: str) -> str | None:
+    """A FastAPI 422 answer's fields and messages, never the request it repeats."""
+    try:
+        body = _RequestProblems.model_validate_json(text)
+    except ValidationError:
+        return None
+    parts = [f"{'.'.join(map(str, item.loc)) or 'request'}: {item.msg}" for item in body.detail]
+    return "; ".join(parts) or None
+
+
 def _error_from_response(response: httpx.Response, hub_name: str) -> UDLError:
     """The UDLError a hub's error answer means, or a plain one naming the hub."""
     try:
         info = ErrorInfo.model_validate_json(response.text)
     except ValidationError:
-        detail = response.text[:500]
+        if response.status_code == 422:
+            problems = _request_problems(response.text)
+            if problems:
+                return UDLError(
+                    f"Hub {hub_name!r} refused the request (422): {problems}",
+                    hint="Check the command's arguments.",
+                )
         return UDLError(
-            f"Hub {hub_name!r} refused the request ({response.status_code}): {detail}",
+            f"Hub {hub_name!r} refused the request ({response.status_code})",
             hint="Check that the hub and udl are the same version, and that the token is valid.",
         )
     return error_from_info(info)
@@ -276,10 +309,12 @@ class RemoteService:
 
     def _make_client(self) -> httpx.AsyncClient:
         if self._client is None:
+            host = urlsplit(self.url).hostname or ""
             self._client = httpx.AsyncClient(
                 transport=self._transport,
                 follow_redirects=False,
                 timeout=httpx.Timeout(30.0),
+                trust_env=not _is_local(host),
             )
         return self._client
 
@@ -295,22 +330,23 @@ class RemoteService:
             await self._client.aclose()
             self._client = None
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, workspace: str | None) -> dict[str, str]:
         headers = {"Authorization": f"Bearer {self.token.get_secret_value()}"}
-        if self.workspace is not None:
-            headers["X-UDL-Workspace"] = self.workspace
+        if workspace is not None:
+            headers["X-UDL-Workspace"] = workspace
         return headers
 
-    def _request_headers(self, *, auth: bool) -> dict[str, str]:
+    def _request_headers(self, *, auth: bool, workspace: str | None) -> dict[str, str]:
         if auth:
-            return self._headers()
-        return {} if self.workspace is None else {"X-UDL-Workspace": self.workspace}
+            return self._headers(workspace)
+        return {} if workspace is None else {"X-UDL-Workspace": workspace}
 
     async def _send(
         self,
         method: str,
         path: str,
         *,
+        workspace: str | None,
         params: dict[str, str | list[str]] | None = None,
         json_body: Any = None,
         auth: bool = True,
@@ -323,9 +359,15 @@ class RemoteService:
                 url,
                 params=params,
                 json=json_body,
-                headers=self._request_headers(auth=auth),
+                headers=self._request_headers(auth=auth, workspace=workspace),
                 follow_redirects=False,
             )
+        except httpx.ReadTimeout as e:
+            raise UDLError(
+                f"Hub {self.name!r} at {self.url} did not answer in time; it may still have "
+                "done the operation, so check before running it again",
+                hint="Check that the hub is running and what it did, before trying again.",
+            ) from e
         except httpx.HTTPError as e:
             raise UDLError(
                 f"Could not reach hub {self.name!r} at {self.url}: {e}",
@@ -343,9 +385,9 @@ class RemoteService:
     async def _schema(self) -> _OpenAPI:
         if self._openapi is not None:
             return self._openapi
-        response = await self._send("GET", "/openapi.json", auth=False)
+        response = await self._send("GET", "/openapi.json", workspace=self.workspace, auth=False)
         if response.status_code in (401, 403):
-            response = await self._send("GET", "/openapi.json")
+            response = await self._send("GET", "/openapi.json", workspace=self.workspace)
         if response.status_code != 200:
             raise UDLError(
                 f"Hub {self.name!r} did not answer its API description "
@@ -408,6 +450,9 @@ class RemoteService:
 
     async def call(self, name: str, request: Any) -> Any:
         """Run `name` on the hub with `request`, as UDLService.call does."""
+        return await self._call(name, request, workspace=self.workspace)
+
+    async def _call(self, name: str, request: Any, *, workspace: str | None) -> Any:
         op = self._operation(name)
         if op.hints.local:
             raise NotAllowed(
@@ -431,9 +476,6 @@ class RemoteService:
         data: dict[str, object] = request_model.model_dump(mode="json", by_alias=True)
         path, method, details = await self._route(name)
         in_path = re.findall(r"{([^}:]+)(?::[^}]+)?}", path)
-        path_names = [
-            p.name for p in details.parameters if p.in_ == "path" and p.name is not None
-        ] or in_path
         query_names = [
             p.name for p in details.parameters if p.in_ == "query" and p.name is not None
         ]
@@ -441,16 +483,6 @@ class RemoteService:
         rendered = path
         for param in in_path:
             field = param if param in data else _PATH_FIELD_ALIASES.get(param)
-            if field is None or field not in data:
-                candidates = [
-                    field_name
-                    for field_name in data
-                    if field_name not in consumed
-                    and field_name not in query_names
-                    and field_name not in path_names
-                ]
-                if len(candidates) == 1:
-                    field = candidates[0]
             if field is None or field not in data or data[field] is None:
                 raise UDLError(
                     f"Hub {self.name!r} needs {param!r} for {name!r}, and it was not given"
@@ -475,6 +507,7 @@ class RemoteService:
         response = await self._send(
             method,
             rendered,
+            workspace=workspace,
             params=params or None,
             json_body=body,
         )
@@ -488,9 +521,16 @@ class RemoteService:
             raise error
         try:
             return _validate_response(op.response, response.text)
+        except json.JSONDecodeError as e:
+            raise UDLError(
+                f"Hub {self.name!r} answered {name!r} with something udl did not expect: "
+                "the answer was not JSON",
+                hint="Check that the hub and udl are the same version.",
+            ) from e
         except ValidationError as e:
             raise UDLError(
-                f"Hub {self.name!r} answered {name!r} with something udl did not expect: {e}",
+                f"Hub {self.name!r} answered {name!r} with something udl did not expect: "
+                f"{_validation_problems(e)}",
                 hint="Check that the hub and udl are the same version.",
             ) from e
 
@@ -529,14 +569,10 @@ class RemoteService:
             # token for another workspace reaches its own call's refusal.)
             if self.workspace is None:
                 raise
-            saved = self.workspace
-            self.workspace = None
             try:
-                await self.call("get_status", {})
+                await self._call("get_status", {}, workspace=None)
             except Unauthorized:
                 raise refused from None
-            finally:
-                self.workspace = saved
         except NotAllowed:
             pass
 

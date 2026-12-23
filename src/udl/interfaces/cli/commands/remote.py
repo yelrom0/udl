@@ -35,7 +35,8 @@ def _read_token() -> str:
     if sys.stdin.isatty():
         token = typer.prompt("Personal access token", hide_input=True, err=True)
     else:
-        token = sys.stdin.readline().strip()
+        token = sys.stdin.readline()
+    token = token.strip()
     if not token:
         usage_error("No personal access token was given: pipe one on stdin, or type it.")
     return token
@@ -88,6 +89,9 @@ def login(
                     # (The hub knew the token and refused the operation: a valid token whose
                     # role, scopes or policy allow nothing yet (a plain member before 32.7).)
                     pass
+            existing = await find_hub(local.db, hub.name)
+            if existing is not None and existing.url != hub.url:
+                await local.secrets.delete(token_ref(hub.name))
             await save_hub(local.db, hub)
             await local.secrets.set(token_ref(hub.name), SecretStr(token))
         finally:

@@ -538,3 +538,309 @@ async def test_remote_service_calls_operations_over_the_api(keyed: Harness) -> N
             with pytest.raises(UDLError) as caught:
                 await remote.call("get_status", {})
             assert "hub" in str(caught.value)
+
+
+def test_changing_a_hubs_address_drops_the_old_token_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.errors import SecretStoreError
+
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with served(tmp_path / "one") as first:
+        assert cli("login", first, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+
+    async def failing_set(ref: object, value: object) -> None:
+        raise SecretStoreError("the secret store is full")
+
+    monkeypatch.setattr(local.secrets, "set", failing_set)
+    with served(tmp_path / "two") as second:
+        result = cli("login", second, "--name", "prod", stdin=f"{KEY}\n")
+    assert result.exit_code == 1
+    assert KEY not in result.output
+
+    import asyncio
+
+    async def check() -> None:
+        async with local.db:
+            assert await local.secrets.get(token_ref("prod")) is None
+            hub = await find_hub(local.db, "prod")
+            assert hub is not None
+            assert hub.url == second
+
+    asyncio.run(check())
+
+
+async def test_a_non_json_answer_is_a_plain_error_naming_the_hub() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200, json={"paths": {"/status": {"get": {"operationId": "get_status"}}}}
+            )
+        return httpx.Response(200, text="<html>sign in to the proxy</html>")
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    async with service:
+        with pytest.raises(UDLError) as caught:
+            await service.call("get_status", {})
+    assert "prod" in caught.value.message
+    assert "sign in to the proxy" not in caught.value.message
+
+
+async def test_an_answer_error_does_not_repeat_the_answer_or_the_request() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200, json={"paths": {"/status": {"get": {"operationId": "get_status"}}}}
+            )
+        return httpx.Response(200, json={"status": "sup3rsecret"})
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    async with service:
+        with pytest.raises(UDLError) as caught:
+            await service.call("get_status", {})
+    assert "status" in caught.value.message
+    assert "sup3rsecret" not in caught.value.message
+
+
+async def test_a_422_error_says_the_fields_and_messages_but_not_the_input() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200, json={"paths": {"/status": {"get": {"operationId": "get_status"}}}}
+            )
+        return httpx.Response(
+            422,
+            json={
+                "detail": [
+                    {
+                        "type": "missing",
+                        "loc": ["body", "password"],
+                        "msg": "Field required",
+                        "input": "sup3rsecret",
+                    }
+                ]
+            },
+        )
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    async with service:
+        with pytest.raises(UDLError) as caught:
+            await service.call("get_status", {})
+    assert "password" in caught.value.message
+    assert "Field required" in caught.value.message
+    assert "sup3rsecret" not in caught.value.message
+
+
+async def test_an_unknown_error_body_says_only_the_status() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200, json={"paths": {"/status": {"get": {"operationId": "get_status"}}}}
+            )
+        return httpx.Response(500, text='{"password": "sup3rsecret"}')
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    async with service:
+        with pytest.raises(UDLError) as caught:
+            await service.call("get_status", {})
+    assert "500" in caught.value.message
+    assert "sup3rsecret" not in caught.value.message
+
+
+def test_hub_init_and_browser_login_refuse_an_explicit_hub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.interfaces.cli.commands import browser as browser_commands
+
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    calls: list[object] = []
+
+    async def fake_login(*args: object, **kwargs: object) -> list[object]:
+        calls.append((args, kwargs))
+        return []
+
+    monkeypatch.setattr(browser_commands, "browser_login", fake_login)
+
+    refused = cli("--hub", "prod", "hub", "init")
+    assert refused.exit_code == 2, refused.output
+    assert "machine" in refused.output.lower()
+    assert "Traceback" not in refused.output
+
+    refused_browser = cli("--hub", "prod", "browser", "login", "example.com")
+    assert refused_browser.exit_code == 2, refused_browser.output
+    assert "machine" in refused_browser.output.lower()
+    assert calls == []
+
+    monkeypatch.setenv("UDL_HUB", "prod")
+    refused_env = cli("hub", "init")
+    assert refused_env.exit_code == 2, refused_env.output
+    assert "machine" in refused_env.output.lower()
+
+
+def test_hub_init_and_browser_login_use_the_cli_hub_setting_on_this_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.interfaces.cli.commands import browser as browser_commands
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[cli]\n"
+        'hub = "prod"\n'
+        "[browser]\n"
+        f'profile_dir = "{tmp_path / "profile"}"\n'
+        "[[db.connections]]\n"
+        'name = "local"\n'
+        'plugin = "sqlite"\n'
+        f'url = "sqlite:///{tmp_path / "udl.db"}"\n'
+        "primary = true\n"
+    )
+    harness = Harness(tmp_path, databases=(SQLitePlugin,))
+    cli = CLI(harness)
+
+    initialized = cli("--config", config, "hub", "init")
+    assert initialized.exit_code == 0, initialized.output
+    assert "[hub]" in initialized.stdout
+
+    calls: list[object] = []
+
+    async def fake_login(*args: object, **kwargs: object) -> list[object]:
+        calls.append((args, kwargs))
+        return []
+
+    monkeypatch.setattr(browser_commands, "browser_login", fake_login)
+    signed_in = cli("--config", config, "browser", "login", "example.com")
+    assert signed_in.exit_code == 0, signed_in.output
+    assert calls
+
+
+def test_a_loopback_hub_ignores_http_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with served(tmp_path) as url:
+        result = cli("login", url, "--name", "prod", stdin=f"{KEY}\n")
+    assert result.exit_code == 0, result.output
+
+
+async def test_a_path_parameter_is_not_guessed_from_another_field() -> None:
+    from pydantic import BaseModel
+
+    from udl.core.operations import Operation, OperationRegistry
+
+    class ThingRequest(BaseModel):
+        name: str
+
+    class ThingResponse(BaseModel):
+        ok: bool
+
+    async def thing_get(service: object, request: ThingRequest) -> ThingResponse:
+        """Get a thing."""
+        return ThingResponse(ok=True)
+
+    op = Operation.of(thing_get, name="thing_get", title="Get thing")
+    registry = OperationRegistry([op])
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200,
+                json={"paths": {"/things/{thing_id}": {"get": {"operationId": "thing_get"}}}},
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+        operations=registry,
+    )
+    async with service:
+        with pytest.raises(UDLError) as caught:
+            await service.call("thing_get", {"name": "x"})
+    assert "thing_id" in caught.value.message
+    assert "/things/x" not in seen
+
+
+async def test_a_read_timeout_says_the_hub_may_have_done_it() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200, json={"paths": {"/status": {"get": {"operationId": "get_status"}}}}
+            )
+        raise httpx.ReadTimeout("", request=request)
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    async with service:
+        with pytest.raises(UDLError) as caught:
+            await service.call("get_status", {})
+    assert "did not answer in time" in caught.value.message
+    assert "may still have done" in caught.value.message
+
+
+async def test_check_token_does_not_change_the_services_workspace() -> None:
+    headers_seen: list[dict[str, str]] = []
+    workspaces_seen: list[str | None] = []
+    holder: list[RemoteService] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200, json={"paths": {"/status": {"get": {"operationId": "get_status"}}}}
+            )
+        headers_seen.append(dict(request.headers))
+        workspaces_seen.append(holder[0].workspace)
+        if request.headers.get("x-udl-workspace") == "other":
+            return httpx.Response(401, json={"code": "unauthorized", "message": "wrong workspace"})
+        return httpx.Response(200, json={"automations": "disabled"})
+
+    service = RemoteService(
+        RemoteHub(name="prod", url="https://hub.example.com"),
+        "secret-token",
+        workspace="other",
+        transport=httpx.MockTransport(handler),
+    )
+    holder.append(service)
+    async with service:
+        await service.check_token()
+        assert service.workspace == "other"
+    assert headers_seen[0].get("x-udl-workspace") == "other"
+    assert "x-udl-workspace" not in headers_seen[1]
+    assert workspaces_seen == ["other", "other"]
+
+
+def test_a_typed_token_is_stripped(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    from udl.interfaces.cli.commands import remote as remote_commands
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(remote_commands.typer, "prompt", lambda *args, **kwargs: "  secret-token  ")
+    assert remote_commands._read_token() == "secret-token"  # pyright: ignore[reportPrivateUsage]

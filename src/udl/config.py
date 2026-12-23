@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Final, Self
+from typing import Annotated, Any, Final, Self
 from urllib.parse import urlsplit, urlunsplit
 
 # Package Imports
@@ -35,8 +35,10 @@ from pydantic import (
     WithJsonSchema,
     model_validator,
 )
+from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
+    EnvSettingsSource,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
     TomlConfigSettingsSource,
@@ -468,6 +470,30 @@ def _default_hub_settings() -> "HubSettings":  # noqa: UP037 - (imported below t
     return HubSettings()
 
 
+class _EnvWithoutCliHub(PydanticBaseSettingsSource):
+    """The environment, without the CLI's `UDL_HUB` (which names a logged-in hub for `--hub`),
+    so Settings does not try to read that name as the [hub] table."""
+
+    def __init__(self, source: PydanticBaseSettingsSource) -> None:
+        super().__init__(source.settings_cls)
+        self._source = source
+        if isinstance(source, EnvSettingsSource):
+            source.env_vars = {
+                key: value for key, value in source.env_vars.items() if key.upper() != "UDL_HUB"
+            }
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        return self._source.get_field_value(field, field_name)
+
+    def __call__(self) -> dict[str, Any]:
+        saved = os.environ.pop("UDL_HUB", None)
+        try:
+            return self._source()
+        finally:
+            if saved is not None:
+                os.environ["UDL_HUB"] = saved
+
+
 class Settings(BaseSettings):
     """udl's configuration.
 
@@ -562,7 +588,7 @@ class Settings(BaseSettings):
         if _defaults_only.get():
             return (init_settings,)
         toml = TomlConfigSettingsSource(settings_cls, toml_file=_config_file.get())
-        return (init_settings, env_settings, toml)
+        return (init_settings, _EnvWithoutCliHub(env_settings), toml)
 
     @classmethod
     def defaults(cls) -> Self:

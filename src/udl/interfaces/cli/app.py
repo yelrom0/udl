@@ -235,6 +235,7 @@ def udl(
         verbosity=verbosity,
         workspace=workspace,
         hub=hub if hub is not None else settings.cli.hub,
+        hub_explicit=hub is not None,
     )
 
 
