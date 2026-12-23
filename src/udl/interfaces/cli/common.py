@@ -8,12 +8,14 @@ on, turning udl's errors into a message and an exit code (0 all OK, 1 something 
 error), and showing responses (rendered for people, or as JSON with --json)
 """
 
+from __future__ import annotations
+
 # System Imports
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Any, NoReturn, Self, overload
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, Protocol, Self, overload
 
 # Package Imports
 import typer
@@ -31,8 +33,55 @@ from udl.hub.config import not_a_hub
 from udl.people.principals import OWNER, Principal, current_principal
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from pydantic import BaseModel
+
+    from udl.core.models import (
+        BrowserList,
+        ChainFile,
+        ChainReport,
+        ChainSuggestions,
+        ChainTestRequest,
+        ConfigInfo,
+        DatabaseList,
+        Deleted,
+        DownloadBatch,
+        DownloadList,
+        DownloadRequest,
+        ForgetBrowserRequest,
+        GetConfigRequest,
+        ImportChainsRequest,
+        ImportedChains,
+        JobEvent,
+        JobInfo,
+        JobRequest,
+        ListBrowsersRequest,
+        ListDatabasesRequest,
+        ListPluginsRequest,
+        PairBrowserInfo,
+        PairBrowserRequest,
+        PluginList,
+        PluginSettingsInfo,
+        PluginSettingsRequest,
+        ProbeReport,
+        ProbeRequest,
+        SetChainRequest,
+        SetPluginSettingsRequest,
+        SetStrategyRequest,
+        SiteInfo,
+        SiteList,
+        SiteRequest,
+        SuggestChainRequest,
+        SyncDatabasesRequest,
+        SyncReport,
+    )
+    from udl.db.models import DownloadQuery, SiteQuery, Strategy
+    from udl.fetch.cookies import ImportedCookies
+    from udl.fetch.models import FetchBatchInfo, FetchRequest, ImportCookiesRequest
     from udl.hub.operations import HubOperations
-    from udl.interfaces.remote import RemoteHubOperations, RemoteService
+    from udl.integrations.models import ConnectAccountRequest, Connection
+    from udl.interfaces.remote import RemoteHubOperations
 
 EXIT_FAILED = 1
 EXIT_USAGE = 2
@@ -145,6 +194,45 @@ def problems(error: ValidationError) -> str:
     )
 
 
+class CLIService(Protocol):
+    """The operations the CLI calls on a service, local or remote."""
+
+    async def call(self, name: str, request: BaseModel | Mapping[str, object]) -> BaseModel: ...
+    async def cancel_download(self, request: JobRequest) -> DownloadList: ...
+    async def connect_account(self, request: ConnectAccountRequest) -> Connection: ...
+    async def delete_site(self, request: SiteRequest) -> Deleted: ...
+    async def download(
+        self,
+        request: DownloadRequest,
+        *,
+        on_event: Callable[[JobEvent], Awaitable[None]] | None = None,
+    ) -> DownloadBatch: ...
+    async def export_chain(self, request: SiteRequest) -> ChainFile: ...
+    async def fetch_pages(self, request: FetchRequest) -> FetchBatchInfo: ...
+    async def forget_browser(self, request: ForgetBrowserRequest) -> Deleted: ...
+    async def get_config(self, request: GetConfigRequest) -> ConfigInfo: ...
+    async def get_download(self, request: JobRequest) -> JobInfo: ...
+    async def get_plugin_settings(self, request: PluginSettingsRequest) -> PluginSettingsInfo: ...
+    async def get_site(self, request: SiteRequest) -> SiteInfo: ...
+    async def import_chains(self, request: ImportChainsRequest) -> ImportedChains: ...
+    async def import_cookies(self, request: ImportCookiesRequest) -> ImportedCookies: ...
+    async def list_browsers(self, request: ListBrowsersRequest) -> BrowserList: ...
+    async def list_databases(self, request: ListDatabasesRequest) -> DatabaseList: ...
+    async def list_downloads(self, request: DownloadQuery) -> DownloadList: ...
+    async def list_plugins(self, request: ListPluginsRequest) -> PluginList: ...
+    async def list_sites(self, request: SiteQuery) -> SiteList: ...
+    async def pair_browser(self, request: PairBrowserRequest) -> PairBrowserInfo: ...
+    async def probe(self, request: ProbeRequest) -> ProbeReport: ...
+    async def set_plugin_settings(
+        self, request: SetPluginSettingsRequest
+    ) -> PluginSettingsInfo: ...
+    async def set_site_chain(self, request: SetChainRequest) -> Strategy: ...
+    async def set_site_strategy(self, request: SetStrategyRequest) -> Strategy: ...
+    async def suggest_chain(self, request: SuggestChainRequest) -> ChainSuggestions: ...
+    async def sync_databases(self, request: SyncDatabasesRequest) -> SyncReport: ...
+    async def test_chain(self, request: ChainTestRequest) -> ChainReport: ...
+
+
 @overload
 def run[T](
     ctx: typer.Context,
@@ -152,18 +240,18 @@ def run[T](
     *,
     settings: Settings | None = None,
     node: bool = False,
-    local: bool = False,
+    local: Literal[True],
 ) -> T: ...
 
 
 @overload
 def run[T](
     ctx: typer.Context,
-    work: Callable[[RemoteService], Awaitable[T]],
+    work: Callable[[CLIService], Awaitable[T]],
     *,
     settings: Settings | None = None,
     node: bool = False,
-    local: bool = False,
+    local: Literal[False] = False,
 ) -> T: ...
 
 
@@ -193,21 +281,12 @@ def run[T](
 
             workspace = runtime.workspace or "default"
             called = current_workspace.set(workspace)
-            principal = current_principal.set(
-                Principal(
-                    kind=OWNER.kind,
-                    name=OWNER.name,
-                    workspace=workspace,
-                    via=Caller.CLI,
-                )
-            )
             try:
                 async with open_remote(
                     chosen, runtime.make_service, runtime.hub, runtime.workspace
                 ) as remote:
                     return await work(remote)
             finally:
-                current_principal.reset(principal)
                 current_workspace.reset(called)
         if not chosen.hub.enabled and runtime.workspace not in (None, "default"):
             error = not_a_hub(runtime.workspace)
@@ -280,17 +359,17 @@ def run_hub[T](
 
     async def main() -> T:
         current_caller.set(Caller.CLI)
+        if runtime.hub is not None:
+            from udl.interfaces.remote import open_remote
+
+            async with open_remote(
+                chosen, runtime.make_service, runtime.hub, runtime.workspace
+            ) as remote:
+                return await work(remote.hub_operations)
         principal = current_principal.set(
             Principal(kind=OWNER.kind, name=OWNER.name, via=Caller.CLI)
         )
         try:
-            if runtime.hub is not None:
-                from udl.interfaces.remote import open_remote
-
-                async with open_remote(
-                    chosen, runtime.make_service, runtime.hub, runtime.workspace
-                ) as remote:
-                    return await work(remote.hub_operations)
             if not chosen.hub.enabled:
                 raise ConfigError(
                     "This udl isn't a hub",

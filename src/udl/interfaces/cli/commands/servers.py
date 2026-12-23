@@ -16,7 +16,7 @@ import typer
 # Local Imports
 from udl.core.service import UDLService
 from udl.errors import ConfigError, UDLError
-from udl.interfaces.cli.common import EXIT_USAGE, Runtime, fail, run
+from udl.interfaces.cli.common import EXIT_USAGE, CLIService, Runtime, fail, run
 
 
 def serve(
@@ -98,7 +98,7 @@ def mcp(
         )
     from udl.interfaces.remote import RemoteService
 
-    async def serve(service: UDLService | RemoteService) -> None:
+    async def serve(service: CLIService) -> None:
         if isinstance(service, RemoteService):
             await service.check_token()
             server = create_server(
@@ -107,6 +107,8 @@ def mcp(
                 lambda: service.hub_operations,
             )
         else:
+            if not isinstance(service, UDLService):
+                raise AssertionError("unknown service")
             server = create_server(lambda: service, service.operations)
         await server.run_stdio_async()
 

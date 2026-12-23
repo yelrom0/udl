@@ -31,6 +31,7 @@ from udl.core.models import (
 )
 from udl.core.service import UDLService
 from udl.interfaces.cli.common import (
+    CLIService,
     JsonOption,
     parse,
     run,
@@ -140,16 +141,23 @@ def open_browser(ctx: typer.Context) -> None:
     run(ctx, _open_browser)
 
 
-async def _open_browser(service: UDLService) -> None:
+async def _open_browser(service: CLIService) -> None:
     from udl.interfaces.remote import RemoteService
 
     info = await service.pair_browser(PairBrowserRequest())
     link = info.links[0]
     if isinstance(service, RemoteService):
         url = link if link.startswith("http") else f"{service.url}{link}"
-        if not webbrowser.open(url):
-            stdout().print(url)
+        if "#" not in url:
+            if not webbrowser.open(url):
+                stdout().print(url)
+            return
+        path = _write_pair_file(url)
+        if not webbrowser.open(path.as_uri()):
+            stdout().print(str(path))
         return
+    if not isinstance(service, UDLService):
+        raise AssertionError("unknown service")
     if "#" not in link:
         settings = service.settings
         base = f"http://{local_host(settings.api.host)}:{settings.api.port}"
