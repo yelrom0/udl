@@ -23,12 +23,12 @@ function unique(prefix: string): string {
 	return `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1_000_000).toString(36)}`;
 }
 
-async function makeInvite(email: string): Promise<string> {
+async function makeInvite(email: string, role = "member"): Promise<string> {
 	const { controls } = hub();
 	const answer = await fetch(`${controls}/invite`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ email, workspace: "default", role: "member" }),
+		body: JSON.stringify({ email, workspace: "default", role }),
 	});
 	const text = await answer.text();
 	expect(answer.status, text).toBe(200);
@@ -105,9 +105,10 @@ async function acceptPasswordInvite(
 	handle: string,
 	password: string,
 	name: string,
+	role = "member",
 ): Promise<string[]> {
 	const { url } = hub();
-	const token = await makeInvite(`${handle}@example.com`);
+	const token = await makeInvite(`${handle}@example.com`, role);
 	await page.goto(`${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
 	await page.getByLabel("Handle").fill(handle);
@@ -185,6 +186,8 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	await page.getByLabel("Password").fill(password);
 	await page.getByLabel("Code or recovery code").fill(codes[0] ?? "");
 	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+	await page.goto(`${url}/ui/account`);
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 
 	const secondFactor = page
@@ -209,6 +212,8 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	await page.getByLabel("Password").fill(password);
 	await page.getByLabel("Code or recovery code").fill(newCodes[0] ?? "");
 	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+	await page.goto(`${url}/ui/account`);
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 
 	const second = await playwright.request.newContext({
@@ -418,19 +423,118 @@ test("makes a personal token, shows it once, and revokes it after asking", async
 	await expect(tokens.getByText("No personal tokens yet.")).toBeVisible();
 });
 
-test("a plain person sees only Account in the nav and other pages say so", async ({ page }) => {
+async function seedProject(
+	page: Page,
+	url: string,
+	workspace: string,
+	project: string,
+	feature: string,
+	featureTitle: string,
+	taskTitle: string,
+): Promise<void> {
+	const controls = hub().controls;
+	const made = await fetch(`${controls}/project`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ workspace, name: project, title: project }),
+	});
+	expect(made.status, await made.text()).toBe(200);
+	const key = { "X-API-Key": API_KEY };
+	const featureAnswer = await page.request.post(`${url}/plugins/orch/set_feature`, {
+		headers: key,
+		data: { project, key: feature, title: featureTitle },
+	});
+	expect(featureAnswer.ok(), await featureAnswer.text()).toBe(true);
+	const taskAnswer = await page.request.post(`${url}/plugins/orch/set_task`, {
+		headers: key,
+		data: { project, key: `${feature}.1`, feature, title: taskTitle },
+	});
+	expect(taskAnswer.ok(), await taskAnswer.text()).toBe(true);
+}
+
+test("a member sees Downloads and the other udl pages, and the plugin pages", async ({ page }) => {
 	const { url } = hub();
-	const handle = unique("judy");
-	await acceptPasswordInvite(page, handle, "correct horse battery", "Judy");
+	const handle = unique("mira");
+	await acceptPasswordInvite(page, handle, "correct horse battery", "Mira");
+	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
 	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
 	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
 
 	await page.goto(`${url}/ui/downloads`);
+	await expect(page.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
+	await page.goto(`${url}/ui/events`);
+	await expect(page.getByRole("heading", { level: 1, name: "Events" })).toBeVisible();
+	await page.goto(`${url}/ui/p/orch/agents`);
 	await expect(
-		page.getByRole("heading", { name: "This page isn't available for your account yet." }),
+		page.locator(".udl-plugin-slot").getByRole("heading", { name: "Agents" }),
 	).toBeVisible();
-	await expect(page.getByRole("link", { name: "Go to your account" })).toBeVisible();
+
+	// (A phone's width: the page fits, and the drawer still lists their pages.)
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.goto(`${url}/ui/downloads`);
+	await expect(page.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true,
+	);
+	await page.getByRole("button", { name: "Menu" }).click();
+	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+});
+
+test("a guest on one project sees that project's board and none of another", async ({ page }) => {
+	const { url } = hub();
+	const handle = unique("gina");
+	const role = await fetch(`${hub().controls}/project`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({
+			workspace: "default",
+			name: "alpha",
+			title: "Alpha",
+			user: handle,
+			role: "viewer",
+		}),
+	});
+	expect(role.status, await role.text()).toBe(200);
+	await seedProject(page, url, "default", "alpha", "a1", "Alpha screens", "Alpha work");
+	await seedProject(page, url, "default", "beta", "b1", "Beta screens", "Beta work");
+	await acceptPasswordInvite(page, handle, "correct horse battery", "Gina", "guest");
+
+	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
+	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+
+	await page.goto(`${url}/ui/p/orch/board?project=alpha`);
+	const slot = page.locator(".udl-plugin-slot").first();
+	await expect(slot.getByRole("heading", { name: "Board" })).toBeVisible();
+	await expect(slot.getByText("Alpha work")).toBeVisible();
+	await expect(slot.getByText("Beta work")).toHaveCount(0);
+
+	await page.goto(`${url}/ui/p/orch/board?project=beta`);
+	await expect(slot.getByText(/orch\.read is needed here/)).toBeVisible();
+	await expect(slot.getByText("Beta work")).toHaveCount(0);
+
+	await page.goto(`${url}/ui/downloads`);
+	await expect(page.getByText("Your role doesn't include this page.")).toBeVisible();
+	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+
+	// (A phone's width: the board fits, and only their project's page is in the drawer.)
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.goto(`${url}/ui/p/orch/board?project=alpha`);
+	await expect(slot.getByText("Alpha work")).toBeVisible();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true,
+	);
+	await page.getByRole("button", { name: "Menu" }).click();
+	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
 });
 
 test("an invalid invitation shows the server's words and no form", async ({ page }) => {
