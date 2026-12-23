@@ -27,6 +27,7 @@ from udl.auth.passkeys import CHALLENGE_LIFETIME, Passkeys, origin, rp_id
 from udl.config import SecretsSettings, Settings
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
+from udl.db.records import RecordQuery
 from udl.errors import (
     ConfigError,
     NotAllowed,
@@ -290,9 +291,29 @@ async def test_removing_the_last_way_to_sign_in_is_refused(tmp_path: Path) -> No
         await passkeys.remove("alice", two.credential_id)
     assert await passkeys.for_user("alice") == [two]
 
-    await hub.upsert_record(PasswordCredential(user="alice", hash="$argon2id$example"))
+    alice = (await hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+    await hub.upsert_record(
+        PasswordCredential(user="alice", user_id=alice.id, hash="$argon2id$example")
+    )
     assert await passkeys.remove("alice", two.credential_id) is True
     assert await passkeys.for_user("alice") == []
+
+
+async def test_a_removed_users_passkey_does_not_work_for_a_new_user_with_their_handle(
+    tmp_path: Path,
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    old = await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    record = await register(passkeys, authenticator)
+    await hub.delete_record(User, old.id)
+    await add_user(hub)
+
+    options = await passkeys.authentication_options("alice")
+    assert _allow_ids(options) != [record.credential_id]
+    credential = authenticator.authenticate(options)
+    with pytest.raises(Unauthorized, match="Unknown passkey"):
+        await passkeys.verify_authentication(credential)
 
 
 async def test_a_removed_users_passkey_does_not_count_for_a_new_user_with_their_handle(
@@ -462,7 +483,7 @@ async def test_only_an_active_user_may_sign_in(tmp_path: Path, status: UserStatu
     await hub.upsert_record(user.model_copy(update={"status": status}))
     options = await passkeys.authentication_options("alice")
 
-    with pytest.raises(NotAllowed, match="active hub admin"):
+    with pytest.raises(NotAllowed, match="active user"):
         await passkeys.verify_authentication(authenticator.authenticate(options))
     assert await passkeys.get(record.credential_id) == record
 
@@ -475,20 +496,20 @@ async def test_a_disabled_users_passkey_is_refused_before_verifying(tmp_path: Pa
 
     await hub.upsert_record(user.model_copy(update={"status": UserStatus.DISABLED}))
 
-    with pytest.raises(NotAllowed, match="active hub admin"):
+    with pytest.raises(NotAllowed, match="active user"):
         await passkeys.verify_authentication({"id": record.credential_id})
 
 
-async def test_a_plain_member_may_not_sign_in_with_a_passkey(tmp_path: Path) -> None:
+async def test_a_plain_member_may_sign_in_with_a_passkey(tmp_path: Path) -> None:
     passkeys, hub, _ = await make_passkeys(tmp_path)
     await add_user(hub, hub_admin=False)
     authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
     record = await register(passkeys, authenticator)
     options = await passkeys.authentication_options("alice")
 
-    with pytest.raises(NotAllowed, match="active hub admin"):
-        await passkeys.verify_authentication(authenticator.authenticate(options))
-    assert await passkeys.get(record.credential_id) == record
+    updated = await passkeys.verify_authentication(authenticator.authenticate(options))
+    assert updated.sign_count >= 1
+    assert updated.id == record.id
 
 
 async def test_a_client_s_oldest_sign_in_challenge_is_evicted_past_the_client_cap(
@@ -652,19 +673,3 @@ async def test_a_passkey_name_and_sizes_are_bounded(tmp_path: Path) -> None:
             transports=[f"t{i}" for i in range(17)],
             rp_id="hub.example.com",
         )
-
-
-async def test_a_removed_users_passkey_does_not_work_for_a_new_user_with_their_handle(
-    tmp_path: Path,
-) -> None:
-    passkeys, hub, _ = await make_passkeys(tmp_path)
-    old = await add_user(hub)
-    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
-    record = await register(passkeys, authenticator)
-    await hub.delete_record(User, old.id)
-    await add_user(hub)
-
-    options = await passkeys.authentication_options("alice")
-    assert _allow_ids(options) != [record.credential_id]
-    with pytest.raises(Unauthorized, match="Unknown passkey"):
-        await passkeys.verify_authentication(authenticator.authenticate(options))

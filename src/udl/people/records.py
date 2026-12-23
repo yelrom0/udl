@@ -9,7 +9,7 @@ invitations that bring them in (32.1). They live in the hub's database, never in
 
 # System Imports
 import hashlib
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Self
 from uuid import UUID
@@ -171,6 +171,40 @@ class Invite(Record):
         )
 
 
+class PersonSession(Record):
+    """A person's signed-in browser (32.4): the SHA-256 of its 256-bit session token, the
+    user it belongs to, and when it was last used and expires. It slides for 12 hours at a
+    time and never past 30 days from creation."""
+
+    kind = "person_session"
+    indexed = ("user", "user_id", "token_hash", "expires_at")
+    unique = (("token_hash",),)
+    scope = RecordScope.HUB
+
+    user: UserHandle
+    user_id: UUID
+    token_hash: TokenHash
+    expires_at: AwareDatetime
+    last_seen_at: AwareDatetime
+    ip: str = Field(default="", max_length=64)
+    user_agent: str = Field(default="", max_length=80)
+
+    @classmethod
+    def example(cls) -> Self:
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        return cls.model_validate(
+            {
+                "user": "alice",
+                "user_id": "00000000-0000-0000-0000-000000000001",
+                "token_hash": hashlib.sha256(b"example-session-token").hexdigest(),
+                "expires_at": now + timedelta(hours=12),
+                "last_seen_at": now,
+                "ip": "203.0.113.5",
+                "user_agent": "Firefox on Linux",
+            }
+        )
+
+
 class AccessToken(Record):
     """A personal access token (32.5), stored hashed: only its prefix and SHA-256 are kept, so
     the token itself is shown once, when it is issued. A token may be limited to some of its
@@ -236,19 +270,25 @@ class AccessToken(Record):
 
 
 class PasswordCredential(Record):
-    """A user's password: only its argon2id hash is stored, never the password itself."""
+    """A user's password: only its argon2id hash is stored, never the password itself, and the
+    User's id ties it to that user (a handle later reused by someone else does not inherit it)."""
 
     kind = "password_credential"
-    indexed = ("user",)
-    unique = (("user",),)
+    indexed = ("user", "user_id")
+    unique = (("user_id",),)
     scope = RecordScope.HUB
 
     user: UserHandle
+    user_id: UUID
     hash: Annotated[str, Field(min_length=1)]
 
     @classmethod
     def example(cls) -> Self:
-        return cls(user="alice", hash=hash_password("example password"))
+        return cls(
+            user="alice",
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            hash=hash_password("example password"),
+        )
 
 
 class PasskeyCredential(Record):
@@ -293,11 +333,12 @@ class TotpCredential(Record):
     the user's ten recovery codes are kept here too, each removed when it is used."""
 
     kind = "totp_credential"
-    indexed = ("user", "confirmed")
-    unique = (("user",),)
+    indexed = ("user", "user_id", "confirmed")
+    unique = (("user_id",),)
     scope = RecordScope.HUB
 
     user: UserHandle
+    user_id: UUID
     secret: SecretRef
     confirmed: bool = False
     last_step: int | None = None
@@ -307,6 +348,7 @@ class TotpCredential(Record):
     def example(cls) -> Self:
         return cls(
             user="alice",
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
             secret=SecretRef.of("hub", "auth", "alice", "totp"),
             confirmed=True,
             last_step=1,

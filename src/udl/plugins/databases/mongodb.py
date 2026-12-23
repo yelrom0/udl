@@ -461,6 +461,8 @@ class MongoDBPlugin(DatabasePlugin):
 
     async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
         found: Document = {name: _stored(value) for name, value in kind.where(query.where).items()}
+        for name, value in kind.before(query.before).items():
+            found[name] = {"$lt": _time(value)}
         made: Document = {}
         if query.since is not None:
             made["$gte"] = _time(query.since)
