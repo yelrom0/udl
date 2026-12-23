@@ -17,18 +17,18 @@ import socket
 import subprocess
 import sys
 import textwrap
-import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any
 
 # Package Imports
 import httpx
 import pytest
-from starlette.types import Message, Receive, Scope, Send
+from starlette.routing import BaseRoute
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Local Imports
+from support.e2e import free_port
 from support.interfaces import Harness
 from udl.config import Settings, WebSettings
 from udl.errors import ErrorCode, ErrorInfo
@@ -63,8 +63,8 @@ def _hub_harness(tmp_path: Path) -> Harness:
     )
 
 
-def _walk_routes(routes: list[Any]) -> list[Any]:
-    found: list[Any] = []
+def _walk_routes(routes: Sequence[BaseRoute]) -> list[BaseRoute]:
+    found: list[BaseRoute] = []
     for route in routes:
         nested = getattr(route, "routes", None)
         if nested is not None:
@@ -155,7 +155,7 @@ def _scope(
 
 
 async def _call(
-    app: Any,
+    app: ASGIApp,
     path: str,
     method: str = "POST",
     *,
@@ -163,24 +163,24 @@ async def _call(
     body: bytes | None = None,
     chunked: bool = False,
     chunks: int = 0,
-) -> tuple[int, dict[str, str], dict[str, Any] | None, int]:
+) -> tuple[int, dict[str, str], dict[str, object] | None, int]:
     """Call the ASGI app; returns status, headers, JSON body and how many body chunks were read."""
     status = 0
     response_headers: dict[str, str] = {}
     body_parts: list[bytes] = []
     read = 0
-    if body is not None:
-        pending: list[bytes] = [body]
-    else:
-        pending = [b"x" * CHUNK for _ in range(chunks)]
+    remaining = 1 if body is not None else chunks
 
     async def receive() -> Message:
-        nonlocal read
-        if not pending:
+        nonlocal read, remaining
+        await asyncio.sleep(0)
+        if remaining <= 0:
             return {"type": "http.request", "body": b"", "more_body": False}
-        chunk = pending.pop(0)
+        remaining -= 1
         read += 1
-        return {"type": "http.request", "body": chunk, "more_body": bool(pending)}
+        if body is not None:
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.request", "body": b"x" * CHUNK, "more_body": remaining > 0}
 
     async def send(message: Message) -> None:
         nonlocal status
@@ -194,7 +194,7 @@ async def _call(
     if chunked:
         headers = {**(headers or {}), "Transfer-Encoding": "chunked"}
     await app(_scope(path, method, headers=headers), receive, send)
-    payload = json.loads(b"".join(body_parts)) if body_parts else None
+    payload: dict[str, object] | None = json.loads(b"".join(body_parts)) if body_parts else None
     return status, response_headers, payload, read
 
 
@@ -206,24 +206,24 @@ def _rss_mb() -> int:
     raise AssertionError("VmRSS is missing")
 
 
-async def _peak_rss_during(call: Callable[[], Any]) -> int:
+async def _peak_rss_during(call: Callable[[], Awaitable[None]]) -> int:
     before = _rss_mb()
     peak = before
-    stop = False
+    stop = asyncio.Event()
 
-    def watch() -> None:
+    async def watch() -> None:
         nonlocal peak
-        while not stop:
+        while not stop.is_set():
             peak = max(peak, _rss_mb())
-            time.sleep(0.002)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=0.001)
 
-    watcher = threading.Thread(target=watch, daemon=True)
-    watcher.start()
+    watcher = asyncio.create_task(watch())
     try:
         await call()
     finally:
-        stop = True
-        watcher.join(timeout=1)
+        stop.set()
+        await watcher
     return peak - before
 
 
@@ -356,8 +356,16 @@ async def test_a_hundred_large_bodies_at_once_stay_under_the_cap_and_small_ones_
 ):
     release = asyncio.Event()
     statuses: list[int] = []
+    finished = 0
+    blocked = 0
+    settled = asyncio.Event()
+
+    def check_settled() -> None:
+        if finished + blocked >= 100:
+            settled.set()
 
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        nonlocal blocked
         body: list[bytes] = []
         while True:
             message = await receive()
@@ -367,15 +375,14 @@ async def test_a_hundred_large_bodies_at_once_stay_under_the_cap_and_small_ones_
             if not message.get("more_body"):
                 break
             if sum(len(part) for part in body) >= BODY_LIMIT_OTHER:
+                blocked += 1
+                check_settled()
                 await release.wait()
                 break
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"{}"})
 
     middleware = BodyLimit(app)
-    chunk = b"x" * CHUNK
-    finished = 0
-    enough = asyncio.Event()
 
     async def one_large() -> int:
         nonlocal finished
@@ -384,7 +391,7 @@ async def test_a_hundred_large_bodies_at_once_stay_under_the_cap_and_small_ones_
 
             async def receive() -> Message:
                 await asyncio.sleep(0)
-                return {"type": "http.request", "body": chunk, "more_body": True}
+                return {"type": "http.request", "body": bytes(bytearray(CHUNK)), "more_body": True}
 
             async def send(message: Message) -> None:
                 nonlocal status
@@ -395,12 +402,11 @@ async def test_a_hundred_large_bodies_at_once_stay_under_the_cap_and_small_ones_
             return status
         finally:
             finished += 1
-            if finished >= 80:
-                enough.set()
+            check_settled()
 
     async def run() -> None:
         tasks = [asyncio.create_task(one_large()) for _ in range(100)]
-        await asyncio.wait_for(enough.wait(), timeout=10)
+        await asyncio.wait_for(settled.wait(), timeout=10)
         # A small request in the middle of them is still answered.
         status, _, _, _ = await _call(middleware, "/auth/small", body=b"{}")
         assert status == 200
@@ -408,9 +414,10 @@ async def test_a_hundred_large_bodies_at_once_stay_under_the_cap_and_small_ones_
         statuses.extend(await asyncio.gather(*tasks))
 
     rise = await _peak_rss_during(run)
+    assert rise > 40, f"memory rose by {rise} MB; the 64 MB should be held"
+    assert rise < 80, f"memory rose by {rise} MB"
     assert statuses.count(200) == 16, statuses.count(200)
     assert statuses.count(503) == 84
-    assert rise < 80, f"memory rose by {rise} MB"
     assert middleware.held_bytes == 0
 
 
@@ -444,7 +451,9 @@ async def test_one_byte_under_the_limit_passes_and_one_over_does_not() -> None:
         assert read == 0
         assert ErrorInfo.model_validate(payload).code is ErrorCode.REQUEST_TOO_LARGE
         assert payload is not None
-        assert ("64 KB" if limit == BODY_LIMIT_AUTH else "4 MB") in payload["message"]
+        message = payload["message"]
+        assert isinstance(message, str)
+        assert ("64 KB" if limit == BODY_LIMIT_AUTH else "4 MB") in message
 
 
 @pytest.mark.parametrize(("server", "method", "path"), ROUTES)
@@ -524,27 +533,33 @@ async def test_a_large_body_does_not_make_udl_keep_more_than_the_limit(
     # 20 MB sent in 64 KB chunks: before the limit, every chunk would be kept.
     chunks = (20 * 1024 * 1024) // CHUNK
 
+    outcome: list[int] = []
+
     async def send_big() -> None:
         status, _, _, read = await _call(app, path, chunks=chunks)
-        assert status == 413
-        assert read == limit // CHUNK + 1
+        outcome.extend([status, read])
 
     rise = await _peak_rss_during(send_big)
     assert rise < 10, f"memory rose by {rise} MB"
+    assert outcome[0] == 413
+    assert outcome[1] == limit // CHUNK + 1
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+def _port_taken(output: str) -> bool:
+    lowered = output.lower()
+    return any(
+        marker in lowered
+        for marker in ("address already in use", "eaddrinuse", "failed to bind", "bind error")
+    )
 
 
 def test_real_granian_refuses_a_large_body_before_reading_it(tmp_path: Path) -> None:
-    port = _free_port()
     script = tmp_path / "granian_body_limit_probe.py"
     script.write_text(
         textwrap.dedent(
-            f"""
+            """
+            import os
+
             from granian import Granian
             from granian.constants import Interfaces
             from udl.config import (
@@ -559,8 +574,9 @@ def test_real_granian_refuses_a_large_body_before_reading_it(tmp_path: Path) -> 
             from udl.hub.config import HubSettings
             from udl.interfaces.api.app import create_app
 
+            port = int(os.environ["GRANIAN_PROBE_PORT"])
             settings = Settings(
-                api=APISettings(host="127.0.0.1", port={port}),
+                api=APISettings(host="127.0.0.1", port=port),
                 db=DBSettings(
                     connections=[
                         DBConnectionConfig(
@@ -572,19 +588,19 @@ def test_real_granian_refuses_a_large_body_before_reading_it(tmp_path: Path) -> 
                 secrets=SecretsSettings(store="memory"),
                 web=WebSettings(enabled=True),
                 hub=HubSettings.model_validate(
-                    {{
+                    {
                         "enabled": True,
-                        "public_url": "http://127.0.0.1:{port}",
+                        "public_url": f"http://127.0.0.1:{port}",
                         "db": [
-                            {{
+                            {
                                 "name": "hub",
                                 "plugin": "memory",
                                 "url": "memory://",
                                 "primary": True,
-                            }}
+                            }
                         ],
-                        "workspace_db": "sqlite:///{tmp_path}/w/{{workspace}}.db",
-                    }}
+                        "workspace_db": "sqlite:///__TMP__/w/{workspace}.db",
+                    }
                 ),
             )
             app = create_app(settings)
@@ -593,65 +609,78 @@ def test_real_granian_refuses_a_large_body_before_reading_it(tmp_path: Path) -> 
                 Granian(
                     "granian_body_limit_probe:app",
                     address="127.0.0.1",
-                    port={port},
+                    port=port,
                     interface=Interfaces.ASGI,
                     workers=1,
                 ).serve()
             """
+        ).replace("__TMP__", str(tmp_path))
+    )
+    answers: list[str] = []
+    for attempt in range(2):
+        port = free_port()
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(tmp_path), env["PYTHONPATH"]] if env.get("PYTHONPATH") else [str(tmp_path)]
         )
-    )
-    env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(
-        [str(tmp_path), env["PYTHONPATH"]] if env.get("PYTHONPATH") else [str(tmp_path)]
-    )
-    process = subprocess.Popen(  # noqa: S603 - the interpreter running the tests
-        [sys.executable, str(script)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        env=env,
-    )
-    url = f"http://127.0.0.1:{port}"
-    try:
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                httpx.get(f"{url}/healthz", timeout=1).raise_for_status()
-                break
-            except httpx.HTTPError:
-                if process.poll() is not None or time.monotonic() > deadline:
-                    output = process.stdout.read().decode() if process.stdout else ""
-                    pytest.fail(f"Granian did not start:\n{output}")
-                time.sleep(0.1)
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
-            sock.sendall(
-                b"POST /auth/sign-in HTTP/1.1\r\n"
-                b"Host: 127.0.0.1\r\n"
-                b"Content-Type: application/json\r\n"
-                b"Content-Length: 200000000\r\n\r\n"
-            )
-            answer = sock.recv(65536).decode("utf-8", errors="replace")
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
-            with contextlib.suppress(OSError):
+        env["GRANIAN_PROBE_PORT"] = str(port)
+        process = subprocess.Popen(  # noqa: S603 - the interpreter running the tests
+            [sys.executable, str(script)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            env=env,
+        )
+        url = f"http://127.0.0.1:{port}"
+        started = False
+        try:
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    httpx.get(f"{url}/healthz", timeout=1).raise_for_status()
+                    started = True
+                    break
+                except httpx.HTTPError:
+                    if process.poll() is not None or time.monotonic() > deadline:
+                        output = process.stdout.read().decode() if process.stdout else ""
+                        if attempt == 0 and _port_taken(output):
+                            break
+                        pytest.fail(f"Granian did not start:\n{output}")
+                    time.sleep(0.1)
+            if not started:
+                continue
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
                 sock.sendall(
                     b"POST /auth/sign-in HTTP/1.1\r\n"
                     b"Host: 127.0.0.1\r\n"
                     b"Content-Type: application/json\r\n"
-                    b"Origin: http://127.0.0.1\r\n"
-                    b"X-UDL-CSRF: 1\r\n"
-                    b"Transfer-Encoding: chunked\r\n\r\n"
-                    + (b"10000\r\n" + b"x" * CHUNK + b"\r\n")
-                    * 2
+                    b"Content-Length: 200000000\r\n\r\n"
                 )
-            chunked_answer = sock.recv(65536).decode("utf-8", errors="replace")
-    finally:
-        process.terminate()
-        try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-        if process.stdout is not None:
-            process.stdout.close()
-
+                answers.append(sock.recv(65536).decode("utf-8", errors="replace"))
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                with contextlib.suppress(OSError):
+                    sock.sendall(
+                        b"POST /auth/sign-in HTTP/1.1\r\n"
+                        b"Host: 127.0.0.1\r\n"
+                        b"Content-Type: application/json\r\n"
+                        b"Origin: http://127.0.0.1\r\n"
+                        b"X-UDL-CSRF: 1\r\n"
+                        b"Transfer-Encoding: chunked\r\n\r\n"
+                        + (b"10000\r\n" + b"x" * CHUNK + b"\r\n")
+                        * 2
+                    )
+                answers.append(sock.recv(65536).decode("utf-8", errors="replace"))
+            break
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            if process.stdout is not None:
+                process.stdout.close()
+    else:
+        pytest.fail("Granian could not bind a free port twice")
+    answer, chunked_answer = answers
     assert answer.startswith("HTTP/1.1 413"), answer
     assert "connection: close" in answer.lower()
     assert chunked_answer.startswith("HTTP/1.1 413"), chunked_answer
