@@ -3581,7 +3581,7 @@ class Orch(AppPlugin[OrchSettings]):
                         update={"ready": [], "coming": [], "held": [], "done": []}
                     )
                 wanted = set(
-                    await name_rewrite.matching_values(self.records, names.make(personal_handle))
+                    await stored.matching_values(self.records, names.make(personal_handle))
                 )
                 may_write = allows("orch.write")
                 workspace = service.workspace or "default"
