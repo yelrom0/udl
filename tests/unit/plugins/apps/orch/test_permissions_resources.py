@@ -20,6 +20,7 @@ from udl.people.permissions import project_statements, required_permission
 from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch.models import BugSource
 from udl.plugins.apps.orch.plugin import (
     _WORKSPACE_OPERATIONS,  # pyright: ignore[reportPrivateUsage]
     ORCH_RESOURCES,
@@ -153,7 +154,7 @@ async def test_a_maintainer_of_one_project_is_refused_the_bug_operations_in_anot
     await records.save(
         stored.Task(project="other", feature="1", key="1.2", title="Another bug", tags=["bug"])
     )
-    report = stored.BugReport(project="other", task="1.1", source="person")
+    report = stored.BugReport(project="other", task="1.1", source=BugSource.PERSON)
     await records.save(report)
 
     by_name = {op.name: op for op in Orch.operations()}
