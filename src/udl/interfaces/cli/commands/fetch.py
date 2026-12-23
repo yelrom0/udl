@@ -40,6 +40,7 @@ from udl.fetch.models import (
 from udl.interfaces.cli import render
 from udl.interfaces.cli.common import (
     EXIT_FAILED,
+    CLIService,
     JsonOption,
     Runtime,
     parse,
@@ -201,8 +202,14 @@ def get(
     )
     told = not as_json and runtime.verbosity >= 0
 
-    async def work(service: UDLService) -> tuple[FetchBatchInfo, list[tuple[FetchItem, bytes]]]:
+    async def work(service: CLIService) -> tuple[FetchBatchInfo, list[tuple[FetchItem, bytes]]]:
+        from udl.interfaces.remote import RemoteService
+
         started = await service.fetch_pages(request)
+        if isinstance(service, RemoteService):
+            raise AssertionError("remote fetch_pages is local")
+        if not isinstance(service, UDLService):
+            raise AssertionError("unknown service")
         queue = service.fetches.queue
         seen: dict[object, ItemStatus] = {}
         deadline = time.monotonic() + timeout if timeout is not None else None
@@ -295,12 +302,14 @@ def solve(
         if not as_json:
             stderr().print(f"[green]✓[/] {escape(site)} was passed")
 
-    async def work(service: UDLService) -> SolveReport:
+    async def work(service: CLIService) -> SolveReport:
         from udl.interfaces.remote import RemoteService
 
         if isinstance(service, RemoteService):
             answer = await service.call("solve_challenges", request)
             return SolveReport.model_validate(answer.model_dump())
+        if not isinstance(service, UDLService):
+            raise AssertionError("unknown service")
         return await service.fetches.solve(request.sites, told=passed)
 
     show(run(ctx, work), as_json, render.solve_report)

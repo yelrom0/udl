@@ -17,8 +17,9 @@ import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, get_args
+from typing import Final, get_args
 from urllib.parse import quote, urlsplit
+from uuid import UUID
 
 # Package Imports
 import httpx
@@ -26,9 +27,51 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, Valid
 
 # Local Imports
 from udl.clock import Clock
+from udl.config import Settings
+from udl.core.models import (
+    BrowserList,
+    ChainFile,
+    ChainReport,
+    ChainSuggestions,
+    ChainTestRequest,
+    ConfigInfo,
+    DatabaseList,
+    Deleted,
+    DownloadBatch,
+    DownloadList,
+    DownloadRequest,
+    ForgetBrowserRequest,
+    GetConfigRequest,
+    ImportChainsRequest,
+    ImportedChains,
+    JobEvent,
+    JobInfo,
+    JobRequest,
+    ListBrowsersRequest,
+    ListDatabasesRequest,
+    ListPluginsRequest,
+    PairBrowserInfo,
+    PairBrowserRequest,
+    PluginList,
+    PluginSettingsInfo,
+    PluginSettingsRequest,
+    ProbeReport,
+    ProbeRequest,
+    SetChainRequest,
+    SetPluginSettingsRequest,
+    SetStrategyRequest,
+    SiteInfo,
+    SiteList,
+    SiteRequest,
+    SuggestChainRequest,
+    SyncDatabasesRequest,
+    SyncReport,
+)
 from udl.core.operations import Operation, OperationRegistry, operations
+from udl.core.service import ServiceFactory
 from udl.db.manager import DBManager
-from udl.db.records import Name, Record, RecordQuery, RecordScope
+from udl.db.models import DownloadQuery, SiteQuery, Strategy
+from udl.db.records import Name, Record, RecordQuery, RecordScope, SyncRule
 from udl.errors import (
     ConfigError,
     DoesNotExist,
@@ -38,8 +81,11 @@ from udl.errors import (
     Unauthorized,
     error_from_info,
 )
+from udl.fetch.cookies import ImportedCookies
+from udl.fetch.models import FetchBatchInfo, FetchRequest, ImportCookiesRequest
+from udl.hub.operations import HubStatus, HubStatusRequest
 from udl.integrations.accounts import Integrations
-from udl.integrations.models import AccountInfo, AccountList
+from udl.integrations.models import AccountInfo, AccountList, ConnectAccountRequest, Connection
 from udl.plugins.integrations.base import AccountStatus
 from udl.plugins.secrets.base import SecretRef
 
@@ -74,7 +120,7 @@ def _computed_field_names(model: type[BaseModel]) -> frozenset[str]:
     return frozenset(names)
 
 
-def _validate_response(model: type[BaseModel], text: str) -> Any:
+def _validate_response[M: BaseModel](model: type[M], text: str) -> M:
     """Validate a hub response, ignoring computed fields the hub sends beside the stored ones."""
     data = json.loads(text)
     computed = _computed_field_names(model)
@@ -101,7 +147,8 @@ class RemoteHub(Record):
     kind = "remote_hub"
     indexed = ("name",)
     unique = (("name",),)
-    scope = RecordScope.CONFIG
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
 
     name: Name
     url: str
@@ -262,19 +309,11 @@ class RemoteHubOperations:
     def __init__(self, remote: RemoteService) -> None:
         self.remote = remote
 
-    async def call(self, name: str, request: Any) -> Any:
+    async def call(self, name: str, request: BaseModel) -> BaseModel:
         return await self.remote.call(name, request)
 
-    def __getattr__(self, name: str) -> Callable[..., Awaitable[Any]]:
-        from udl.hub.operations import hub_operations
-
-        if name not in hub_operations():
-            raise AttributeError(name)
-
-        async def method(request: Any = None) -> Any:
-            return await self.remote.call(name, {} if request is None else request)
-
-        return method
+    async def get_hub_status(self, request: HubStatusRequest) -> HubStatus:
+        return await self.remote.call_as("get_hub_status", request, HubStatus)
 
 
 class RemoteService:
@@ -313,7 +352,7 @@ class RemoteService:
             self._client = httpx.AsyncClient(
                 transport=self._transport,
                 follow_redirects=False,
-                timeout=httpx.Timeout(30.0),
+                timeout=httpx.Timeout(30.0, read=600.0),
                 trust_env=not _is_local(host),
             )
         return self._client
@@ -348,8 +387,9 @@ class RemoteService:
         *,
         workspace: str | None,
         params: dict[str, str | list[str]] | None = None,
-        json_body: Any = None,
+        json_body: object | None = None,
         auth: bool = True,
+        limits: httpx.Timeout | None = None,
     ) -> httpx.Response:
         client = self._make_client()
         url = f"{self.url}{path}"
@@ -361,6 +401,7 @@ class RemoteService:
                 json=json_body,
                 headers=self._request_headers(auth=auth, workspace=workspace),
                 follow_redirects=False,
+                timeout=limits,
             )
         except (
             httpx.ConnectError,
@@ -455,11 +496,19 @@ class RemoteService:
             hint="Upgrade the hub or udl so both have the same operations.",
         )
 
-    async def call(self, name: str, request: Any) -> Any:
+    async def call(self, name: str, request: BaseModel | Mapping[str, object]) -> BaseModel:
         """Run `name` on the hub with `request`, as UDLService.call does."""
         return await self._call(name, request, workspace=self.workspace)
 
-    async def _call(self, name: str, request: Any, *, workspace: str | None) -> Any:
+    async def call_as[M: BaseModel](self, name: str, request: BaseModel, response: type[M]) -> M:
+        answer = await self.call(name, request)
+        if isinstance(answer, response):
+            return answer
+        return response.model_validate(answer.model_dump())
+
+    async def _call(
+        self, name: str, request: BaseModel | Mapping[str, object], *, workspace: str | None
+    ) -> BaseModel:
         op = self._operation(name)
         if op.hints.local:
             raise NotAllowed(
@@ -471,16 +520,12 @@ class RemoteService:
             request_model = op.request.model_validate(request)
         elif isinstance(request, op.request):
             request_model = request
-        elif hasattr(request, "model_dump"):
-            dumped: object = request.model_dump(mode="json")
-            request_model = op.request.model_validate(dumped)
         else:
-            raise TypeError(
-                f"The {name} operation takes a {op.request.__name__}, "
-                f"not a {type(request).__name__}"
-            )
+            dumped = request.model_dump(mode="json")
+            request_model = op.request.model_validate(dumped)
         # Validate through the local request model first, as UDLService does.
         data: dict[str, object] = request_model.model_dump(mode="json", by_alias=True)
+        timeout = _timeout_for(request_model)
         path, method, details = await self._route(name)
         in_path = re.findall(r"{([^}:]+)(?::[^}]+)?}", path)
         query_names = [
@@ -517,6 +562,7 @@ class RemoteService:
             workspace=workspace,
             params=params or None,
             json_body=body,
+            limits=timeout,
         )
         if response.status_code >= 400:
             error = _error_from_response(response, self.name)
@@ -541,7 +587,91 @@ class RemoteService:
                 hint="Check that the hub and udl are the same version.",
             ) from e
 
-    async def wait_for_account(self, account_id: Any) -> AccountInfo:
+    async def cancel_download(self, request: JobRequest) -> DownloadList:
+        return await self.call_as("cancel_download", request, DownloadList)
+
+    async def connect_account(self, request: ConnectAccountRequest) -> Connection:
+        return await self.call_as("connect_account", request, Connection)
+
+    async def delete_site(self, request: SiteRequest) -> Deleted:
+        return await self.call_as("delete_site", request, Deleted)
+
+    async def download(
+        self,
+        request: DownloadRequest,
+        *,
+        on_event: Callable[[JobEvent], Awaitable[None]] | None = None,
+    ) -> DownloadBatch:
+        del on_event
+        return await self.call_as("download", request, DownloadBatch)
+
+    async def export_chain(self, request: SiteRequest) -> ChainFile:
+        return await self.call_as("export_chain", request, ChainFile)
+
+    async def fetch_pages(self, request: FetchRequest) -> FetchBatchInfo:
+        return await self.call_as("fetch_pages", request, FetchBatchInfo)
+
+    async def forget_browser(self, request: ForgetBrowserRequest) -> Deleted:
+        return await self.call_as("forget_browser", request, Deleted)
+
+    async def get_config(self, request: GetConfigRequest) -> ConfigInfo:
+        return await self.call_as("get_config", request, ConfigInfo)
+
+    async def get_download(self, request: JobRequest) -> JobInfo:
+        return await self.call_as("get_download", request, JobInfo)
+
+    async def get_plugin_settings(self, request: PluginSettingsRequest) -> PluginSettingsInfo:
+        return await self.call_as("get_plugin_settings", request, PluginSettingsInfo)
+
+    async def get_site(self, request: SiteRequest) -> SiteInfo:
+        return await self.call_as("get_site", request, SiteInfo)
+
+    async def import_chains(self, request: ImportChainsRequest) -> ImportedChains:
+        return await self.call_as("import_chains", request, ImportedChains)
+
+    async def import_cookies(self, request: ImportCookiesRequest) -> ImportedCookies:
+        return await self.call_as("import_cookies", request, ImportedCookies)
+
+    async def list_browsers(self, request: ListBrowsersRequest) -> BrowserList:
+        return await self.call_as("list_browsers", request, BrowserList)
+
+    async def list_databases(self, request: ListDatabasesRequest) -> DatabaseList:
+        return await self.call_as("list_databases", request, DatabaseList)
+
+    async def list_downloads(self, request: DownloadQuery) -> DownloadList:
+        return await self.call_as("list_downloads", request, DownloadList)
+
+    async def list_plugins(self, request: ListPluginsRequest) -> PluginList:
+        return await self.call_as("list_plugins", request, PluginList)
+
+    async def list_sites(self, request: SiteQuery) -> SiteList:
+        return await self.call_as("list_sites", request, SiteList)
+
+    async def pair_browser(self, request: PairBrowserRequest) -> PairBrowserInfo:
+        return await self.call_as("pair_browser", request, PairBrowserInfo)
+
+    async def probe(self, request: ProbeRequest) -> ProbeReport:
+        return await self.call_as("probe_url", request, ProbeReport)
+
+    async def set_plugin_settings(self, request: SetPluginSettingsRequest) -> PluginSettingsInfo:
+        return await self.call_as("set_plugin_settings", request, PluginSettingsInfo)
+
+    async def set_site_chain(self, request: SetChainRequest) -> Strategy:
+        return await self.call_as("set_site_chain", request, Strategy)
+
+    async def set_site_strategy(self, request: SetStrategyRequest) -> Strategy:
+        return await self.call_as("set_site_strategy", request, Strategy)
+
+    async def suggest_chain(self, request: SuggestChainRequest) -> ChainSuggestions:
+        return await self.call_as("suggest_chain", request, ChainSuggestions)
+
+    async def sync_databases(self, request: SyncDatabasesRequest) -> SyncReport:
+        return await self.call_as("sync_databases", request, SyncReport)
+
+    async def test_chain(self, request: ChainTestRequest) -> ChainReport:
+        return await self.call_as("test_chain", request, ChainReport)
+
+    async def wait_for_account(self, account_id: UUID) -> AccountInfo:
         """Wait for an account whose authorization was started on the hub to finish, and
         return it as the hub answers (the remote form of AccountManager.finished)."""
         while True:
@@ -583,29 +713,11 @@ class RemoteService:
         except NotAllowed:
             pass
 
-    def __getattr__(self, name: str) -> Callable[..., Awaitable[Any]]:
-        if name.startswith("_"):
-            raise AttributeError(name)
-        alias = {"probe": "probe_url"}.get(name, name)
-        try:
-            self._operation(alias)
-        except DoesNotExist:
-            raise AttributeError(name) from None
-
-        async def method(*args: Any, **kwargs: Any) -> Any:
-            kwargs.pop("on_event", None)
-            request = kwargs.pop("request", args[0] if args else None)
-            if request is None:
-                request = {}
-            return await self.call(alias, request)
-
-        return method
-
 
 @asynccontextmanager
 async def open_remote(
-    settings: Any,
-    make_service: Callable[[Any], Any],
+    settings: Settings,
+    make_service: ServiceFactory,
     name: str,
     workspace: str | None = None,
 ) -> AsyncGenerator[RemoteService]:
@@ -639,6 +751,14 @@ async def open_remote(
     )
     async with remote:
         yield remote
+
+
+def _timeout_for(request: BaseModel) -> httpx.Timeout:
+    given = getattr(request, "timeout", None)
+    read = 600.0
+    if isinstance(given, (int, float)) and not isinstance(given, bool):
+        read = float(given) + 30.0
+    return httpx.Timeout(connect=30.0, read=read, write=30.0, pool=30.0)
 
 
 def _query_text(value: object) -> str:

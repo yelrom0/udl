@@ -27,6 +27,7 @@ from support.api import BASE_URL
 from support.cli import CLI
 from support.interfaces import Harness
 from udl.config import APISettings, DBConnectionConfig
+from udl.core.models import Deleted
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DoesNotExist, UDLError
 from udl.interfaces.api.app import create_app
@@ -520,6 +521,7 @@ async def test_remote_service_calls_operations_over_the_api(keyed: Harness) -> N
             status = await remote.call("get_status", {})
             assert status is not None
             deleted = await remote.call("delete_site", {"site": "example.com"})
+            assert isinstance(deleted, Deleted)
             assert deleted.deleted is False
             with pytest.raises(DoesNotExist):
                 await remote.call("get_site", {"site": "example.com"})
@@ -865,3 +867,149 @@ def test_a_typed_token_is_stripped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(typer, "prompt", fake_prompt)
     assert remote_commands._read_token() == "secret-token"  # pyright: ignore[reportPrivateUsage]
+
+
+def test_remote_web_open_writes_a_0600_pair_file_with_the_hubs_full_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    from collections.abc import AsyncGenerator
+    from contextlib import asynccontextmanager
+    from urllib.parse import urlparse
+
+    from udl.core.models import PairBrowserInfo
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("UDL_HUB", "hub")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200,
+                json={"paths": {"/web/pairing": {"post": {"operationId": "pair_browser"}}}},
+            )
+        info = PairBrowserInfo(links=["/ui/pair#abc123"], expires_at=None)
+        return httpx.Response(200, content=info.model_dump_json())
+
+    @asynccontextmanager
+    async def fake_open_remote(
+        settings: object, make_service: object, name: str, workspace: str | None = None
+    ) -> AsyncGenerator[RemoteService]:
+        remote = RemoteService(
+            RemoteHub(name="hub", url="https://hub.example.com"),
+            "token",
+            transport=httpx.MockTransport(handler),
+        )
+        async with remote:
+            yield remote
+
+    monkeypatch.setattr("udl.interfaces.remote.open_remote", fake_open_remote)
+    harness = Harness(tmp_path)
+    cli = CLI(harness)
+    opened: list[str] = []
+
+    def fake_open(target: str) -> bool:
+        opened.append(target)
+        path = Path(urlparse(target).path)
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert "https://hub.example.com/ui/pair#abc123" in path.read_text()
+        return True
+
+    monkeypatch.setattr("webbrowser.open", fake_open)
+    result = cli("web", "open")
+
+    assert result.exit_code == 0, result.output
+    assert len(opened) == 1
+    assert "http" not in opened[0]
+    assert "#" not in opened[0]
+    assert "ui/pair#" not in " ".join(sys.argv)
+    assert "ui/pair#" not in result.output
+
+
+def test_the_read_timeout_is_the_requests_own_plus_30_seconds_or_ten_minutes() -> None:
+    import asyncio
+
+    from pydantic import BaseModel
+
+    from udl.core.operations import Operation, OperationRegistry
+
+    class ThingRequest(BaseModel):
+        timeout: float | None = None
+
+    class ThingResponse(BaseModel):
+        ok: bool
+
+    async def thing_get(service: object, request: ThingRequest) -> ThingResponse:
+        """Get a thing."""
+        return ThingResponse(ok=True)
+
+    op = Operation.of(thing_get, name="thing_get", title="Get thing")
+    registry = OperationRegistry([op])
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200, json={"paths": {"/things": {"get": {"operationId": "thing_get"}}}}
+            )
+        seen.append(dict(request.extensions["timeout"]))
+        return httpx.Response(200, json={"ok": True})
+
+    async def run() -> None:
+        service = RemoteService(
+            RemoteHub(name="prod", url="https://hub.example.com"),
+            "secret-token",
+            transport=httpx.MockTransport(handler),
+            operations=registry,
+        )
+        async with service:
+            await service.call("thing_get", ThingRequest(timeout=5))
+            await service.call("thing_get", ThingRequest())
+
+    asyncio.run(run())
+    assert seen[0] == {"connect": 30.0, "read": 35.0, "write": 30.0, "pool": 30.0}
+    assert seen[1] == {"connect": 30.0, "read": 600.0, "write": 30.0, "pool": 30.0}
+
+
+def test_a_remote_run_leaves_current_principal_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import AsyncGenerator
+    from contextlib import asynccontextmanager
+
+    import typer
+    from typer.testing import CliRunner
+
+    from udl.interfaces.cli.common import Runtime, run
+    from udl.people.principals import current_principal
+
+    @asynccontextmanager
+    async def fake_open_remote(
+        settings: object, make_service: object, name: str, workspace: str | None = None
+    ) -> AsyncGenerator[RemoteService]:
+        yield RemoteService(RemoteHub(name="hub", url="https://hub.example.com"), "token")
+
+    monkeypatch.setattr("udl.interfaces.remote.open_remote", fake_open_remote)
+    harness = Harness(tmp_path)
+    app = typer.Typer()
+
+    from udl.interfaces.cli.common import CLIService
+
+    @app.command()
+    def check(ctx: typer.Context) -> None:
+        async def work(service: CLIService) -> str:
+            return "unset" if current_principal.get() is None else "set"
+
+        typer.echo(run(ctx, work))
+
+    runtime = Runtime(
+        settings=harness.settings,
+        make_service=harness.service,
+        verbosity=0,
+        hub="hub",
+    )
+    result = CliRunner().invoke(app, [], obj=runtime)
+    assert result.exit_code == 0, result.output
+    assert "unset" in result.output

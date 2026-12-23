@@ -1,12 +1,12 @@
-# syntax=docker/dockerfile:1
-
 # Base images are pinned by digest: a rebuild of an old commit uses the same bases.
 FROM ghcr.io/astral-sh/uv:0.13.17@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS uv
+FROM ghcr.io/pnpm/pnpm:12.15.0@sha256:d6148daf3ad2af8fa4ecd1aa06db73da32b2e37f63088987eea2fb375ee7f320 AS pnpm
 
 # The web UI is package data: build the shell and the built-in UI plugins first.
 FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS web
 WORKDIR /src
-RUN npm install --global pnpm@12.15.0
+COPY --from=pnpm /opt/pnpm /opt/pnpm
+RUN ln -s /opt/pnpm/pnpm /usr/local/bin/pnpm
 COPY web ./web
 RUN mkdir -p src/udl/interfaces/web src/udl/plugins/apps/orch \
     && pnpm -C web install --frozen-lockfile \
