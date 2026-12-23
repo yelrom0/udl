@@ -50,7 +50,14 @@ from pydantic import Field, model_validator
 from udl.db.records import Name, Record
 from udl.errors import OverCap, PluginFailed, ToolUnavailable
 from udl.plugins.requirements import Requirement
-from udl.process import CancelToken, ProcessResult, close_pipes, run_process
+from udl.process import (
+    CancelToken,
+    ProcessResult,
+    close_pipes,
+    run_process,
+    stop_process,
+    wait_ended,
+)
 
 type HostName = Name
 """What a host is called (local, thevault): letters, digits, `_`, `.`, `:` and `-`."""
@@ -658,15 +665,7 @@ async def _stopped(process: asyncio.subprocess.Process) -> None:
     and close its pipes once it has ended: a child it started can still hold the write end of
     its output, so asyncio would never see EOF and would leave the pipe's transport open until
     garbage collection (a ResourceWarning, 23.8)."""
-    if process.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
-            process.terminate()
-        try:
-            await asyncio.wait_for(process.wait(), timeout=GRACE.total_seconds())
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+    await stop_process(process, GRACE.total_seconds())
     close_pipes(process)
 
 
@@ -816,8 +815,7 @@ class _Interaction:
                 self._process.stdin.close()
         # (Give it a moment to end on its own — ssh needs a round trip to close the channel — and
         # only then ask it to stop.)
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(self._process.wait(), timeout=END.total_seconds())
+        await wait_ended(self._process, END.total_seconds())
         await _stopped(self._process)
         # (Let the reader reach the end of the output rather than cancelling it: a cancelled read
         # leaves the program's pipe open, and asyncio warns about the transport at the next
@@ -831,7 +829,7 @@ class _Interaction:
 
     async def wait(self) -> int:
         """Wait for it to end, and give its exit code."""
-        return await self._process.wait()
+        return await wait_ended(self._process)
 
 
 # ---------------------------------------------------------------------------------------------
