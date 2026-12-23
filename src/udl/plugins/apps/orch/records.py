@@ -432,7 +432,7 @@ class BugFingerprint(Record):
 
     kind = "orch_bug_fingerprint"
     indexed = ("project", "fingerprint", "task")
-    unique = (("project", "fingerprint"),)
+    unique = (("project", "fingerprint", "round"),)
 
     project: Name
     """The project the fingerprint is of."""
@@ -440,6 +440,8 @@ class BugFingerprint(Record):
     """The fault's fingerprint."""
     task: Key
     """The bug the fingerprint points at."""
+    round: PositiveInt = 1
+    """Which pointer this is: the highest round counts, so a moved or re-made bug takes the next."""
 
     @classmethod
     def example(cls) -> Self:
@@ -1457,6 +1459,7 @@ class FeatureRecords:
             await _delete_notes(self._records, "task", task.id)
             await _delete_links(self._records, task.project, "task", task.key)
             await _delete_actions(self._records, task.project, task.key)
+            await _delete_bug_records(self._records, task.project, task.key)
             await self._records.delete(Task, task.id)
         await _delete_notes(self._records, "feature", feature.id)
         await _delete_links(self._records, feature.project, "feature", feature.key)
@@ -1793,7 +1796,17 @@ class TaskRecords:
         await _delete_notes(self._records, "task", task.id)
         await _delete_links(self._records, task.project, "task", task.key)
         await _delete_actions(self._records, task.project, task.key)
+        await _delete_bug_records(self._records, task.project, task.key)
         return await self._records.delete(Task, task.id)
+
+
+async def _delete_bug_records(records: AppRecords, project: str, task: str) -> None:
+    """Delete the reports and fingerprints of a task that is going away."""
+    for kind in (BugReport, BugFingerprint):
+        for record in await records.list(
+            kind, RecordQuery(where={"project": project, "task": task})
+        ):
+            await records.delete(kind, record.id)
 
 
 def _status_of(states: set[str]) -> FeatureStatus | None:
@@ -2510,12 +2523,12 @@ class BugRecords:
         return found[0] if found else None
 
     async def fingerprint(self, project: str, fingerprint: str) -> BugFingerprint | None:
-        """The fingerprint record of `project` for this fingerprint, or None."""
+        """The highest-round fingerprint record of `project` for this fingerprint, or None."""
         found = await self._records.list(
             BugFingerprint,
             RecordQuery(where={"project": project, "fingerprint": fingerprint}),
         )
-        return found[0] if found else None
+        return max(found, key=lambda one: one.round) if found else None
 
     async def save_fingerprint(self, found: BugFingerprint) -> BugFingerprint:
         """Store a fingerprint record (raises DuplicateKey when another has the same one)."""
@@ -2523,8 +2536,8 @@ class BugRecords:
 
     async def by_id(self, project: str, report_id: UUID) -> BugReport | None:
         """The report of `project` with this id, or None."""
-        found = await self._records.list(BugReport, RecordQuery(where={"project": project}))
-        return next((one for one in found if one.id == report_id), None)
+        found = await self._records.get(BugReport, report_id)
+        return found if found is not None and found.project == project else None
 
     async def reports(self, project: str, task: str) -> list[BugReport]:
         """Every report of one bug, oldest first (then by when it was stored)."""
@@ -2536,13 +2549,6 @@ class BugRecords:
     async def all(self, project: str) -> list[BugReport]:
         """Every report of a project, oldest first."""
         found = await self._records.list(BugReport, RecordQuery(where={"project": project}))
-        return sorted(found, key=lambda one: (one.received_at, one.created_at))
-
-    async def for_fingerprint(self, project: str, fingerprint: str) -> list[BugReport]:
-        """Every report of a project with this fingerprint, oldest first."""
-        found = await self._records.list(
-            BugReport, RecordQuery(where={"project": project, "fingerprint": fingerprint})
-        )
         return sorted(found, key=lambda one: (one.received_at, one.created_at))
 
     async def move(self, report: BugReport, task: str) -> BugReport:

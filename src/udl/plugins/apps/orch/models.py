@@ -1940,6 +1940,8 @@ class SetProjectRequest(_Model):
     refused — `orch_set_auto_merge` is its only writer."""
     merger: str | None = None
     """The agent that merges them (28.7): kept as it is, and a change is refused."""
+    bugs: BugRules | None = None
+    """Where bugs go and when their reports make one high or urgent (46.1)."""
 
 
 class SetAutoMergeRequest(_Model):
@@ -2655,17 +2657,11 @@ class MoveReportRequest(_Model):
     """The project (None: the only one, while udl has one)."""
     report: UUID | None = None
     """The report's id."""
-    id: UUID | None = None
-    """The report's id (another name for `report`)."""
     external_id: str | None = None
     """The report's source id, when its id is not given."""
     source: BugSource | None = None
     """The report's source, with `external_id`."""
-    to: Key | None = None
-    """The bug it moves to (None: a new bug)."""
-    task: Key | None = None
-    """The bug it moves to (another name for `to`)."""
     into: Key | None = None
-    """The bug it moves to (another name for `to`)."""
+    """The bug it moves to (None: a new bug)."""
     title: Title | None = None
     """The new bug's title (None: the old bug's title)."""
