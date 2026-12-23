@@ -623,6 +623,37 @@ async def test_create_token_refuses_a_workspace_the_person_is_not_a_member_of(
     assert allowed.status_code == 201, allowed.text
 
 
+async def test_setting_up_a_second_factor_twice_before_confirming_replaces_the_first(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        alice = (await hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+        existing = await hub.list_records(TotpCredential, RecordQuery(where={"user_id": alice.id}))
+        assert len(existing) == 1
+        await hub.delete_record(TotpCredential, existing[0].id)
+
+        first = await client.post("/auth/account/totp/setup", json={}, headers=headers)
+        assert first.status_code == 200, first.text
+        first_secret = first.json()["secret"]
+        first_ref = (
+            await hub.list_records(TotpCredential, RecordQuery(where={"user_id": alice.id}))
+        )[0].secret
+        second = await client.post("/auth/account/totp/setup", json={}, headers=headers)
+        assert second.status_code == 200, second.text
+        second_secret = second.json()["secret"]
+        records = await hub.list_records(TotpCredential, RecordQuery(where={"user_id": alice.id}))
+
+    assert len(records) == 1
+    assert records[0].secret != first_ref
+    assert records[0].confirmed is False
+    assert await harness.secrets.get(first_ref) is None
+    assert await harness.secrets.get(records[0].secret) is not None
+    assert first_secret != second_secret
+
+
 async def test_a_second_factor_can_be_set_up_confirmed_and_replaced(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
         answer = await sign_in(client, clock)
