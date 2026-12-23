@@ -484,22 +484,71 @@ async def test_an_oauth_access_token_is_limited_to_its_grant_workspace(tmp_path:
         assert init.status_code == 200, init.text
         session = {**headers, "mcp-session-id": init.headers["mcp-session-id"]}
 
-        async def list_users(workspace: str) -> str:
-            call = {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {"name": "list_users", "arguments": {"workspace": workspace}},
-            }
-            answer = await client.post("/w/acme/mcp", json=call, headers=session)
+        async def call(name: str, arguments: dict[str, str]) -> str:
+            answer = await client.post(
+                "/w/acme/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                },
+                headers=session,
+            )
             assert answer.status_code == 200, answer.text
             return answer.text
 
-        own = await list_users("acme")
-        assert '"iserror":true' not in own.lower()
-        other = await list_users("other")
-        assert '"iserror":true' in other.lower()
-        assert "is not allowed for workspace" in other
+        own = await call("list_users", {"workspace": "acme"})
+        assert '"iserror":true' not in own.lower(), own
+        other = await call("list_users", {"workspace": "other"})
+        assert '"iserror":true' in other.lower(), other
+        assert "is not allowed for workspace" in other, other
+        own_account = await call("list_my_sessions", {})
+        assert '"iserror":true' in own_account.lower(), own_account
+        assert "is about your whole account" in own_account, own_account
+
+
+async def test_disabling_a_user_deletes_their_oauth_grants(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        await _add_user(hub, "alice")
+        bob = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client,
+            app,
+            bob,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            scope="read",
+            allowed_scopes=["read"],
+        )
+        exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        refresh = str(exchanged.json()["refresh_token"])
+        assert len(await hub.list_records(OAuthGrant, RecordQuery())) == 1
+        owner = {"X-API-Key": KEY}
+        disabled = await client.post("/hub/users/bob/disable", headers=owner)
+        assert disabled.status_code == 200, disabled.text
+        assert await hub.list_records(OAuthGrant, RecordQuery()) == []
+        mcp = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        assert (await client.post("/w/acme/mcp", json=INITIALIZE, headers=mcp)).status_code == 401
+        enabled = await client.post("/hub/users/bob/enable", headers=owner)
+        assert enabled.status_code == 200, enabled.text
+        assert (await client.post("/w/acme/mcp", json=INITIALIZE, headers=mcp)).status_code == 401
+        refreshed = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+                "client_id": client_id,
+                "resource": f"{ORIGIN}/w/acme/mcp",
+            },
+        )
+        assert refreshed.status_code == 400, refreshed.text
 
 
 async def test_a_code_works_once_and_a_second_use_revokes_the_grant(tmp_path: Path) -> None:

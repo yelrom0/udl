@@ -474,16 +474,15 @@ class WorkspaceServices:
     async def has_work(self, workspace: Workspace) -> bool:
         """Whether `workspace` has subscriptions, schedules or apps (so its runtime should run
         even past `[hub] max_active_runtimes`)."""
-        async with self._lock_for(workspace.name):
-            cached = self._services.get(workspace.name)
-            if cached is not None:
-                return await _has_work(cached.db, self.settings, self.registry)
-            db = self._manager_for(workspace)
-            try:
-                await db.connect()
-                return await _has_work(db, self.settings, self.registry)
-            finally:
-                await db.close()
+        cached = self._services.get(workspace.name)
+        if cached is not None:
+            return await _has_work(cached.db, self.settings, self.registry)
+        db = self._manager_for(workspace)
+        try:
+            await db.connect()
+            return await _has_work(db, self.settings, self.registry)
+        finally:
+            await db.close()
 
     def _manager_for(self, workspace: Workspace) -> DBManager:
         if workspace.node_db:

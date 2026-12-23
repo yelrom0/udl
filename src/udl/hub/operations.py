@@ -641,6 +641,12 @@ class HubOperations:
         for token in await tokens.list(user.handle):
             if token.user_id == user.id:
                 await tokens.revoke(token.id)
+        from udl.people.records import OAuthGrant
+
+        for grant in await self.hub.list_records(
+            OAuthGrant, RecordQuery(where={"user_id": user.id})
+        ):
+            await self.hub.delete_record(OAuthGrant, grant.id)
         return self._user_summary(updated, admin=True)
 
     async def enable_user(self, request: EnableUserRequest) -> UserSummary:
