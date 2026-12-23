@@ -24,7 +24,7 @@ from udl.hub.operations import hub_operations
 
 # The Feature Matrices of planning/archive/01-core.md and planning/archive/planning.md: each
 # operation's CLI command and API route (its MCP tool is named after the operation).
-MATRIX: dict[str, tuple[str, str]] = {
+MATRIX: dict[str, tuple[str | tuple[str, ...], str]] = {
     "download": ("get", "POST /downloads"),
     "get_download": ("jobs show", "GET /downloads/{id}"),
     "list_downloads": ("history", "GET /downloads"),
@@ -129,6 +129,14 @@ MATRIX: dict[str, tuple[str, str]] = {
     "list_tokens": ("tokens", "GET /hub/tokens"),
     "create_token": ("tokens create", "POST /hub/tokens"),
     "revoke_token": ("tokens rm", "DELETE /hub/tokens/{token_id}"),
+    "list_oauth_grants": ("oauth", "GET /hub/oauth/grants"),
+    "revoke_oauth_grant": ("oauth revoke-grant", "DELETE /hub/oauth/grants/{grant_id}"),
+    "list_oauth_clients": ("oauth clients", "GET /hub/oauth/clients"),
+    "delete_oauth_client": ("oauth delete-client", "DELETE /hub/oauth/clients"),
+    "set_oauth_client": (
+        ("oauth approve", "oauth refuse"),
+        "PATCH /hub/oauth/clients",
+    ),
 }
 
 # Interface-only, so exempt: they run the other interfaces, need a browser on the user's
@@ -189,7 +197,9 @@ def test_every_operation_has_its_cli_command() -> None:
     }
 
     assert {path: op for path, op in found.items() if op} == {
-        cli: op for op, (cli, _) in MATRIX.items()
+        cli: op
+        for op, (clis, _) in MATRIX.items()
+        for cli in (clis if isinstance(clis, tuple) else (clis,))
     }
     assert {path for path, op in found.items() if op is None} == CLI_ONLY
 

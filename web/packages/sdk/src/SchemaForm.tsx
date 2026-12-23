@@ -209,7 +209,14 @@ function Field({
 				secret={isSecret}
 			/>
 		) : (
-			own({ field, value: current, onChange: set, disabled: locked, invalid: error !== undefined })
+			own({
+				field,
+				value: current,
+				onChange: set,
+				onClear: clear,
+				disabled: locked,
+				invalid: error !== undefined,
+			})
 		);
 
 	return (
