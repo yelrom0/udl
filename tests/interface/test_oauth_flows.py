@@ -1567,6 +1567,47 @@ async def test_document_fetches_are_limited_per_address_and_at_once(
         assert calls == 5
 
 
+async def test_document_fetch_times_forget_quiet_addresses(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (_client, clock, app):
+        _hub(app)
+        server: OAuthServer = app.state.oauth_server
+        _verifier, challenge = _pkce()
+
+        class Fetcher:
+            async def fetch(self, url: str) -> tuple[bytes, dict[str, str]]:
+                return (
+                    (
+                        '{"client_id":"' + url + '","client_name":"x",'
+                        '"redirect_uris":["http://localhost:12345/callback"]}'
+                    ).encode(),
+                    {"content-type": "application/json"},
+                )
+
+        server._fetcher = Fetcher()  # pyright: ignore[reportPrivateUsage]
+        quiet = clock.now() - timedelta(minutes=5)
+        recent = clock.now() - timedelta(seconds=30)
+        server._document_fetch_times["10.9.9.9"] = [quiet]  # pyright: ignore[reportPrivateUsage]
+        server._document_fetch_times["10.8.8.8"] = [recent]  # pyright: ignore[reportPrivateUsage]
+        await server.authorize(
+            {
+                "response_type": "code",
+                "client_id": "https://client.example/quiet",
+                "redirect_uri": "http://localhost:12345/callback",
+                "state": "abc",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": f"{ORIGIN}/w/acme/mcp",
+                "scope": "read write",
+            },
+            address="10.0.0.1",
+        )
+        assert "10.9.9.9" not in server._document_fetch_times  # pyright: ignore[reportPrivateUsage]
+        assert "10.8.8.8" in server._document_fetch_times  # pyright: ignore[reportPrivateUsage]
+        assert "10.0.0.1" in server._document_fetch_times  # pyright: ignore[reportPrivateUsage]
+
+
 async def test_a_document_client_is_stored_only_when_a_signed_in_person_opens_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

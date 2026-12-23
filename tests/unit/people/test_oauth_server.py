@@ -3,11 +3,13 @@
 # System Imports
 import asyncio
 import socket
+import time
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
 # Package Imports
+import httpcore
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -273,6 +275,56 @@ async def test_the_real_fetcher_ignores_proxy_settings_in_the_environment(
     finally:
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b"hello there\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+        b"",
+    ],
+)
+async def test_the_real_fetcher_treats_a_garbage_answer_as_a_fetch_error(answer: bytes) -> None:
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(answer)
+        await writer.drain()
+        writer.close()
+
+    server, port = await _serve(serve)
+    try:
+        with pytest.raises(OAuthFetchError, match="could not be loaded"):
+            await HttpDocumentFetcher()._fetch_at(  # pyright: ignore[reportPrivateUsage]
+                "127.0.0.1", "client.example", port, f"http://client.example:{port}/m.json"
+            )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_the_fetch_deadline_covers_the_lookup_and_every_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import udl.people.oauth_server as module
+
+    async def slow_lookup(host: str, port: int) -> list[str]:
+        await asyncio.sleep(0.2)
+        return ["8.8.8.8", "8.8.4.4", "1.1.1.1", "9.9.9.9"]
+
+    async def slow_fetch(
+        self: HttpDocumentFetcher, address: str, host: str, port: int, url: str
+    ) -> tuple[bytes, Mapping[str, str]]:
+        await asyncio.sleep(0.2)
+        raise httpcore.ConnectError("no route")
+
+    monkeypatch.setattr(module, "resolve_public_addresses", slow_lookup)
+    monkeypatch.setattr(HttpDocumentFetcher, "_fetch_at", slow_fetch)
+    monkeypatch.setattr(module, "FETCH_TIMEOUT", 0.3)
+    started = time.monotonic()
+    with pytest.raises(OAuthFetchError, match="could not be loaded"):
+        await HttpDocumentFetcher().fetch("https://client.example/meta.json")
+    assert time.monotonic() - started < 0.7
 
 
 async def test_the_real_fetcher_stops_reading_a_large_document() -> None:

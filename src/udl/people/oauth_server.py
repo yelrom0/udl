@@ -253,6 +253,13 @@ class HttpDocumentFetcher:
 
     async def fetch(self, url: str) -> tuple[bytes, Mapping[str, str]]:
         try:
+            async with asyncio.timeout(FETCH_TIMEOUT):
+                return await self._fetch(url)
+        except TimeoutError as error:
+            raise OAuthFetchError("The client document could not be loaded") from error
+
+    async def _fetch(self, url: str) -> tuple[bytes, Mapping[str, str]]:
+        try:
             parts = urlsplit(url)
             port = parts.port or 443
         except ValueError as error:
@@ -267,7 +274,12 @@ class HttpDocumentFetcher:
         for address in addresses:
             try:
                 return await self._fetch_at(address, host, port, url)
-            except (OSError, httpcore.NetworkError, httpcore.TimeoutException) as error:
+            except (
+                OSError,
+                httpcore.NetworkError,
+                httpcore.TimeoutException,
+                httpcore.ProtocolError,
+            ) as error:
                 last = OAuthFetchError("The client document could not be loaded")
                 last.__cause__ = error
         raise last or OAuthFetchError("The client document could not be loaded")
@@ -312,7 +324,11 @@ class HttpDocumentFetcher:
                         text = value.decode("latin-1")
                         headers[key] = f"{headers[key]}, {text}" if key in headers else text
                     return bytes(body), headers
-        except (httpcore.NetworkError, httpcore.TimeoutException) as error:
+        except (
+            httpcore.NetworkError,
+            httpcore.TimeoutException,
+            httpcore.ProtocolError,
+        ) as error:
             raise OAuthFetchError("The client document could not be loaded") from error
         finally:
             await pool.aclose()
@@ -540,11 +556,13 @@ class OAuthServer:
     def _document_fetch_allowed(self, address: str) -> bool:
         now = self._now()
         since = now - DOCUMENT_FETCH_WINDOW
-        recent = [at for at in self._document_fetch_times.get(address, []) if at > since]
-        if recent:
-            self._document_fetch_times[address] = recent
-        else:
-            self._document_fetch_times.pop(address, None)
+        for other, times in list(self._document_fetch_times.items()):
+            kept = [at for at in times if at > since]
+            if kept:
+                self._document_fetch_times[other] = kept
+            else:
+                del self._document_fetch_times[other]
+        recent = self._document_fetch_times.get(address, [])
         if len(recent) >= DOCUMENT_FETCH_LIMIT:
             return False
         self._document_fetch_times.setdefault(address, []).append(now)
