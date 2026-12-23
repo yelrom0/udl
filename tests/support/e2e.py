@@ -915,10 +915,10 @@ def main(
                             continue
                         if stopping.is_set():
                             break
-                        # (Said once it is up: a server that is up must say so even if its /docs
-                        # later goes quiet, or the test would only time out with nothing to read.
-                        # The port is only settled after `launch()`, so the lines are printed
-                        # here; a first start that times out prints none of them.)
+                        # (Said once it is up, on the port it settled on: the port is only
+                        # settled after `launch()`, so the lines are printed here, and a test
+                        # reads the first one to find the URL. A first start that times out
+                        # prints none of them; its URL is in the TimeoutError's message.)
                         print(  # noqa: T201
                             f"e2e: udl serve on {url}", file=sys.stdout, flush=True
                         )
