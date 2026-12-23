@@ -1742,15 +1742,19 @@ describe("allowing a program to connect", () => {
 
 		expect(await screen.findByRole("heading", { name: "Allow Test app to connect?" })).toBeTruthy();
 		expect(screen.getByText(/localhost:12345/)).toBeTruthy();
-		expect(screen.getByText("The program is on this machine.")).toBeTruthy();
+		expect(
+			screen.getByText(
+				/The program is on this machine\. Only allow this if you just started it yourself\./,
+			),
+		).toBeTruthy();
 		const workspace = screen.getByLabelText("Workspace") as HTMLSelectElement;
 		expect(workspace.value).toBe("default");
 		expect((screen.getByLabelText("Read") as HTMLInputElement).checked).toBe(true);
-		expect((screen.getByLabelText("Write") as HTMLInputElement).checked).toBe(true);
+		expect((screen.getByLabelText("Read and change") as HTMLInputElement).checked).toBe(true);
 
-		fireEvent.click(screen.getByLabelText("Write"));
-		fireEvent.click(screen.getByLabelText("Write"));
-		fireEvent.click(screen.getByLabelText("Write"));
+		fireEvent.click(screen.getByLabelText("Read and change"));
+		fireEvent.click(screen.getByLabelText("Read and change"));
+		fireEvent.click(screen.getByLabelText("Read and change"));
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
 		await waitFor(() => {
 			expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc&state=xyz");
@@ -1793,7 +1797,7 @@ describe("allowing a program to connect", () => {
 
 		expect(await screen.findByText(/not on this machine/)).toBeTruthy();
 		expect(screen.getByRole("alert").textContent).toContain("evil.example");
-		fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+		fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
 		await waitFor(() => {
 			expect(assign).toHaveBeenCalledWith("https://evil.example/cb?error=access_denied");
 		});
@@ -1882,9 +1886,45 @@ describe("allowing a program to connect", () => {
 		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
 			true,
 		);
-		expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(
-			false,
-		);
+		expect(
+			(screen.getByRole("button", { name: "Don't allow" }) as HTMLButtonElement).disabled,
+		).toBe(false);
+	});
+
+	it("shows the named workspace as fixed text instead of a chooser", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-named");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-named") {
+				return answer(200, request({ workspace: "acme", workspaces: ["acme"] }));
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		expect(screen.queryByLabelText("Workspace")).toBeNull();
+		expect(screen.getByText("acme")).toBeTruthy();
+	});
+
+	it("says in plain words when browser sign-in is off on the hub", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/Browser sign-in is turned off on this hub/)).toBeTruthy();
+		expect(screen.queryByRole("button")).toBeNull();
 	});
 
 	it("shows a refusal from the server and keeps the buttons", async () => {
@@ -1954,9 +1994,9 @@ describe("the device sign-in page", () => {
 		const workspace = screen.getByLabelText("Workspace") as HTMLSelectElement;
 		expect(workspace.value).toBe("default");
 		fireEvent.change(workspace, { target: { value: "acme" } });
-		fireEvent.click(screen.getByLabelText("Write"));
-		fireEvent.click(screen.getByLabelText("Write"));
-		fireEvent.click(screen.getByLabelText("Write"));
+		fireEvent.click(screen.getByLabelText("Read and change"));
+		fireEvent.click(screen.getByLabelText("Read and change"));
+		fireEvent.click(screen.getByLabelText("Read and change"));
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
 
 		expect(await screen.findByText("Approved. You can return to the program.")).toBeTruthy();
@@ -1993,7 +2033,7 @@ describe("the device sign-in page", () => {
 
 		expect(await screen.findByRole("heading", { name: "Allow desktop to sign in?" })).toBeTruthy();
 		expect(window.location.hash).toBe("");
-		fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+		fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
 		expect(await screen.findByText("Denied. The program was not allowed in.")).toBeTruthy();
 		expect(screen.queryByRole("button")).toBeNull();
 		const posted = calls.find(
@@ -2253,16 +2293,31 @@ describe("returning to a next page after signing in", () => {
 		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();
 		expect(assign).not.toHaveBeenCalled();
 	});
+
+	it("says in plain words when browser sign-in is off on the hub", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+		expect(await screen.findByText(/Browser sign-in is turned off on this hub/)).toBeTruthy();
+		expect(screen.queryByLabelText("Code")).toBeNull();
+	});
 });
 
 describe("OAuth scope words", () => {
 	it("names each scope and the whole set in words", () => {
 		expect(scopeLabel("read")).toBe("Read");
-		expect(scopeLabel("write")).toBe("Write");
+		expect(scopeLabel("write")).toBe("Read and change");
 		expect(scopeLabel("admin")).toBe("admin");
 		expect(scopesInWords(["read", "write"])).toBe("Read and change data");
 		expect(scopesInWords(["read"])).toBe("Read data");
-		expect(scopesInWords(["write"])).toBe("Change data");
+		expect(scopesInWords(["write"])).toBe("Read and change data");
 		expect(scopesInWords([])).toBe("No access");
 		expect(scopesInWords(["admin"])).toBe("admin");
 	});

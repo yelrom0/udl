@@ -8,6 +8,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { answerDevice, type DevicePageInfo, getDevicePage, said } from "../people/api";
 import { scopeLabel } from "../people/oauth";
+import { usePeople } from "../people/store";
 
 export const Route = createFileRoute("/device")({
 	component: DevicePage,
@@ -26,6 +27,7 @@ function DevicePage() {
 	const [outcome, setOutcome] = useState<"approved" | "denied" | null>(null);
 	const [busy, setBusy] = useState(false);
 	const started = useRef(false);
+	const oauthAvailable = usePeople((people) => people.oauthAvailable);
 
 	const lookup = useCallback((code: string) => {
 		const given = code.trim();
@@ -54,20 +56,19 @@ function DevicePage() {
 		}
 		started.current = true;
 		const raw = window.location.hash.replace(/^#/, "");
-		const fromQuery = new URLSearchParams(window.location.search).get("user_code") ?? "";
 		// (The code is taken out of the address bar at once: no reload, history or copy leaks it.)
 		window.history.replaceState(null, "", window.location.pathname + window.location.search);
-		let given = fromQuery;
 		if (raw !== "") {
+			let given = raw;
 			try {
 				given = decodeURIComponent(raw);
 			} catch {
 				given = raw;
 			}
-		}
-		if (given !== "") {
-			setCodeInput(given);
-			lookup(given);
+			if (given !== "") {
+				setCodeInput(given);
+				lookup(given);
+			}
 		}
 	}, [lookup]);
 
@@ -94,6 +95,19 @@ function DevicePage() {
 			.catch((error: unknown) => setProblem(said(error)))
 			.finally(() => setBusy(false));
 	};
+
+	if (oauthAvailable === false) {
+		return (
+			<div className="flex min-h-screen items-center justify-center p-4">
+				<div className="card w-full max-w-md bg-base-200 p-6 shadow">
+					<h1 className="card-title text-xl">Connect a program</h1>
+					<p className="mt-3">
+						Browser sign-in is turned off on this hub. Use a personal access token instead.
+					</p>
+				</div>
+			</div>
+		);
+	}
 
 	if (stage === "loading") {
 		return (
@@ -175,7 +189,8 @@ function DevicePage() {
 			<div className="card w-full max-w-md bg-base-200 p-6 shadow">
 				<h1 className="card-title text-xl">Allow {info.name} to sign in?</h1>
 				<p className="mt-1 text-sm opacity-80">
-					{info.client_name} wants to connect to this hub as {info.name}.
+					{info.client_name} wants to connect to this hub as {info.name}. Only allow this if this
+					code is on your own screen.
 				</p>
 				{info.workspaces.length === 0 ? (
 					<p className="mt-3 text-sm">This account has no workspace this program can use.</p>
@@ -214,6 +229,9 @@ function DevicePage() {
 						))}
 					</div>
 				</fieldset>
+				<p className="mt-3 text-sm opacity-80">
+					You can disconnect this program later on your account page.
+				</p>
 				{problem === null ? null : (
 					<p role="alert" className="mt-3 text-sm text-error">
 						{problem}
@@ -234,7 +252,7 @@ function DevicePage() {
 						disabled={busy}
 						onClick={() => answer(false)}
 					>
-						Deny
+						Don't allow
 					</button>
 				</div>
 			</div>

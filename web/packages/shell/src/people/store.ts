@@ -10,6 +10,7 @@ export type Viewer = "unknown" | "key" | "person";
 
 interface PeopleStore {
 	available: boolean | null;
+	oauthAvailable: boolean | null;
 	methodsError: string | null;
 	viewer: Viewer;
 	identifyError: string | null;
@@ -23,6 +24,7 @@ interface PeopleStore {
 
 export const usePeople = create<PeopleStore>((set, get) => ({
 	available: null,
+	oauthAvailable: null,
 	methodsError: null,
 	viewer: "unknown",
 	identifyError: null,
@@ -35,9 +37,13 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 		}
 		set({ methodsError: null });
 		try {
-			const people = await peopleApi.getMethods();
-			set({ available: people, methodsError: null });
-			return people;
+			const methods = await peopleApi.getMethods();
+			set({
+				available: methods.people,
+				oauthAvailable: methods.oauth,
+				methodsError: null,
+			});
+			return methods.people;
 		} catch (error) {
 			set({ methodsError: peopleApi.said(error) });
 			return false;
@@ -87,6 +93,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 	resetPeople: () => {
 		set({
 			available: null,
+			oauthAvailable: null,
 			methodsError: null,
 			viewer: "unknown",
 			identifyError: null,

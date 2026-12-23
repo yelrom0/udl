@@ -5,7 +5,7 @@ export function scopeLabel(scope: string): string {
 		case "read":
 			return "Read";
 		case "write":
-			return "Write";
+			return "Read and change";
 		default:
 			return scope;
 	}
@@ -14,14 +14,11 @@ export function scopeLabel(scope: string): string {
 export function scopesInWords(scopes: readonly string[]): string {
 	const read = scopes.includes("read");
 	const write = scopes.includes("write");
-	if (read && write) {
+	if (write) {
 		return "Read and change data";
 	}
 	if (read) {
 		return "Read data";
-	}
-	if (write) {
-		return "Change data";
 	}
 	return scopes.length === 0 ? "No access" : scopes.join(", ");
 }

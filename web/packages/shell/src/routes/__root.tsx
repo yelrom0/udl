@@ -45,8 +45,7 @@ export const Route = createRootRoute({
 		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
 		if (state === "signed-out" && path !== "/login" && path !== "/pair" && path !== "/invite") {
 			if (path === "/authorize" || path === "/device") {
-				const hash = location.hash === "" ? "" : `#${location.hash}`;
-				const next = `/ui${location.pathname}${location.searchStr}${hash}`;
+				const next = `/ui${location.pathname}${location.searchStr}${window.location.hash}`;
 				throw redirect({ to: "/login", search: { next } });
 			}
 			throw redirect({ to: "/login" });

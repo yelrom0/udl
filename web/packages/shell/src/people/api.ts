@@ -251,9 +251,13 @@ export function said(error: unknown): string {
 	return String(error);
 }
 
-export async function getMethods(): Promise<boolean> {
+export async function getMethods(): Promise<{ people: boolean; oauth: boolean }> {
 	const body = object(await request("/auth/methods"), "methods");
-	return flag(body.people, "people");
+	const people = flag(body.people, "people");
+	return {
+		people,
+		oauth: "oauth" in body ? flag(body.oauth, "oauth") : people,
+	};
 }
 
 export async function signInPerson(user: string, password: string, code: string): Promise<void> {

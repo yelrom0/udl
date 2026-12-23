@@ -8,6 +8,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { answerOAuthRequest, getOAuthRequest, type OAuthRequestInfo, said } from "../people/api";
 import { scopeLabel } from "../people/oauth";
+import { usePeople } from "../people/store";
 
 export const Route = createFileRoute("/authorize")({
 	component: AuthorizePage,
@@ -24,6 +25,7 @@ function AuthorizePage() {
 	const [chosen, setChosen] = useState<string[]>([]);
 	const [busy, setBusy] = useState(false);
 	const started = useRef(false);
+	const oauthAvailable = usePeople((people) => people.oauthAvailable);
 
 	useEffect(() => {
 		if (started.current) {
@@ -84,6 +86,19 @@ function AuthorizePage() {
 			.finally(() => setBusy(false));
 	};
 
+	if (oauthAvailable === false) {
+		return (
+			<div className="flex min-h-screen items-center justify-center p-4">
+				<div className="card w-full max-w-md bg-base-200 p-6 shadow">
+					<h1 className="card-title text-xl">Connect a program</h1>
+					<p className="mt-3">
+						Browser sign-in is turned off on this hub. Use a personal access token instead.
+					</p>
+				</div>
+			</div>
+		);
+	}
+
 	if (stage === "loading") {
 		return (
 			<div className="flex min-h-screen items-center justify-center p-4">
@@ -122,17 +137,24 @@ function AuthorizePage() {
 			<div className="card w-full max-w-md bg-base-200 p-6 shadow">
 				<h1 className="card-title text-xl">Allow {info.client_name} to connect?</h1>
 				<p className="mt-1 text-sm opacity-80">
-					{info.client_name} wants to connect to this hub from {info.redirect_host}.
+					{info.client_name} wants to connect to this hub. The sign-in answer goes to{" "}
+					{info.redirect_host}.
 				</p>
 				{info.local ? (
-					<p className="mt-1 text-sm opacity-80">The program is on this machine.</p>
+					<p className="mt-1 text-sm opacity-80">
+						The program is on this machine. Only allow this if you just started it yourself.
+					</p>
 				) : (
 					<p role="alert" className="alert alert-warning mt-3 text-sm">
 						This program is not on this machine. It will receive the sign-in code through{" "}
 						{info.redirect_host}.
 					</p>
 				)}
-				{info.workspaces.length === 0 ? (
+				{info.workspace !== null ? (
+					<p className="mt-3 text-sm">
+						Workspace: <strong>{info.workspace}</strong>
+					</p>
+				) : info.workspaces.length === 0 ? (
 					<p className="mt-3 text-sm">This account has no workspace this program can use.</p>
 				) : (
 					<div className="mt-3">
@@ -169,6 +191,9 @@ function AuthorizePage() {
 						))}
 					</div>
 				</fieldset>
+				<p className="mt-3 text-sm opacity-80">
+					You can disconnect this program later on your account page.
+				</p>
 				{problem === null ? null : (
 					<p role="alert" className="mt-3 text-sm text-error">
 						{problem}
@@ -189,7 +214,7 @@ function AuthorizePage() {
 						disabled={busy}
 						onClick={() => answer(false)}
 					>
-						Deny
+						Don't allow
 					</button>
 				</div>
 			</div>

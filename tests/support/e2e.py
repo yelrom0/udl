@@ -182,6 +182,10 @@ name = "hub"
 plugin = "sqlite"
 url = "sqlite:///{root}/hub.db"
 primary = true
+
+[hub.oauth]
+enabled = true
+registration = "open"
 """
 
 

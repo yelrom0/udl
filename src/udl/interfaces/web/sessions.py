@@ -457,9 +457,11 @@ PERSON_ALLOWED_PREFIXES: Final = (
     "/auth/account",
     "/auth/passkeys/register",
     "/auth/invite",
+    "/auth/oauth",
     "/session",
 )
-"""The routes a non-admin person's session may reach (32.4): their account and sign-out."""
+"""The routes a non-admin person's session may reach (32.4): their account, sign-out and
+OAuth consent (32.9-pages)."""
 
 
 def person_allowed(path: str) -> bool:
