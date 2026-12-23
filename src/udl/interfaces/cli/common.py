@@ -13,7 +13,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Any, NoReturn, Self
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn, Self, overload
 
 # Package Imports
 import typer
@@ -32,6 +32,7 @@ from udl.people.principals import OWNER, Principal, current_principal
 
 if TYPE_CHECKING:
     from udl.hub.operations import HubOperations
+    from udl.interfaces.remote import RemoteHubOperations, RemoteService
 
 EXIT_FAILED = 1
 EXIT_USAGE = 2
@@ -48,6 +49,8 @@ class Runtime:
     make_service: ServiceFactory
     verbosity: int  # -q: -1, -v: 1, -vv: 2...
     workspace: str | None = None  # --workspace / $UDL_WORKSPACE (on a hub; default: default)
+    hub: str | None = None  # --hub / $UDL_HUB (a logged-in hub; None: this udl)
+    hub_explicit: bool = False  # --hub / $UDL_HUB was given (not only [cli] hub)
 
     @classmethod
     def of(cls, ctx: typer.Context) -> Self:
@@ -142,12 +145,35 @@ def problems(error: ValidationError) -> str:
     )
 
 
+@overload
 def run[T](
     ctx: typer.Context,
     work: Callable[[UDLService], Awaitable[T]],
     *,
     settings: Settings | None = None,
     node: bool = False,
+    local: bool = False,
+) -> T: ...
+
+
+@overload
+def run[T](
+    ctx: typer.Context,
+    work: Callable[[RemoteService], Awaitable[T]],
+    *,
+    settings: Settings | None = None,
+    node: bool = False,
+    local: bool = False,
+) -> T: ...
+
+
+def run[T](
+    ctx: typer.Context,
+    work: Callable[..., Awaitable[T]],
+    *,
+    settings: Settings | None = None,
+    node: bool = False,
+    local: bool = False,
 ) -> T:
     """Run `work` on a service (with `settings`, else udl's), started and closed around it.
 
@@ -162,6 +188,27 @@ def run[T](
 
     async def main() -> T:
         current_caller.set(Caller.CLI)  # (for this run's context only)
+        if runtime.hub is not None and not local:
+            from udl.interfaces.remote import open_remote
+
+            workspace = runtime.workspace or "default"
+            called = current_workspace.set(workspace)
+            principal = current_principal.set(
+                Principal(
+                    kind=OWNER.kind,
+                    name=OWNER.name,
+                    workspace=workspace,
+                    via=Caller.CLI,
+                )
+            )
+            try:
+                async with open_remote(
+                    chosen, runtime.make_service, runtime.hub, runtime.workspace
+                ) as remote:
+                    return await work(remote)
+            finally:
+                current_principal.reset(principal)
+                current_workspace.reset(called)
         if not chosen.hub.enabled and runtime.workspace not in (None, "default"):
             error = not_a_hub(runtime.workspace)
             raise ConfigError(
@@ -209,9 +256,23 @@ def run[T](
     return run_async(main())
 
 
+@overload
 def run_hub[T](
     ctx: typer.Context,
     work: Callable[[HubOperations], Awaitable[T]],
+) -> T: ...
+
+
+@overload
+def run_hub[T](
+    ctx: typer.Context,
+    work: Callable[[RemoteHubOperations], Awaitable[T]],
+) -> T: ...
+
+
+def run_hub[T](
+    ctx: typer.Context,
+    work: Callable[..., Awaitable[T]],
 ) -> T:
     """Run `work` on the hub's workspace operations (a hub's own service, not a workspace's)."""
     runtime = Runtime.of(ctx)
@@ -223,6 +284,13 @@ def run_hub[T](
             Principal(kind=OWNER.kind, name=OWNER.name, via=Caller.CLI)
         )
         try:
+            if runtime.hub is not None:
+                from udl.interfaces.remote import open_remote
+
+                async with open_remote(
+                    chosen, runtime.make_service, runtime.hub, runtime.workspace
+                ) as remote:
+                    return await work(remote.hub_operations)
             if not chosen.hub.enabled:
                 raise ConfigError(
                     "This udl isn't a hub",

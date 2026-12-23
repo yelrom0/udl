@@ -38,6 +38,7 @@ from udl.interfaces.cli.commands import (
     hosts,
     hub,
     probe,
+    remote,
     secrets,
     servers,
     service,
@@ -192,6 +193,16 @@ def udl(
         ),
     ] = 0,
     quiet: Annotated[bool, typer.Option("-q", "--quiet", help="Log errors only.")] = False,
+    hub: Annotated[
+        str | None,
+        typer.Option(
+            "--hub",
+            envvar="UDL_HUB",
+            help="Talk to this logged-in hub (udl login) instead of this udl "
+            "(by default $UDL_HUB, else this udl).",
+            metavar="NAME",
+        ),
+    ] = None,
     workspace: Annotated[
         str | None,
         typer.Option(
@@ -223,6 +234,8 @@ def udl(
         make_service=make_service,
         verbosity=verbosity,
         workspace=workspace,
+        hub=hub if hub is not None else settings.cli.hub,
+        hub_explicit=hub is not None,
     )
 
 
@@ -239,6 +252,8 @@ app.add_typer(hub.app, name="hub")
 app.add_typer(workspaces.app, name="workspaces")
 app.command("serve")(servers.serve)
 app.command("mcp")(servers.mcp)
+app.command("login")(remote.login)
+app.command("logout")(remote.logout)
 app.add_typer(service.app, name="service")
 app.add_typer(browser.app, name="browser")
 app.add_typer(web.app, name="web")

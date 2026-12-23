@@ -7,12 +7,14 @@ udl serve and udl mcp: the other interfaces, served from the command line
 """
 
 # System Imports
+from dataclasses import replace
 from typing import Annotated
 
 # Package Imports
 import typer
 
 # Local Imports
+from udl.core.service import UDLService
 from udl.errors import ConfigError, UDLError
 from udl.interfaces.cli.common import EXIT_USAGE, Runtime, fail, run
 
@@ -58,12 +60,54 @@ def serve(
         fail(e)
 
 
-def mcp(ctx: typer.Context) -> None:
+def mcp(
+    ctx: typer.Context,
+    hub: Annotated[
+        str | None,
+        typer.Option(
+            "--hub",
+            envvar="UDL_HUB",
+            help="Serve a logged-in hub's operations over MCP (udl login).",
+            metavar="NAME",
+        ),
+    ] = None,
+    workspace: Annotated[
+        str | None,
+        typer.Option(
+            "--workspace",
+            "-W",
+            envvar="UDL_WORKSPACE",
+            help="On a hub: the workspace to act on (by default $UDL_WORKSPACE, else default).",
+            metavar="NAME",
+        ),
+    ] = None,
+) -> None:
     """Serve udl's MCP server on stdin and stdout, for an AI agent to run.
 
     An agent's MCP config runs it as `{"command": "udl", "args": ["mcp"]}`. Its logs go to
-    stderr."""
+    stderr. With `--hub NAME`, it serves a logged-in hub's operations as the token's user."""
     # (Imported here: the other commands start faster without the MCP SDK.)
     from udl.interfaces.mcp.server import create_server
 
-    run(ctx, lambda service: create_server(lambda: service, service.operations).run_stdio_async())
+    runtime = Runtime.of(ctx)
+    if hub is not None or workspace is not None:
+        ctx.obj = replace(
+            runtime,
+            hub=hub if hub is not None else runtime.hub,
+            workspace=workspace if workspace is not None else runtime.workspace,
+        )
+    from udl.interfaces.remote import RemoteService
+
+    async def serve(service: UDLService | RemoteService) -> None:
+        if isinstance(service, RemoteService):
+            await service.check_token()
+            server = create_server(
+                lambda: service,
+                service.operations,
+                lambda: service.hub_operations,
+            )
+        else:
+            server = create_server(lambda: service, service.operations)
+        await server.run_stdio_async()
+
+    run(ctx, serve)

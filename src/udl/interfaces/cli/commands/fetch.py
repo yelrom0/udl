@@ -296,6 +296,11 @@ def solve(
             stderr().print(f"[green]✓[/] {escape(site)} was passed")
 
     async def work(service: UDLService) -> SolveReport:
+        from udl.interfaces.remote import RemoteService
+
+        if isinstance(service, RemoteService):
+            answer = await service.call("solve_challenges", request)
+            return SolveReport.model_validate(answer.model_dump())
         return await service.fetches.solve(request.sites, told=passed)
 
     show(run(ctx, work), as_json, render.solve_report)

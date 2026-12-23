@@ -55,6 +55,7 @@ from udl.core.service import UDLService
 from udl.db.models import JsonObject
 from udl.errors import DoesNotExist, NotAllowed, UDLError
 from udl.hub.operations import HubOperations
+from udl.interfaces.remote import RemoteHubOperations, RemoteService
 from udl.people.principals import current_principal
 from udl.plugins.apps.orch.chat import PermissionAnswer
 
@@ -102,13 +103,15 @@ open; `get_account` then shows the account connected.
 # The tools' own defaults, where an agent should not get the operation's.
 _DEFAULTS: Final[dict[str, dict[str, object]]] = {"download": {"timeout": DEFAULT_WAIT}}
 
-type ServiceProvider = Callable[[], UDLService | Awaitable[UDLService]]
+type ServiceLike = UDLService | RemoteService
+type HubService = HubOperations | RemoteHubOperations
+type ServiceProvider = Callable[[], ServiceLike | Awaitable[ServiceLike]]
 """What gives the tool its service: a started service, or an awaitable of one (on a hub)."""
 
 
-async def _resolved(service: ServiceProvider) -> UDLService:
+async def _resolved(service: ServiceProvider) -> ServiceLike:
     found = service()
-    if isinstance(found, UDLService):
+    if isinstance(found, (UDLService, RemoteService)):
         return found
     return await found
 
@@ -131,7 +134,7 @@ def _request_workspace(ctx: Context) -> str | None:
 def create_server(
     service: ServiceProvider,
     operations: OperationRegistry | None = None,
-    hub_operations: Callable[[], HubOperations | None] | None = None,
+    hub_operations: Callable[[], HubService | None] | None = None,
     *,
     auth_service: ServiceProvider | None = None,
 ) -> MCPServer:
@@ -220,7 +223,7 @@ def _annotations(op: Operation) -> ToolAnnotations:
     )
 
 
-async def _as_caller(ctx: Context, service: UDLService) -> None:
+async def _as_caller(ctx: Context, service: ServiceLike) -> None:
     """Bind who the message's own request is — its session, token or API key — so a call is
     never made as whoever opened the session it belongs to.
 
@@ -228,6 +231,8 @@ async def _as_caller(ctx: Context, service: UDLService) -> None:
     another credential; the caller is therefore read from each message's own request, not from
     the session's. A transport that names no request (stdio, a test's in-process server) leaves
     whatever the caller of the server already set."""
+    if not isinstance(service, UDLService):
+        return
     try:
         raw = ctx.request_context.request
     except ValueError:  # (no request: a stdio server, where the caller is the one who started it)
@@ -279,7 +284,7 @@ def _as_prompt_answer(op: Operation, answer: BaseModel) -> BaseModel | str:
 def _tool[Q: BaseModel](
     op: Operation,
     request: type[Q],
-    run: Callable[[UDLService, Q, Context], Awaitable[BaseModel]],
+    run: Callable[[ServiceLike, Q, Context], Awaitable[BaseModel]],
     service: ServiceProvider,
     *,
     workspace_service: bool = True,
@@ -376,14 +381,16 @@ def _described(error: UDLError) -> str:
     return f"{described}\n{error.hint}" if error.hint else described
 
 
-async def _call(op: Operation, service: UDLService, request: BaseModel, ctx: Context) -> BaseModel:
+async def _call(op: Operation, service: ServiceLike, request: BaseModel, ctx: Context) -> BaseModel:
+    if isinstance(service, RemoteService):
+        return await service.call(op.name, request)
     return await op.method(service, request)
 
 
 async def _call_hub(
     op: Operation,
-    provider: Callable[[], HubOperations | None] | None,
-    service: UDLService,
+    provider: Callable[[], HubService | None] | None,
+    service: ServiceLike,
     request: BaseModel,
     ctx: Context,
 ) -> BaseModel:
@@ -398,7 +405,9 @@ async def _call_hub(
     return await found.call(op.name, request)
 
 
-async def _download(service: UDLService, request: DownloadRequest, ctx: Context) -> BaseModel:
+async def _download(service: ServiceLike, request: DownloadRequest, ctx: Context) -> BaseModel:
+    if isinstance(service, RemoteService):
+        return await service.call("download", request)
     return await service.download(request, on_event=_Progress(ctx, len(request.urls)))
 
 

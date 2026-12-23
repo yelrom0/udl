@@ -141,8 +141,15 @@ def open_browser(ctx: typer.Context) -> None:
 
 
 async def _open_browser(service: UDLService) -> None:
+    from udl.interfaces.remote import RemoteService
+
     info = await service.pair_browser(PairBrowserRequest())
     link = info.links[0]
+    if isinstance(service, RemoteService):
+        url = link if link.startswith("http") else f"{service.url}{link}"
+        if not webbrowser.open(url):
+            stdout().print(url)
+        return
     if "#" not in link:
         settings = service.settings
         base = f"http://{local_host(settings.api.host)}:{settings.api.port}"
