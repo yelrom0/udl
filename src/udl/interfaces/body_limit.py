@@ -1,8 +1,8 @@
 """Request body limits (61.8): a request's body is bounded before it is kept in memory.
 
-Routes that need no credential (`/auth/*`, `/session*`) allow 64 KB; every other route allows
-4 MB once the caller is known. The first 64 KB of a body are free; before a request may hold
-more, udl asks whether it knows the caller (a 401 with Connection: close otherwise). A
+Routes that need no credential (`/auth/*`, `/session*`, `/oauth/*`) allow 64 KB; every other
+route allows 4 MB once the caller is known. The first 64 KB of a body are free; before a request
+may hold more, udl asks whether it knows the caller (a 401 with Connection: close otherwise). A
 Content-Length over the limit is refused before a byte is read; without one (or with a wrong
 one), the bytes are counted while they are read and the reading stops at the limit.
 """
@@ -27,7 +27,12 @@ BODY_MEMORY_CAP: Final = 64 * 1024 * 1024
 
 def limit_for_path(path: str) -> int:
     """The body limit for a request path: 64 KB without a credential, 4 MB elsewhere."""
-    if path.startswith("/auth/") or path == "/session" or path.startswith("/session/"):
+    if (
+        path.startswith("/auth/")
+        or path.startswith("/oauth/")
+        or path == "/session"
+        or path.startswith("/session/")
+    ):
         return BODY_LIMIT_AUTH
     return BODY_LIMIT_OTHER
 

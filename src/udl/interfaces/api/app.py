@@ -24,7 +24,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 # Package Imports
 from fastapi import FastAPI, Request, Response, Security
@@ -56,9 +56,11 @@ from udl.interfaces.security import (
     API_KEY_HEADER,
     WORKSPACE_HEADER,
     AgentTokens,
+    api_key_of,
     workspace_in_path,
 )
 from udl.interfaces.web.app import add_web_routes
+from udl.interfaces.web.oauth import add_oauth_routes
 from udl.interfaces.web.passkeys import add_passkey_routes
 from udl.interfaces.web.people import add_people_routes
 from udl.interfaces.web.sessions import (
@@ -68,7 +70,9 @@ from udl.interfaces.web.sessions import (
     caller_known,
     renew_session_cookie,
 )
+from udl.people.oauth_server import OAuthServer
 from udl.people.principals import Principal, current_principal
+from udl.people.records import OAUTH_ACCESS_PREFIX
 from udl.people.sessions import PersonSessions
 
 log = logging.getLogger(__name__)
@@ -246,6 +250,14 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         if workspace_services is not None and person_sessions is not None
         else None
     )
+    app.state.oauth_server = (
+        OAuthServer(workspace_services.hub, settings, clock=service.clock)
+        if workspace_services is not None
+        and settings.hub.enabled
+        and settings.hub.oauth.enabled
+        and settings.hub.public_url is not None
+        else None
+    )
     # (Health checks call these by address, with any Host, and need no key: a status and no
     # other detail.)
     app.router.routes.insert(0, Route("/healthz", _health, methods=["GET"]))
@@ -271,6 +283,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     if settings.hub.enabled:
         add_passkey_routes(app, settings)  # (passkey registration and sign-in on a hub)
     add_people_routes(app, settings)  # (people sign-in, invitations and account; /auth/methods)
+    add_oauth_routes(app, settings)  # (remote MCP authorization; hub with a public URL)
     if settings.web.enabled:
         add_web_routes(app, settings)  # (the web UI at /ui, which needs no API key)
         add_session_routes(app, settings)  # (signing in, which cannot need the key)
@@ -413,6 +426,20 @@ class KeyRequired:
         self.people = people
         """The hub's people stores, so a personal token reaches /mcp as it does the API."""
 
+    def _challenge(self, scope: Scope, *, invalid_token: bool = False) -> str:
+        settings = self.settings
+        if (
+            not settings.hub.enabled
+            or not settings.hub.oauth.enabled
+            or settings.hub.public_url is None
+        ):
+            return API_KEY_HEADER
+        path = quote(str(scope.get("path", "")), safe="/")
+        base = str(settings.hub.public_url).rstrip("/")
+        metadata = f"{base}/.well-known/oauth-protected-resource{path}"
+        error = 'error="invalid_token", ' if invalid_token else ""
+        return f'Bearer {error}resource_metadata="{metadata}", scope="read write"'
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
             # (The key, a token or the owner: no page speaks MCP with a cookie. A write's origin
@@ -427,8 +454,15 @@ class KeyRequired:
                 people=self.people,
             )
         except Unauthorized as e:
+            sent = api_key_of(Request(scope).headers) or ""
             refused = JSONResponse(
-                e.to_info().model_dump(mode="json"), 401, {"WWW-Authenticate": API_KEY_HEADER}
+                e.to_info().model_dump(mode="json"),
+                401,
+                {
+                    "WWW-Authenticate": self._challenge(
+                        scope, invalid_token=sent.startswith(OAUTH_ACCESS_PREFIX)
+                    )
+                },
             )
             await refused(scope, receive, send)
             return
@@ -438,6 +472,14 @@ class KeyRequired:
             await refused(scope, receive, send)
             return
         name = current_workspace.get() or "default"
+        if (
+            self.settings.hub.enabled
+            and self.settings.hub.public_url is not None
+            and principal.workspace is not None
+            and (api_key_of(Request(scope).headers) or "").startswith(OAUTH_ACCESS_PREFIX)
+        ):
+            name = principal.workspace
+            current_workspace.set(name)
         if not self.settings.hub.enabled and name != "default":
             refused = JSONResponse(not_a_hub(name).to_info().model_dump(mode="json"), 404)
             await refused(scope, receive, send)

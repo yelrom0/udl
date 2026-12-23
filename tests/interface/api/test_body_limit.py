@@ -70,6 +70,7 @@ def _hub_settings(tmp_path: Path) -> HubSettings:
             "public_url": "http://localhost:8765",
             "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
             "workspace_db": f"sqlite:///{tmp_path}/workspaces/{{workspace}}.db",
+            "oauth": {"enabled": True},
         }
     )
 
@@ -340,7 +341,13 @@ async def _peak_rss_during(call: Callable[[], Awaitable[None]]) -> int | None:
 
 
 def test_the_limit_is_64_kb_without_a_credential_and_4_mb_elsewhere() -> None:
-    for path in ("/auth/sign-in", "/session", "/auth/invite/lookup"):
+    for path in (
+        "/auth/sign-in",
+        "/session",
+        "/auth/invite/lookup",
+        "/oauth/token",
+        "/oauth/register",
+    ):
         assert limit_for_path(path) == BODY_LIMIT_AUTH
     for path in ("/downloads", "/mcp", "/w/acme/mcp", "/sites", "/healthz"):
         assert limit_for_path(path) == BODY_LIMIT_OTHER
@@ -612,6 +619,7 @@ async def test_every_write_route_refuses_a_body_over_its_limit_before_reading(
         ("/auth/sign-in", BODY_LIMIT_AUTH),
         ("/session", BODY_LIMIT_AUTH),
         ("/auth/invite/lookup", BODY_LIMIT_AUTH),
+        ("/oauth/register", BODY_LIMIT_AUTH),
         ("/downloads", BODY_LIMIT_OTHER),
     ],
 )
@@ -642,6 +650,7 @@ async def test_the_bytes_are_counted_while_read_and_the_reading_stops_at_the_lim
         ("/auth/sign-in", BODY_LIMIT_AUTH),
         ("/session", BODY_LIMIT_AUTH),
         ("/auth/invite/lookup", BODY_LIMIT_AUTH),
+        ("/oauth/register", BODY_LIMIT_AUTH),
         ("/downloads", BODY_LIMIT_OTHER),
     ],
 )

@@ -16,11 +16,21 @@ import typer
 
 # Local Imports
 from udl.core.service import UDLService
+from udl.errors import ConfigError
 from udl.hub.init import config_lines, init_hub
 from udl.hub.operations import HubOperations, HubStatusRequest
 from udl.hub.records import Workspace
 from udl.interfaces.cli import render
-from udl.interfaces.cli.common import JsonOption, Runtime, mark, run, run_hub, show
+from udl.interfaces.cli.common import (
+    EXIT_USAGE,
+    JsonOption,
+    Runtime,
+    fail,
+    mark,
+    run,
+    run_hub,
+    show,
+)
 
 app = typer.Typer(
     help="The hub: serving many workspaces from one udl.",
@@ -46,6 +56,14 @@ def init(
     No data moves: the workspace points at the current [db] connections. Prints the [hub] and
     [hub.workspaces.<name>] lines to add to the config; udl never writes the config file."""
     runtime = Runtime.of(ctx)
+    if runtime.hub_explicit:
+        fail(
+            ConfigError(
+                "udl hub init runs on this machine, not on a hub",
+                hint="Run it without --hub or $UDL_HUB.",
+            ),
+            EXIT_USAGE,
+        )
 
     async def work(service: UDLService) -> tuple[Workspace, list[str]]:
         found, _, names = await init_hub(
@@ -56,7 +74,7 @@ def init(
         )
         return found, names
 
-    found, names = run(ctx, work, node=True)
+    found, names = run(ctx, work, node=True, local=True)
     typer.echo(config_lines(runtime.settings.hub, names, local=found.name))
 
 
