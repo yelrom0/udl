@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { expect, type Page, type Playwright, test } from "@playwright/test";
-import { SIGNED_OUT } from "./helpers";
+import { API_KEY, SIGNED_OUT } from "./helpers";
 
 /**
  * 32.9-pages: the OAuth consent and device pages on the real hub, in both themes, at 360 px and
@@ -21,13 +21,12 @@ const INITIALIZE = {
 	},
 };
 
-function hub(): { url: string; controls: string } {
+function hub(): { url: string } {
 	const port = process.env.UDL_E2E_HUB_PORT;
-	const controls = process.env.UDL_E2E_HUB_CONTROLS;
-	if (port === undefined || controls === undefined) {
+	if (port === undefined) {
 		throw new Error("the harness did not say where the hub is");
 	}
-	return { url: `http://localhost:${port}`, controls: `http://127.0.0.1:${controls}` };
+	return { url: `http://localhost:${port}` };
 }
 
 function unique(prefix: string): string {
@@ -68,15 +67,20 @@ function totp(secret: string, at = Date.now()): string {
 }
 
 async function makeInvite(email: string): Promise<string> {
-	const { controls } = hub();
-	const answer = await fetch(`${controls}/invite`, {
+	const { url } = hub();
+	const answer = await fetch(`${url}/hub/invites`, {
 		method: "POST",
-		headers: { "Content-Type": "application/json" },
+		headers: { "Content-Type": "application/json", "X-API-Key": API_KEY },
 		body: JSON.stringify({ email, workspace: "default", role: "member" }),
 	});
 	const text = await answer.text();
-	expect(answer.status, text).toBe(200);
-	return (JSON.parse(text) as { token: string }).token;
+	expect(answer.status, text).toBe(201);
+	const made = JSON.parse(text) as { link: string };
+	const token = made.link.split("#")[1];
+	if (token === undefined) {
+		throw new Error("the invitation link has no token");
+	}
+	return token;
 }
 
 async function acceptPasswordInvite(page: Page, handle: string, password: string): Promise<string> {
