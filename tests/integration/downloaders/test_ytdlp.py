@@ -14,7 +14,7 @@ from pathlib import Path
 
 # Package Imports
 import pytest
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr
 from pytest_httpserver import HTTPServer
 
 # Local Imports
@@ -27,7 +27,12 @@ from udl.plugins.downloaders.base import (
     MediaKind,
     ProbeContext,
 )
-from udl.plugins.downloaders.ytdlp import YtDlpDownloader, YtDlpOptions, progress_from_status
+from udl.plugins.downloaders.ytdlp import (
+    YtDlpDownloader,
+    YtDlpOptions,
+    progress_from_status,
+    run_worker_request,
+)
 
 
 @pytest.fixture
@@ -246,3 +251,49 @@ def test_progress_hook_statuses_become_progress(
     status: dict[str, object], progress: DownloadProgress | None
 ) -> None:
     assert progress_from_status(status) == progress
+
+
+def _trimmed(monkeypatch: pytest.MonkeyPatch, info: dict[str, object]) -> dict[str, JsonValue]:
+    def fake_extract(
+        self: YtDlpDownloader,
+        ctx: ProbeContext,
+        report: object,
+        emit_log: object = None,
+    ) -> object:
+        return info
+
+    monkeypatch.setattr(YtDlpDownloader, "extract", fake_extract)
+    payload: dict[str, JsonValue] = {
+        "action": "probe",
+        "url": "http://localhost/",
+        "headers": {},
+        "cookies": [],
+        "options": {},
+    }
+
+    def emit_progress(_progress: DownloadProgress) -> None:
+        pass
+
+    def emit_log(_level: str, _message: str) -> None:
+        pass
+
+    return run_worker_request(payload, emit_progress=emit_progress, emit_log=emit_log)
+
+
+def test_a_playlist_skips_an_unavailable_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    trimmed = _trimmed(monkeypatch, {"entries": [None, {"id": "one", "title": "One"}]})
+
+    assert trimmed == {"entries": [{"id": "one", "title": "One"}]}
+
+
+def test_a_fractional_approx_size_is_kept_as_a_whole_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trimmed = _trimmed(monkeypatch, {"filesize_approx": 1024.9})
+
+    assert trimmed == {"filesize_approx": 1024}
+
+
+def test_a_non_finite_approx_size_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _trimmed(monkeypatch, {"filesize_approx": float("nan")}) == {}
+    assert _trimmed(monkeypatch, {"filesize_approx": float("inf")}) == {}

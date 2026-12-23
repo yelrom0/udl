@@ -32,12 +32,12 @@ from udl.core.models import (
     SiteRequest,
     SuggestChainRequest,
 )
-from udl.core.service import UDLService
 from udl.db.models import Strategy
 from udl.errors import ConfigError
 from udl.interfaces.cli import render
 from udl.interfaces.cli.common import (
     EXIT_FAILED,
+    CLIService,
     JsonOption,
     parse,
     parse_url,
@@ -262,7 +262,7 @@ def import_chains(
     stay imported)."""
     texts = _chain_files(files or [])
 
-    async def import_all(service: UDLService) -> ImportedChains:
+    async def import_all(service: CLIService) -> ImportedChains:
         strategies: list[Strategy] = []
         for name, text in texts:
             try:
