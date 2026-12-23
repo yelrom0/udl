@@ -4166,12 +4166,11 @@ class Orch(AppPlugin[OrchSettings]):
         project = await self._project(request.project)
         agent = names.normalize(request.agent)
         await self._check_assignable(agent)
-        if not names.is_person(agent):
-            await self._in_subtree(agent)
+        await self._in_subtree(agent)
         held = await tasks.task(project, request.key)
-        if held is not None and held.assignee and not names.is_person(held.assignee):
-            # (A task another manager's report holds is not the caller's to move: moving it
-            # would stop that report's session, 27.8.)
+        if held is not None and held.assignee:
+            # (A task another manager's report or a person holds is not the caller's to move:
+            # moving it would stop that report's session, 27.8.)
             await self._in_subtree(held.assignee)
         await queues.assign(tasks, request.key, agent, project=project, position=request.position)
         return await self._queue(tasks, project=project, agent=agent)
@@ -4184,8 +4183,7 @@ class Orch(AppPlugin[OrchSettings]):
         tasks = stored.TaskRecords(self.records)
         project = await self._project(request.project)
         agent = names.normalize(request.agent)
-        if not names.is_person(agent):
-            await self._in_subtree(agent)
+        await self._in_subtree(agent)
         await queues.reorder(tasks, project=project, agent=agent, keys=request.keys)
         return await self._queue(tasks, project=project, agent=agent)
 
