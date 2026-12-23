@@ -57,21 +57,21 @@ def api_key_of(headers: Mapping[str, str]) -> str | None:
     hold, and the header wins when both are sent."""
     # (Both headers case-insensitively: a request's own headers are, and a plain mapping a test
     # passes may spell either as it is written.)
-    given = _header(headers, API_KEY_HEADER)
+    given = header_value(headers, API_KEY_HEADER)
     if given:
         return given
-    scheme, _, token = _header(headers, "Authorization").partition(" ")
+    scheme, _, token = (header_value(headers, "Authorization") or "").partition(" ")
     if scheme.lower() == "bearer" and token.strip():
         return token.strip()
     return None
 
 
-def _header(headers: Mapping[str, str], name: str) -> str:
-    """A header's value, whatever case it is spelled in (a request's headers are read this way)."""
+def header_value(headers: Mapping[str, str], name: str) -> str | None:
+    """A header's value, whatever case it is spelled in (None when it is not there)."""
     given = headers.get(name)
     if given is not None:
         return given
-    return next((value for key, value in headers.items() if key.lower() == name.lower()), "")
+    return next((value for key, value in headers.items() if key.lower() == name.lower()), None)
 
 
 AGENT_PREFIX: Final = "udl_agent_"

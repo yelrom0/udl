@@ -22,7 +22,7 @@ from udl.config import APISettings, Settings
 from udl.core.operations import Caller, current_caller
 from udl.core.paths import check_output_dir
 from udl.errors import NotAllowed, Unauthorized
-from udl.interfaces.security import api_key_of, authenticate
+from udl.interfaces.security import api_key_of, authenticate, header_value
 from udl.people.principals import OWNER, Principal, PrincipalKind
 
 
@@ -197,3 +197,10 @@ def test_an_agents_token_is_hashed_the_way_the_book_does_it() -> None:
     assert digest != hash_token(f"{TOKEN} ")
     assert len(digest) == 64
     assert TOKEN not in digest
+
+
+def test_a_header_is_read_in_any_spelling() -> None:
+    assert header_value({"X-API-Key": "s3cret"}, "x-api-key") == "s3cret"
+    assert header_value({"x-api-key": "s3cret"}, "X-API-Key") == "s3cret"
+    assert header_value({}, "X-API-Key") is None
+    assert header_value({"X-API-Key": ""}, "X-API-Key") == ""
