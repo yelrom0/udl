@@ -27,8 +27,8 @@ import pytest
 from support.engine import registry, settings
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
-from udl.interfaces.security import Principal as Caller
-from udl.interfaces.security import PrincipalKind, current_principal
+from udl.people.principals import Principal as Caller
+from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.orch import tokens as orch_tokens
 from udl.plugins.apps.orch.models import AgentRole
 from udl.plugins.apps.orch.plugin import Orch

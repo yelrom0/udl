@@ -368,6 +368,20 @@ def test_every_install_goes_through_the_script_that_checks_the_lock() -> None:
     assert by_hand == []
 
 
+def test_no_hint_takes_an_extra_away() -> None:
+    """Both ways of installing leave only the extras they are given: a hint for one of them alone
+    would remove the browser, which is there unless somebody left it out."""
+    install = re.compile(r"`((?:scripts/install-tool\.sh|uv sync) [^`]+)`")
+    commands = [
+        command
+        for path in sorted((ROOT / "src").rglob("*.py"))
+        for command in install.findall(path.read_text(encoding="utf-8"))
+    ]
+
+    assert commands
+    assert [c for c in commands if not re.search(r"--all-extras|\bbrowser\b", c)] == []
+
+
 def test_no_hint_installs_udl_from_pypi() -> None:
     """The `udl` on PyPI is somebody else's package: a hint that named it would have a user run a
     stranger's code."""

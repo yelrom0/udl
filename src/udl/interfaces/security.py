@@ -14,19 +14,20 @@ current_caller, and udl.core.service holds an agent to its role's operations.
 """
 
 # System Imports
+import functools
 import hmac
 import re
-from collections.abc import Mapping
-from contextvars import ContextVar
-from enum import StrEnum
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Final, Protocol, runtime_checkable
-from uuid import UUID
+
+# Package Imports
+from starlette.requests import Request
+from starlette.responses import Response
 
 # Local Imports
-from pydantic import BaseModel, ConfigDict
-
 from udl.config import Settings
-from udl.errors import Unauthorized
+from udl.errors import NotAllowed, Unauthorized
+from udl.people.principals import OWNER, Principal
 
 API_KEY_HEADER = "X-API-Key"
 """The header a request sends udl's key in (an agent's token goes in it too, or in a bearer)."""
@@ -56,21 +57,21 @@ def api_key_of(headers: Mapping[str, str]) -> str | None:
     hold, and the header wins when both are sent."""
     # (Both headers case-insensitively: a request's own headers are, and a plain mapping a test
     # passes may spell either as it is written.)
-    given = _header(headers, API_KEY_HEADER)
+    given = header_value(headers, API_KEY_HEADER)
     if given:
         return given
-    scheme, _, token = _header(headers, "Authorization").partition(" ")
+    scheme, _, token = (header_value(headers, "Authorization") or "").partition(" ")
     if scheme.lower() == "bearer" and token.strip():
         return token.strip()
     return None
 
 
-def _header(headers: Mapping[str, str], name: str) -> str:
-    """A header's value, whatever case it is spelled in (a request's headers are read this way)."""
+def header_value(headers: Mapping[str, str], name: str) -> str | None:
+    """A header's value, whatever case it is spelled in (None when it is not there)."""
     given = headers.get(name)
     if given is not None:
         return given
-    return next((value for key, value in headers.items() if key.lower() == name.lower()), "")
+    return next((value for key, value in headers.items() if key.lower() == name.lower()), None)
 
 
 AGENT_PREFIX: Final = "udl_agent_"
@@ -80,83 +81,63 @@ CHAT_PREFIX: Final = "udl_chat_"
 """What a chat's own token starts with (27.11): it reaches one chat, and nothing else."""
 
 
-class PrincipalKind(StrEnum):
-    """What kind of caller udl is answering."""
+def is_token_credential(given: str | None) -> bool:
+    """Whether `given` is one of udl's own tokens (personal, agent or chat), not a key."""
+    if given is None:
+        return False
+    from udl.people.records import TOKEN_PREFIX
 
-    OWNER = "owner"  # (the person: the API key, or a request on localhost with no key set)
-    USER = "user"  # (a person signed in to the hub's web UI with their own account)
-    AGENT = "agent"  # (an agent with its own token)
-    CHAT = "chat"  # (a chat's own token: one chat, and nothing else)
+    return given.startswith((TOKEN_PREFIX, AGENT_PREFIX, CHAT_PREFIX))
 
 
-class Principal(BaseModel):
-    """Who an operation is being run for: the server's owner, or an agent.
+def token_credential(headers: Mapping[str, str]) -> str | None:
+    """The udl token a request sends, if it sends one (ignoring any other scheme)."""
+    given = api_key_of(headers)
+    return given if is_token_credential(given) else None
 
-    An owner may call anything; an agent only what its role allows (udl.plugins.apps.orch.tokens
-    has the table), and its name is the agent it is."""
 
-    model_config = ConfigDict(frozen=True)
-
-    kind: PrincipalKind
-    name: str
-    role: str | None = None
-    """The agent's role (implementer, manager or reviewer); an owner has none."""
-    chat: UUID | None = None
-    """The chat a chat's token is for (None for an owner and for an agent)."""
-    user_id: UUID | None = None
-    """The hub user's id for a person signed in to the web UI (None for other kinds)."""
-    hub_admin: bool = False
-    """Whether a signed-in hub user is a hub admin (always False for other kinds)."""
-
-    @property
-    def is_owner(self) -> bool:
-        """Whether this is udl's owner (the person, with the server's API key)."""
-        return self.kind is PrincipalKind.OWNER
-
-    @property
-    def is_user(self) -> bool:
-        """Whether this is a person signed in with their own hub account."""
-        return self.kind is PrincipalKind.USER
-
-    @property
-    def is_hub_admin(self) -> bool:
-        """Whether this is a hub admin (the server's owner or a signed-in admin user)."""
-        return self.kind is PrincipalKind.OWNER or (
-            self.kind is PrincipalKind.USER and self.hub_admin
+def refuse_token_headers(headers: Mapping[str, str]) -> None:
+    """Refuse a token on a route that is not an operation or its stream: a token calls
+    operations and their streams, nothing else (a web sign-in or account route is a session's)."""
+    if token_credential(headers) is not None:
+        raise NotAllowed(
+            "A token may only call operations and their streams",
+            hint="Sign in with your account for the web UI, or use the owner's API key.",
         )
 
-    @property
-    def is_agent(self) -> bool:
-        """Whether this is an agent rather than udl's owner."""
-        return self.kind is PrincipalKind.AGENT
 
-    @property
-    def is_chat(self) -> bool:
-        """Whether this is a chat's own token rather than a person or an agent."""
-        return self.kind is PrincipalKind.CHAT
+def no_tokens(
+    endpoint: Callable[[Request], Awaitable[Response]],
+) -> Callable[[Request], Awaitable[Response]]:
+    """A Starlette route that refuses token headers before `endpoint` runs."""
 
+    @functools.wraps(endpoint)
+    async def guarded(request: Request) -> Response:
+        refuse_token_headers(request.headers)
+        return await endpoint(request)
 
-OWNER: Final = Principal(kind=PrincipalKind.OWNER, name="owner")
-"""The server's owner: whoever holds its API key, or anyone on localhost when it has none."""
-
-current_principal: ContextVar[Principal | None] = ContextVar("udl_current_principal", default=None)
-"""Who the operation that runs is for: set by each interface; None for udl's own Python."""
+    return guarded
 
 
 @runtime_checkable
 class AgentTokens(Protocol):
     """Where a token is looked up: orch's AgentToken records, through its book."""
 
-    async def principal_for(self, token: str) -> Principal | None:
-        """The agent whose token this is, or None when no token of udl's is it."""
+    async def principal_for(self, token: str, *, touch: bool = True) -> Principal | None:
+        """The agent whose token this is, or None when no token of udl's is it. `touch=False`
+        only checks: it notes no use."""
         ...
 
 
 async def authenticate(
-    settings: Settings, given: str | None, tokens: AgentTokens | None = None
+    settings: Settings,
+    given: str | None,
+    tokens: AgentTokens | None = None,
+    *,
+    touch: bool = True,
 ) -> Principal:
     """Who a request is: the server's owner (its API key, or nothing when it has none), or an
-    agent with its own token.
+    agent with its own token. `touch=False` only checks: no token use is noted.
 
     Raises Unauthorized for a key that is not the server's, and for a token udl does not know
     (one it rotated, or never issued)."""
@@ -166,7 +147,7 @@ async def authenticate(
                 "That is a token udl issues, and this udl keeps none",
                 hint="An owner issues one with `udl orch issue-token <agent>`.",
             )
-        found = await tokens.principal_for(given)
+        found = await tokens.principal_for(given, touch=touch)
         if found is None:
             # (Which kind it was, from its prefix: a person reading it can tell what to do.)
             if given.startswith(CHAT_PREFIX):
@@ -180,9 +161,15 @@ async def authenticate(
             )
         return found
     expected = settings.api.api_key
-    if expected is not None and (
-        given is None
-        or not hmac.compare_digest(given.encode(), expected.get_secret_value().encode())
+    if expected is None:
+        if settings.hub.enabled:
+            raise Unauthorized(
+                "This hub needs a credential: sign in, or send a token or API key",
+                hint="Sign in at /ui/login, send a personal token or agent token, or the API key.",
+            )
+        return OWNER
+    if given is None or not hmac.compare_digest(
+        given.encode(), expected.get_secret_value().encode()
     ):
         raise Unauthorized(
             f"This udl server needs its API key, in the {API_KEY_HEADER} header",

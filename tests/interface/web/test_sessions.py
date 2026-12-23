@@ -33,13 +33,13 @@ from support.interfaces import A, Harness
 from udl.config import APISettings, WebSettings
 from udl.errors import NotAllowed
 from udl.interfaces.api.app import create_app
-from udl.interfaces.security import Principal, PrincipalKind, current_principal
 from udl.interfaces.web.sessions import (
     CSRF_HEADER,
     SESSION_COOKIE,
     SessionStore,
     authenticate,
 )
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.records import Agent as AgentRecord
 from udl.plugins.apps.orch.records import AgentRecords

@@ -7,10 +7,12 @@ What the routes share: the app's service, and the docs each route takes from its
 """
 
 # System Imports
+from collections.abc import Mapping
 from typing import Annotated, Any
 
 # Package Imports
 from fastapi import Depends, Request
+from pydantic import BaseModel
 
 # Local Imports
 from udl.core.operations import Operation, current_workspace, operations
@@ -33,6 +35,21 @@ async def service(request: Request) -> UDLService:
 
 
 ServiceDep = Annotated[UDLService, Depends(service)]
+
+
+async def call_as[T: BaseModel](
+    service: UDLService,
+    name: str,
+    request: BaseModel | Mapping[str, Any],
+    model: type[T],
+) -> T:
+    """Run the operation `name` through `service.call` and give its answer as `model`."""
+    answer = await service.call(name, request)
+    if not isinstance(answer, model):
+        raise TypeError(
+            f"The {name} operation answered a {type(answer).__name__}, not {model.__name__}"
+        )
+    return answer
 
 
 async def hub_service(request: Request) -> HubOperations:

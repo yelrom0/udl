@@ -1,0 +1,304 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as api from "./api";
+import { PeopleError } from "./api";
+
+function answer(status: number, body: unknown): Response {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { "Content-Type": "application/json" },
+	});
+}
+
+function serve(status: number, body: unknown): void {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async () => answer(status, body)),
+	);
+}
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
+
+const account = {
+	user: {
+		handle: "alice",
+		display_name: "Alice",
+		email: null,
+		status: "active",
+		hub_admin: false,
+		default_workspace: null,
+	},
+	memberships: [{ workspace: "default", role: "member" }],
+	passkeys: [
+		{
+			id: "p1",
+			credential_id: "c1",
+			name: "Laptop",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 0,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		},
+	],
+	has_password: true,
+	recovery_codes_left: 8,
+	totp: { configured: true, confirmed: true },
+	sessions: [
+		{
+			id: "s1",
+			ip: "127.0.0.1",
+			user_agent: "Firefox",
+			created_at: "2026-01-01T00:00:00Z",
+			last_seen_at: "2026-01-01T01:00:00Z",
+			expires_at: "2026-01-01T12:00:00Z",
+			current: true,
+		},
+	],
+	tokens: [
+		{
+			id: "t1",
+			name: "Laptop",
+			prefix: "udl_pat_12345678",
+			scopes: ["read"],
+			workspaces: null,
+			created_at: "2026-01-01T00:00:00Z",
+			expires_at: "2026-04-01T00:00:00Z",
+			last_used_at: null,
+		},
+	],
+};
+
+describe("people API answers", () => {
+	it("says when udl could not be reached", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				throw new Error("offline");
+			}),
+		);
+		await expect(api.getAccount()).rejects.toThrow(
+			"udl could not be reached. Check that it is running, then try again.",
+		);
+	});
+
+	it("reads a non-JSON error body as no message", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("oops", { status: 500 })),
+		);
+		await expect(api.getAccount()).rejects.toThrow("udl answered 500 without a message.");
+
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("slow down", { status: 429 })),
+		);
+		await expect(api.getAccount()).rejects.toThrow("Too many attempts; try again later.");
+	});
+
+	it("carries the server's message, hint and retry time", async () => {
+		serve(403, { detail: "No entry", hint: "Ask an admin", retry_after: 1.2 });
+		await expect(api.getAccount()).rejects.toMatchObject({
+			message: "No entry (Ask an admin) Try again in 2 seconds.",
+			status: 403,
+			retryAfter: 1.2,
+		});
+
+		serve(401, { message: "Just no", hint: "", retry_after: 0 });
+		await expect(api.getAccount()).rejects.toMatchObject({
+			message: "Just no",
+			retryAfter: 0,
+		});
+
+		serve(400, { detail: "Bad thing", hint: 42 });
+		await expect(api.getAccount()).rejects.toMatchObject({ message: "Bad thing" });
+
+		serve(400, { detail: 42 });
+		await expect(api.getAccount()).rejects.toThrow("udl answered 400 without a message.");
+
+		serve(400, ["not", "an", "object"]);
+		await expect(api.getAccount()).rejects.toThrow("udl answered 400 without a message.");
+	});
+
+	it("describes errors as the server said them", () => {
+		expect(api.said(new PeopleError("Nope"))).toBe("Nope");
+		expect(api.said("just text")).toBe("just text");
+	});
+
+	it("sends GET without a body and POST with JSON and the CSRF header", async () => {
+		const calls: Array<{
+			method: string | undefined;
+			body: string | undefined;
+			headers: Record<string, string> | undefined;
+		}> = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (path: string, init?: RequestInit) => {
+				calls.push({
+					method: init?.method,
+					body: typeof init?.body === "string" ? init.body : undefined,
+					headers: init?.headers as Record<string, string>,
+				});
+				return answer(200, path === "/auth/account" ? account : { options: {} });
+			}),
+		);
+		await api.getAccount();
+		await api.passkeySignInOptions("");
+		await api.passkeySignInOptions("alice");
+
+		expect(calls[0]).toMatchObject({ method: "GET", headers: {} });
+		expect(calls[0]?.body).toBeUndefined();
+		expect(calls[1]?.body).toBe("{}");
+		expect(calls[1]?.headers).toEqual({
+			"Content-Type": "application/json",
+			"X-UDL-CSRF": "1",
+		});
+		expect(calls[2]?.body).toBe('{"user":"alice"}');
+	});
+});
+
+describe("reading what udl answers", () => {
+	it("accepts an account with null email, null workspace and null workspaces", async () => {
+		serve(200, account);
+		const read = await api.getAccount();
+		expect(read.user.email).toBeNull();
+		expect(read.tokens[0]?.workspaces).toBeNull();
+
+		serve(200, {
+			...account,
+			tokens: [
+				{ ...account.tokens[0], workspaces: ["a", "b"] },
+				{ ...account.tokens[0], workspaces: undefined },
+			],
+		});
+		const withWorkspaces = await api.getAccount();
+		expect(withWorkspaces.tokens[0]?.workspaces).toEqual(["a", "b"]);
+		expect(withWorkspaces.tokens[1]?.workspaces).toBeNull();
+	});
+
+	it("refuses an answer that is not the shape it promises", async () => {
+		const bad: Array<(value: Record<string, unknown>) => void> = [
+			(value) => {
+				value.user = null;
+			},
+			(value) => {
+				(value.user as Record<string, unknown>).handle = 1;
+			},
+			(value) => {
+				(value.user as Record<string, unknown>).email = 2;
+			},
+			(value) => {
+				(value.user as Record<string, unknown>).hub_admin = "yes";
+			},
+			(value) => {
+				(value.user as Record<string, unknown>).default_workspace = 3;
+			},
+			(value) => {
+				value.memberships = null;
+			},
+			(value) => {
+				value.memberships = [null];
+			},
+			(value) => {
+				value.passkeys = null;
+			},
+			(value) => {
+				value.passkeys = [{ id: 1 }];
+			},
+			(value) => {
+				value.passkeys = [{ ...(account.passkeys[0] as object), transports: null }];
+			},
+			(value) => {
+				value.passkeys = [{ ...(account.passkeys[0] as object), sign_count: "1" }];
+			},
+			(value) => {
+				value.passkeys = [{ ...(account.passkeys[0] as object), last_used_at: 5 }];
+			},
+			(value) => {
+				value.has_password = 1;
+			},
+			(value) => {
+				value.recovery_codes_left = "8";
+			},
+			(value) => {
+				value.totp = null;
+			},
+			(value) => {
+				value.totp = { configured: 1, confirmed: true };
+			},
+			(value) => {
+				value.sessions = null;
+			},
+			(value) => {
+				value.sessions = [{ ...(account.sessions[0] as object), ip: 1 }];
+			},
+			(value) => {
+				value.tokens = null;
+			},
+			(value) => {
+				value.tokens = [{ ...(account.tokens[0] as object), id: 1 }];
+			},
+			(value) => {
+				value.tokens = [{ ...(account.tokens[0] as object), scopes: [1] }];
+			},
+			(value) => {
+				value.tokens = [{ ...(account.tokens[0] as object), workspaces: 5 }];
+			},
+		];
+		for (const mutate of bad) {
+			const copy = JSON.parse(JSON.stringify(account)) as Record<string, unknown>;
+			mutate(copy);
+			serve(200, copy);
+			await expect(api.getAccount()).rejects.toThrow("udl gave an unexpected answer");
+		}
+	});
+
+	it("refuses malformed invitation answers", async () => {
+		serve(200, null);
+		await expect(api.lookupInvite("t")).rejects.toThrow("unexpected answer (invite)");
+
+		serve(200, { workspace: 1 });
+		await expect(api.lookupInvite("t")).rejects.toThrow("unexpected answer (workspace)");
+
+		serve(200, { secret: 1 });
+		await expect(api.startPasswordInvite("t")).rejects.toThrow("unexpected answer (secret)");
+
+		serve(200, { user: "bob", workspace: "w", role: "r", recovery_codes: [1] });
+		await expect(
+			api.acceptPasswordInvite({
+				token: "t",
+				handle: "bob",
+				display_name: "Bob",
+				password: "longenough",
+				code: "123456",
+			}),
+		).rejects.toThrow("unexpected answer (recovery codes)");
+
+		serve(200, { user: 1 });
+		await expect(api.startPasskeyInvite("t", "bob", "Bob")).rejects.toThrow(
+			"unexpected answer (user)",
+		);
+
+		serve(200, { challenge: "x" });
+		expect(await api.passkeySignInOptions("alice")).toEqual({ challenge: "x" });
+		expect(await api.registerPasskeyOptions("alice")).toEqual({ challenge: "x" });
+
+		serve(200, { ended_sessions: "1" });
+		await expect(api.changePassword("a", "b")).rejects.toThrow(
+			"unexpected answer (ended_sessions)",
+		);
+
+		serve(200, { secret: "s", recovery_codes: [1] });
+		await expect(api.startTotpSetup(null)).rejects.toThrow("unexpected answer (recovery codes)");
+
+		serve(200, { ended_sessions: 2 });
+		expect(await api.endOtherSessions()).toBe(2);
+
+		serve(200, { token: "t", access_token: { ...account.tokens[0], id: 1 } });
+		await expect(
+			api.createToken({ name: "n", scopes: ["read"], workspaces: null, expires_at: null }),
+		).rejects.toThrow("unexpected answer (token id)");
+	});
+});

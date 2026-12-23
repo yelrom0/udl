@@ -61,7 +61,7 @@ from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
-from udl.interfaces.security import Principal, PrincipalKind, current_principal
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.databases.memory import MemoryDatabase
 from udl.plugins.databases.sqlite import SQLitePlugin
@@ -168,6 +168,8 @@ class Hub:
             made.router.lifespan_context(made),
             httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
         ):
+            if self.settings.api.api_key is not None:
+                client.headers["X-API-Key"] = self.settings.api.api_key.get_secret_value()
             yield client
 
 
@@ -181,7 +183,7 @@ async def wait_until(check: Callable[[], bool], *, limit: float = 10.0) -> None:
 
 @pytest.fixture
 async def hub(tmp_path: Path) -> Hub:
-    found = Hub(tmp_path)
+    found = Hub(tmp_path, api_key="s3cret")
     await found.seed()
     return found
 
@@ -696,7 +698,7 @@ async def _mcp_call(
 async def test_mcp_hub_tools_need_no_default_workspace_and_never_open_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    hub = Hub(tmp_path)
+    hub = Hub(tmp_path, api_key="s3cret")
     opened: list[str] = []
 
     async def fail_get(self: WorkspaceServices, name: str) -> UDLService:
@@ -1140,7 +1142,7 @@ def _runtime_active(app: FastAPI | None, name: str) -> bool:
 async def test_the_hub_status_names_each_workspace_and_its_runtime_through_all_three(
     tmp_path: Path,
 ) -> None:
-    hub = Hub(tmp_path, automations_enabled=True)
+    hub = Hub(tmp_path, api_key="s3cret", automations_enabled=True)
     await hub.seed()
     async with await hub.services() as services:
         await services.hub.upsert_record(Workspace(name="acme"))
@@ -1204,7 +1206,7 @@ async def test_the_hub_status_names_each_workspace_and_its_runtime_through_all_t
 async def test_the_hub_status_shows_a_broken_workspace_without_stopping_the_others(
     tmp_path: Path,
 ) -> None:
-    hub = Hub(tmp_path, automations_enabled=True)
+    hub = Hub(tmp_path, api_key="s3cret", automations_enabled=True)
     await hub.seed()
     broken = tmp_path / "not-a-file"
     broken.mkdir()
@@ -1264,7 +1266,7 @@ async def test_the_hub_status_reports_a_hub_database_that_cannot_be_read(tmp_pat
 
 
 async def test_get_status_in_a_workspace_names_no_other_workspace(tmp_path: Path) -> None:
-    hub = Hub(tmp_path)
+    hub = Hub(tmp_path, api_key="s3cret")
     await hub.seed()
     async with await hub.services() as services:
         await services.hub.upsert_record(Workspace(name="acme"))

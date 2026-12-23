@@ -27,6 +27,7 @@ from udl.core.operations import (
     OperationHints,
     OperationMethod,
     OperationRegistry,
+    needs_local_run,
     operations,
     route,
 )
@@ -686,4 +687,43 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "pair_browser": False,
         "list_browsers": False,
         "forget_browser": False,
+    }
+
+
+def test_every_local_operation_says_whether_it_needs_local_run() -> None:
+    # local.run: on a hub, udl's own local operations need it as well as their own permission;
+    # a plugin's local operations (orch) keep their own permissions. Every local operation is
+    # listed here so a new one has to choose.
+    ops = OperationRegistry.discover(PluginRegistry.discover(Settings().plugin_dirs))
+    assert {
+        name: needs_local_run(ops.get(name)) for name in ops.names() if ops.get(name).hints.local
+    } == {
+        "download": True,
+        "probe_url": True,
+        "suggest_chain": True,
+        "test_chain": True,
+        "list_scripts": True,
+        "list_hosts": True,
+        "set_host": True,
+        "delete_host": True,
+        "check_host": True,
+        "fetch_pages": True,
+        "solve_challenges": True,
+        "retry_fetch": True,
+        "import_cookies": True,
+        "list_cookies": True,
+        "delete_cookies": True,
+        "orch_push": False,
+        "orch_list_runners": False,
+        "orch_runner_install": False,
+        "orch_runner_setup": False,
+        "orch_runner_login": False,
+        "orch_runner_login_reply": False,
+        "orch_runner_login_status": False,
+        "orch_runner_logout": False,
+        "orch_host_health": False,
+        "orch_import_plan": False,
+        "orch_chat_start": False,
+        "orch_chat_send": False,
+        "orch_chat_permission": False,
     }

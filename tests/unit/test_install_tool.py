@@ -82,6 +82,8 @@ def test_the_locked_packages_are_checked_before_udl_is_installed(install: Instal
     assert tool[:2] == ["tool", "install"]
     # (Only what was just checked: nothing comes from the network any more.)
     assert "--offline" in tool
+    # (The udl that is there is replaced, also when uv takes it for up to date.)
+    assert "--reinstall" in tool
     assert tool[tool.index("--constraints") + 1] == constraints
     assert tool[tool.index("--editable") + 1] == ".[browser]"
 

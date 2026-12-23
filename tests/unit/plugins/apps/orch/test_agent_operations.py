@@ -35,7 +35,7 @@ from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, InUse, NotAllowed, PluginFailed
-from udl.interfaces.security import Principal, PrincipalKind, current_principal
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import dispatcher
 from udl.plugins.apps.orch.agents import (
@@ -146,22 +146,36 @@ def test_orch_offers_the_agents_operations() -> None:
     assert [name for name in offered if name in AGENT_OPERATIONS] == AGENT_OPERATIONS
     # (Reading is reading; setting an agent and deleting one are the owner's, and a pause is
     # idempotent: pausing a paused agent is not an error.)
-    assert offered["list_agents"].hints == OperationHints(read_only=True, resource=project_resource)
-    assert offered["get_agent"].hints == OperationHints(read_only=True)
-    assert offered["get_session"].hints == OperationHints(
-        admin=True, read_only=True, permission="sessions.read"
+    assert offered["list_agents"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(read_only=True, resource=project_resource)
+    assert offered["get_agent"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        read_only=True
     )
-    assert offered["set_agent"].hints == OperationHints(admin=True, idempotent=True)
-    assert offered["delete_agent"].hints == OperationHints(
-        admin=True, destructive=True, idempotent=True
+    assert offered["get_session"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(admin=True, read_only=True, permission="sessions.read")
+    assert offered["set_agent"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        admin=True, idempotent=True
     )
+    assert offered["delete_agent"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(admin=True, destructive=True, idempotent=True)
     # (Pausing, resuming, stopping a session and reading its transcript are the owner's: an
     # agent's role table admits every non-admin orch_* operation, and these are not its own.)
-    assert offered["pause_agent"].hints == OperationHints(admin=True, idempotent=True)
-    assert offered["resume_agent"].hints == OperationHints(admin=True, idempotent=True)
-    assert offered["stop_session"].hints == OperationHints(admin=True, destructive=True)
+    assert offered["pause_agent"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(admin=True, idempotent=True)
+    assert offered["resume_agent"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(admin=True, idempotent=True)
+    assert offered["stop_session"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(admin=True, destructive=True)
     # (A turn reaches a harness on a host: that is what the open world is.)
-    assert offered["send"].hints == OperationHints(open_world=True)
+    assert offered["send"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        open_world=True
+    )
 
 
 async def test_the_operations_are_offered_as_orch_s(tmp_path: Path) -> None:

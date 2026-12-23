@@ -96,7 +96,9 @@ def test_a_workflow_pins_its_actions_by_commit_and_names_the_release(path: Path)
     assert actions
     assert [uses for uses in actions if not ACTION.fullmatch(uses)] == []
     # (A commit says nothing to a reader, so its release stands beside it.)
-    unnamed = [uses for uses in actions if not re.search(rf"{uses}  # v\d+\.\d+\.\d+\n", text)]
+    unnamed = [
+        uses for uses in actions if not re.search(rf"{re.escape(uses)}  # v\d+\.\d+\.\d+\n", text)
+    ]
     assert unnamed == []
 
 

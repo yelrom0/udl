@@ -98,6 +98,7 @@ def test_the_catalogue_has_the_named_and_area_permissions(registry: OperationReg
         "workspace.delete",
         "workspace.owners",
         "hub.admin",
+        "local.run",
     ):
         assert name in found, name
         assert found[name].title
@@ -207,6 +208,7 @@ def test_owner_may_do_everything_in_the_workspace_but_is_not_hub_admin() -> None
     assert evaluate(owner, "workspace.delete", "workspace").allowed
     assert evaluate(owner, "workspace.owners", "workspace").allowed
     assert evaluate(owner, "orch.write", "project:alpha").allowed
+    assert evaluate(owner, "local.run", "workspace").allowed
     assert not evaluate(owner, "hub.admin", "workspace").allowed
 
 
@@ -217,6 +219,7 @@ def test_admin_has_admin_but_not_workspace_deletion_owners_or_hub_admin() -> Non
     assert evaluate(admin, "decide.answer", "project:alpha").allowed
     assert evaluate(admin, "sessions.read", "workspace").allowed
     assert evaluate(admin, "pages.publish", "workspace").allowed
+    assert evaluate(admin, "local.run", "workspace").allowed
     assert not evaluate(admin, "workspace.delete", "workspace").allowed
     assert not evaluate(admin, "workspace.owners", "workspace").allowed
     assert not evaluate(admin, "hub.admin", "workspace").allowed
@@ -227,6 +230,7 @@ def test_member_has_read_write_and_only_what_projects_give() -> None:
 
     assert evaluate(member, "downloads.read", "workspace").allowed
     assert evaluate(member, "downloads.write", "workspace").allowed
+    assert not evaluate(member, "local.run", "workspace").allowed
     assert not evaluate(member, "downloads.admin", "workspace").allowed
     assert not evaluate(member, "orch.admin", "workspace").allowed
     assert not evaluate(member, "decide.answer", "project:alpha").allowed
@@ -241,6 +245,7 @@ def test_guest_alone_gets_nothing() -> None:
     assert not evaluate(guest, "orch.read", "project:alpha").allowed
     assert not evaluate(guest, "orch.read", "workspace").allowed
     assert not evaluate(guest, "downloads.read", "workspace").allowed
+    assert not evaluate(guest, "local.run", "workspace").allowed
 
 
 def test_project_statements_are_bound_to_one_project() -> None:

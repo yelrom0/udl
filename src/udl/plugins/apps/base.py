@@ -47,6 +47,7 @@ from udl.core.operations import APISpec, CLISpec, Operation, OperationHints, UIS
 from udl.db.models import JsonObject
 from udl.db.records import Record, RecordQuery
 from udl.errors import PluginError
+from udl.people.policy import Statement
 from udl.plugins.requirements import Requirement
 from udl.plugins.secrets.base import SecretStore
 from udl.plugins.ui.base import UIBundle
@@ -423,6 +424,18 @@ class AppPlugin[S: AppSettings](ABC):
         """The kinds of record it defines (each of which registers itself as its module is
         imported): for the record contract suite to run over them."""
         return ()
+
+    @classmethod
+    async def person_statements(cls, *, records: AppRecords, user: str) -> tuple[Statement, ...]:
+        """The statements `user` has through this app's records in one workspace (32.7): e.g.
+        a project role's permissions. The default gives none."""
+        return ()
+
+    @classmethod
+    async def person_removed(cls, *, records: AppRecords, user: str) -> None:
+        """Forget what this app's records say about `user` when they leave a workspace or their
+        account is deleted (32.7): old project roles must not come back with a new invitation."""
+        return
 
     @classmethod
     def operations(cls) -> list[Operation]:
