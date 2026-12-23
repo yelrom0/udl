@@ -270,7 +270,7 @@ async def test_my_task_brings_what_the_agent_is_told_before_it_starts(
             owner=task.id,
             note_kind=NoteKind.DECISION,
             text="It is a table, not a list.",
-            author="human:claude",
+            author="user:claude",
         )
     )
     await assign(service, "F-1.1", "ernie-c")
@@ -285,7 +285,7 @@ async def test_my_task_brings_what_the_agent_is_told_before_it_starts(
         (note.note_kind, note.text, note.author)
         for note in found.notes
         if note.note_kind == NoteKind.DECISION
-    ] == [("decision", "It is a table, not a list.", "human:claude")]
+    ] == [("decision", "It is a table, not a list.", "user:claude")]
 
 
 # ---------------------------------------------------------------------------------------------

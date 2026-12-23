@@ -573,7 +573,7 @@
                 "type": "null"
               }
             ],
-            "description": "The person it is for (`human:<name>`), or None for whoever picks it up.",
+            "description": "The person it is for (`user:<handle>`), or None for whoever picks it up.",
             "title": "Assignee"
           },
           "key": {
@@ -1706,7 +1706,7 @@
         "description": "Assigning a task to an agent, at the end of its queue or at a position in it.",
         "properties": {
           "agent": {
-            "description": "Who takes it: an agent's name, or `human:<name>` for a person's task.",
+            "description": "Who takes it: an agent's name, or `user:<handle>` for a person's task.",
             "title": "Agent",
             "type": "string"
           },
@@ -2464,7 +2464,7 @@
             "type": "string"
           },
           "owner": {
-            "description": "Whose it is (`human:<name>`).",
+            "description": "Whose it is (`user:<handle>`).",
             "title": "Owner",
             "type": "string"
           },
@@ -8001,7 +8001,7 @@
         "properties": {
           "added_by": {
             "default": "",
-            "description": "Who added it (an agent, `human:<name>`, or `scan`).",
+            "description": "Who added it (an agent, `user:<handle>`, or `scan`).",
             "maxLength": 2000,
             "title": "Added By",
             "type": "string"
@@ -8101,7 +8101,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only the actions of this person (`human:<name>`).",
+            "description": "Only the actions of this person (`user:<handle>`).",
             "title": "Assignee"
           },
           "project": {
@@ -8283,7 +8283,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only the tasks of this agent (or `human:<name>`).",
+            "description": "Only the tasks of this agent (or `user:<handle>`).",
             "title": "Assignee"
           },
           "feature": {
@@ -9108,7 +9108,7 @@
           },
           "author": {
             "default": "",
-            "description": "Who said it: an agent's name, `human:<name>`, or `udl`.",
+            "description": "Who said it: an agent's name, `user:<handle>`, or `udl`.",
             "title": "Author",
             "type": "string"
           },
@@ -9227,7 +9227,7 @@
             "type": "string"
           },
           "author": {
-            "description": "Who wrote it: an agent's name, `human:<name>`, or `udl`.",
+            "description": "Who wrote it: an agent's name, `user:<handle>`, or `udl`.",
             "title": "Author",
             "type": "string"
           },
@@ -9255,7 +9255,7 @@
         "description": "Asking what an agent is to work next.",
         "properties": {
           "agent": {
-            "description": "Whose queue it is: an agent's name, or `human:<name>`.",
+            "description": "Whose queue it is: an agent's name, or `user:<handle>`.",
             "title": "Agent",
             "type": "string"
           },
@@ -9391,7 +9391,7 @@
           },
           "author": {
             "default": "udl",
-            "description": "Who wrote it: an agent, `human:<name>`, or `udl`.",
+            "description": "Who wrote it: an agent, `user:<handle>`, or `udl`.",
             "maxLength": 2000,
             "title": "Author",
             "type": "string"
@@ -11187,12 +11187,12 @@
                 "type": "null"
               }
             ],
-            "description": "Who answered it: an agent's name, or `human:<name>`.",
+            "description": "Who answered it: an agent's name, or `user:<handle>`.",
             "title": "Answered By"
           },
           "asked_by": {
             "default": "",
-            "description": "Who asked it: an agent's name, or `human:<name>`.",
+            "description": "Who asked it: an agent's name, or `user:<handle>`.",
             "title": "Asked By",
             "type": "string"
           },
@@ -11332,7 +11332,7 @@
                 "type": "null"
               }
             ],
-            "description": "An agent's name, or `human:<name>`; None while it is nobody's.",
+            "description": "An agent's name, or `user:<handle>`; None while it is nobody's.",
             "title": "Assignee"
           },
           "feature": {
@@ -11404,7 +11404,7 @@
         "description": "Asking what an agent's queue is.",
         "properties": {
           "agent": {
-            "description": "Whose queue it is: an agent's name, or `human:<name>`.",
+            "description": "Whose queue it is: an agent's name, or `user:<handle>`.",
             "title": "Agent",
             "type": "string"
           },
@@ -11709,7 +11709,7 @@
         "description": "Setting an agent's queue to exactly these keys, in this order.",
         "properties": {
           "agent": {
-            "description": "Whose queue it is: an agent's name, or `human:<name>`.",
+            "description": "Whose queue it is: an agent's name, or `user:<handle>`.",
             "title": "Agent",
             "type": "string"
           },
@@ -14326,7 +14326,7 @@
                 "type": "null"
               }
             ],
-            "description": "The person it is for (`human:<name>`).",
+            "description": "The person it is for (`user:<handle>`).",
             "title": "Assignee"
           },
           "project": {
@@ -16927,7 +16927,7 @@
                 "type": "null"
               }
             ],
-            "description": "An agent's name, or `human:<name>`; None while it is nobody's.",
+            "description": "An agent's name, or `user:<handle>`; None while it is nobody's.",
             "title": "Assignee"
           },
           "blocked_on": {
@@ -17174,7 +17174,7 @@
         "description": "One agent's queue: the tasks it is on, in the order it works them.",
         "properties": {
           "agent": {
-            "description": "Whose queue it is: an agent's name, or `human:<name>`.",
+            "description": "Whose queue it is: an agent's name, or `user:<handle>`.",
             "title": "Agent",
             "type": "string"
           },
@@ -27174,7 +27174,7 @@
     },
     "/plugins/orch/assign": {
       "post": {
-        "description": "Assign a task to an agent: it joins that agent's queue (at its end, or at a position).\n\nA task another agent holds leaves that agent's queue, and a system note says who must\nstop. A person's task is assigned to `human:<name>` (28.2's To action), never to an\nagent. The answer is the agent's queue, in the order it will work it.",
+        "description": "Assign a task to an agent: it joins that agent's queue (at its end, or at a position).\n\nA task another agent holds leaves that agent's queue, and a system note says who must\nstop. A person's task is assigned to `user:<handle>` (28.2's To action), never to an\nagent. The answer is the agent's queue, in the order it will work it.",
         "operationId": "orch_assign",
         "requestBody": {
           "content": {
@@ -29405,7 +29405,7 @@
     },
     "/plugins/orch/get_queue": {
       "post": {
-        "description": "What an agent's queue is: its tasks, in the order it will work them.\n\nA person's own list is asked for the same way, by `human:<name>`.",
+        "description": "What an agent's queue is: its tasks, in the order it will work them.\n\nA person's own list is asked for the same way, by `user:<handle>`.",
         "operationId": "orch_get_queue",
         "requestBody": {
           "content": {

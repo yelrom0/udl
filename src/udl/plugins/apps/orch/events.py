@@ -92,7 +92,7 @@ class TaskChanged(_Model):
     to: str
     """The state it is in now."""
     by: str = "udl"
-    """Who moved it: an agent's name, `human:<name>`, or `udl`."""
+    """Who moved it: an agent's name, `user:<handle>`, or `udl`."""
 
 
 class TaskBlocked(_Model):
@@ -118,7 +118,7 @@ class QuestionAsked(_Model):
     blocking: bool = False
     """Whether the task waits for the answer."""
     asked_by: str = ""
-    """Who asked it: an agent's name, or `human:<name>`."""
+    """Who asked it: an agent's name, or `user:<handle>`."""
     to: str = "humans"
     """Who it is asked of: an agent's name (its manager), or `humans`."""
 
@@ -133,7 +133,7 @@ class QuestionAnswered(_Model):
     task: str = ""
     """The task it was asked in, when it was asked in one."""
     by: str = ""
-    """Who answered it: an agent's name, or `human:<name>`."""
+    """Who answered it: an agent's name, or `user:<handle>`."""
     answer: str = ""
     """What the answer says."""
 
@@ -150,7 +150,7 @@ class ActionNeeded(_Model):
     when: str = "now"
     """When it is due: `now`, `after` a task, or `later`."""
     assignee: str = ""
-    """The person it is for (`human:<name>`), when it is for one."""
+    """The person it is for (`user:<handle>`), when it is for one."""
 
 
 class AgentIdle(_Model):
@@ -220,7 +220,7 @@ QUESTION_ANSWERED: Final = EventType(
     data=QuestionAnswered,
     summary="A question was answered",
     example=QuestionAnswered(
-        project="udl", question="Q-1", task="28.5", by="human:claude", answer="The first one."
+        project="udl", question="Q-1", task="28.5", by="user:claude", answer="The first one."
     ),
     subject=lambda event: f"Question {event.question} answered by {event.by}",
     source="orch",
@@ -232,7 +232,7 @@ ACTION_NEEDED: Final = EventType(
     data=ActionNeeded,
     summary="Something only a person can do is needed",
     example=ActionNeeded(
-        project="udl", action="A-1", task="28.5", when="now", assignee="human:claude"
+        project="udl", action="A-1", task="28.5", when="now", assignee="user:claude"
     ),
     subject=lambda event: f"Action {event.action} is {event.when}: {event.assignee or 'anyone'}",
     source="orch",

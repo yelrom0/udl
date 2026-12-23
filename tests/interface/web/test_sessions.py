@@ -485,7 +485,7 @@ async def test_a_chat_principal_is_refused_pair_browser(tmp_path: Path) -> None:
     harness = secured(tmp_path)
     async with harness.service() as service:
         current_principal.set(
-            Principal(kind=PrincipalKind.CHAT, name="human:owner", chat=UUID(int=1))
+            Principal(kind=PrincipalKind.CHAT, name="user:owner", chat=UUID(int=1))
         )
         with pytest.raises(NotAllowed):
             await service.call("pair_browser", {})
