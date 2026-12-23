@@ -22,8 +22,8 @@ import importlib.metadata
 import ipaddress
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
-from typing import Annotated, Final
+from contextlib import asynccontextmanager, suppress
+from typing import Annotated, Final, Protocol
 from urllib.parse import urlsplit
 
 # Package Imports
@@ -75,6 +75,11 @@ from udl.interfaces.web.sessions import (
 from udl.people.sessions import PersonSessions
 
 log = logging.getLogger(__name__)
+
+
+class _McpSession(Protocol):
+    async def terminate(self) -> None: ...
+
 
 _STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.DOES_NOT_EXIST: 404,
@@ -160,10 +165,16 @@ def accounts_callback_url(settings: Settings) -> str:
     return f"{base.rstrip('/')}{CALLBACK_PATH}"
 
 
-def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService) -> FastAPI:
+def create_app(
+    settings: Settings,
+    *,
+    make_service: ServiceFactory = UDLService,
+    stopping: asyncio.Event | None = None,
+) -> FastAPI:
     """The API, on a service made from `settings` (started and closed by the app's lifespan).
-    The service is made first: the operations its plugins add are routes too."""
-
+    The service is made first: the operations its plugins add are routes too. `stopping` is set
+    when the server is told to stop, so live streams end before the lifespan shutdown."""
+    stopping = stopping if stopping is not None else asyncio.Event()
     service = make_service(settings)
     public = settings.public_url
     public_host = urlsplit(public).hostname if public else None
@@ -206,18 +217,47 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         )
         workspace_runtimes = WorkspaceRuntimes(workspace_services)
 
+    async def stop_live() -> None:
+        await stopping.wait()
+        service.bus.stop()
+        if workspace_services is not None:
+            workspace_services.stop_listening()
+        # The MCP SDK has no public way to list or end its sessions. Its public
+        # StreamableHTTPServerTransport.terminate() closes a session's streams; the manager's
+        # own shutdown runs only after Granian has waited for open connections. So reach the
+        # transports through the manager's `_server_instances`, and if that name changes log
+        # a warning rather than refusing to stop (a test fails on the rename).
+        instances: dict[str, _McpSession] | None = getattr(
+            mcp.session_manager, "_server_instances", None
+        )
+        if instances is None:
+            log.warning(
+                "mcp session manager has no _server_instances; live MCP streams may hold up "
+                "stopping"
+            )
+            return
+        for session in list(instances.values()):
+            with suppress(Exception):
+                await session.terminate()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        async with service, mcp.session_manager.run():
-            if workspace_services is not None and workspace_runtimes is not None:
-                async with workspace_services, workspace_runtimes:
+        stop_live_task = asyncio.create_task(stop_live())
+        try:
+            async with service, mcp.session_manager.run():
+                if workspace_services is not None and workspace_runtimes is not None:
+                    async with workspace_services, workspace_runtimes:
+                        yield
+                    return
+                if not settings.automations.enabled:
                     yield
-                return
-            if not settings.automations.enabled:
-                yield
-                return
-            async with AutomationRuntime(service):  # (unless [automations] enabled = false)
-                yield
+                    return
+                async with AutomationRuntime(service):  # (unless [automations] enabled = false)
+                    yield
+        finally:
+            stop_live_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await stop_live_task
 
     app = FastAPI(
         title="udl",
@@ -227,6 +267,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         dependencies=[Security(require_api_key)],
     )
     app.state.settings = settings
+    app.state.stopping = stopping
     app.state.service = service
     app.state.workspace_services = workspace_services
     app.state.workspace_runtimes = workspace_runtimes

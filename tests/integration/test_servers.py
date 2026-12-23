@@ -14,7 +14,9 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -116,6 +118,134 @@ def test_udl_serve_stops_on_ctrl_c(served: Served) -> None:
     served.process.send_signal(signal.SIGINT)
 
     assert served.process.wait(timeout=30) == 0
+
+
+class _StreamClient:
+    """A client on a live stream, in its own thread, until the server ends it."""
+
+    def __init__(self, url: str, path: str, *, headers: dict[str, str] | None = None) -> None:
+        self.url = url
+        self.path = path
+        self.headers = headers or {}
+        self.ready = threading.Event()
+        self.ended = threading.Event()
+        self.lines: list[str] = []
+        self.status: int | None = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+        assert self.ready.wait(10), f"the stream {self.path} never answered"
+
+    def _run(self) -> None:
+        try:
+            with httpx.stream(
+                "GET", f"{self.url}{self.path}", headers=self.headers, timeout=60
+            ) as response:
+                self.status = response.status_code
+                self.ready.set()
+                for line in response.iter_lines():
+                    if line:
+                        self.lines.append(line)
+        finally:
+            self.ended.set()
+
+
+def _wait_heard(client: _StreamClient, what: str) -> None:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if any(what in line for line in client.lines):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"the stream never heard {what}: {client.lines!r}")
+
+
+def test_a_client_on_the_events_stream_does_not_hold_up_stopping(served: Served) -> None:
+    client = _StreamClient(served.url, "/events/stream")
+    client.start()
+    assert client.status == 200
+    httpx.post(
+        f"{served.url}/events",
+        json={"type": "custom.ping", "data": {}, "dedupe_key": "one"},
+        timeout=5,
+    ).raise_for_status()
+    _wait_heard(client, "custom.ping")
+
+    started = time.monotonic()
+    served.process.send_signal(signal.SIGTERM)
+    code = served.process.wait(timeout=5)
+
+    assert code == 0
+    assert time.monotonic() - started < 5
+    assert client.ended.wait(2), "the live stream did not end"
+
+
+def test_every_live_stream_ends_before_shutdown(served: Served) -> None:
+    session = uuid.uuid4()
+    chat = uuid.uuid4()
+    clients = [
+        _StreamClient(served.url, "/events/stream"),
+        _StreamClient(served.url, "/events/stream"),
+        _StreamClient(served.url, f"/orch/sessions/{session}/stream"),
+        _StreamClient(served.url, f"/orch/chats/{chat}/stream"),
+    ]
+    for client in clients:
+        client.start()
+    httpx.post(
+        f"{served.url}/events",
+        json={"type": "custom.ping", "data": {}, "dedupe_key": "every-stream"},
+        timeout=5,
+    ).raise_for_status()
+    _wait_heard(clients[0], "custom.ping")
+    time.sleep(0.2)  # (the orch streams have taken their bus listeners)
+
+    served.process.send_signal(signal.SIGTERM)
+
+    assert served.process.wait(timeout=5) == 0
+    assert all(client.ended.wait(2) for client in clients)
+
+
+def test_with_nobody_listening_stopping_stays_fast_and_a_second_sigterm_changes_nothing(
+    served: Served,
+) -> None:
+    started = time.monotonic()
+    served.process.send_signal(signal.SIGTERM)
+    served.process.send_signal(signal.SIGTERM)
+
+    assert served.process.wait(timeout=5) == 0
+    assert time.monotonic() - started < 5
+
+
+def test_an_open_mcp_stream_does_not_hold_up_stopping(served: Served) -> None:
+    initialized = httpx.post(
+        f"{served.url}/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        },
+        headers={"Accept": "application/json, text/event-stream"},
+        timeout=5,
+    )
+    initialized.raise_for_status()
+    session = initialized.headers["mcp-session-id"]
+    stream = _StreamClient(
+        served.url,
+        "/mcp",
+        headers={"Accept": "text/event-stream", "Mcp-Session-Id": session},
+    )
+    stream.start()
+    assert stream.status == 200
+
+    served.process.send_signal(signal.SIGTERM)
+
+    assert served.process.wait(timeout=5) == 0
+    assert stream.ended.wait(2), "the MCP stream did not end"
 
 
 def served_operations() -> list[Operation]:

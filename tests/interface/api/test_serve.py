@@ -8,8 +8,11 @@ settings (Granian is stood in for here; tests/integration/test_servers.py runs t
 """
 
 # System Imports
+import asyncio
 import logging
+import sys
 from pathlib import Path
+from types import ModuleType
 
 # Package Imports
 import pytest
@@ -54,6 +57,32 @@ def test_the_worker_makes_the_app_from_the_settings(granian: type[FakeGranian]) 
     assert app.state.settings == settings
     assert logging.getLogger("udl").level == logging.INFO  # (-v)
     assert server.options["log_access"] is True
+
+
+def test_granian_still_has_the_signal_hook_udl_wraps() -> None:
+    from granian import _signals
+
+    assert callable(getattr(_signals, "set_loop_signals", None))
+
+
+def test_a_missing_granian_signal_hook_is_a_warning_not_a_start_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setitem(sys.modules, "granian._signals", ModuleType("granian._signals"))
+
+    app = serve.worker_app(Settings(), 0)
+
+    assert isinstance(app, FastAPI)
+    assert any("set_loop_signals" in record.message for record in caplog.records)
+    assert isinstance(app.state.stopping, asyncio.Event)
+
+
+def test_the_mcp_sdk_still_exposes_the_session_instances_udl_ends() -> None:
+    import inspect
+
+    from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+
+    assert "_server_instances" in inspect.getsource(StreamableHTTPSessionManager.__init__)
 
 
 def test_serving_beyond_localhost_without_an_api_key_warns(
