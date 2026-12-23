@@ -85,9 +85,9 @@ def is_token_credential(given: str | None) -> bool:
     """Whether `given` is one of udl's own tokens (personal, agent or chat), not a key."""
     if given is None:
         return False
-    from udl.people.records import TOKEN_PREFIX
+    from udl.people.records import OAUTH_ACCESS_PREFIX, TOKEN_PREFIX
 
-    return given.startswith((TOKEN_PREFIX, AGENT_PREFIX, CHAT_PREFIX))
+    return given.startswith((TOKEN_PREFIX, OAUTH_ACCESS_PREFIX, AGENT_PREFIX, CHAT_PREFIX))
 
 
 def token_credential(headers: Mapping[str, str]) -> str | None:

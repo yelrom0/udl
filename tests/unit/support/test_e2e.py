@@ -8,7 +8,6 @@ delivers a mail, posts a Slack message or scripts the AI through it), and the pr
 """
 
 # System Imports
-import hashlib
 import json
 import os
 import re
@@ -33,7 +32,7 @@ from support.e2e import (
     E2E_UI_PLUGINS,
     SELF_STOP,
     Control,
-    create_invite,
+    create_project,
     environment,
     free_port,
     github,
@@ -386,52 +385,87 @@ def test_a_control_with_no_udl_refuses_a_restart() -> None:
     assert control.restart is None
 
 
-def test_the_hub_control_makes_an_invitation_through_the_records(tmp_path: Path) -> None:
+def test_create_project_seeds_a_project_and_a_persons_role(tmp_path: Path) -> None:
+    made = create_project(
+        tmp_path, workspace="default", name="alpha", title="Alpha", user="gina", role="viewer"
+    )
+    create_project(
+        tmp_path,
+        workspace="default",
+        name="alpha",
+        title="Alpha renamed",
+        user="gina",
+        role="guest",
+    )
+
+    db = sqlite3.connect(tmp_path / "workspaces" / "default.db")
+    try:
+        projects = db.execute("select name, data from record_orch_project").fetchall()
+        members = db.execute(
+            "select project, user, data from record_orch_project_member"
+        ).fetchall()
+    finally:
+        db.close()
+
+    assert made == {"workspace": "default", "project": "alpha", "user": "gina", "role": "viewer"}
+    assert [(name, json.loads(data)["title"]) for name, data in projects] == [
+        ("alpha", "Alpha renamed")
+    ]
+    assert [(project, user, json.loads(data)["role"]) for project, user, data in members] == [
+        ("alpha", "gina", "guest")
+    ]
+
+
+def test_create_project_uses_the_node_database_of_the_default_workspace(
+    tmp_path: Path,
+) -> None:
+    from udl.config import DBConnectionConfig, DBSettings
+    from udl.db.manager import DBManager, DBRole
+    from udl.hub.records import Workspace
+    from udl.plugins.registry import PluginRegistry
+
+    connection = DBConnectionConfig(
+        name="hub", plugin="sqlite", url=f"sqlite:///{tmp_path / 'hub.db'}", primary=True
+    )
+    manager = DBManager(
+        DBSettings(connections=[connection]),
+        PluginRegistry.discover(builtin_only=True),
+        role=DBRole.HUB,
+    )
+
+    async def seed() -> None:
+        async with manager:
+            await manager.upsert_record(Workspace(name="default", node_db=True))
+
+    import asyncio
+
+    asyncio.run(seed())
+    create_project(tmp_path, workspace="default", name="alpha", title="Alpha", user="gina")
+
+    db = sqlite3.connect(tmp_path / "udl.db")
+    try:
+        projects = db.execute("select name from record_orch_project").fetchall()
+    finally:
+        db.close()
+    assert projects == [("alpha",)]
+
+
+def test_the_hub_control_seeds_a_project(tmp_path: Path) -> None:
     control = Control(tmp_path)
     control.hub_root = tmp_path
 
     with serving(control) as port:
         request = urllib.request.Request(
-            f"http://127.0.0.1:{port}/invite",
-            data=json.dumps({"email": "bob@example.com"}).encode(),
+            f"http://127.0.0.1:{port}/project",
+            data=json.dumps({"name": "alpha", "user": "gina", "role": "viewer"}).encode(),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=10) as answer:  # noqa: S310
             made = json.loads(answer.read())
 
-    assert made["email"] == "bob@example.com"
-    assert made["workspace"] == "default"
-    assert made["role"] == "member"
-    assert len(made["token"]) >= 20
-    assert (tmp_path / "hub.db").is_file()
-
-
-def test_create_invite_seeds_the_workspace_once_and_stores_only_the_token_hash(
-    tmp_path: Path,
-) -> None:
-    first = create_invite(tmp_path, workspace="acme", role="admin", email="a@example.com")
-    second = create_invite(tmp_path, workspace="acme", email="b@example.com")
-
-    db = sqlite3.connect(tmp_path / "hub.db")
-    try:
-        workspaces = db.execute("select name from record_workspace").fetchall()
-        invites = db.execute(
-            "select email, role, token_hash, data from record_invite order by email"
-        ).fetchall()
-    finally:
-        db.close()
-
-    assert workspaces == [("acme",)]
-    assert [(email, role) for email, role, _, _ in invites] == [
-        ("a@example.com", "admin"),
-        ("b@example.com", "member"),
-    ]
-    assert [token_hash for _, _, token_hash, _ in invites] == [
-        hashlib.sha256(first["token"].encode()).hexdigest(),
-        hashlib.sha256(second["token"].encode()).hexdigest(),
-    ]
-    assert all(first["token"] not in data and second["token"] not in data for *_, data in invites)
+    assert made["project"] == "alpha"
+    assert (tmp_path / "workspaces" / "default.db").is_file()
 
 
 def test_the_hub_control_refuses_a_bad_role(tmp_path: Path) -> None:
@@ -439,14 +473,14 @@ def test_the_hub_control_refuses_a_bad_role(tmp_path: Path) -> None:
     control.hub_root = tmp_path
 
     with serving(control) as port:
-        refuses(port, "/invite", {"role": "superuser"}, 400)
+        refuses(port, "/project", {"role": "superuser"}, 400)
 
 
-def test_a_control_with_no_hub_refuses_an_invitation() -> None:
+def test_a_control_with_no_hub_refuses_a_project() -> None:
     control = Control()
 
     with serving(control) as port:
-        refuses(port, "/invite", {"email": "bob@example.com"}, 400)
+        refuses(port, "/project", {"name": "alpha"}, 400)
 
     assert control.hub_root is None
 

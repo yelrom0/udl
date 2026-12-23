@@ -102,6 +102,7 @@ describe("the drawer's generated entries", () => {
 				plugin: { name: "gmail", version: "", baseUrl: "/ui/" },
 				title: "Gmail",
 				to: "/p/gmail/",
+				area: "gmail",
 			},
 		]);
 	});
@@ -127,6 +128,7 @@ describe("the drawer's generated entries", () => {
 				plugin: { name: "feed", version: "", baseUrl: "/ui/" },
 				title: "Feed",
 				to: "/p/feed/",
+				area: "feed",
 			},
 		]);
 	});
@@ -144,6 +146,7 @@ describe("the entry a UI plugin asks for (24.7)", () => {
 				title: "Mail",
 				icon: "mail",
 				to: "/p/gmail/",
+				area: "gmail",
 			},
 		]);
 	});

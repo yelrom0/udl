@@ -50,12 +50,29 @@ from udl.interfaces.web.sessions import (
     browser_label,
     check_write_origin,
     client_of,
+    current_workspace_name,
     renew_session_cookie,
     set_person_session_cookie,
     tokens_for_request,
 )
+from udl.people.account import (
+    issue_token as issue_account_token,
+)
+from udl.people.account import (
+    list_sessions as list_account_sessions,
+)
+from udl.people.account import (
+    list_tokens as list_account_tokens,
+)
+from udl.people.account import (
+    revoke_own_session,
+    revoke_own_token,
+)
 from udl.people.credentials import consume_recovery_code, consume_totp
+from udl.people.grants import readable_areas, statements_for
 from udl.people.lockout import Lockout
+from udl.people.oauth_server import OAuthServer
+from udl.people.principals import current_principal
 from udl.people.records import (
     AccessToken,
     Invite,
@@ -69,7 +86,6 @@ from udl.people.records import (
     UserStatus,
 )
 from udl.people.sessions import PersonSessions
-from udl.people.tokens import AccessTokens
 from udl.plugins.secrets.base import SecretRef
 
 _NO_STORE: Final = {"Cache-Control": "no-store"}
@@ -240,7 +256,13 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
     """Add the people sign-in and account routes to `app` (and `/auth/methods` everywhere)."""
 
     async def auth_methods(_request: Request) -> Response:
-        return JSONResponse({"people": app.state.workspace_services is not None}, headers=_NO_STORE)
+        return JSONResponse(
+            {
+                "people": app.state.workspace_services is not None,
+                "oauth": getattr(app.state, "oauth_server", None) is not None,
+            },
+            headers=_NO_STORE,
+        )
 
     app.router.routes.insert(0, Route("/auth/methods", no_tokens(auth_methods), methods=["GET"]))
     services = app.state.workspace_services
@@ -318,8 +340,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         return found[0] if found else None
 
     async def user_tokens(user: User) -> list[AccessToken]:
-        tokens = await AccessTokens(hub, clock=clock).list(user.handle)
-        return [token for token in tokens if token.user_id == user.id]
+        return await list_account_tokens(hub, user, clock=clock)
 
     async def lookup_user(identifier: str) -> User | None:
         wanted = identifier.strip().lower()
@@ -547,6 +568,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 email=invite.email,
                 status=UserStatus.ACTIVE,
                 default_workspace=invite.workspace,
+                hub_admin=invite.hub_admin,
             )
         except ValueError as error:
             return _bad_body(str(error))
@@ -645,6 +667,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 email=invite.email,
                 status=UserStatus.ACTIVE,
                 default_workspace=invite.workspace,
+                hub_admin=invite.hub_admin,
             )
         except ValueError as error:
             return _bad_body(str(error))
@@ -681,6 +704,23 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         totp = await totp_credential(user)
         sessions = await person_sessions().for_user(user.id)
         tokens = await user_tokens(user)
+        principal = current_principal.get()
+        workspace_name = current_workspace_name()
+        try:
+            workspace_service = await services.get(workspace_name)
+        except DoesNotExist, NotAllowed:
+            workspace_service = None
+        statements = (
+            await statements_for(
+                principal,
+                workspace_name,
+                hub=hub,
+                db=workspace_service.db,
+                registry=workspace_service.registry,
+            )
+            if principal is not None and workspace_service is not None
+            else ()
+        )
         return answer(
             request,
             {
@@ -702,6 +742,12 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 },
                 "sessions": [_session_json(item, session.id) for item in sessions],
                 "tokens": [_token_json(item) for item in tokens],
+                "reads": readable_areas(
+                    statements,
+                    workspace_service.operations
+                    if workspace_service is not None
+                    else app.state.service.operations,
+                ),
             },
         )
 
@@ -887,7 +933,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
 
     async def list_sessions(request: Request) -> Response:
         user, session = await current_person(request)
-        sessions = await person_sessions().for_user(user.id)
+        sessions = await list_account_sessions(hub, user.id, clock=clock)
         return answer(request, {"sessions": [_session_json(item, session.id) for item in sessions]})
 
     async def sign_out_others(request: Request) -> Response:
@@ -901,10 +947,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             target_id = UUID(request.path_params["session_id"])
         except ValueError as error:
             raise DoesNotExist("No such session") from error
-        target = await person_sessions().get(target_id)
-        if target is None or target.user_id != user.id:
-            raise DoesNotExist("No such session")
-        await person_sessions().revoke(target.id)
+        await revoke_own_session(hub, user.id, target_id, clock=clock)
         return answer(request, {"revoked": True})
 
     async def list_tokens(request: Request) -> Response:
@@ -918,23 +961,15 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             body = TokenCreateBody.model_validate_json(await request.body())
         except ValueError:
             return _bad_body('A personal token is {"name", "scopes", "workspaces", "expires_at"}')
-        if body.workspaces is not None:
-            memberships = await hub.list_records(
-                Membership, RecordQuery(where={"user": user.handle})
-            )
-            member_of = {membership.workspace for membership in memberships}
-            if any(workspace not in member_of for workspace in body.workspaces):
-                raise NotAllowed(
-                    "You are not a member of that workspace",
-                    hint="Ask a hub admin to add you to the workspace first.",
-                )
-        issued = await AccessTokens(hub, clock=clock).issue(
-            user.handle,
+        issued = await issue_account_token(
+            hub,
+            user,
             body.name,
             scopes=body.scopes,
             workspaces=body.workspaces,
             expires_at=body.expires_at,
             allow_long=user.hub_admin,
+            clock=clock,
         )
         return answer(
             request,
@@ -948,10 +983,26 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             token_id = UUID(request.path_params["token_id"])
         except ValueError as error:
             raise DoesNotExist("No such personal token") from error
-        found = await AccessTokens(hub, clock=clock).get(token_id)
-        if found is None or found.user_id != user.id:
-            raise DoesNotExist("No such personal token")
-        await AccessTokens(hub, clock=clock).revoke(token_id)
+        await revoke_own_token(hub, user, token_id, clock=clock)
+        return answer(request, {"revoked": True})
+
+    async def list_oauth_grants(request: Request) -> Response:
+        user, _session = await current_person(request)
+        server: OAuthServer | None = getattr(app.state, "oauth_server", None)
+        grants = await server.list_grants(user) if server is not None else []
+        return answer(request, {"grants": grants})
+
+    async def revoke_oauth_grant(request: Request) -> Response:
+        user, _session = await current_person(request)
+        server: OAuthServer | None = getattr(app.state, "oauth_server", None)
+        if server is None:
+            raise DoesNotExist("No such connected program")
+        try:
+            grant_id = UUID(request.path_params["grant_id"])
+        except ValueError as error:
+            raise DoesNotExist("No such connected program") from error
+        if not await server.revoke_grant(user, grant_id):
+            raise DoesNotExist("No such connected program")
         return answer(request, {"revoked": True})
 
     async def list_passkeys(request: Request) -> Response:
@@ -995,6 +1046,12 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         Route(
             "/auth/account/tokens/{token_id}",
             no_tokens(revoke_token),
+            methods=["DELETE"],
+        ),
+        Route("/auth/account/oauth/grants", no_tokens(list_oauth_grants), methods=["GET"]),
+        Route(
+            "/auth/account/oauth/grants/{grant_id}",
+            no_tokens(revoke_oauth_grant),
             methods=["DELETE"],
         ),
         Route("/auth/account/passkeys", no_tokens(list_passkeys), methods=["GET"]),

@@ -360,6 +360,11 @@ class APISpec:
     status: int = 200
 
 
+type HubRule = Literal["own", "workspace", "hub"]
+"""How a hub operation is checked for the person calling it (32.10): on their own account, on
+the workspace named in the request, or on the hub itself (hub.admin)."""
+
+
 @dataclass(frozen=True)
 class Operation:
     """One operation: udl's own, or one a plugin adds."""
@@ -379,6 +384,7 @@ class Operation:
     )
     api: APISpec | None = None  # its generated route, where not the default
     ui: UISpec | None = None  # how the generated UI shows it (None: the defaults)
+    hub_rule: HubRule | None = None  # how a hub operation is checked (None: not a hub operation)
 
     @classmethod
     def of(

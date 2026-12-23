@@ -364,6 +364,20 @@ class WorkspaceServices:
         finally:
             await service.db.close()
 
+    @contextlib.asynccontextmanager
+    async def read_database(self, workspace: Workspace) -> AsyncGenerator[DBManager]:
+        """The workspace's database for a one-off read (a permission check): its running
+        service's database when it has one, else a temporary connection that is closed after.
+        Takes the workspace's start lock so a temporary connection never races a starting
+        service (SQLite would say "database is locked")."""
+        async with self._lock_for(workspace.name):
+            cached = self._services.get(workspace.name)
+            if cached is not None:
+                yield cached.db
+                return
+            async with self.temporary(workspace) as service:
+                yield service.db
+
     async def resume(self, name: str) -> Workspace:
         """Mark a suspended workspace active again. Raises DoesNotExist when it is unknown and
         NotAllowed when it is being deleted."""

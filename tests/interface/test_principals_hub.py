@@ -34,7 +34,7 @@ from starlette.requests import Request as StarletteRequest
 
 # Local Imports
 from support.api import BASE_URL
-from support.clock import FakeClock
+from support.clock import T0, FakeClock
 from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
 from udl.core.operations import Caller, Operation, OperationRegistry, operations
@@ -50,8 +50,10 @@ from udl.interfaces.mcp.server import _as_caller  # pyright: ignore[reportPrivat
 from udl.interfaces.web.sessions import (
     SESSION_COOKIE,
     _header_principal,  # pyright: ignore[reportPrivateUsage]
+    _is_mcp_path,  # pyright: ignore[reportPrivateUsage]
     _token_route_allowed,  # pyright: ignore[reportPrivateUsage]
 )
+from udl.people.permissions import AREAS
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import AccessToken, Membership, ProjectRole, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
@@ -250,12 +252,15 @@ def filled_path(path: str) -> str:
         "agent_id",
         "task_id",
         "project_id",
+        "invite_id",
     }
 
     def replace(match: re.Match[str]) -> str:
         name = match.group(1)
         if name == "workspace":
             return "default"
+        if name == "user":
+            return "xx"
         if name in uuid_like:
             return "00000000-0000-0000-0000-000000000001"
         return "x"
@@ -273,9 +278,16 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/downloads"): {"json": {"urls": ["https://example.com"]}},
     ("POST", "/events"): {"json": {"type": "custom.test"}},
     ("POST", "/fetches"): {"json": {"urls": ["https://example.com"]}},
+    ("DELETE", "/hub/invites/{invite_id}"): {"params": {"workspace": "default"}},
+    ("DELETE", "/hub/members/{user}"): {"params": {"workspace": "default"}},
+    ("GET", "/hub/invites"): {"params": {"workspace": "default"}},
+    ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
+    ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
     ("POST", "/hub/workspaces"): {"json": {"name": "x"}},
     ("POST", "/hub/workspaces/import"): {"json": {"file": "/work/x.sqlite", "name": "x"}},
     ("POST", "/hub/workspaces/{name}/export"): {"json": {"file": "/work/x.sqlite"}},
+    ("PUT", "/hub/members/{user}"): {"json": {"workspace": "default", "role": "member"}},
+    ("PUT", "/hub/users/{user}/hub-admin"): {"json": {"hub_admin": True}},
     ("POST", "/probe"): {"json": {"url": "https://example.com"}},
     ("POST", "/schedules/preview"): {"json": {"spec": "every 15m"}},
     ("PUT", "/actions/{name}"): {"json": {"plugin": "script"}},
@@ -460,8 +472,13 @@ async def test_revoked_expired_unknown_malformed_and_disabled_are_refused(
         assert (await client.get("/status", headers=headers)).status_code == 200
         await AccessTokens(hub).revoke(issued.access_token.id)
         assert (await client.get("/status", headers=headers)).status_code == 401
-        expired = await AccessTokens(hub, clock=clock).issue("alice", "expires", scopes=["read"])
-        await clock.advance(timedelta(days=91))
+        expired = await AccessTokens(hub, clock=clock).issue(
+            "alice",
+            "expires",
+            scopes=["read"],
+            expires_at=clock.now() + timedelta(hours=1),
+        )
+        await clock.jump(timedelta(minutes=61))
         assert (
             await client.get("/status", headers={"Authorization": f"Bearer {expired.token}"})
         ).status_code == 401
@@ -482,6 +499,14 @@ async def test_revoked_expired_unknown_malformed_and_disabled_are_refused(
         assert (
             await client.get("/status", headers={"Authorization": f"Bearer {token.token}"})
         ).status_code == 401
+
+
+async def test_a_long_jump_with_the_hubs_services_running_is_quick(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, _hub, _harness, clock, _app):
+        await clock.asleep(1)
+        async with asyncio.timeout(30):
+            await clock.jump(timedelta(days=91))
+        assert clock.now() > T0 + timedelta(days=90)
 
 
 async def test_an_agent_token_is_its_own_caller(
@@ -867,6 +892,54 @@ async def test_a_member_cannot_assign_pause_or_send_to_somebody_elses_agent_over
             assert "owner of 'doer'" in answer.text
 
 
+async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
+        owner = await add_user(hub, "own", hub_admin=False, role=Role.OWNER)
+        admin = await add_user(hub, "adm", hub_admin=False, role=Role.ADMIN)
+        member = await add_user(hub, "mem", hub_admin=False, role=Role.MEMBER)
+        guest_proj = await add_user(hub, "guestproj", hub_admin=False, role=Role.GUEST)
+        guest_none = await add_user(hub, "guestnone", hub_admin=False, role=Role.GUEST)
+        hub_admin = await add_user(hub, "hubadmin", hub_admin=True, role=Role.GUEST)
+        nomem = await hub.upsert_record(
+            User(
+                handle="nomem",
+                display_name="Nomem",
+                email="nomem@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=False,
+            )
+        )
+        workspace_service = await app.state.workspace_services.get("default")
+        records = AppRecords(workspace_service.db)
+        await records.save(Project(name="udl", title="udl"))
+        await records.save(ProjectMember(project="udl", user="guestproj", role=ProjectRole.GUEST))
+
+        all_areas = sorted(
+            set(AREAS)
+            | {op.namespace for op in workspace_service.operations if op.namespace is not None}
+        )
+
+        async def reads_of(user: User) -> list[str]:
+            session = await PersonSessions(hub).sign_in(user)
+            answer = await client.get(
+                "/auth/account", headers={"Cookie": f"{SESSION_COOKIE}={session}"}
+            )
+            assert answer.status_code == 200, answer.text
+            return answer.json()["reads"]
+
+        # (The workspace roles that cover every operation area get every area but the hub's;
+        # the hub's own operations stay for hub admins and the server's owner.)
+        workspace_areas = [area for area in all_areas if area != "hub"]
+        assert await reads_of(owner) == workspace_areas
+        assert await reads_of(admin) == workspace_areas
+        assert await reads_of(member) == workspace_areas
+        assert await reads_of(hub_admin) == all_areas
+        # (A guest's access is what its project roles give it; no membership gives no areas.)
+        assert await reads_of(guest_proj) == ["orch"]
+        assert await reads_of(guest_none) == []
+        assert await reads_of(nomem) == []
+
+
 async def test_a_removed_members_session_is_refused_at_the_next_request(
     tmp_path: Path,
 ) -> None:
@@ -1104,6 +1177,16 @@ async def test_the_api_key_is_the_same_principal_and_401_through_header_and_sess
         assert refused.json()["message"] == str(direct_error.value)
 
 
+def test_mcp_paths_accept_a_trailing_slash() -> None:
+    def request(path: str) -> StarletteRequest:
+        return StarletteRequest({"type": "http", "path": path, "headers": []})
+
+    for path in ("/mcp", "/mcp/", "/w/x/mcp", "/w/x/mcp/"):
+        assert _is_mcp_path(request(path))
+    for path in ("/api", "/mcp/x", "/w/x/mcp/y"):
+        assert not _is_mcp_path(request(path))
+
+
 def test_token_routes_are_marked_on_mcp_routes_not_matched_by_path_text() -> None:
     marked = SimpleNamespace(path="/w/x/mcp", operation_id=None, allows_tokens=True)
     unmarked = SimpleNamespace(path="/w/x/mcp/", operation_id=None)
@@ -1163,7 +1246,15 @@ async def test_every_route_is_public_own_account_or_refused_to_a_guest(
         await add_user(hub, "guest", hub_admin=False, role=Role.GUEST)
         token = await token_for(hub, "guest", scopes=("read", "write", "admin"))
         headers = {"Authorization": f"Bearer {token}"}
-        own = ("/auth/account", "/auth/passkeys/register", "/auth/invite", "/session")
+        own = (
+            "/auth/account",
+            "/auth/passkeys/register",
+            "/auth/invite",
+            "/session",
+            "/hub/me",
+            "/hub/sessions",
+            "/hub/tokens",
+        )
         ops = all_operations(app)
         plugin_routes: list[tuple[Callable[..., Awaitable[BaseModel]], Operation]] = []
         for route in app.router.routes:
