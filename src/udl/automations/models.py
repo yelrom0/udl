@@ -331,7 +331,7 @@ class SubscriptionInfo(_SubscriptionFields):
     def of(cls, subscription: Subscription) -> Self:
         return cls.model_validate(
             {
-                **subscription.model_dump(),
+                **subscription.model_dump(exclude={"saved_by"}),
                 "filter_text": None
                 if subscription.filter is None
                 else shorthand(subscription.filter),
@@ -476,7 +476,7 @@ class ActionInfo(_ActionFields):
     ) -> Self:
         return cls.model_validate(
             {
-                **action.model_dump(),
+                **action.model_dump(exclude={"saved_by"}),
                 "options_schema": options_schema,
                 "used_by": used_by,
                 "warnings": warnings or [],
@@ -672,7 +672,7 @@ class ScheduleInfo(_Frozen):
     ) -> Self:
         return cls.model_validate(
             {
-                **schedule.model_dump(),
+                **schedule.model_dump(exclude={"saved_by"}),
                 "spec_text": spec_text(schedule.spec),
                 "zone": zone,
                 "next_times": next_times,

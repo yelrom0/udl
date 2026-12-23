@@ -34,6 +34,7 @@ from uuid import UUID
 from udl.automations.bus import NewEvent
 from udl.automations.events import ActionEventData, CurrentRun, EventRecord, current_run
 from udl.automations.runs import ActionRun, RunStatus
+from udl.automations.subscriptions import Subscription
 from udl.automations.templates import Templates
 from udl.config import format_duration
 from udl.core.operations import Caller, current_caller
@@ -48,6 +49,7 @@ from udl.errors import (
     UDLError,
     is_retryable,
 )
+from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.plugins.actions.base import Action, ActionContext, ActionPlugin, RunLog, template_context
 from udl.plugins.registry import ACTIONS
 from udl.process import CancelToken
@@ -379,11 +381,8 @@ class ActionRunner:
             )
         )
         called = current_caller.set(Caller.AUTOMATION)
-        from udl.people.principals import OWNER, Principal, current_principal
-
-        principal = current_principal.set(
-            Principal(kind=OWNER.kind, name=OWNER.name, via=Caller.AUTOMATION)
-        )
+        who = await self._principal_for(await self._saved_by_for(run, action))
+        principal = current_principal.set(who)
         try:
             try:
                 async with service.clock.timeout(action.timeout):
@@ -398,6 +397,59 @@ class ActionRunner:
             current_caller.reset(called)
             current_principal.reset(principal)
             current_run.reset(running)
+
+    async def _saved_by_for(self, run: ActionRun, action: Action) -> UUID | None:
+        """Who the run acts for: the action's saver, or (when the action was saved by the
+        server's key or before there were people) the subscription's saver."""
+        if action.saved_by is not None:
+            return action.saved_by
+        subscription: Subscription | None = None
+        if run.subscription_id is not None:
+            subscription = await self.service.db.get_record(Subscription, run.subscription_id)
+        if subscription is None and run.subscription is not None:
+            found = await self.service.db.list_records(
+                Subscription, RecordQuery(where={"name": run.subscription}, limit=1)
+            )
+            subscription = found[0] if found else None
+        return subscription.saved_by if subscription is not None else None
+
+    async def _principal_for(self, saved_by: UUID | None) -> Principal:
+        """The principal an automation runs as: the owner for one saved by the server's key (or
+        before there were people); otherwise a system caller acting for the person who last
+        saved it, whose account must still be active and in this workspace."""
+        if saved_by is None:
+            return Principal(kind=OWNER.kind, name=OWNER.name, via=Caller.AUTOMATION)
+        from udl.people.records import Membership, User, UserStatus
+
+        service = self.service
+        if service.hub_db is None or service.workspace is None:
+            raise ActionFailed("The person who saved this automation is no longer available here")
+        user = await service.hub_db.get_record(User, saved_by)
+        if user is None or user.status is not UserStatus.ACTIVE:
+            raise ActionFailed("The person who saved this automation is no longer active")
+        memberships = await service.hub_db.list_records(
+            Membership,
+            RecordQuery(where={"user": user.handle, "workspace": service.workspace}, limit=1),
+        )
+        if not user.hub_admin and not memberships:
+            raise ActionFailed(
+                f"The person who saved this automation ({user.handle}) is no longer a member of "
+                f"{service.workspace}"
+            )
+        person = Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            hub_admin=user.hub_admin,
+            role=memberships[0].role.value if memberships else None,
+            workspace=service.workspace,
+        )
+        return Principal(
+            kind=PrincipalKind.SYSTEM,
+            name="automation",
+            via=Caller.AUTOMATION,
+            on_behalf_of=person,
+        )
 
     def _plugin(self, name: str) -> ActionPlugin[Any]:
         """The action plugin called `name`, made for the service. Raises PluginError."""

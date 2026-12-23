@@ -72,7 +72,7 @@ async def statements_for(
     chat acts for its `on_behalf_of` person when it has one; its role table stays the check for
     what it may call. Any other kind gets nothing.
     """
-    if principal.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
+    if principal.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT, PrincipalKind.SYSTEM):
         if principal.on_behalf_of is None:
             return ()
         return _without_hub(

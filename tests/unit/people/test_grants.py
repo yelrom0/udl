@@ -151,7 +151,9 @@ def test_no_principal_without_a_rule_is_ever_allowed_anything(
         assert evaluate(statements, "downloads.read", WORKSPACE).allowed
         assert evaluate(statements, "hub.admin", "hub").allowed
         return
-    if kind in (PrincipalKind.AGENT, PrincipalKind.CHAT) and behalf is OWNER:
+    if kind in (PrincipalKind.AGENT, PrincipalKind.CHAT, PrincipalKind.SYSTEM) and (
+        behalf is OWNER
+    ):
         assert evaluate(statements, "downloads.read", WORKSPACE).allowed
         assert not evaluate(statements, "hub.admin", "hub").allowed
         return
