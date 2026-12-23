@@ -49,7 +49,7 @@ from udl.errors import (
 from udl.hosts import LOCAL, Host
 from udl.people import principals
 from udl.people.permissions import project_statements
-from udl.people.policy import ANYWHERE, WORKSPACE, Statement
+from udl.people.policy import ANYWHERE, WORKSPACE, Statement, evaluate
 from udl.plugins.ai.base import AIProviderConnection, ProviderHealth
 from udl.plugins.apps.base import (
     AppContext,
@@ -1891,9 +1891,30 @@ class Orch(AppPlugin[OrchSettings]):
 
     # -- the catalogue (26.6) ------------------------------------------------------------------
 
+    async def _visible_projects(self, projects: Sequence[stored.Project]) -> list[stored.Project]:
+        """The projects the caller may read (`orch.read`): a guest sees only their projects."""
+        from udl.people.grants import needs_permission_check, statements_for
+
+        service = self.service
+        who = principals.current_principal.get()
+        if service is None or who is None or not needs_permission_check(who):
+            return list(projects)
+        statements = await statements_for(
+            who,
+            service.workspace,
+            hub=service.hub_db,
+            db=service.db,
+            registry=service.registry,
+        )
+        return [
+            one
+            for one in projects
+            if evaluate(statements, "orch.read", f"project:{escape_glob(one.name)}").allowed
+        ]
+
     async def list_projects(self, request: ListProjectsRequest) -> Projects:
-        """Every project udl knows, by name."""
-        found = await stored.ProjectRecords(self.records).projects()
+        """Every project udl knows, by name (a guest sees only the projects they are in)."""
+        found = await self._visible_projects(await stored.ProjectRecords(self.records).projects())
         return Projects(projects=[as_shape(Project, one) for one in found])
 
     async def get_project(self, request: GetProjectRequest) -> ProjectInfo:

@@ -15,9 +15,9 @@ from pydantic import ValidationError
 from udl.core.service import UDLService
 from udl.db.records import RecordScope
 from udl.errors import DuplicateKey
+from udl.people.records import ProjectRole
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.records import DecisionKind, Project, ProjectMember
-from udl.people.records import ProjectRole
 
 
 def test_a_project_s_decisions_default_to_maintainers() -> None:
