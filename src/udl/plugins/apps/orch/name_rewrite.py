@@ -18,7 +18,7 @@ from uuid import UUID
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
 from udl.errors import DuplicateKey
-from udl.people.records import Membership, Role, User, UserStatus
+from udl.people.records import Membership, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.models import (
@@ -30,7 +30,6 @@ from udl.plugins.apps.orch.models import (
     OwnerKind,
 )
 from udl.plugins.apps.orch.records import (
-    Agent,
     Chat,
     ChatToken,
     Counter,
@@ -90,31 +89,6 @@ async def is_active_member(hub: DBManager, workspace: str, handle: str) -> bool:
     return users[0].status is UserStatus.ACTIVE
 
 
-async def first_admin_handle(hub: DBManager) -> str | None:
-    """The handle of the hub's first admin (a hub admin user, else the first workspace owner or
-    admin), for the agents that have no owner yet (32.8)."""
-    users = await hub.list_records(User, RecordQuery())
-    admins = [one for one in users if one.hub_admin]
-    if admins:
-        return sorted(admins, key=lambda one: (one.created_at, one.handle))[0].handle
-    members = await hub.list_records(Membership, RecordQuery())
-    for role in (Role.OWNER, Role.ADMIN):
-        found = [one for one in members if one.role is role]
-        if found:
-            return sorted(found, key=lambda one: (one.created_at, one.user))[0].user
-    return None
-
-
-async def _assign_agent_owners(records: AppRecords, hub: DBManager) -> None:
-    """Give every agent without an owner the hub's first admin (32.8)."""
-    handle = await first_admin_handle(hub)
-    if handle is None:
-        return
-    for agent in await records.list(Agent, RecordQuery()):
-        if not agent.owner:
-            await records.save(agent.model_copy(update={"owner": handle}))
-
-
 async def rewrite(records: AppRecords, *, hub: DBManager | None, workspace: str | None) -> bool:
     """Rewrite stored old person names to `user:<handle>` once. Returns whether it did the
     rewrite (False when the mark was already there).
@@ -123,8 +97,6 @@ async def rewrite(records: AppRecords, *, hub: DBManager | None, workspace: str 
     `user:owner`, a member of the workspace becomes `user:<handle>`, and any other name stays
     as it is. An open task or action with such an unmapped name gets a system note saying so;
     such a chat goes to `user:owner`. Events and transcripts stay as they are."""
-    if hub is not None:
-        await _assign_agent_owners(records, hub)
     if await is_rewritten(records):
         return False
     resolved: dict[str, str | None] = {}

@@ -969,12 +969,6 @@
             "$ref": "#/components/schemas/Name",
             "description": "What it is called (unique; e.g. deepseek-b)."
           },
-          "owner": {
-            "default": "",
-            "description": "The handle of the user who owns it (required on a hub).",
-            "title": "Owner",
-            "type": "string"
-          },
           "paused": {
             "default": false,
             "description": "Whether a person paused it: nothing is dispatched to it until it is resumed.",
@@ -7201,16 +7195,6 @@
         "additionalProperties": false,
         "description": "Asking for the inbox: everything that waits on a person (28.4).",
         "properties": {
-          "for": {
-            "default": "all",
-            "description": "Whose inbox: `me` for the current user's own, or `all` for everything.",
-            "enum": [
-              "me",
-              "all"
-            ],
-            "title": "For",
-            "type": "string"
-          },
           "project": {
             "anyOf": [
               {
@@ -13744,18 +13728,6 @@
           "name": {
             "$ref": "#/components/schemas/Name",
             "description": "The agent's name (unique)."
-          },
-          "owner": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The handle of the user who owns it (required on a hub).",
-            "title": "Owner"
           },
           "paused": {
             "anyOf": [

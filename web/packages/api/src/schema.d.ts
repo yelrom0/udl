@@ -4018,12 +4018,6 @@ export interface components {
             /** @description What it is called (unique; e.g. deepseek-b). */
             name: components["schemas"]["Name"];
             /**
-             * Owner
-             * @description The handle of the user who owns it (required on a hub).
-             * @default
-             */
-            owner: string;
-            /**
              * Paused
              * @description Whether a person paused it: nothing is dispatched to it until it is resumed.
              * @default false
@@ -7521,13 +7515,6 @@ export interface components {
          * @description Asking for the inbox: everything that waits on a person (28.4).
          */
         InboxRequest: {
-            /**
-             * For
-             * @description Whose inbox: `me` for the current user's own, or `all` for everything.
-             * @default all
-             * @enum {string}
-             */
-            for: "me" | "all";
             /** @description The project it is of (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
         };
@@ -11248,11 +11235,6 @@ export interface components {
             model?: string | null;
             /** @description The agent's name (unique). */
             name: components["schemas"]["Name"];
-            /**
-             * Owner
-             * @description The handle of the user who owns it (required on a hub).
-             */
-            owner?: string | null;
             /**
              * Paused
              * @description Whether a person paused it.
