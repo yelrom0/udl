@@ -22,11 +22,13 @@ from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
+from udl.hosts.models import HostList
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import Membership, ProjectRole, Role
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.models import MergePolicy, Tasks
 from udl.plugins.apps.orch.models import Task as TaskShape
 from udl.plugins.apps.orch.records import (
@@ -39,6 +41,7 @@ from udl.plugins.apps.orch.records import (
     Task,
     TaskRecords,
 )
+from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS
 
 
 def hub_settings() -> HubSettings:
@@ -46,6 +49,7 @@ def hub_settings() -> HubSettings:
         {
             "enabled": True,
             "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspaces": {"acme": {"local": True}},
         }
     )
 
@@ -55,7 +59,12 @@ async def hub_service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, DBManag
     registry = orch_registry()
     async with (
         hub_manager(hub_settings(), registry) as hub,
-        UDLService(settings(tmp_path), registry=registry, workspace="acme", hub_db=hub) as service,
+        UDLService(
+            settings(tmp_path, hub=hub_settings()),
+            registry=registry,
+            workspace="acme",
+            hub_db=hub,
+        ) as service,
     ):
         records = AppRecords(service.db)
         await ProjectRecords(records).save_project(
@@ -182,5 +191,86 @@ async def test_an_agent_acting_for_a_person_is_checked_as_that_person_each_call(
 
         members = await AppRecords(service.db).list(ProjectMember, RecordQuery())
         assert members == []
+    finally:
+        current_principal.reset(token)
+
+
+async def test_an_agent_is_refused_after_its_owner_is_made_a_guest(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await hub.upsert_record(Membership(user="bob", workspace="acme", role=Role.MEMBER))
+    agent = Principal(
+        kind=PrincipalKind.AGENT,
+        name="fake-a",
+        role="reviewer",
+        on_behalf_of=Principal(kind=PrincipalKind.USER, name="bob"),
+    )
+    token = current_principal.set(agent)
+    try:
+        listed = await service.call("orch_list_tasks", {"project": "udl"})
+        assert isinstance(listed, Tasks)
+        found = await hub.list_records(
+            Membership, RecordQuery(where={"user": "bob", "workspace": "acme"})
+        )
+        await hub.upsert_record(found[0].model_copy(update={"role": Role.GUEST}))
+        with pytest.raises(NotAllowed, match=r"orch\.read"):
+            await service.call("orch_list_tasks", {"project": "udl"})
+    finally:
+        current_principal.reset(token)
+
+
+async def test_local_operations_need_local_run_on_a_hub(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await hub.upsert_record(Membership(user="alice", workspace="acme", role=Role.MEMBER))
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
+    try:
+        with pytest.raises(
+            NotAllowed,
+            match="This runs programs on the hub's machine, which only this workspace's "
+            "owners and admins may do",
+        ):
+            await service.call("list_hosts", {})
+    finally:
+        current_principal.reset(token)
+
+    await hub.upsert_record(Membership(user="admin", workspace="acme", role=Role.ADMIN))
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="admin"))
+    try:
+        listed = await service.call("list_hosts", {})
+        assert isinstance(listed, HostList)
+        assert listed.hosts  # (the local host)
+    finally:
+        current_principal.reset(token)
+
+    hub_admin = Principal(kind=PrincipalKind.USER, name="root", hub_admin=True)
+    token = current_principal.set(hub_admin)
+    try:
+        listed = await service.call("list_hosts", {})
+        assert isinstance(listed, HostList)
+        assert listed.hosts
+    finally:
+        current_principal.reset(token)
+
+
+async def test_an_agent_acting_for_a_member_cannot_run_local_operations(
+    hub_service: tuple[UDLService, DBManager],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, hub = hub_service
+    monkeypatch.setitem(ROLE_OPERATIONS, AgentRole.REVIEWER, frozenset({"list_hosts"}))
+    await hub.upsert_record(Membership(user="bob", workspace="acme", role=Role.MEMBER))
+    agent = Principal(
+        kind=PrincipalKind.AGENT,
+        name="fake-a",
+        role="reviewer",
+        on_behalf_of=Principal(kind=PrincipalKind.USER, name="bob"),
+    )
+    token = current_principal.set(agent)
+    try:
+        with pytest.raises(NotAllowed, match=r"programs on the hub"):
+            await service.call("list_hosts", {})
     finally:
         current_principal.reset(token)

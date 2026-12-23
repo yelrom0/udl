@@ -72,7 +72,8 @@ from udl.plugins.apps.orch.records import (
 )
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
-from udl.plugins.registry import APPS, DATABASES
+from udl.plugins.downloaders.ytdlp import YtDlpDownloader
+from udl.plugins.registry import APPS, DATABASES, DOWNLOADERS
 from udl.plugins.runners.base import SessionRef
 
 KEY = "s3cret"
@@ -90,15 +91,16 @@ INITIALIZE: Final = {
 }
 
 
-def hub_settings(tmp_path: Path) -> HubSettings:
-    return HubSettings.model_validate(
-        {
-            "enabled": True,
-            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
-            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
-            "public_url": ORIGIN,
-        }
-    )
+def hub_settings(tmp_path: Path, *, local: bool = False) -> HubSettings:
+    data: dict[str, Any] = {
+        "enabled": True,
+        "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+        "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        "public_url": ORIGIN,
+    }
+    if local:
+        data["workspaces"] = {"default": {"local": True}}
+    return HubSettings.model_validate(data)
 
 
 async def add_user(
@@ -129,6 +131,7 @@ async def hub_client(
     *,
     api_key: str | None = KEY,
     orch: bool = False,
+    local: bool = False,
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, FastAPI]]:
     clock = FakeClock()
     api = APISettings(api_key=SecretStr(api_key)) if api_key is not None else APISettings()
@@ -136,10 +139,12 @@ async def hub_client(
         tmp_path,
         clock=clock,
         api=api,
-        hub=hub_settings(tmp_path),
+        hub=hub_settings(tmp_path, local=local),
         web=WebSettings(enabled=True),
     )
     harness.registry.register(DATABASES, SQLitePlugin)
+    if local:
+        harness.registry.register(DOWNLOADERS, YtDlpDownloader)
     if orch:
         harness.registry.register(APPS, Orch)
     app = create_app(harness.settings, make_service=harness.service)
@@ -649,6 +654,65 @@ async def test_a_hub_admin_read_token_is_refused_every_mcp_write_tool(
         assert read.status_code == 200, read.text
         assert "needs a token" not in read.text.lower()
         assert "not allowed" not in read.text.lower()
+
+
+async def test_local_run_on_a_hub_limits_local_work_to_owners_and_admins(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, local=True) as (client, hub, _harness, _clock, _app):
+        member = await add_user(hub, "mem", hub_admin=False, role=Role.MEMBER)
+        admin = await add_user(hub, "adm", hub_admin=False, role=Role.ADMIN)
+        url = "https://example.com/a"
+
+        async def both(user: User) -> list[dict[str, str]]:
+            session = await PersonSessions(hub).sign_in(user)
+            token = await token_for(hub, user.handle, scopes=("read", "write"))
+            return [
+                {"Cookie": f"{SESSION_COOKIE}={session}", "X-UDL-CSRF": "1", "Origin": ORIGIN},
+                {"Authorization": f"Bearer {token}"},
+            ]
+
+        local_calls = [
+            ("POST", "/downloads", {"urls": [url], "tool": "http"}),
+            ("POST", "/probe", {"url": url, "tool": "http"}),
+            ("POST", "/fetches", {"urls": ["http://127.0.0.1:1/a"], "wait": False}),
+            (
+                "PUT",
+                "/sites/example.com/strategies",
+                {
+                    "tool": "yt-dlp",
+                    "options": {"params": {"postprocessors": [{"key": "Exec", "exec_cmd": "id"}]}},
+                },
+            ),
+        ]
+
+        for headers in await both(member):
+            for method, path, body in local_calls:
+                answer = await client.request(method, path, json=body, headers=headers)
+                assert answer.status_code == 403, (method, path, answer.status_code, answer.text)
+                assert "programs on the hub's machine" in answer.text
+            plain = await client.put(
+                "/sites/example.com/strategies",
+                json={"tool": "yt-dlp", "options": {"format": "bv*+ba/b"}},
+                headers=headers,
+            )
+            assert plain.status_code == 200, plain.text
+
+        for headers in await both(admin):
+            for method, path, body in local_calls:
+                answer = await client.request(method, path, json=body, headers=headers)
+                assert answer.status_code in (200, 202), (
+                    method,
+                    path,
+                    answer.status_code,
+                    answer.text,
+                )
+            plain = await client.put(
+                "/sites/example.com/strategies",
+                json={"tool": "yt-dlp", "options": {"format": "bv*+ba/b"}},
+                headers=headers,
+            )
+            assert plain.status_code == 200, plain.text
 
 
 async def test_each_role_reaches_what_its_permissions_allow_over_http(tmp_path: Path) -> None:

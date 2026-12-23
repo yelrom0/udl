@@ -469,6 +469,12 @@ _SCOPE_RANK: Final = {"read": 0, "write": 1, "admin": 2}
 """A personal token's scope ladder: a wider scope includes the narrower ones."""
 
 
+def needs_local_run(op: Operation) -> bool:
+    """Whether `op` needs `local.run` on a hub as well as its own permission: udl's own local
+    operations; a plugin's local operations (orch) keep their own permissions."""
+    return op.hints.local and op.namespace is None
+
+
 def required_scope(hints: OperationHints) -> str:
     """The narrowest scope a personal token needs to call an operation with these hints."""
     if hints.read_only:

@@ -138,6 +138,7 @@ from udl.core.operations import (
     OperationRegistry,
     UISpec,
     current_caller,
+    needs_local_run,
     operation,
     refuse_scopes,
 )
@@ -218,7 +219,7 @@ from udl.plugins.ai.models import (
 from udl.plugins.ai.process import close_default_pool
 from udl.plugins.ai.providers import AIProviders
 from udl.plugins.downloaders.auth import AuthCookies
-from udl.plugins.downloaders.base import Cookie, ProbeContext, ProbeResult
+from udl.plugins.downloaders.base import Cookie, ProbeContext, ProbeResult, raw_option_fields
 from udl.plugins.integrations.base import AccountHealth
 from udl.plugins.registry import (
     ACTIONS,
@@ -709,7 +710,14 @@ class UDLService:
         The strategy is manual: udl tries it before what it has learned, and never replaces it
         when it fails. Setting the same tool and pattern again changes that strategy.
         """
-        self.toolbox.get(request.tool, request.options)  # (raises PluginError or ConfigError)
+        # (raises PluginError or ConfigError)
+        downloader = self.toolbox.get(request.tool, request.options)
+        if self.settings.hub.enabled and raw_option_fields(downloader.options_model) & set(
+            request.options
+        ):
+            from udl.people.grants import require_local_run
+
+            await require_local_run(self)
         key = request.site
         await self.db.upsert_site(await self.db.get_site(key) or Site(key=key))
         same = next(
@@ -948,7 +956,14 @@ class UDLService:
         """Store `chain` as the site's chain for `pattern`, replacing the chain there. When the
         chain is the same, its counts are kept, and so is its source when it is imported (an
         exported chain imported again stays as the user set it)."""
-        self.toolbox.get(chain.tool, chain=chain)  # (raises PluginError or ConfigError)
+        # (raises PluginError or ConfigError)
+        downloader = self.toolbox.get(chain.tool, chain=chain)
+        if self.settings.hub.enabled and raw_option_fields(downloader.options_model) & set(
+            chain.model_dump(mode="json")
+        ):
+            from udl.people.grants import require_local_run
+
+            await require_local_run(self)
         await self.db.upsert_site(await self.db.get_site(site) or Site(key=site))
         same = next(
             (
@@ -2276,3 +2291,8 @@ async def _check_permission(
             f"{op.name} needs the {permission} permission",
             hint="Ask a workspace owner or admin for access.",
         )
+    if service.settings.hub.enabled and needs_local_run(op):
+        from udl.people.grants import local_run_refusal
+
+        if (refusal := local_run_refusal(statements)) is not None:
+            raise refusal

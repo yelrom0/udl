@@ -17,6 +17,7 @@ from typing import Final
 from udl.core.contracts import PermissionService
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
+from udl.errors import NotAllowed
 from udl.people.permissions import BUILT_IN_ROLES
 from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -25,8 +26,12 @@ from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 
 __all__ = [
+    "LOCAL_RUN_HINT",
+    "LOCAL_RUN_MESSAGE",
     "allowed_anywhere",
+    "local_run_refusal",
     "needs_permission_check",
+    "require_local_run",
     "require_permission",
     "require_permission_anywhere",
     "statements_for",
@@ -130,10 +135,39 @@ def needs_permission_check(who: Principal | None) -> bool:
     return not (who.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT) and who.on_behalf_of is None)
 
 
+LOCAL_RUN_MESSAGE: Final = (
+    "This runs programs on the hub's machine, which only this workspace's owners and admins may do"
+)
+LOCAL_RUN_HINT: Final = "Run it on one of your devices: on=<device>"
+
+
+def local_run_refusal(statements: Sequence[Statement] | None) -> NotAllowed | None:
+    """The refusal when `statements` do not allow `local.run` on the workspace; None when they
+    do or the caller is not held to the policy (`statements` is None)."""
+    if statements is None or evaluate(statements, "local.run", WORKSPACE).allowed:
+        return None
+    return NotAllowed(LOCAL_RUN_MESSAGE, hint=LOCAL_RUN_HINT)
+
+
+async def require_local_run(service: PermissionService) -> None:
+    """Refuse the current caller unless `local.run` is allowed on the workspace: used when a
+    caller saves options that would later run a program, name a file or write a folder."""
+    who = current_principal.get()
+    if who is None or not needs_permission_check(who):
+        return
+    statements = await statements_for(
+        who,
+        service.workspace,
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
+    if (refusal := local_run_refusal(statements)) is not None:
+        raise refusal
+
+
 async def require_permission(service: PermissionService, permission: str, resource: str) -> None:
     """Refuse the current caller unless `statements_for` allows `permission` on `resource`."""
-    from udl.errors import NotAllowed
-
     who = current_principal.get()
     if who is None or not needs_permission_check(who):
         return
@@ -153,8 +187,6 @@ async def require_permission(service: PermissionService, permission: str, resour
 
 async def require_permission_anywhere(service: PermissionService, permission: str) -> None:
     """Refuse the current caller unless it holds `permission` on the workspace or a project."""
-    from udl.errors import NotAllowed
-
     who = current_principal.get()
     if who is None or not needs_permission_check(who):
         return
