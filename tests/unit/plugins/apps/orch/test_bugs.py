@@ -66,10 +66,10 @@ def test_priority_for_uses_the_project_s_own_thresholds() -> None:
 
 def test_none_reads_as_normal() -> None:
     assert bugs.effective_priority(None) == "normal"
-    assert bugs.effective_priority("low") == "low"
-    assert bugs.higher(None, "low") == "normal"
-    assert bugs.higher("urgent", "normal") == "urgent"
-    assert bugs.higher("low", "high") == "high"
+    assert bugs.effective_priority(Priority.LOW) == "low"
+    assert bugs.higher(None, Priority.LOW) == "normal"
+    assert bugs.higher(Priority.URGENT, Priority.NORMAL) == "urgent"
+    assert bugs.higher(Priority.LOW, Priority.HIGH) == "high"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -81,11 +81,15 @@ def test_a_person_s_priority_stays() -> None:
     rules = BugRules()
 
     assert (
-        bugs.priority_after_report("low", priority_by="person", reports_in_window=100, rules=rules)
+        bugs.priority_after_report(
+            Priority.LOW, priority_by="person", reports_in_window=100, rules=rules
+        )
         == "low"
     )
     assert (
-        bugs.priority_after_report("urgent", priority_by="person", reports_in_window=0, rules=rules)
+        bugs.priority_after_report(
+            Priority.URGENT, priority_by="person", reports_in_window=0, rules=rules
+        )
         == "urgent"
     )
 
@@ -102,27 +106,33 @@ def test_reports_raise_priority_and_never_lower_it() -> None:
         == "high"
     )
     assert (
-        bugs.priority_after_report("low", priority_by="reports", reports_in_window=1, rules=rules)
+        bugs.priority_after_report(
+            Priority.LOW, priority_by="reports", reports_in_window=1, rules=rules
+        )
         == "normal"
     )
     assert (
         bugs.priority_after_report(
-            "normal", priority_by="reports", reports_in_window=3, rules=rules
+            Priority.NORMAL, priority_by="reports", reports_in_window=3, rules=rules
         )
         == "high"
     )
     assert (
-        bugs.priority_after_report("high", priority_by="reports", reports_in_window=10, rules=rules)
-        == "urgent"
-    )
-    assert (
         bugs.priority_after_report(
-            "urgent", priority_by="reports", reports_in_window=1, rules=rules
+            Priority.HIGH, priority_by="reports", reports_in_window=10, rules=rules
         )
         == "urgent"
     )
     assert (
-        bugs.priority_after_report("high", priority_by="reports", reports_in_window=1, rules=rules)
+        bugs.priority_after_report(
+            Priority.URGENT, priority_by="reports", reports_in_window=1, rules=rules
+        )
+        == "urgent"
+    )
+    assert (
+        bugs.priority_after_report(
+            Priority.HIGH, priority_by="reports", reports_in_window=1, rules=rules
+        )
         == "high"
     )
 

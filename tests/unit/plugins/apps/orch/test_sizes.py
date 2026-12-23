@@ -227,9 +227,9 @@ async def test_the_plan_power_sizes_only_its_subtree(service: UDLService) -> Non
     assert inside is not None
 
     with _as(Caller(kind=PrincipalKind.AGENT, name="deepseek-m", role="manager")):
-        await _app(service)._may_size(inside, sized="M")  # pyright: ignore[reportPrivateUsage]
+        await _app(service)._may_plan(inside, sized="M")  # pyright: ignore[reportPrivateUsage]
         with pytest.raises(NotAllowed, match="not in deepseek-m's subtree"):
-            await _app(service)._may_size(  # pyright: ignore[reportPrivateUsage]
+            await _app(service)._may_plan(  # pyright: ignore[reportPrivateUsage]
                 outside, sized="M"
             )
 
@@ -254,7 +254,7 @@ async def test_the_plan_power_sizes_an_unassigned_task_only_in_its_reports_featu
         _as(Caller(kind=PrincipalKind.AGENT, name="deepseek-m", role="manager")),
         pytest.raises(NotAllowed, match="none of deepseek-m's reports"),
     ):
-        await _app(service)._may_size(  # pyright: ignore[reportPrivateUsage]
+        await _app(service)._may_plan(  # pyright: ignore[reportPrivateUsage]
             nobody, sized="M"
         )
 
