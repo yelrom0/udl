@@ -288,7 +288,8 @@ class RunnerFailed(AgentEvent):
     message: str
     """What went wrong."""
     model_gone: bool = False
-    """Whether the failure says the model itself does not exist or is no longer available (44.1)."""
+    """Whether the model can't be used with this account: it doesn't exist, isn't available any
+    more, or the account behind it is out of credit (402) (44.1)."""
 
 
 _MODEL_GONE: tuple[str, ...] = (
