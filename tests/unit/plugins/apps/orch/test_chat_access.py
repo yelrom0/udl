@@ -179,6 +179,23 @@ async def test_a_chat_with_the_old_spelling_belongs_to_nobody_before_the_rewrite
         await chat_for(records, chat.id, who)
 
 
+async def test_chat_list_before_the_rewrite_does_not_show_old_spelling(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.plugins.apps.orch.chat import ChatList
+
+    service, _ = hub_service
+    records = AppRecords(service.db)
+    await records.save(Chat(owner="human:alice", runner="fake"))
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
+    try:
+        listed = await service.call("orch_chat_list", {})
+    finally:
+        current_principal.reset(token)
+    assert isinstance(listed, ChatList)
+    assert listed.items == []
+
+
 async def test_a_member_called_owner_does_not_get_the_owners_chat(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:

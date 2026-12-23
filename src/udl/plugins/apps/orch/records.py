@@ -35,6 +35,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final, Literal, Self
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 # Package Imports
 from pydantic import (
@@ -50,6 +51,7 @@ from pydantic import (
 from udl.clock import Clock
 
 # Local Imports
+from udl.db.manager import DBManager
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Name, Record, RecordQuery, RecordScope, SyncRule
 from udl.errors import (
@@ -62,6 +64,7 @@ from udl.errors import (
 )
 from udl.people.records import ProjectRole, UserHandle
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import (
     AgentRole,
     AnAgentEvent,
@@ -681,6 +684,33 @@ class NameRewrite(Record):
     @classmethod
     def example(cls) -> Self:
         return cls()
+
+
+_rewritten: WeakKeyDictionary[DBManager, bool] = WeakKeyDictionary()
+"""Databases whose `NameRewrite` mark has been seen (only a True is cached; a database's entry
+goes when it does)."""
+
+
+async def is_rewritten(records: AppRecords) -> bool:
+    """Whether the rewrite has run through in `records`' database."""
+    if _rewritten.get(records.db) is True:
+        return True
+    found = await records.list(NameRewrite, RecordQuery(limit=1))
+    if found:
+        _rewritten[records.db] = True
+        return True
+    return False
+
+
+async def matching_values(records: AppRecords, wanted: str) -> list[str]:
+    """The stored spellings that match input `wanted`: the new spelling, and the old one while
+    the rewrite has not run through."""
+    normalized = names.normalize(wanted)
+    if not names.is_person(normalized) or await is_rewritten(records):
+        return [normalized]
+    handle = names.handle(normalized) or ""
+    legacy = f"{names.LEGACY_PREFIX}{handle}"
+    return [normalized, legacy] if legacy != normalized else [normalized]
 
 
 class Agent(Record):
@@ -1595,10 +1625,8 @@ class TaskRecords:
         if assignee is None:
             found = await self._records.list(Task, RecordQuery(where=where))
         else:
-            from udl.plugins.apps.orch import name_rewrite
-
             found: list[Task] = []
-            values: list[str] = await name_rewrite.matching_values(self._records, assignee)
+            values: list[str] = await matching_values(self._records, assignee)
             for value in values:
                 found.extend(
                     await self._records.list(Task, RecordQuery(where={**where, "assignee": value}))
@@ -2143,11 +2171,7 @@ class ChatRecords:
 
     async def of(self, owner: str) -> list[Chat]:
         """The chats of `owner`, the most recently spoken in first."""
-        from udl.plugins.apps.orch import name_rewrite
-
-        found: list[Chat] = []
-        for value in await name_rewrite.matching_values(self._records, owner):
-            found.extend(await self._records.list(Chat, RecordQuery(where={"owner": value})))
+        found = await self._records.list(Chat, RecordQuery(where={"owner": owner}))
         return sorted(
             found,
             key=lambda chat: (chat.updated_at, str(chat.id)),

@@ -130,6 +130,11 @@ class AppRecords:
         """Where the app publishes (None when these records were made without it)."""
         return self._events
 
+    @property
+    def db(self) -> DBManager:
+        """The database these records are kept in."""
+        return self._db
+
     async def save[R: Record](self, record: R) -> R:
         """Store `record` (by its id, so storing one again replaces it) and give it back, stamped
         with when it was made and last changed."""

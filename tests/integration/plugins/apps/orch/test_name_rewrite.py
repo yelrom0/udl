@@ -36,6 +36,7 @@ from udl.plugins.apps.orch.records import (
     Chat,
     ChatRecords,
     ChatToken,
+    ChatTokenRecords,
     Counter,
     HumanAction,
     Link,
@@ -48,7 +49,9 @@ from udl.plugins.apps.orch.records import (
     StateChange,
     Task,
     TaskRecords,
+    is_rewritten,
 )
+from udl.plugins.apps.orch.tokens import OrchTokens
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
 from udl.plugins.secrets.memory import MemorySecretStore
@@ -275,7 +278,7 @@ async def test_the_mark_is_not_a_counter_of_a_project_called_udl(tmp_path: Path)
 
         assert await ProjectRecords(records).delete_project("udl") is True
 
-        assert await name_rewrite.is_rewritten(records) is True
+        assert await is_rewritten(records) is True
     finally:
         await _close(db)
 
@@ -344,6 +347,50 @@ async def test_a_chat_that_was_over_before_the_rewrite_is_not_revived(tmp_path: 
         assert await secrets.get(chat_secret_ref(fresh.id)) is not None
     finally:
         await _close(db)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_of_a_person_who_is_not_a_member_is_ended_before_it_goes_to_owner(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock(datetime(2026, 1, 1, tzinfo=UTC))
+    db = _orch_db(tmp_path, clock=clock)
+    hub = databases(settings(tmp_path / "hub"), registry())
+    await db.connect()
+    await hub.connect()
+    try:
+        await hub.upsert_record(
+            User(handle="alice", email="alice@example.com", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(Membership(user="alice", workspace="acme", role=Role.MEMBER))
+        records = AppRecords(db)
+        chat = await records.save(Chat(owner="human:gone", runner="claude-code"))
+        token = await ChatTokenRecords(records).issue(chat, "udl_chat_gone")
+        secrets = MemorySecretStore(SecretsSettings(store="memory"))
+        await secrets.set(chat_secret_ref(chat.id), SecretStr("token"))
+        await clock.advance(timedelta(minutes=1))
+
+        assert (
+            await name_rewrite.rewrite(
+                records,
+                hub=hub,
+                workspace="acme",
+                now=clock.now(),
+                secrets=secrets,
+            )
+            is True
+        )
+
+        found = await db.get_record(Chat, chat.id)
+        assert found is not None
+        assert found.state is SessionState.ENDED
+        assert found.owner == "user:owner"
+        assert await db.get_record(ChatToken, token.id) is None
+        assert await secrets.get(chat_secret_ref(chat.id)) is None
+        assert await OrchTokens(records, clock=clock).principal_for("udl_chat_gone") is None
+    finally:
+        await _close(db)
+        await _close(hub)
 
 
 @pytest.mark.asyncio
@@ -443,7 +490,7 @@ async def test_an_interrupted_rewrite_finishes_on_the_next_run(
         with pytest.raises(RuntimeError, match="interrupted"):
             await name_rewrite.rewrite(records, hub=hub, workspace="acme")
         assert calls == 3
-        assert await name_rewrite.is_rewritten(records) is False
+        assert await is_rewritten(records) is False
 
         monkeypatch.setattr(records, "swap", original)
         assert await name_rewrite.rewrite(records, hub=hub, workspace="acme") is True
@@ -555,7 +602,12 @@ async def test_a_hub_rewrites_only_members_and_leaves_unmatched_names(tmp_path: 
         assert found is not None
         assert found.assignee == "human:bob"
         notes = await records.list(Note)
-        assert any("human:bob" in note.text for note in notes)
+        expected = (
+            "Still assigned to 'human:bob', who isn't a member of this workspace. "
+            "Assign it to somebody."
+        )
+        assert [note.text for note in notes if note.owner == bob_task.id] == [expected]
+        assert [note.text for note in notes if note.owner == bob_action.id] == [expected]
         assert len([n for n in notes if n.owner == bob_task.id]) == 1
         found_action = await db.get_record(HumanAction, bob_action.id)
         assert found_action is not None
@@ -567,9 +619,8 @@ async def test_a_hub_rewrites_only_members_and_leaves_unmatched_names(tmp_path: 
         found_chat = await db.get_record(Chat, bob_chat.id)
         assert found_chat is not None
         assert found_chat.owner == "user:owner"
-        found_token = await db.get_record(ChatToken, bob_token.id)
-        assert found_token is not None
-        assert found_token.owner == "user:owner"
+        assert found_chat.state is SessionState.ENDED
+        assert await db.get_record(ChatToken, bob_token.id) is None
 
         # (bob takes the handle afterwards: neither the old task nor the old chat becomes his.)
         await hub.upsert_record(

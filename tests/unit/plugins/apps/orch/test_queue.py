@@ -293,6 +293,26 @@ async def test_a_task_an_agent_is_on_is_not_requeued_to_it(tasks: TaskRecords) -
         await assign(tasks, "F-1.1", "ernie-c", project="udl", by=ME)
 
 
+async def test_a_legacy_persons_task_on_itself_is_not_requeued_to_the_same_person(
+    tasks: TaskRecords,
+) -> None:
+    saved = await tasks.save_task(
+        Task(
+            project="udl",
+            feature="F-1",
+            key="F-1.1",
+            title="Bob's",
+            task_kind="human",
+            assignee="human:bob",
+        )
+    )
+    await tasks.move(
+        saved, "in_progress", by=Principal(kind="human", name="user:bob", role="start")
+    )
+    with pytest.raises(NotAllowed, match="on it"):
+        await assign(tasks, "F-1.1", "user:bob", project="udl", by=ME)
+
+
 async def test_a_refused_reassign_leaves_the_task_where_it_was(tasks: TaskRecords) -> None:
     # (The old agent's queue is only touched once the new assignment is certain.)
     await a_task(tasks, "F-1.1")

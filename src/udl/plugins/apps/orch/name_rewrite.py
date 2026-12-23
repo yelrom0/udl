@@ -30,6 +30,7 @@ from udl.plugins.apps.orch.models import (
     MERGED,
     MOVED,
     ActionState,
+    NoteKind,
     OwnerKind,
 )
 from udl.plugins.apps.orch.records import (
@@ -41,10 +42,12 @@ from udl.plugins.apps.orch.records import (
     Message,
     NameRewrite,
     Note,
+    NoteRecords,
     Question,
     Review,
     StateChange,
     Task,
+    is_rewritten,
 )
 from udl.plugins.secrets.base import SecretStore
 
@@ -55,6 +58,25 @@ _CLOSED_TASK_STATES: Final = frozenset({DONE, CANCELLED, MERGED, MOVED})
 
 CHAT_IDLE: Final = timedelta(hours=24)
 """How long a chat's token keeps working with its chat untouched, by default (27.11)."""
+
+
+async def _end_chat(
+    records: AppRecords,
+    chat: Chat,
+    *,
+    reason: str,
+    secrets: SecretStore | None = None,
+) -> None:
+    """End `chat` (if it is not already ended), deleting its tokens and its secret."""
+    if chat.state is not SessionState.ENDED:
+        await records.save(
+            chat.model_copy(update={"state": SessionState.ENDED, "last_error": reason})
+        )
+    for token in await records.list(ChatToken, RecordQuery(where={"chat": chat.id})):
+        await records.delete(ChatToken, token.id)
+    if secrets is not None:
+        with contextlib.suppress(UDLError, PluginError):
+            await secrets.delete(chat_secret_ref(chat.id))
 
 
 async def _end_stale_chats(
@@ -74,39 +96,12 @@ async def _end_stale_chats(
     for chat in await records.list(Chat, RecordQuery()):
         if now - chat.updated_at <= idle:
             continue
-        if chat.state is not SessionState.ENDED:
-            await records.save(
-                chat.model_copy(
-                    update={
-                        "state": SessionState.ENDED,
-                        "last_error": (
-                            f"Untouched for {idle.total_seconds() / 3600:g} hours, so udl ended it."
-                        ),
-                    }
-                )
-            )
-        for token in await records.list(ChatToken, RecordQuery(where={"chat": chat.id})):
-            await records.delete(ChatToken, token.id)
-        if secrets is not None:
-            with contextlib.suppress(UDLError, PluginError):
-                await secrets.delete(chat_secret_ref(chat.id))
-
-
-async def is_rewritten(records: AppRecords) -> bool:
-    """Whether the rewrite has run through in `records`' database."""
-    found = await records.list(NameRewrite, RecordQuery(limit=1))
-    return bool(found)
-
-
-async def matching_values(records: AppRecords, wanted: str) -> list[str]:
-    """The stored spellings that match input `wanted`: the new spelling, and the old one while
-    the rewrite has not run through."""
-    normalized = names.normalize(wanted)
-    if not names.is_person(normalized) or await is_rewritten(records):
-        return [normalized]
-    handle = names.handle(normalized) or ""
-    legacy = f"{names.LEGACY_PREFIX}{handle}"
-    return [normalized, legacy] if legacy != normalized else [normalized]
+        await _end_chat(
+            records,
+            chat,
+            reason=f"Untouched for {idle.total_seconds() / 3600:g} hours, so udl ended it.",
+            secrets=secrets,
+        )
 
 
 async def has_membership(hub: DBManager, workspace: str, handle: str) -> bool:
@@ -172,7 +167,6 @@ async def rewrite(
         await _assign_agent_owners(records, hub)
     if await is_rewritten(records):
         return False
-    await _end_stale_chats(records, now=now or datetime.now(UTC), idle=idle, secrets=secrets)
     resolved: dict[str, str | None] = {}
 
     async def resolve(old: str) -> str | None:
@@ -190,6 +184,18 @@ async def rewrite(
                 else None
             )
         return resolved[handle]
+
+    await _end_stale_chats(records, now=now or datetime.now(UTC), idle=idle, secrets=secrets)
+    # (A chat whose person is not a member ends before it is saved to `user:owner`, so its token
+    # cannot outlive the rewrite.)
+    for chat in await records.list(Chat, RecordQuery()):
+        if chat.owner.startswith(names.LEGACY_PREFIX) and await resolve(chat.owner) is None:
+            await _end_chat(
+                records,
+                chat,
+                reason="Its owner is not a member of this workspace, so udl ended it.",
+                secrets=secrets,
+            )
 
     async def rewrite_fields[R: Record](
         kind: type[R], fields: tuple[str, ...], *, fallback: str | None = None
@@ -245,8 +251,8 @@ async def rewrite(
                 records,
                 OwnerKind.TASK,
                 task.id,
-                f"Assignee {task.assignee!r} is not a member of this workspace, so it belongs to "
-                "nobody.",
+                f"Still assigned to {task.assignee!r}, who isn't a member of this workspace. "
+                "Assign it to somebody.",
             )
     for action in await records.list(HumanAction, RecordQuery()):
         if (
@@ -259,8 +265,8 @@ async def rewrite(
                 records,
                 OwnerKind.ACTION,
                 action.id,
-                f"Assignee {action.assignee!r} is not a member of this workspace, so it belongs "
-                "to nobody.",
+                f"Still assigned to {action.assignee!r}, who isn't a member of this workspace. "
+                "Assign it to somebody.",
             )
 
     with contextlib.suppress(DuplicateKey):  # (another starter wrote the mark first)
@@ -271,10 +277,8 @@ async def rewrite(
 async def _say_once(records: AppRecords, owner_kind: OwnerKind, owner: UUID, text: str) -> None:
     """Leave a system note on `owner_kind`/`owner` unless the same one is already there (so an
     interrupted rewrite that runs again does not repeat it)."""
-    from udl.plugins.apps.orch.records import NoteRecords
-
     notes = NoteRecords(records)
     for note in await notes.for_owner(owner_kind, owner):
-        if note.note_kind.value == "system" and note.author == "udl" and note.text == text:
+        if note.note_kind is NoteKind.SYSTEM and note.author == "udl" and note.text == text:
             return
     await notes.system(owner_kind, owner, text)
