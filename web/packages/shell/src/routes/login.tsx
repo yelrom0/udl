@@ -10,8 +10,8 @@ import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from ".
 import { landingPath } from "../people/nav";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
-import { navigate as goTo } from "../plugins/navigation";
 import { loadPluginsOnce } from "../plugins/list";
+import { navigate as goTo } from "../plugins/navigation";
 import { plugins } from "../stores/plugins";
 import { SignInError, session, signIn } from "../stores/session";
 

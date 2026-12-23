@@ -344,7 +344,7 @@ describe("signing in to a hub", () => {
 		let signedIn = false;
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/sign-in") {
 				signedIn = true;
@@ -378,7 +378,7 @@ describe("signing in to a hub", () => {
 		let signedIn = false;
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/sign-in") {
 				signedIn = true;
@@ -412,7 +412,7 @@ describe("signing in to a hub", () => {
 		plugins.setState({ loaded: false });
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/sign-in") {
 				signedIn = true;
@@ -443,7 +443,7 @@ describe("signing in to a hub", () => {
 	it("sends a signed-in guest from /login to their first readable page", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["events"] }));
@@ -461,7 +461,7 @@ describe("signing in to a hub", () => {
 	it("sends a signed-in guest with no readable pages from /login to Account", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: [] }));
@@ -496,7 +496,7 @@ describe("signing in to a hub", () => {
 				return answer(200, { plugins: [orch], problems: [] });
 			}
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["orch"] }));
@@ -521,7 +521,7 @@ describe("signing in to a hub", () => {
 				return answer(500, { message: "down" });
 			}
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["events"] }));
@@ -551,7 +551,7 @@ describe("signing in to a hub", () => {
 				return answer(200, { plugins: [orch], problems: [] });
 			}
 			if (call.path === "/auth/methods") {
-				return answer(200, { people: true });
+				return answer(200, { people: true, oauth: false });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["orch"] }));
@@ -2785,8 +2785,9 @@ describe("returning to a next page after signing in", () => {
 		expect(assign).not.toHaveBeenCalled();
 	});
 
-	it("ignores a next page outside the shell and lands on the account", async () => {
+	it("ignores a next page outside the shell and lands where the person may read", async () => {
 		const assign = fakeAssign();
+		let signedIn = false;
 		serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -2795,13 +2796,14 @@ describe("returning to a next page after signing in", () => {
 				return answer(200, account());
 			}
 			if (call.path === "/auth/sign-in") {
+				signedIn = true;
 				return answer(200, { user: "alice" });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account());
 			}
 			if (call.path === "/sites") {
-				return answer(401, { message: "Sign in required" });
+				return signedIn ? answer(200, { sites: [] }) : answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
 		});
@@ -2815,7 +2817,7 @@ describe("returning to a next page after signing in", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();
+		expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
 		expect(assign).not.toHaveBeenCalled();
 	});
 
