@@ -53,10 +53,16 @@ describe("the area a page reads", () => {
 		expect(pageArea("/p/unknown/page", PAGES, [])).toBe("unknown");
 	});
 
-	it("is null for the account, sign-in and panel-window pages, which every person may read", () => {
-		for (const path of ["/account", "/invite", "/login", "/pair", "/panel/orch/chat"]) {
+	it("is null for the account, sign-in and pairing pages, which every person may read", () => {
+		for (const path of ["/account", "/invite", "/login", "/pair"]) {
 			expect(pageArea(path, PAGES, [])).toBeNull();
 		}
+	});
+
+	it("is the plugin's namespace for a panel window, as for its pages", () => {
+		expect(pageArea("/panel/orch/chat", PAGES, [manifest("orch", "orch")])).toBe("orch");
+		expect(pageArea("/panel/templar/chat", PAGES, [manifest("templar", null)])).toBeNull();
+		expect(pageArea("/panel/unknown/chat", PAGES, [])).toBe("unknown");
 	});
 
 	it("is undefined for a page that is nowhere", () => {

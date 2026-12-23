@@ -10,22 +10,25 @@ import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from ".
 import { landingPath } from "../people/nav";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
+import { loadPluginsOnce } from "../plugins/list";
 import { plugins } from "../stores/plugins";
 import { SignInError, session, signIn } from "../stores/session";
 
 /** Where this person's navigation says to go now: the dashboard if readable, else the first
- * page they may read, else Account. */
-function landing(): string {
+ * page they may read, else Account. Waits for the one plugin-list request the page started, so
+ * a plugin's page is in the navigation; a list that cannot be read leaves the shell's own pages. */
+async function landing(): Promise<string> {
+	await loadPluginsOnce().catch(() => {});
 	const { viewer, reads, hubAdmin } = usePeople.getState();
 	const { nav, manifests } = plugins.getState();
 	return landingPath(nav, manifests, reads, hubAdmin, viewer === "person");
 }
 
 export const Route = createFileRoute("/login")({
-	beforeLoad: () => {
+	beforeLoad: async () => {
 		// (A page already signed in has nothing to do here: it goes on to where it may read.)
 		if (session.getState().state === "signed-in") {
-			throw redirect({ to: landing() });
+			throw redirect({ to: await landing() });
 		}
 	},
 	component: LoginPage,
@@ -129,7 +132,7 @@ function HubLogin() {
 
 	const goOn = async () => {
 		await usePeople.getState().identify();
-		void navigate({ to: landing() });
+		void navigate({ to: await landing() });
 	};
 
 	const signInWithPassword = () => {

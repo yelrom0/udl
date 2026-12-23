@@ -1,6 +1,7 @@
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetPluginsList } from "../plugins/list";
 import { onNavigate, routerNavigation } from "../plugins/navigation";
 import { registerPlugins, shellRegistry } from "../plugins/shell";
 import { BASE } from "../router";
@@ -147,6 +148,7 @@ beforeEach(() => {
 	registerPlugins([]);
 	setGenerated(null, null);
 	plugins.setState({ counts: {}, loaded: true, manifests: [], problems: [], errors: [] });
+	forgetPluginsList();
 	shellRegistry.nav.length = 0;
 });
 
@@ -469,6 +471,66 @@ describe("signing in to a hub", () => {
 		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
 	});
 
+	it("waits for the plugin list before landing a signed-in guest on a plugin's page", async () => {
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const orch: UIPluginInfo = {
+			name: "orch",
+			version: "0.1.0",
+			base_url: "/ui/plugins/orch/",
+			entry_url: "/ui/plugins/orch/index.js",
+			styles: [],
+			isolation: "none",
+			contributes: { nav: [{ title: "Board", route: "board" }] },
+			plugin: "orch",
+		};
+		const calls = serve(async (call) => {
+			if (call.path === "/ui/plugins.json") {
+				await gate;
+				return answer(200, { plugins: [orch], problems: [] });
+			}
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["orch"] }));
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		const router = draw("/ui/login");
+
+		await waitFor(() => expect(calls.some((call) => call.path === "/ui/plugins.json")).toBe(true));
+		expect(router.state.location.pathname.endsWith("/p/orch/board")).toBe(false);
+		release();
+		await waitFor(() =>
+			expect(router.state.location.pathname.endsWith("/p/orch/board")).toBe(true),
+		);
+		expect(calls.filter((call) => call.path === "/ui/plugins.json")).toHaveLength(1);
+	});
+
+	it("goes on with the shell's own pages when the plugin list cannot be loaded", async () => {
+		serve((call) => {
+			if (call.path === "/ui/plugins.json") {
+				return answer(500, { message: "down" });
+			}
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["events"] }));
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		const router = draw("/ui/login");
+
+		await waitFor(() => expect(router.state.location.pathname.endsWith("/events")).toBe(true));
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
+	});
+
 	it("sends a signed-in guest from /login to a readable plugin page", async () => {
 		const orch: UIPluginInfo = {
 			name: "orch",
@@ -480,9 +542,10 @@ describe("signing in to a hub", () => {
 			contributes: { nav: [{ title: "Board", route: "board" }] },
 			plugin: "orch",
 		};
-		setPlugins([orch], []);
-		registerPlugins([orch]);
 		serve((call) => {
+			if (call.path === "/ui/plugins.json") {
+				return answer(200, { plugins: [orch], problems: [] });
+			}
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true });
 			}

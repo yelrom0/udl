@@ -93,12 +93,11 @@ export function pageArea(
 		clean === "/invite" ||
 		clean === "/login" ||
 		clean === "/pair" ||
-		clean === "/panel" ||
-		clean.startsWith("/panel/")
+		clean === "/panel"
 	) {
 		return null;
 	}
-	if (clean.startsWith("/p/")) {
+	if (clean.startsWith("/p/") || clean.startsWith("/panel/")) {
 		const plugin = clean.split("/")[2] ?? "";
 		if (plugin === "") {
 			return undefined;
