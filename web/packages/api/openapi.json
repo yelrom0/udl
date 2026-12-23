@@ -2024,6 +2024,25 @@
           }
         ]
       },
+      "CLISettings": {
+        "additionalProperties": false,
+        "description": "The [cli] table: what the command line does by default.",
+        "properties": {
+          "hub": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hub"
+          }
+        },
+        "title": "CLISettings",
+        "type": "object"
+      },
       "CandidateSource": {
         "description": "Why a downloader was tried on a URL.",
         "enum": [
@@ -14655,6 +14674,9 @@
           },
           "browser": {
             "$ref": "#/components/schemas/BrowserSettings"
+          },
+          "cli": {
+            "$ref": "#/components/schemas/CLISettings"
           },
           "cookies_from_browser": {
             "anyOf": [
