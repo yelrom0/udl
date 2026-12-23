@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import math
 import urllib.request
 import weakref
 from collections.abc import Callable, Mapping
@@ -375,12 +376,18 @@ def _trim_info(info: _InfoDict) -> dict[str, JsonValue]:
             trimmed[key] = value
     for key in ("filesize", "filesize_approx"):
         value = info.get(key)
-        if isinstance(value, int) and not isinstance(value, bool):
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
             trimmed[key] = value
+        elif isinstance(value, float) and math.isfinite(value):
+            trimmed[key] = int(value)
     entries = info.get("entries")
     if entries is not None:
         trimmed_entries: list[JsonValue] = []
         for entry in entries:
+            if entry is None:
+                continue
             trimmed_entries.append(_trim_info(entry))
         trimmed["entries"] = trimmed_entries
     raw: dict[str, object] = dict(info)

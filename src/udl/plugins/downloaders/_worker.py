@@ -5,11 +5,9 @@ on the real stdout; sys.stdout is pointed at stderr so a library's prints cannot
 # System Imports
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import signal
-import subprocess
 import sys
 import threading
 import traceback
@@ -19,7 +17,6 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
 DEFAULT_MEMORY_BYTES: Final[int] = 1024 * 1024 * 1024
-_GROUP_GRACE: Final[float] = 1.0
 
 
 def _emit(proto: BinaryIO, message: dict[str, object]) -> None:
@@ -32,33 +29,13 @@ def _emit(proto: BinaryIO, message: dict[str, object]) -> None:
 
 
 def _watch_stdin() -> None:
-    """When the parent goes (its stdin write end closes, even after SIGKILL), end our group."""
+    """When the parent goes (its stdin write end closes, even after SIGKILL), kill our group."""
     try:
         while os.read(0, 65536):
             pass
     except OSError, ValueError:
         pass
-    pgid = os.getpgrp()
-    # A detached helper finishes what SIGTERM starts, in case a child ignores it and the
-    # worker itself exits first.
-    helper = (
-        "import os, signal, sys, time\n"
-        "pgid = int(sys.argv[1]); time.sleep(float(sys.argv[2]))\n"
-        "try:\n    os.killpg(pgid, signal.SIGKILL)\n"
-        "except OSError:\n    pass\n"
-    )
-    with contextlib.suppress(OSError):
-        subprocess.Popen(  # noqa: S603 - (our own interpreter and helper text)
-            [sys.executable, "-c", helper, str(pgid), str(_GROUP_GRACE)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            close_fds=True,
-        )
-    with contextlib.suppress(OSError):
-        os.killpg(pgid, signal.SIGTERM)
-    os._exit(0)
+    os.killpg(os.getpgrp(), signal.SIGKILL)
 
 
 def _set_limit(memory_bytes: int) -> int:

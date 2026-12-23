@@ -270,6 +270,49 @@ time.sleep(60)
             os.kill(child_pid, signal.SIGKILL)
 
 
+async def test_cancelling_a_worker_gives_its_children_time_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_file = tmp_path / "child.pid"
+    marker = tmp_path / "finished"
+    _fake_worker(
+        tmp_path,
+        rf"""
+import subprocess, sys, time
+sys.stdin.buffer.readline()
+code = (
+    "import pathlib, signal, time\n"
+    "def stop(*_):\n"
+    "    time.sleep(0.2)\n"
+    "    pathlib.Path({str(marker)!r}).write_text('done')\n"
+    "    raise SystemExit(0)\n"
+    "signal.signal(signal.SIGTERM, stop)\n"
+    "time.sleep(60)\n"
+)
+child = subprocess.Popen(
+    [sys.executable, "-c", code],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+open({str(pid_file)!r}, "w").write(str(child.pid))
+time.sleep(60)
+""",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(worker, "WORKER_MODULE", "fake_worker")
+    cancel = CancelToken()
+    task = asyncio.create_task(run_worker("yt-dlp", {"x": 1}, cancel=cancel))
+    child_pid = await _wait_for_pid(pid_file)
+    try:
+        cancel.cancel()
+        with pytest.raises(Cancelled):
+            await task
+        assert marker.read_text() == "done", "the child was killed before its grace"
+        assert await _wait_gone(child_pid)
+    finally:
+        if not await _wait_gone(child_pid, 0.1):
+            os.kill(child_pid, signal.SIGKILL)
+
+
 async def test_a_sigkilled_parents_worker_ends_its_children(tmp_path: Path) -> None:
     pid_file = tmp_path / "child.pid"
     worker_pid_file = tmp_path / "worker.pid"

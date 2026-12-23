@@ -298,9 +298,9 @@ async def run_worker(
             else:
                 raise DownloadError(f"{tool} worker sent an unknown message", tool=tool)
     finally:
+        await _end_group(process, _GRACE)
         with contextlib.suppress(OSError):
             stdin.close()
-        await _end_group(process, _GRACE)
         if not stderr_task.done():
             stderr_task.cancel()
         await asyncio.gather(stderr_task, return_exceptions=True)
