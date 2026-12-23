@@ -284,7 +284,8 @@ class MongoDBPlugin(DatabasePlugin):
             await self._index_records(kind)
 
     async def _index_records(self, kind: type[Record]) -> None:
-        """Make the indexes of `kind`'s collection (when they are not made yet)."""
+        """Make the indexes of `kind`'s collection (when they are not made yet), filling any
+        indexed fields older documents lack first."""
         collection = self._database[_collection(kind)]
         alone = {together[0] for together in kind.unique if len(together) == 1}
         with self._errors():
@@ -292,6 +293,7 @@ class MongoDBPlugin(DatabasePlugin):
             for name in kind.indexed:
                 if name not in alone:  # (a unique index of its own is its index)
                     await collection.create_index(name)
+            await self._fill_missing_fields(kind, collection)
             for together in kind.unique:
                 await collection.create_index(
                     [(name, _ASCENDING) for name in together],
@@ -300,6 +302,53 @@ class MongoDBPlugin(DatabasePlugin):
                     partialFilterExpression=dict.fromkeys(together, _VALUED),
                 )
         self._record_kinds.add(kind.kind)
+
+    async def _fill_missing_fields(
+        self, kind: type[Record], collection: AsyncCollection[Document]
+    ) -> None:
+        """Give each document of `kind` that lacks one of its indexed fields the value its model
+        says it has, in batches, without touching fields another udl wrote meanwhile."""
+        if not kind.indexed:
+            return
+        batch = 500
+        last: Any = None
+        while True:
+            found: Document = {"$or": [{name: {"$exists": False}} for name in kind.indexed]}
+            if last is not None:
+                found["_id"] = {"$gt": last}
+            with self._errors():
+                documents = [
+                    document
+                    async for document in collection.find(found)
+                    .sort("_id", _ASCENDING)
+                    .limit(batch)
+                ]
+            if not documents:
+                break
+            for document in documents:
+                last = document["_id"]
+                try:
+                    model = _model(kind, document)
+                except (KeyError, TypeError, ValueError) as e:
+                    log.warning(
+                        "The %s record %s could not be read while filling its missing indexed "
+                        "fields (%s); it stays as it is",
+                        kind.kind,
+                        document.get("_id"),
+                        type(e).__name__,
+                    )
+                    continue
+                for name in kind.indexed:
+                    if name in document:
+                        continue
+                    value = _stored(getattr(model, name))
+                    with self._errors():
+                        await collection.update_one(
+                            {"_id": document["_id"], name: {"$exists": False}},
+                            {"$set": {name: value}},
+                        )
+            if len(documents) < batch:
+                break
 
     async def _records_of(self, kind: type[Record]) -> AsyncCollection[Document]:
         """The collection of `kind`, indexed first if it is not yet (a kind udl did not know
