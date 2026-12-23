@@ -198,12 +198,17 @@ UNPROVEN: dict[str, str] = {
     "orch_agent_token": "tokens are stored hashed and never listed or returned",
     "orch_chat_token": "tokens are stored hashed and never listed or returned",
     "orch_counter": "internal key counters; no operation returns them",
+    "orch_name_rewrite": "the names rewrite's mark; internal to the rewrite, never returned",
+    "orch_project_member": (
+        "project membership records; read by grants, no read-only operation lists them"
+    ),
     "orch_review": "only read while assessing a pull (readiness/pr_status need GitHub)",
     "orch_state_change": "task move history; written by moves, no read-only operation lists it",
     "orch_usage_alert": "usage alert state; internal to usage, no read-only operation lists it",
     "orch_wait": "the dispatcher's internal wait records; no read-only operation lists them",
     "plugin_settings": "only read for a registered plugin with settings; gmail is not here",
     "plugin_state": "an integration watcher's state; no read-only operation returns it",
+    "remote_hub": "the node's logged-in hubs; local to the node, never a workspace record",
     "web_pairing": "one-time pairing codes are never listed; only their hashes are kept",
 }
 

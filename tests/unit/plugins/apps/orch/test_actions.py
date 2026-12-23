@@ -8,7 +8,7 @@ Human actions (28.2): something only a person can do, with a result line — wha
 
 An action is `now`, `after` a task, or `later`; an action waiting `after` a task becomes `now`
 when that task merges (28.3 calls `become_now`). A person's task (a `human` one) has an action
-from the moment it is assigned to `human:<name>`: finishing that action moves the task to
+from the moment it is assigned to `user:<name>`: finishing that action moves the task to
 `merged`, with the result as a note on it.
 """
 
@@ -117,11 +117,11 @@ async def test_an_action_gets_a_key_of_its_own_and_what_it_says(actions: ActionR
         project="udl",
         title="Send the token to Liively",
         text="The one from 1Password.",
-        assignee="human:claude",
+        assignee="user:claude",
     )
 
     assert action.key == "A-1"
-    assert (action.when, action.state, action.assignee) == (NOW, OPEN, "human:claude")
+    assert (action.when, action.state, action.assignee) == (NOW, OPEN, "user:claude")
     assert (await actions.action("udl", "A-1")) == action
 
 
@@ -215,18 +215,18 @@ async def test_finishing_writes_its_result_as_a_note_on_the_task(
         project="udl",
         key=action.key,
         result="Checked: it is fine.",
-        by=Principal(kind="human", name="human:claude"),
+        by=Principal(kind="human", name="user:claude"),
     )
 
     [note] = await NoteRecords(actions.records).for_owner(OwnerKind.TASK, task.id)
     assert note.text == "Checked: it is fine."
-    assert (note.note_kind, note.author) == ("progress", "human:claude")
+    assert (note.note_kind, note.author) == ("progress", "user:claude")
 
 
 async def test_finishing_a_person_s_task_merges_it(actions: ActionRecords) -> None:
     tasks = TaskRecords(actions.records)
     await a_task(tasks, "F-1.1", task_kind="human")
-    await assign(tasks, "F-1.1", "human:claude", project="udl")
+    await assign(tasks, "F-1.1", "user:claude", project="udl")
     [action] = await actions.actions("udl")
 
     await finish(actions, project="udl", key=action.key, result="Done by hand.")
@@ -234,7 +234,7 @@ async def test_finishing_a_person_s_task_merges_it(actions: ActionRecords) -> No
     merged = await tasks.task("udl", "F-1.1")
     assert merged is not None
     assert merged.state == "merged"
-    assert [found.key for found in await queue_of(tasks, project="udl", agent="human:claude")] == []
+    assert [found.key for found in await queue_of(tasks, project="udl", agent="user:claude")] == []
 
 
 async def test_dropping_an_action_keeps_it_with_the_reason(actions: ActionRecords) -> None:
@@ -262,10 +262,10 @@ async def test_a_person_s_task_gets_an_action_when_it_is_assigned(
     tasks = TaskRecords(actions.records)
     await a_task(tasks, "F-1.1", task_kind="human")
 
-    await assign(tasks, "F-1.1", "human:claude", project="udl")
+    await assign(tasks, "F-1.1", "user:claude", project="udl")
 
     [action] = await actions.actions("udl")
-    assert (action.title, action.task, action.assignee) == ("x", "F-1.1", "human:claude")
+    assert (action.title, action.task, action.assignee) == ("x", "F-1.1", "user:claude")
     assert (action.when, action.state) == (NOW, OPEN)
 
 
@@ -274,12 +274,12 @@ async def test_a_person_s_task_assigned_again_keeps_its_one_action(
 ) -> None:
     tasks = TaskRecords(actions.records)
     await a_task(tasks, "F-1.1", task_kind="human")
-    await assign(tasks, "F-1.1", "human:claude", project="udl")
+    await assign(tasks, "F-1.1", "user:claude", project="udl")
 
-    await assign(tasks, "F-1.1", "human:sam", project="udl")
+    await assign(tasks, "F-1.1", "user:sam", project="udl")
 
     [action] = await actions.actions("udl")
-    assert action.assignee == "human:sam"
+    assert action.assignee == "user:sam"
 
 
 async def test_an_agent_s_task_gets_no_action(actions: ActionRecords) -> None:
@@ -356,7 +356,7 @@ async def test_finishing_a_person_s_task_makes_what_waited_after_it_now(
 ) -> None:
     actions, _ = store
     mine = await set_action(
-        actions, project="udl", title="Merge the checklist", task="F-1.1", assignee="human:claude"
+        actions, project="udl", title="Merge the checklist", task="F-1.1", assignee="user:claude"
     )
     waited = await set_action(actions, project="udl", title="Tell them", when=AFTER, after="F-1.1")
 
@@ -372,7 +372,7 @@ async def test_a_second_action_about_a_finished_person_s_task_changes_nothing(
 ) -> None:
     actions, tasks = store
     mine = await set_action(
-        actions, project="udl", title="Merge the checklist", task="F-1.1", assignee="human:claude"
+        actions, project="udl", title="Merge the checklist", task="F-1.1", assignee="user:claude"
     )
     await finish(actions, project="udl", key=mine.key, result="Done.")
     task = await tasks.task("udl", "F-1.1")
@@ -401,13 +401,13 @@ async def test_a_dropped_action_is_reopened_when_the_task_goes_to_a_person(
     actions, tasks = store
     task = await tasks.task("udl", "F-1.1")
     assert task is not None
-    first = await for_task(actions, task, assignee="human:claude")
+    first = await for_task(actions, task, assignee="user:claude")
     await drop(actions, project="udl", key=first.key, reason="Not now.")
 
-    again = await for_task(actions, task, assignee="human:sam")
+    again = await for_task(actions, task, assignee="user:sam")
 
     assert (again.key, again.state, again.result) == (first.key, OPEN, None)
-    assert again.assignee == "human:sam"
+    assert again.assignee == "user:sam"
 
 
 async def test_dropping_an_action_twice_answers_it_unchanged(
@@ -440,14 +440,14 @@ async def test_an_assignee_of_human_alone_says_it_has_no_name(
     actions, _ = store
 
     with pytest.raises(NotAllowed, match="name"):
-        await set_action(actions, project="udl", title="A", assignee="human:")
+        await set_action(actions, project="udl", title="A", assignee="user:")
 
 
 async def test_unassigning_a_person_s_task_takes_the_action_off_them(
     store: tuple[ActionRecords, TaskRecords],
 ) -> None:
     actions, tasks = store
-    await assign(tasks, "F-1.1", "human:claude", project="udl")
+    await assign(tasks, "F-1.1", "user:claude", project="udl")
     mine = (await actions.actions("udl", state=OPEN, task="F-1.1"))[0]
 
     await queues.unassign(tasks, project="udl", key="F-1.1")
@@ -496,7 +496,7 @@ async def test_a_person_s_task_and_its_action_are_one_write(tmp_path: Path) -> N
     )
 
     with pytest.raises(DatabaseError, match="the action could not be written"):
-        await queues.assign(tasks, "F-1.1", "human:claude", project="udl")
+        await queues.assign(tasks, "F-1.1", "user:claude", project="udl")
 
     found = await TaskRecords(working).task("udl", "F-1.1")
     assert found is not None
@@ -513,13 +513,13 @@ async def test_unassigning_a_person_s_task_writes_the_action_off_them_with_it(
     await mine.save_task(
         Task(project="udl", feature="F-1", key="F-1.1", title="Merge it", task_kind="human")
     )
-    await queues.assign(mine, "F-1.1", "human:claude", project="udl")
+    await queues.assign(mine, "F-1.1", "user:claude", project="udl")
 
     with pytest.raises(DatabaseError, match="the action could not be written"):
         await queues.unassign(tasks, project="udl", key="F-1.1")
 
     found = await mine.task("udl", "F-1.1")
     assert found is not None
-    assert (found.state, found.assignee) == ("queued", "human:claude")
+    assert (found.state, found.assignee) == ("queued", "user:claude")
     action = (await ActionRecords(working).actions("udl", state=None))[0]
-    assert action.assignee == "human:claude"
+    assert action.assignee == "user:claude"

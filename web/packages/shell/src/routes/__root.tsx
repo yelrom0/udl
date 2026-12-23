@@ -23,11 +23,12 @@ import { ConfirmHost } from "../components/ConfirmHost";
 import { HeaderPoint } from "../components/HeaderPoint";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
+import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
 import { startLive } from "../live/connection";
-import { ACCOUNT_PAGE } from "../people/nav";
-import { usePeople } from "../people/store";
+import { mayReadArea, pageRule, visiblePages } from "../people/nav";
+import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
 import { useLive } from "../stores/live";
-import { useNav } from "../stores/plugins";
+import { useNav, usePlugins } from "../stores/plugins";
 import { check, session, signOut, useSession } from "../stores/session";
 import { applyTheme, useTheme } from "../stores/theme";
 
@@ -38,12 +39,30 @@ export const Route = createRootRoute({
 		const state = known === "unknown" ? await check() : known;
 		if (state === "signed-in") {
 			await usePeople.getState().identify();
+			if (needsGeneratedRetry()) {
+				await loadGeneratedAfterSignIn();
+			}
 		} else {
 			usePeople.getState().resetViewer();
 			await usePeople.getState().loadMethods();
 		}
 		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
+		const hash = window.location.hash.replace(/^#/, "");
+		if ((path === "/authorize" || path === "/device") && hash !== "") {
+			window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+			if (path === "/authorize") {
+				try {
+					rememberAuthorizeRequest(decodeURIComponent(hash));
+				} catch {
+					forgetAuthorizeRequest();
+				}
+			}
+		}
 		if (state === "signed-out" && path !== "/login" && path !== "/pair" && path !== "/invite") {
+			if (path === "/authorize" || path === "/device") {
+				const next = `/ui${location.pathname}${location.searchStr}`;
+				throw redirect({ to: "/login", search: { next } });
+			}
 			throw redirect({ to: "/login" });
 		}
 	},
@@ -59,15 +78,21 @@ function Layout() {
 	const viewer = usePeople((people) => people.viewer);
 	const identifyError = usePeople((people) => people.identifyError);
 	const hubAdmin = usePeople((people) => people.hubAdmin);
+	const reads = usePeople((people) => people.reads);
+	const manages = usePeople((people) => people.manages);
+	const manifests = usePlugins();
 	const nav = useRef<HTMLInputElement>(null);
 	const at = useLocation({ select: (location) => location.pathname });
 	const path = at.replace(/^\/ui(?=\/)/, "") || "/";
 	// (The shell's own pages and each plugin's: one list, from 18.9's registry.)
 	const pages = useNav();
-	// (32.4: a plain person's nav is their own account until the rest is opened to them.)
+	// (32.7: a person sees the pages whose area they have a read permission for; the owner's
+	// key and a hub admin see all of them.)
 	const isPerson = viewer === "person";
-	const restricted = isPerson && !hubAdmin;
-	const shownPages = isPerson ? (restricted ? [ACCOUNT_PAGE] : [...pages, ACCOUNT_PAGE]) : pages;
+	const rule = pageRule(path, pages, manifests);
+	const mayRead = mayReadArea(rule.area, reads, hubAdmin, isPerson, rule.needs, manages);
+	const shownPages = visiblePages(pages, reads, hubAdmin, isPerson, manages);
+	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
 
 	useEffect(() => {
 		applyTheme(theme);
@@ -75,18 +100,36 @@ function Layout() {
 
 	useEffect(() => {
 		if (state === "signed-out" && path !== "/pair" && path !== "/login" && path !== "/invite") {
+			if (path === "/authorize" || path === "/device") {
+				const next = `${window.location.pathname}${window.location.search}`;
+				void navigate({ to: "/login", search: { next } });
+				return;
+			}
 			void navigate({ to: "/login" });
 		}
 	}, [state, path, navigate]);
 
-	// (Live data only while the page may read it: udl's streams are the API's, behind the session.)
+	// (Live data only while the page may read it: udl's streams are the API's, behind the session.
+	// Without events.read the stream is not opened at all, and lists are loaded again when the
+	// page comes back into view.)
 	useEffect(() => {
-		if (state !== "signed-in" || viewer === "unknown" || restricted) {
+		if (state !== "signed-in" || viewer === "unknown") {
 			return;
+		}
+		if (!canReadEvents) {
+			const refresh = () => {
+				if (document.visibilityState === "visible") {
+					void router.invalidate();
+				}
+			};
+			document.addEventListener("visibilitychange", refresh);
+			return () => {
+				document.removeEventListener("visibilitychange", refresh);
+			};
 		}
 		const live = startLive({ reload: () => void router.invalidate() });
 		return live.stop;
-	}, [state, viewer, restricted, router]);
+	}, [state, viewer, canReadEvents, router]);
 
 	// (The login page, or the page udl said to show before signing in: `beforeLoad` asked.)
 	if (state !== "signed-in") {
@@ -127,6 +170,12 @@ function Layout() {
 		return <Outlet />;
 	}
 
+	// (OAuth's consent and device pages are standalone like the login page: any person may allow
+	// a program, not only a hub admin.)
+	if (path === "/authorize" || path === "/device") {
+		return <Outlet />;
+	}
+
 	return (
 		<div className="drawer lg:drawer-open">
 			<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
@@ -161,12 +210,8 @@ function Layout() {
 							{connection}
 						</span>
 						<ThemeSwitcher />
-						{restricted ? null : (
-							<>
-								<HeaderPoint />
-								<PanelButtons />
-							</>
-						)}
+						<HeaderPoint />
+						<PanelButtons />
 						<button
 							type="button"
 							className="btn btn-sm"
@@ -180,25 +225,7 @@ function Layout() {
 				</header>
 				<div className="flex min-h-0 flex-1">
 					<main className="min-w-0 flex-1 p-4 lg:p-8">
-						{restricted && path !== "/account" && path !== "/invite" ? (
-							<div className="card max-w-2xl border border-base-300 bg-base-100" role="alert">
-								<div className="card-body gap-3">
-									<h1 className="card-title text-xl">
-										This page isn't available for your account yet.
-									</h1>
-									<p>
-										You can manage your own account while the rest of this udl is prepared for you.
-									</p>
-									<div className="card-actions justify-end">
-										<Link to="/account" className="btn btn-primary">
-											Go to your account
-										</Link>
-									</div>
-								</div>
-							</div>
-						) : (
-							<Outlet />
-						)}
+						{mayRead ? <Outlet /> : <p className="my-6">Your role doesn't include this page.</p>}
 					</main>
 					<PanelHost />
 				</div>

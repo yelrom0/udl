@@ -44,6 +44,7 @@ from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaV
 from pydantic_core import CoreSchema
 
 # Local Imports
+from udl.core.contracts import PermissionService
 from udl.errors import DoesNotExist, NotAllowed, PluginError
 
 if TYPE_CHECKING:
@@ -85,6 +86,8 @@ Widget = Literal[
     "json",
     "account",
     "code",
+    "workspace",
+    "workspaces",
 ]
 """How a form shows a field (what ui_field's widget= may be)."""
 
@@ -326,6 +329,10 @@ class OperationHints(BaseModel):
     resource: Callable[[BaseModel], str] | None = Field(default=None, exclude=True)
     """What a request touches, for the permission check: `project:<name>` or `workspace`; None
     means `workspace`."""
+    resource_async: Callable[[PermissionService, BaseModel], Awaitable[str]] | None = Field(
+        default=None, exclude=True
+    )
+    """What a request touches when finding it needs the service (e.g. a session's project)."""
 
 
 @dataclass(frozen=True)
@@ -355,6 +362,11 @@ class APISpec:
     status: int = 200
 
 
+type HubRule = Literal["own", "workspace", "hub"]
+"""How a hub operation is checked for the person calling it (32.10): on their own account, on
+the workspace named in the request, or on the hub itself (hub.admin)."""
+
+
 @dataclass(frozen=True)
 class Operation:
     """One operation: udl's own, or one a plugin adds."""
@@ -374,6 +386,7 @@ class Operation:
     )
     api: APISpec | None = None  # its generated route, where not the default
     ui: UISpec | None = None  # how the generated UI shows it (None: the defaults)
+    hub_rule: HubRule | None = None  # how a hub operation is checked (None: not a hub operation)
 
     @classmethod
     def of(
@@ -462,6 +475,12 @@ class Operation:
 
 _SCOPE_RANK: Final = {"read": 0, "write": 1, "admin": 2}
 """A personal token's scope ladder: a wider scope includes the narrower ones."""
+
+
+def needs_local_run(op: Operation) -> bool:
+    """Whether `op` needs `local.run` on a hub as well as its own permission: udl's own local
+    operations; a plugin's local operations (orch) keep their own permissions."""
+    return op.hints.local and op.namespace is None
 
 
 def required_scope(hints: OperationHints) -> str:

@@ -16,10 +16,12 @@ module does.
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
+from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import UUID, uuid4
@@ -30,6 +32,7 @@ from pydantic import BaseModel, SecretStr, ValidationError
 # Local Imports
 from udl.automations.events import EventType
 from udl.clock import Clock
+from udl.core.contracts import PermissionService
 from udl.core.models import Deleted
 from udl.core.operations import CLISpec, Operation, OperationHints, UISpec
 from udl.db.manager import DBManager
@@ -45,6 +48,8 @@ from udl.errors import (
 )
 from udl.hosts import LOCAL, Host
 from udl.people import principals
+from udl.people.permissions import project_statements
+from udl.people.policy import ANYWHERE, WORKSPACE, Statement, evaluate
 from udl.plugins.ai.base import AIProviderConnection, ProviderHealth
 from udl.plugins.apps.base import (
     AppContext,
@@ -58,11 +63,11 @@ from udl.plugins.apps.orch import agents as agents_shape
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
 from udl.plugins.apps.orch import merge as merged
+from udl.plugins.apps.orch import name_rewrite, names, transitions
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch import suggest as suggested
-from udl.plugins.apps.orch import transitions
 from udl.plugins.apps.orch import workspace as space
 from udl.plugins.apps.orch.agents import (
     Agent,
@@ -276,6 +281,7 @@ from udl.plugins.apps.orch.settings import OrchSettings
 from udl.plugins.apps.orch.tokens import (
     IssueTokenRequest,
     IssueTokenResponse,
+    secret_ref,
 )
 from udl.plugins.apps.orch.tokens import (
     issue_token as issue,
@@ -339,6 +345,17 @@ move a task anywhere, so an `open` or `blocked` task would be marked ready with 
 cleared. The table allows `ready` from `in_progress` only.)"""
 
 
+def _behind(who: principals.Principal | None) -> principals.Principal | None:
+    """The person behind a system caller (an automation), or `who` itself."""
+    while (
+        who is not None
+        and who.kind is principals.PrincipalKind.SYSTEM
+        and who.on_behalf_of is not None
+    ):
+        who = who.on_behalf_of
+    return who
+
+
 def _by(who: principals.Principal | None) -> Principal:
     """Who a move or a note is by: the person at the keyboard when no interface set a caller
     (the CLI, a test), the agent when one is calling, and a person for the server's owner.
@@ -346,11 +363,23 @@ def _by(who: principals.Principal | None) -> Principal:
     A person may move a task anywhere (the table is for the agents, orch.transitions); an agent
     is held to its own tasks and to the roles its state allows. A reviewer is the one agent the
     table lets review anyone's work, so its role is kept (`transitions` knows it by name)."""
-    if who is not None and who.is_agent:
-        if who.role == "reviewer":
+    person = _behind(who)
+    if person is not None and person.is_agent:
+        if person.role == "reviewer":
             return _REVIEWER
-        return Principal(kind="agent", name=who.name)
-    return Principal(kind="human", name=f"human:{who.name if who is not None else 'owner'}")
+        return Principal(kind="agent", name=person.name)
+    return Principal(kind="human", name=names.make(_name_of(who)))
+
+
+def _by_name(who: principals.Principal | None) -> str:
+    """Who a merge is by: an agent keeps its own name, and a person goes through `_by` (the
+    owner is `user:owner`), as udl itself is `udl`."""
+    if who is None:
+        return "udl"
+    person = _behind(who)
+    if person is not None and person.is_agent:
+        return person.name
+    return _by(who).name
 
 
 def _listed(keys: Sequence[str]) -> str:
@@ -501,6 +530,287 @@ def _says(task: stored.Task, words: list[str]) -> bool:
     return all(word in haystack for word in words)
 
 
+@dataclass(frozen=True)
+class _Visibility:
+    """What the current caller may read in orch: `full` when `orch.read` is held on the workspace,
+    else the caller's statements and the names of the projects they may read."""
+
+    full: bool
+    statements: tuple[Statement, ...]
+    projects: frozenset[str]
+
+    def reads(self, project: str) -> bool:
+        """Whether the caller may read `project` (`orch.read`)."""
+        return (
+            self.full
+            or evaluate(self.statements, "orch.read", f"project:{escape_glob(project)}").allowed
+        )
+
+
+async def _visibility_for(
+    service: PermissionService, projects: Sequence[stored.Project] | None = None
+) -> _Visibility:
+    """The current caller's orch visibility: full workspace read, or the projects they may read.
+    One read for every orch list and inbox, so they all see the same projects and agents."""
+    from udl.people.grants import needs_permission_check, statements_for
+
+    who = principals.current_principal.get()
+    if who is None or not needs_permission_check(who):
+        return _Visibility(True, (), frozenset())
+    statements = await statements_for(
+        who,
+        service.workspace,
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
+    if evaluate(statements, "orch.read", WORKSPACE).allowed:
+        return _Visibility(True, statements, frozenset())
+    if projects is None:
+        projects = await stored.ProjectRecords(AppRecords(service.db)).projects()
+    visible = frozenset(
+        one.name
+        for one in projects
+        if evaluate(statements, "orch.read", f"project:{escape_glob(one.name)}").allowed
+    )
+    return _Visibility(False, statements, visible)
+
+
+async def _visible_projects_for(
+    service: PermissionService, projects: Sequence[stored.Project]
+) -> list[stored.Project]:
+    """The projects `projects` the caller may read (`orch.read`): a guest sees only their
+    projects, everybody else sees them all."""
+    visibility = await _visibility_for(service, projects)
+    return [one for one in projects if visibility.reads(one.name)]
+
+
+def _redact_agent_list(
+    items: Sequence[AgentInfo],
+    *,
+    visible: set[str],
+    statements: Sequence[Statement],
+    session_projects: dict[str, str],
+) -> list[AgentInfo]:
+    """The agents list for a caller without `orch.read` on the workspace: only their projects'
+    queues and reports, sessions only where they hold `sessions.read`, and an agent without its
+    brief, runner options or host."""
+    names = {one.agent.name for one in items}
+    kept: list[AgentInfo] = []
+    for one in items:
+        session = one.session
+        project = session_projects.get(one.agent.name, "")
+        if session is not None and not (
+            project
+            and evaluate(statements, "sessions.read", f"project:{escape_glob(project)}").allowed
+        ):
+            session = None
+        projects = (
+            [
+                name
+                for name in one.agent.projects
+                if evaluate(statements, "orch.read", f"project:{escape_glob(name)}").allowed
+            ]
+            if one.agent.projects
+            else sorted(visible)
+        )
+        agent = one.agent.model_copy(
+            update={
+                "brief": "",
+                "runner_options": {},
+                "host": "local",
+                "projects": projects,
+            }
+        )
+        kept.append(
+            one.model_copy(
+                update={
+                    "agent": agent,
+                    "session": session,
+                    "queue": [
+                        entry
+                        for entry in one.queue
+                        if entry.project
+                        and evaluate(
+                            statements,
+                            "orch.read",
+                            f"project:{escape_glob(entry.project)}",
+                        ).allowed
+                    ],
+                    "reports": [name for name in one.reports if name in names],
+                }
+            )
+        )
+    return kept
+
+
+async def _project_resource(service: PermissionService, request: BaseModel) -> str:
+    """A request with a `project` field: that project; left empty, the caller's only project;
+    else the workspace."""
+    project = getattr(request, "project", None)
+    if isinstance(project, str) and project:
+        return f"project:{project}"
+    projects = await _visible_projects_for(
+        service, await AppRecords(service.db).list(stored.Project, RecordQuery())
+    )
+    if len(projects) == 1:
+        return f"project:{projects[0].name}"
+    return WORKSPACE
+
+
+async def _named_project_resource(service: PermissionService, request: BaseModel) -> str:
+    """A project named by the request (`get_project`, `delete_project`)."""
+    name = getattr(request, "name", None)
+    return f"project:{name}" if isinstance(name, str) and name else WORKSPACE
+
+
+async def _set_project_resource(service: PermissionService, request: BaseModel) -> str:
+    """A project being set: the project when it exists, the workspace when it is new."""
+    name = getattr(request, "name", None)
+    if not isinstance(name, str) or not name:
+        return WORKSPACE
+    found = await AppRecords(service.db).list(
+        stored.Project, RecordQuery(where={"name": name}, limit=1)
+    )
+    return f"project:{name}" if found else WORKSPACE
+
+
+async def _session_resource(service: PermissionService, request: BaseModel) -> str:
+    """A session's own project, or the workspace when it has none (or is missing)."""
+    session_id = getattr(request, "session", None)
+    if isinstance(session_id, UUID):
+        session = await AppRecords(service.db).get(stored.AgentSession, session_id)
+        if session is not None and session.project:
+            return f"project:{session.project}"
+    return WORKSPACE
+
+
+async def _filtered_project_resource(service: PermissionService, request: BaseModel) -> str:
+    """A list filtered in the query: a named project, or anywhere (its answer is filtered)."""
+    project = getattr(request, "project", None)
+    if isinstance(project, str) and project:
+        return f"project:{project}"
+    return ANYWHERE
+
+
+async def _anywhere_resource(service: PermissionService, request: BaseModel) -> str:
+    """A list of everything the caller may see: the permission may be held on any project."""
+    return ANYWHERE
+
+
+async def _workspace_resource(service: PermissionService, request: BaseModel) -> str:
+    """Everything that is not a project's: tokens, runners, hosts, agents, usage, chats."""
+    return WORKSPACE
+
+
+type ResourceRule = Callable[[PermissionService, BaseModel], Awaitable[str]]
+
+_PROJECT_OPERATIONS: Final = (
+    "assign",
+    "reorder_queue",
+    "unassign",
+    "push",
+    "pr_status",
+    "get_queue",
+    "my_task",
+    "suggest",
+    "set_action",
+    "list_actions",
+    "finish_action",
+    "drop_action",
+    "ask",
+    "block",
+    "answer",
+    "reply",
+    "escalate",
+    "close_question",
+    "list_questions",
+    "get_question",
+    "review_task",
+    "readiness",
+    "ready",
+    "merge_list",
+    "merge",
+    "promotion",
+    "promote",
+    "set_auto_merge",
+    "set_repo",
+    "delete_repo",
+    "list_features",
+    "get_feature",
+    "set_feature",
+    "progress",
+    "estimate",
+    "list_tasks",
+    "get_task",
+    "set_task",
+    "move_task",
+    "split_task",
+    "add_link",
+    "remove_link",
+    "add_note",
+    "import_plan",
+)
+"""Operations with a project field: that project, else orch's only project, else workspace."""
+
+_WORKSPACE_OPERATIONS: Final = (
+    "issue_token",
+    "list_runners",
+    "runner_install",
+    "runner_setup",
+    "runner_login",
+    "runner_login_reply",
+    "runner_login_status",
+    "runner_logout",
+    "host_health",
+    "find_links",
+    "usage",
+    "get_agent",
+    "set_agent",
+    "delete_agent",
+    "pause_agent",
+    "resume_agent",
+    "send",
+    "chat_start",
+    "chat_send",
+    "chat_list",
+    "chat_get",
+    "chat_stop",
+    "chat_delete",
+    "chat_ask_permission",
+    "chat_permission",
+)
+"""Everything else that is the workspace's: tokens, runners, hosts, agents, usage and chats."""
+
+ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
+    **dict.fromkeys(_PROJECT_OPERATIONS, _project_resource),
+    # Projects named by the request.
+    "get_project": _named_project_resource,
+    "delete_project": _named_project_resource,
+    "set_project": _set_project_resource,
+    # A session's own project.
+    "get_session": _session_resource,
+    "stop_session": _session_resource,
+    # Lists filtered in the query: allowed anywhere, the answer holds only their projects.
+    "inbox": _filtered_project_resource,
+    "search": _filtered_project_resource,
+    "list_agents": _filtered_project_resource,
+    "list_projects": _anywhere_resource,
+    **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
+}
+
+
+def _orch_resource(name: str) -> ResourceRule:
+    """The resource rule for the operation called `name`; every orch operation has one."""
+    try:
+        return ORCH_RESOURCES[name]
+    except KeyError:
+        raise PluginError(
+            f"The orch operation {name} has no resource rule",
+            hint="Add it to ORCH_RESOURCES so the permission check knows what it touches.",
+        ) from None
+
+
 class Orch(AppPlugin[OrchSettings]):
     """udl's orchestrator: the projects and repos it tracks, and the agents that work them.
 
@@ -516,6 +826,56 @@ class Orch(AppPlugin[OrchSettings]):
     ui_folder = UI_FOLDER
 
     @classmethod
+    async def person_statements(cls, *, records: AppRecords, user: str) -> tuple[Statement, ...]:
+        """The project roles `user` has in this workspace, and the decisions each project's
+        `decisions` gives that role (32.7)."""
+        members = await records.list(stored.ProjectMember, RecordQuery(where={"user": user}))
+        if not members:
+            return ()
+        projects = {
+            project.name: project for project in await records.list(stored.Project, RecordQuery())
+        }
+        statements: list[Statement] = []
+        decisions = {
+            stored.DecisionKind.ANSWER: "decide.answer",
+            stored.DecisionKind.ASSIGN: "decide.assign",
+            stored.DecisionKind.MERGE: "decide.merge",
+            stored.DecisionKind.DONE: "decide.done",
+            stored.DecisionKind.ACCEPT_PROPOSAL: "decide.accept_proposal",
+        }
+        for member in members:
+            project = projects.get(member.project)
+            if project is None:
+                continue
+            for statement in project_statements(member.role.value, project.name):
+                permissions = tuple(
+                    permission
+                    for permission in statement.permissions
+                    if not permission.startswith("decide.")
+                )
+                if permissions:
+                    statements.append(
+                        Statement(
+                            effect=statement.effect,
+                            permissions=permissions,
+                            resources=statement.resources,
+                        )
+                    )
+            resource = f"project:{escape_glob(project.name)}"
+            for kind, permission in decisions.items():
+                if member.role in project.decisions.get(kind, []):
+                    statements.append(
+                        Statement(effect="allow", permissions=(permission,), resources=(resource,))
+                    )
+        return tuple(statements)
+
+    @classmethod
+    async def person_removed(cls, *, records: AppRecords, user: str) -> None:
+        """Delete `user`'s project roles in this workspace (32.7)."""
+        for member in await records.list(stored.ProjectMember, RecordQuery(where={"user": user})):
+            await records.delete(stored.ProjectMember, member.id)
+
+    @classmethod
     def record_kinds(cls) -> Sequence[type[Record]]:
         """The kinds of record orch defines: a project, a repo, a feature, a task, a note and the
         counter their keys come from (26.2-26.5), a link (26.4), an agent, its session and the
@@ -525,6 +885,7 @@ class Orch(AppPlugin[OrchSettings]):
         token it was given (27.11)."""
         return (
             stored.Project,
+            stored.ProjectMember,
             stored.Repo,
             stored.Feature,
             stored.Task,
@@ -543,6 +904,7 @@ class Orch(AppPlugin[OrchSettings]):
             stored.Message,
             stored.Review,
             stored.HostIssue,
+            stored.NameRewrite,
         )
 
     async def issue_token(
@@ -554,7 +916,9 @@ class Orch(AppPlugin[OrchSettings]):
 
         Raises NotAllowed while the server has no `api.api_key`: without one every request is
         the owner's, so a token would limit nothing."""
-        return IssueTokenResponse(agent=request.agent, token=await issue(service, request.agent))
+        found = await self._require_agent(request.agent)
+        await self._may_control_agent(found)
+        return IssueTokenResponse(agent=found.name, token=await issue(service, found.name))
 
     @classmethod
     def event_types(cls) -> Sequence[EventType[Any]]:
@@ -618,7 +982,7 @@ class Orch(AppPlugin[OrchSettings]):
     def operations(cls) -> list[Operation]:
         """The operations it adds: the queue's (27.3), what to do next (27.4), the agent token's
         (27.2) and the harnesses' (25.11), each one of its methods (the rest are 26.6's)."""
-        return [
+        ops = [
             cls.operation(
                 "issue_token",
                 title="Issue an agent's token",
@@ -804,7 +1168,7 @@ class Orch(AppPlugin[OrchSettings]):
                 title="What waits on a person",
                 hints=OperationHints(read_only=True, open_world=True),
                 # (How the CLI draws it, and its `--watch`, are the CLI's own: udl.interfaces.cli)
-                cli=CLISpec(path=_INBOX),
+                cli=CLISpec(path=_INBOX, options={"who": "--who"}),
             ),
             cls.operation(
                 "list_projects",
@@ -1072,6 +1436,13 @@ class Orch(AppPlugin[OrchSettings]):
                 cli=CLISpec(path=(*_CHATS, "allow"), arguments=("chat", "request")),
             ),
         ]
+        return [
+            replace(
+                op,
+                hints=op.hints.model_copy(update={"resource_async": _orch_resource(op.name)}),
+            )
+            for op in ops
+        ]
 
     # -- a person's chat with their own harness (27.11) -----------------------------------------
 
@@ -1104,7 +1475,7 @@ class Orch(AppPlugin[OrchSettings]):
                 "Only udl's owner starts a chat",
                 hint="A chat is a person's own harness; its token reaches that one chat.",
             )
-        return await self.chats.start(request, owner=f"human:{_name_of(who)}")
+        return await self.chats.start(request, owner=names.make(_name_of(who)))
 
     async def chat_send(self, request: SendChatRequest) -> ChatInfo:
         """Say something to a chat: one turn of its harness, streamed into the chat's events."""
@@ -1122,7 +1493,7 @@ class Orch(AppPlugin[OrchSettings]):
         owner = (
             None
             if request.all and (who is None or who.is_owner or who.is_hub_admin)
-            else f"human:{_name_of(who)}"
+            else names.make(_name_of(who))
         )
         found = (
             await self.records.list(stored.Chat, RecordQuery())
@@ -1175,32 +1546,43 @@ class Orch(AppPlugin[OrchSettings]):
         return await self.chats.answer(await self._chat(request.chat), request)
 
     async def _chat(self, chat: UUID) -> stored.Chat:
-        """The chat called `chat`, if the caller may touch it (its own token touches its own,
-        and nobody else's; udl's owner touches any)."""
-        found = await stored.ChatRecords(self.records).by_id(chat)
-        if found is None:
-            raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.")
-        who = _caller()
-        if who is not None and who.is_chat and who.chat != found.id:
-            raise NotAllowed(
-                "That is not your chat",
-                hint="A chat's token reaches that one chat.",
-            )
-        return found
+        """The chat called `chat`, if the caller may touch it: the person it belongs to, that
+        chat's own token, udl's owner or a hub admin. Everybody else gets the same answer as for
+        a chat that is not there."""
+        return await chat_for(self.records, chat, _caller())
 
     # -- the agents and their sessions (27.9) ---------------------------------------------------
 
     async def list_agents(self, request: ListAgentsRequest) -> Agents:
         """Every agent, by name, with what it is doing, its queue and its session (the agents
-        that work `project`, or all of them)."""
+        that work `project`, or the caller's projects; a guest sees only theirs)."""
+        service = self._permission_service()
+        visibility = await _visibility_for(service)
+        full = visibility.full
+        statements = visibility.statements
+        visible = set(visibility.projects)
         found = await stored.AgentRecords(self.records).agents()
         if request.project is not None:
             found = [one for one in found if not one.projects or request.project in one.projects]
+        elif not full:
+            found = [one for one in found if not one.projects or bool(visible & set(one.projects))]
         # (No usage line here: a list is polled, and the line costs a transcript read. `orch_usage`
         # is the operation for the whole list, and `orch_get_agent` fills the one agent's line.)
-        return Agents(
-            items=[await self._agent_info(one) for one in sorted(found, key=lambda one: one.name)]
-        )
+        items = [await self._agent_info(one) for one in sorted(found, key=lambda one: one.name)]
+        if not full:
+            session_projects: dict[str, str] = {}
+            sessions = stored.SessionRecords(self.records)
+            for one in found:
+                current = await sessions.current(one.name)
+                if current is not None:
+                    session_projects[one.name] = current.project
+            items = _redact_agent_list(
+                items,
+                visible=visible,
+                statements=statements,
+                session_projects=session_projects,
+            )
+        return Agents(items=items)
 
     async def get_agent(self, request: GetAgentRequest) -> AgentInfo:
         """One agent, with its queue, its current session and the agents that report to it.
@@ -1368,30 +1750,124 @@ class Orch(AppPlugin[OrchSettings]):
         """Create or edit an agent, by its name: what is not given is kept, a new one needs a
         title and a runner, and `manager: ""` makes it report to the humans (admin).
 
+        A new agent belongs to whoever makes it (the person behind an agent or a chat caller).
+        Only a hub admin or the server's owner may give an agent to somebody else; only the
+        server's owner may give it to the server's owner (`owner: ""` is None). When the owner
+        changes, the agent's tokens are deleted, since it then acts with the new owner's rights.
         A manager must be another agent whose role is manager, and no chain of managers may
         reach itself (what storing one checks)."""
         agents = stored.AgentRecords(self.records)
         found = await agents.agent(request.name)
-        given = request.model_dump(exclude={"name", "manager"}, exclude_none=True)
+        if found is not None:
+            await self._may_control_agent(found)
+        given = request.model_dump(exclude={"name", "manager", "owner"}, exclude_none=True)
+        owner_given = request.owner is not None
+        new_owner: str | None = None
+        if owner_given:
+            new_owner = request.owner or None
+            if new_owner == "owner":
+                new_owner = None
+            if new_owner is not None:
+                await self._check_owner(new_owner)
+        maker = self._maker_handle()
+        owner_changed = False
         if found is None:
             if request.title is None or request.runner is None:
                 raise NotAllowed(
                     f"{request.name!r} is a new agent, so it needs a title and a runner",
                     hint="Set both: a runner is what starts its sessions (e.g. claude-code).",
                 )
+            if owner_given:
+                if new_owner is None:
+                    self._require_server_owner(
+                        f"Only the server's owner may give {request.name!r} to the server's owner"
+                    )
+                elif not self._caller_is_admin_or_owner() and new_owner != maker:
+                    raise NotAllowed(
+                        f"Only a hub admin or the server's owner may give {request.name!r} "
+                        "to somebody else",
+                        hint="Leave `owner` out to make it yours, or ask a hub admin.",
+                    )
+                given["owner"] = new_owner
+            elif maker is not None:
+                given["owner"] = maker
             found = stored.Agent(name=request.name, **given)
         else:
+            if owner_given and new_owner != found.owner:
+                if new_owner is None:
+                    self._require_server_owner(
+                        f"Only the server's owner may give {found.name!r} to the server's owner"
+                    )
+                elif not self._caller_is_admin_or_owner():
+                    raise NotAllowed(
+                        f"Only a hub admin or the server's owner may change the owner of "
+                        f"{found.name!r}",
+                        hint="The owner of an agent cannot give it away: it acts with its "
+                        "owner's rights.",
+                    )
+                owner_changed = True
+                given["owner"] = new_owner
             found = found.model_copy(update=given)
         if request.manager is not None:
             found = found.model_copy(update={"manager": request.manager or None})
+        if owner_changed:
+            # (Delete the old owner's tokens before saving: if that fails, the owner stays as it
+            # was. The old owner could issue a token in between, so delete them again after.)
+            await agents.tokens.delete_for(found.name)
+            if self.service is not None:
+                with contextlib.suppress(UDLError, PluginError):
+                    await self.service.secrets.delete(secret_ref(found.name))
         saved = await agents.save_agent(found)
+        if owner_changed:
+            await agents.tokens.delete_for(saved.name)
+            if self.service is not None:
+                with contextlib.suppress(UDLError, PluginError):
+                    await self.service.secrets.delete(secret_ref(saved.name))
         await self._agent_changed(saved.name)
         return as_shape(Agent, saved)
+
+    def _maker_handle(self) -> str | None:
+        """The handle of the person making a call, through an agent's or chat's token: the
+        person behind the caller, or None for the server's owner."""
+        who = _caller()
+        while (
+            who is not None
+            and who.kind
+            in (
+                principals.PrincipalKind.SYSTEM,
+                principals.PrincipalKind.AGENT,
+                principals.PrincipalKind.CHAT,
+            )
+            and who.on_behalf_of is not None
+        ):
+            who = who.on_behalf_of
+        if who is None or who.is_owner:
+            return None
+        if who.kind is principals.PrincipalKind.USER:
+            return who.name
+        return None
+
+    def _caller_is_admin_or_owner(self) -> bool:
+        """Whether the caller (not an agent or a chat) is a hub admin or the server's owner."""
+        who = _behind(_caller())
+        return who is None or who.is_owner or who.is_hub_admin
+
+    def _require_server_owner(self, message: str) -> None:
+        who = _behind(_caller())
+        if who is not None and not who.is_owner:
+            raise NotAllowed(
+                message,
+                hint="A hub admin may give it to another active member instead.",
+            )
 
     async def delete_agent(self, request: DeleteAgentRequest) -> Deleted:
         """Delete an agent, its sessions and its tokens (admin). Raises InUse while it manages
         another agent, or while it has a task that is not finished."""
-        deleted = await stored.AgentRecords(self.records).delete_agent(request.name)
+        agents = stored.AgentRecords(self.records)
+        found = await agents.agent(request.name)
+        if found is not None:
+            await self._may_control_agent(found)
+        deleted = await agents.delete_agent(request.name)
         if deleted:
             await self._agent_changed(request.name)
         return Deleted(deleted=deleted)
@@ -1426,6 +1902,9 @@ class Orch(AppPlugin[OrchSettings]):
                 f"There is no session {request.session}",
                 hint="An agent's current session is in its `orch_get_agent` answer.",
             )
+        agent = await stored.AgentRecords(self.records).agent(found.agent)
+        if agent is not None:
+            await self._may_control_agent(agent)
         if found.state is not SessionState.ENDED:
             # (The harness is told to stop it only while it runs.)
             try:
@@ -1461,6 +1940,7 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="An agent asks with `orch_ask` (28.1); what a person says reaches it there.",
             )
         agent = await self._require_agent(request.agent)
+        await self._may_control_agent(agent)
         sessions = stored.SessionRecords(self.records)
         found = await sessions.current(agent.name)
         if found is None:
@@ -1520,9 +2000,70 @@ class Orch(AppPlugin[OrchSettings]):
         """`name`'s agent, paused or resumed, as an operation answers with it."""
         agents = stored.AgentRecords(self.records)
         found = await self._require_agent(name)
+        await self._may_control_agent(found)
         saved = await agents.save_agent(found.model_copy(update={"paused": paused}))
         await self._agent_changed(saved.name)
         return as_shape(Agent, saved)
+
+    async def _check_owner(self, owner: str) -> None:
+        """Refuse `owner` unless it is an active member of this workspace on the hub (or the
+        server's owner)."""
+        if not owner or names.handle(owner) is not None or owner.startswith(names.LEGACY_PREFIX):
+            raise NotAllowed(
+                "An agent's owner is a user's handle, not a person's name",
+                hint="Give the handle (for example `alice`), without `user:` or `human:`.",
+            )
+        hub = self.service.hub_db if self.service is not None else None
+        if hub is None:
+            return
+        workspace = (self.service.workspace if self.service is not None else None) or "default"
+        user, role = await name_rewrite.member_of(hub, workspace, owner)
+        if user is None:
+            raise NotAllowed(
+                f"There is no user {owner!r} on this hub",
+                hint="Set `owner` to a user's handle who is on this hub.",
+            )
+        if not name_rewrite.may_act(user, role):
+            raise NotAllowed(
+                f"{owner!r} is not an active member of this workspace",
+                hint="Set `owner` to an active member of the workspace.",
+            )
+
+    async def _may_control_agent(self, agent: stored.Agent) -> None:
+        """Whether the caller may use `agent` (32.8): its owner, a hub admin, the server's
+        owner, or an agent over itself or its reports (26.8, 27.8). Refuses anyone else, naming
+        the agent's owner."""
+        who = _behind(_caller())
+        if who is None or who.is_owner or who.is_hub_admin:
+            return
+        if who.is_agent:
+            if who.name == agent.name or await in_subtree(
+                stored.AgentRecords(self.records), who.name, agent.name
+            ):
+                return
+            raise NotAllowed(
+                f"{agent.name!r} is not in {who.name}'s subtree",
+                hint="A manager acts for its own reports (27.8): an agent outside them is not "
+                "its to move, answer for or review.",
+            )
+        person = who
+        if who.kind in (principals.PrincipalKind.AGENT, principals.PrincipalKind.CHAT):
+            person = _behind(who.on_behalf_of)
+        if person is not None and (
+            person.is_owner
+            or person.is_hub_admin
+            or (person.kind is principals.PrincipalKind.USER and person.name == agent.owner)
+        ):
+            return
+        if agent.owner:
+            raise NotAllowed(
+                f"Only {agent.owner!r}, the owner of {agent.name!r}, may do that",
+                hint="Ask the agent's owner to do it, or have a hub admin change its owner.",
+            )
+        raise NotAllowed(
+            f"Only the server's owner, who owns {agent.name!r}, or a hub admin may do that",
+            hint="Ask a hub admin to do it, or set the agent's owner.",
+        )
 
     async def _require_agent(self, name: str) -> stored.Agent:
         """The agent called `name`, or DoesNotExist."""
@@ -1663,9 +2204,23 @@ class Orch(AppPlugin[OrchSettings]):
 
     # -- the catalogue (26.6) ------------------------------------------------------------------
 
+    async def _visible_projects(self, projects: Sequence[stored.Project]) -> list[stored.Project]:
+        """The projects the caller may read (`orch.read`): a guest sees only their projects."""
+        service = self.service
+        if service is None:
+            return list(projects)
+        return await _visible_projects_for(service, projects)
+
+    def _permission_service(self) -> PermissionService:
+        """The service a permission check reads (the plugin's own service)."""
+        service = self.service
+        if service is None:
+            raise NotAllowed("This operation needs a running service")
+        return service
+
     async def list_projects(self, request: ListProjectsRequest) -> Projects:
-        """Every project udl knows, by name."""
-        found = await stored.ProjectRecords(self.records).projects()
+        """Every project udl knows, by name (a guest sees only the projects they are in)."""
+        found = await self._visible_projects(await stored.ProjectRecords(self.records).projects())
         return Projects(projects=[as_shape(Project, one) for one in found])
 
     async def get_project(self, request: GetProjectRequest) -> ProjectInfo:
@@ -1960,7 +2515,7 @@ class Orch(AppPlugin[OrchSettings]):
                     f"{found.key!r} is a task of {found.feature!r}, not of {request.feature!r}",
                     hint="A task does not move between features: set the one it is of.",
                 )
-            if (found.assignee or "").startswith(queues.HUMAN):
+            if names.is_person(found.assignee):
                 raise NotAllowed(
                     f"{found.key!r} is a person's task",
                     hint="A person's task is theirs to plan (28.2); an agent plans its reports'.",
@@ -2014,6 +2569,13 @@ class Orch(AppPlugin[OrchSettings]):
         found = await self._require_task(project, request.key)
         from udl.core.service import principal  # (the caller's, as each interface set it)
 
+        if request.to in (DONE, MERGED):
+            from udl.people.grants import require_permission
+
+            if self.service is None:
+                raise NotAllowed("The orch app is not running on a service")
+            needed = "decide.done" if request.to == DONE else "decide.merge"
+            await require_permission(self.service, needed, f"project:{project}")
         moved = await tasks.move(found, request.to, by=_by(principal()), note=request.note)
         return as_shape(Task, moved)
 
@@ -2027,7 +2589,7 @@ class Orch(AppPlugin[OrchSettings]):
         project = await self._project(request.project)
         tasks = stored.TaskRecords(self.records)
         found = await self._require_task(project, request.key)
-        if (found.assignee or "").startswith(queues.HUMAN):
+        if names.is_person(found.assignee):
             raise NotAllowed(
                 f"{found.key!r} is a person's task",
                 hint="A person's task is theirs to plan (28.2); an agent plans its reports'.",
@@ -2349,8 +2911,17 @@ class Orch(AppPlugin[OrchSettings]):
         )
 
     async def serve(self, ctx: AppContext) -> None:
-        """Orch's service: it keeps its pull links current (26.4) and dispatches to its agents
-        (27.7), until the lease goes."""
+        """Orch's service: it rewrites stored person names once (32.8), keeps its pull links
+        current (26.4) and dispatches to its agents (27.7), until the lease goes."""
+        if ctx.service:
+            await name_rewrite.rewrite(
+                ctx.records,
+                hub=ctx.service.hub_db,
+                workspace=ctx.service.workspace,
+                idle=timedelta(hours=self.settings.chat_idle),
+                now=self.clock.now(),
+                secrets=ctx.service.secrets,
+            )
         keeping = self._keep_links(ctx.records, ctx.events, ctx.service, ctx.stop)
         if self.service is None:  # (an app made outside a service has no agents to dispatch to)
             await keeping
@@ -2527,6 +3098,9 @@ class Orch(AppPlugin[OrchSettings]):
 
         An action `after` a task names it, and becomes `now` when that task merges (28.3)."""
         project = await self._project(request.project)
+        assignee = names.normalize(request.assignee) if request.assignee is not None else None
+        if assignee is not None:
+            await self._check_assignable(assignee)
         found = await acted.set_action(
             acted.ActionRecords(self.records),
             project=project,
@@ -2535,7 +3109,7 @@ class Orch(AppPlugin[OrchSettings]):
             when=request.when,
             after=request.after,
             task=request.task,
-            assignee=request.assignee,
+            assignee=assignee,
         )
         return _action(found)
 
@@ -2733,17 +3307,18 @@ class Orch(AppPlugin[OrchSettings]):
         who = _caller()
         if who is None:
             return ""
-        if not who.is_agent:
-            return f"human:{who.name}"
+        person = _behind(who)
+        if person is None or not person.is_agent:
+            return names.make(_name_of(who))
         found = await stored.TaskRecords(self.records).task(project, key)
         if found is None:
             raise DoesNotExist(f"There is no task called {key!r} in {project!r}")
-        if found.assignee != who.name:
+        if found.assignee != person.name:
             raise NotAllowed(
                 f"{key!r} is not yours to ask about: it is {found.assignee or 'nobody'}'s",
                 hint="An agent asks only in the task it is on.",
             )
-        return who.name
+        return person.name
 
     # -- readiness (27.6) ----------------------------------------------------------------------
 
@@ -2920,7 +3495,35 @@ class Orch(AppPlugin[OrchSettings]):
         and newest first within them, actions now/after/later), so one call is what a person
         reads today in human-comms.md. It reads: nothing changes."""
         project = await self._project(request.project)
+        visibility = await _visibility_for(self._permission_service())
+        principal = principals.current_principal.get()
+        who = request.who
+        if who is None:
+            who = "all" if principal is None or principal.is_owner or principal.is_agent else "me"
         merge = await self.merge_list(MergeListRequest(project=project), service=service)
+        hub = service.hub_db
+        from udl.people.grants import needs_permission_check
+
+        policy_checked = (
+            hub is not None and principal is not None and needs_permission_check(principal)
+        )
+        if policy_checked and not visibility.statements:
+            # (No permissions at all: nothing is visible to this caller.)
+            empty_merge = merge.model_copy(
+                update={"ready": [], "coming": [], "held": [], "done": []}
+            )
+            return Inbox(
+                project=project,
+                who=who,
+                merge=empty_merge,
+                auto_merge=merge.auto_merge,
+                merger=merge.merger,
+                questions=[],
+                actions=[],
+                agents=[],
+                hosts=[],
+                updated_at=self.clock.now(),
+            )
         # (Only what is asked of the humans: a question a manager is asked waits on that agent,
         # not on a person. Blocking first, then newest first: what blocks an agent today is what
         # a person reads first, and the rest are the most recent asks. The records carry the
@@ -2935,16 +3538,83 @@ class Orch(AppPlugin[OrchSettings]):
             )
         ]
         to_do = await self.list_actions(ListActionsRequest(project=project))
-        agents = await self._agent_lines(self.service)
+        resource = f"project:{escape_glob(project)}"
+
+        def allows(permission: str) -> bool:
+            if not policy_checked:
+                return True
+            if not visibility.statements:
+                return False
+            return (
+                evaluate(visibility.statements, permission, WORKSPACE).allowed
+                or evaluate(visibility.statements, permission, resource).allowed
+            )
+
+        if who == "me":
+            person = _behind(principal)
+            if (
+                person is not None
+                and person.kind in (principals.PrincipalKind.AGENT, principals.PrincipalKind.CHAT)
+                and person.on_behalf_of is not None
+            ):
+                person = _behind(person.on_behalf_of)
+            personal_handle: str | None = None
+            if person is None or person.is_owner:
+                personal_handle = "owner"
+            elif person.kind is principals.PrincipalKind.USER:
+                personal_handle = _name_of(person)
+            if personal_handle is not None:
+                if not allows("decide.answer"):
+                    questions = []
+                if not allows("decide.merge"):
+                    merge = merge.model_copy(
+                        update={"ready": [], "coming": [], "held": [], "done": []}
+                    )
+                wanted = set(
+                    await stored.matching_values(self.records, names.make(personal_handle))
+                )
+                may_write = allows("orch.write")
+                workspace = service.workspace or "default"
+                active: dict[str, bool] = {}
+
+                async def is_active(hub_db: DBManager, handle: str) -> bool:
+                    if handle not in active:
+                        active[handle] = await name_rewrite.is_active_member(
+                            hub_db, workspace, handle
+                        )
+                    return active[handle]
+
+                async def assigned_to_somebody(assignee: str | None) -> bool:
+                    if not assignee:
+                        return False
+                    if assignee in wanted:
+                        return True
+                    if names.is_person(assignee):
+                        handle = names.handle(assignee) or ""
+                        if handle == "owner":
+                            return True
+                        if hub is not None:
+                            return await is_active(hub, handle)
+                    return True
+
+                kept: list[Action] = []
+                for one in to_do.actions:
+                    if one.assignee in wanted or (
+                        may_write and not await assigned_to_somebody(one.assignee)
+                    ):
+                        kept.append(one)
+                to_do = to_do.model_copy(update={"actions": kept})
+        agents = await self._agent_lines(self.service, visibility)
         return Inbox(
             project=project,
+            who=who,
             merge=merge,
             auto_merge=merge.auto_merge,
             merger=merge.merger,
             questions=questions,
             actions=list(to_do.actions),
             agents=agents,
-            hosts=await self._host_lines(),
+            hosts=await self._host_lines() if visibility.full else [],
             updated_at=self.clock.now(),
         )
 
@@ -3015,10 +3685,14 @@ class Orch(AppPlugin[OrchSettings]):
             for host, kinds in sorted(by_host.items())
         ]
 
-    async def _agent_lines(self, service: UDLService | None = None) -> list[AgentLine]:
-        """What every agent is doing, by name: its role, its state from its session, the task it
-        is on (27.1's records and 27.7's sessions, derived — never stored), and what it has left
-        (27.15, the same line `orch_usage` gives)."""
+    async def _agent_lines(
+        self, service: UDLService | None, visibility: _Visibility
+    ) -> list[AgentLine]:
+        """What every visible agent is doing, by name: its role, its state from its session, the
+        task it is on (27.1's records and 27.7's sessions, derived — never stored), and what it
+        has left (27.15, the same line `orch_usage` gives). A caller without workspace `orch.read`
+        sees only the agents `list_agents` gives them, and no task on a project they may not
+        read."""
         agents = stored.AgentRecords(self.records)
         sessions = stored.SessionRecords(self.records)
         stored_agents = await agents.agents()
@@ -3039,8 +3713,17 @@ class Orch(AppPlugin[OrchSettings]):
         }
         lines: list[AgentLine] = []
         for stored_agent in stored_agents:
+            if (
+                not visibility.full
+                and stored_agent.projects
+                and not (visibility.projects & set(stored_agent.projects))
+            ):
+                continue
             current = await sessions.current(stored_agent.name)
             agent = as_shape(agents_shape.Agent, stored_agent)
+            task = current.task or None if current is not None else None
+            if task is not None and current is not None and not visibility.reads(current.project):
+                task = None
             line = AgentLine(
                 name=agent.name,
                 title=agent.title,
@@ -3050,7 +3733,7 @@ class Orch(AppPlugin[OrchSettings]):
                     offline=stored_agent.offline,
                     now=self.clock.now(),
                 ),
-                task=current.task or None if current is not None else None,
+                task=task,
                 since=current.updated_at if current is not None else None,
                 usage=(
                     ""
@@ -3233,7 +3916,7 @@ class Orch(AppPlugin[OrchSettings]):
             task=task,
             pull=pull,
             confirm=expected,
-            by=who.name if who is not None else "udl",
+            by=_by_name(who),
             # (An auto merge is a review — the merger approved this head — so a project with
             # nothing after its base sees it done, as a person's merge does.)
             reviewed=auto or who is None or not who.is_agent,
@@ -3571,7 +4254,7 @@ class Orch(AppPlugin[OrchSettings]):
     ) -> tuple[str | None, ManagerVerdict | None]:
         """The manager whose OK `task` needs for `head`, and what it said (None when it has not
         looked): the nearest agent above the task's assignee that has the `review` power (27.8)."""
-        if not task.assignee or task.assignee.startswith("human:"):
+        if not task.assignee or names.is_person(task.assignee):
             return None, None
         agents = stored.AgentRecords(self.records)
         above = managers_of(await agents.agents(), task.assignee)
@@ -3590,7 +4273,7 @@ class Orch(AppPlugin[OrchSettings]):
 
         The whole subtree counts, as it does for every other power: a manager's reports' reports
         work in features that are its own. A person, or an agent without the `plan` power, plans
-        anywhere; a feature whose only work is a person's (`human:<name>`) has no report of
+        anywhere; a feature whose only work is a person's (`user:<handle>`) has no report of
         anyone's in it, so no manager plans there."""
         who = _caller()
         if who is None or not who.is_agent:
@@ -3714,24 +4397,44 @@ class Orch(AppPlugin[OrchSettings]):
 
     # -- the queue (27.3) ----------------------------------------------------------------------
 
+    async def _check_assignable(self, name: str) -> None:
+        """On a hub, a person assigned a task or action must be an active member of this
+        workspace, or `user:owner`; a standalone udl takes any name (32.8)."""
+        hub = self.service.hub_db if self.service is not None else None
+        if hub is None or not names.is_person(name):
+            return
+        handle = names.handle(name) or ""
+        if not handle.strip() or handle == "owner":
+            return
+        workspace = (self.service.workspace if self.service is not None else None) or "default"
+        if not await name_rewrite.is_active_member(hub, workspace, handle):
+            raise NotAllowed(
+                f"{name!r} is not an active member of this workspace",
+                hint=f"Assign it to an active member, or to {names.make('owner')}.",
+            )
+
     async def assign(self, request: AssignTaskRequest) -> TaskQueue:
         """Assign a task to an agent: it joins that agent's queue (at its end, or at a position).
 
         A task another agent holds leaves that agent's queue, and a system note says who must
-        stop. A person's task is assigned to `human:<name>` (28.2's To action), never to an
+        stop. A person's task is assigned to `user:<handle>` (28.2's To action), never to an
         agent. The answer is the agent's queue, in the order it will work it."""
         tasks = stored.TaskRecords(self.records)
         project = await self._project(request.project)
-        await self._in_subtree(request.agent)
+        agent = names.normalize(request.agent)
+        await self._check_assignable(agent)
+        if not names.is_person(agent):
+            found_agent = await stored.AgentRecords(self.records).agent(agent)
+            if found_agent is not None:
+                await self._may_control_agent(found_agent)
+        await self._in_subtree(agent)
         held = await tasks.task(project, request.key)
         if held is not None and held.assignee:
-            # (A task another manager's report holds is not the caller's to move: moving it
-            # would stop that report's session, 27.8.)
+            # (A task another manager's report or a person holds is not the caller's to move:
+            # moving it would stop that report's session, 27.8.)
             await self._in_subtree(held.assignee)
-        await queues.assign(
-            tasks, request.key, request.agent, project=project, position=request.position
-        )
-        return await self._queue(tasks, project=project, agent=request.agent)
+        await queues.assign(tasks, request.key, agent, project=project, position=request.position)
+        return await self._queue(tasks, project=project, agent=agent)
 
     async def reorder_queue(self, request: ReorderQueueRequest) -> TaskQueue:
         """Set an agent's queue to exactly these keys, in this order.
@@ -3740,9 +4443,14 @@ class Orch(AppPlugin[OrchSettings]):
         move, and one left out would be lost. The answer is the queue as it now is."""
         tasks = stored.TaskRecords(self.records)
         project = await self._project(request.project)
-        await self._in_subtree(request.agent)
-        await queues.reorder(tasks, project=project, agent=request.agent, keys=request.keys)
-        return await self._queue(tasks, project=project, agent=request.agent)
+        agent = names.normalize(request.agent)
+        if not names.is_person(agent):
+            found_agent = await stored.AgentRecords(self.records).agent(agent)
+            if found_agent is not None:
+                await self._may_control_agent(found_agent)
+        await self._in_subtree(agent)
+        await queues.reorder(tasks, project=project, agent=agent, keys=request.keys)
+        return await self._queue(tasks, project=project, agent=agent)
 
     async def unassign(self, request: UnassignTaskRequest) -> TaskQueue:
         """Take a task out of its agent's queue: it is open again, and nobody's.
@@ -3760,10 +4468,11 @@ class Orch(AppPlugin[OrchSettings]):
     async def get_queue(self, request: QueueRequest) -> TaskQueue:
         """What an agent's queue is: its tasks, in the order it will work them.
 
-        A person's own list is asked for the same way, by `human:<name>`."""
+        A person's own list is asked for the same way, by `user:<handle>`."""
         tasks = stored.TaskRecords(self.records)
         project = await self._project(request.project)
-        return await self._queue(tasks, project=project, agent=request.agent)
+        agent = names.normalize(request.agent)
+        return await self._queue(tasks, project=project, agent=agent)
 
     async def my_task(self, request: MyTaskRequest) -> MyTaskResponse:
         """What an agent is to work next: the task it is in progress on, else the first on its
@@ -3840,7 +4549,7 @@ class Orch(AppPlugin[OrchSettings]):
         repo = await self._repo_of(task)
         agent = (
             await stored.AgentRecords(self.records).agent(task.assignee)
-            if task.assignee and not task.assignee.startswith("human:")
+            if task.assignee and not names.is_person(task.assignee)
             else None
         )
         hosts = service.hosts
@@ -3893,7 +4602,9 @@ class Orch(AppPlugin[OrchSettings]):
         when there is none, or more than one and none is named."""
         if project is not None:
             return project
-        projects = await stored.ProjectRecords(self.records).projects()
+        projects = await self._visible_projects(
+            await stored.ProjectRecords(self.records).projects()
+        )
         if len(projects) == 1:
             return projects[0].name
         if not projects:
@@ -3928,10 +4639,35 @@ def _caller() -> Caller | None:
 
 
 def _name_of(who: Caller | None) -> str:
-    """What `who` is called, as a person's name in a chat: udl's owner, or the agent's name."""
-    if who is None or who.is_owner:
+    """What `who` is called, as a person's handle in a chat: udl's owner, the agent's name, or
+    the person behind a system caller (an automation)."""
+    person = _behind(who)
+    if person is None or person.is_owner:
         return "owner"
-    return who.name
+    if names.is_person(person.name):
+        return names.handle(person.name) or "owner"
+    return person.name
+
+
+async def chat_for(
+    records: AppRecords, chat: UUID, who: principals.Principal | None
+) -> stored.Chat:
+    """The chat called `chat`, if `who` may touch it: the person it belongs to (`user:<handle>`,
+    with `_behind`), that chat's own token, udl's owner or a hub admin. Everybody else gets the
+    same DoesNotExist as for a chat that is not there."""
+    found = await stored.ChatRecords(records).by_id(chat)
+    if found is None:
+        raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.")
+    if who is None or who.is_owner or who.is_hub_admin:
+        return found
+    if who.is_chat and who.chat == found.id:
+        return found
+    person = _behind(who)
+    if person is not None and person.kind is principals.PrincipalKind.USER:
+        handle = _name_of(person)
+        if handle != "owner" and found.owner == names.make(handle):
+            return found
+    raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.")
 
 
 def _principal() -> Principal | None:
@@ -3939,9 +4675,10 @@ def _principal() -> Principal | None:
     who = _caller()
     if who is None:
         return None
-    if who.is_agent:
-        return Principal(kind="agent", name=who.name)
-    return Principal(kind="human", name=f"human:{who.name}")
+    person = _behind(who)
+    if person is not None and person.is_agent:
+        return Principal(kind="agent", name=person.name)
+    return Principal(kind="human", name=names.make(_name_of(who)))
 
 
 def _question(found: stored.Question) -> Question:

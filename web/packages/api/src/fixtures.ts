@@ -161,6 +161,59 @@ export const fixtures = {
 			}
 		]
 	} satisfies components["schemas"]["HostList"],
+	list_invites: {
+		"invites": [
+			{
+				"created_by": "text",
+				"email": "text",
+				"expires_at": "2026-01-01T00:00:00Z",
+				"hub_admin": false,
+				"id": "text",
+				"role": "owner",
+				"workspace": "text"
+			}
+		]
+	} satisfies components["schemas"]["InviteList"],
+	list_my_sessions: {
+		"sessions": [
+			{
+				"created_at": "2026-01-01T00:00:00Z",
+				"current": false,
+				"expires_at": "2026-01-01T00:00:00Z",
+				"id": "text",
+				"ip": "",
+				"last_seen_at": "2026-01-01T00:00:00Z",
+				"user_agent": ""
+			}
+		]
+	} satisfies components["schemas"]["SessionList"],
+	list_oauth_clients: {
+		"clients": [
+			{
+				"approved": false,
+				"client_id": "text",
+				"created_at": "2026-01-01T00:00:00Z",
+				"name": "",
+				"redirect_uris": [],
+				"source": "document"
+			}
+		]
+	} satisfies components["schemas"]["OAuthClientList"],
+	list_oauth_grants: {
+		"grants": [
+			{
+				"access_expires_at": "2026-01-01T00:00:00Z",
+				"client_id": "text",
+				"client_name": "",
+				"created_at": "2026-01-01T00:00:00Z",
+				"id": "text",
+				"refresh_expires_at": "2026-01-01T00:00:00Z",
+				"resource": "text",
+				"scopes": [],
+				"workspace": "text"
+			}
+		]
+	} satisfies components["schemas"]["OAuthGrantList"],
 	list_plugins: {
 		"plugin_dirs": [
 			"text"
@@ -278,6 +331,28 @@ export const fixtures = {
 			}
 		]
 	} satisfies components["schemas"]["SubscriptionList"],
+	list_tokens: {
+		"tokens": [
+			{
+				"created_at": "2026-01-01T00:00:00Z",
+				"expires_at": "2026-01-01T00:00:00Z",
+				"id": "text",
+				"name": "text",
+				"prefix": "text",
+				"scopes": [],
+				"user": "text"
+			}
+		]
+	} satisfies components["schemas"]["TokenList"],
+	list_users: {
+		"users": [
+			{
+				"display_name": "",
+				"handle": "text",
+				"id": "text"
+			}
+		]
+	} satisfies components["schemas"]["UserList"],
 	list_workspaces: {
 		"workspaces": [
 			{

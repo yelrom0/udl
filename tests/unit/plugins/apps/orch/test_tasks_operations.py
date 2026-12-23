@@ -54,13 +54,21 @@ def test_orch_offers_the_tasks_operations() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert [name for name in offered if name in TASK_OPERATIONS] == TASK_OPERATIONS
-    assert offered["list_tasks"].hints == OperationHints(read_only=True, resource=project_resource)
-    assert offered["get_task"].hints == OperationHints(read_only=True, resource=project_resource)
-    assert offered["set_task"].hints == OperationHints(idempotent=True, resource=project_resource)
-    assert offered["move_task"].hints == OperationHints(
+    assert offered["list_tasks"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(read_only=True, resource=project_resource)
+    assert offered["get_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        read_only=True, resource=project_resource
+    )
+    assert offered["set_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        idempotent=True, resource=project_resource
+    )
+    assert offered["move_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
         permission="orch.write", resource=project_resource
     )
-    assert offered["split_task"].hints == OperationHints(resource=project_resource)
+    assert offered["split_task"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(resource=project_resource)
     assert offered["list_tasks"].request is ListTasksRequest
     assert offered["list_tasks"].response is Tasks
     assert offered["get_task"].request is GetTaskRequest
@@ -260,7 +268,7 @@ async def test_a_move_writes_the_note_that_says_so(service: UDLService) -> None:
     assert isinstance(found, TaskInfo)
     # (A system note is udl's own voice, and it says who moved the task.)
     assert [(note.note_kind, note.text, note.author) for note in found.notes] == [
-        ("system", "open → cancelled, by human:owner.", "udl")
+        ("system", "open → cancelled, by user:owner.", "udl")
     ]
 
 

@@ -44,12 +44,32 @@ The web UI is at `http://127.0.0.1:8765/ui/` on the machine running the hub (or 
 The hub publishes only `127.0.0.1:8765`; PostgreSQL publishes no port. Put a reverse proxy in
 front to serve other machines.
 
-The default workspace has `local = false`: a hub's workspaces run nothing on the hub's machine.
-Set the same for every workspace you add.
+The default workspace has `local = false`: a hub's workspaces run nothing on the hub's machine;
+set the same for every workspace you add. A workspace with `local = true` lets only its owners
+and admins run programs and write files on the hub's machine: members and guests cannot
+download, probe, fetch or save raw downloader options there.
 
 The config and env files can be kept elsewhere with `UDL_CONFIG`, `UDL_ENV_FILE` and
 `UDL_POSTGRES_ENV_FILE`, for example
 `UDL_CONFIG=/etc/udl/config.toml UDL_ENV_FILE=/etc/udl/env UDL_POSTGRES_ENV_FILE=/etc/udl/postgres.env docker compose ...`.
+
+## Signing a client in
+
+A udl client on another machine signs in through the browser:
+
+```sh
+udl login https://hub.example.com
+```
+
+udl asks the hub for a device code, prints the address (`/ui/device`) and the code, opens the
+browser, and waits until a person allows the program for a workspace. `udl login <url> --token`
+asks for a personal access token instead (hidden, or one line from stdin), for scripts.
+
+The hub's remote MCP authorization server is on by default (`[hub.oauth] enabled = true`) and
+needs `[hub] public_url`. A program asking to connect is sent to `/ui/authorize`, where a signed-in
+person chooses the workspace and permissions and allows or denies it; `/ui/device` is the device
+code page. A person can see and disconnect connected programs under **Account → Connected
+programs**. Set `[hub.oauth] enabled = false` to turn the server off.
 
 ## The image
 

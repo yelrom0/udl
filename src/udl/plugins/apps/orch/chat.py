@@ -126,7 +126,7 @@ class ChatInfo(_Model):
     id: UUID
     """Its id (what every other chat operation takes)."""
     owner: str
-    """Whose it is (`human:<name>`)."""
+    """Whose it is (`user:<handle>`)."""
     runner: Name
     """The harness it is in."""
     model: str = ""

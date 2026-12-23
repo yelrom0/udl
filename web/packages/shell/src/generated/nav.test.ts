@@ -102,6 +102,7 @@ describe("the drawer's generated entries", () => {
 				plugin: { name: "gmail", version: "", baseUrl: "/ui/" },
 				title: "Gmail",
 				to: "/p/gmail/",
+				area: "gmail",
 			},
 		]);
 	});
@@ -127,6 +128,7 @@ describe("the drawer's generated entries", () => {
 				plugin: { name: "feed", version: "", baseUrl: "/ui/" },
 				title: "Feed",
 				to: "/p/feed/",
+				area: "feed",
 			},
 		]);
 	});
@@ -144,6 +146,7 @@ describe("the entry a UI plugin asks for (24.7)", () => {
 				title: "Mail",
 				icon: "mail",
 				to: "/p/gmail/",
+				area: "gmail",
 			},
 		]);
 	});
@@ -168,5 +171,36 @@ describe("the entry a UI plugin asks for (24.7)", () => {
 		const entries = generatedNav(ui(gmail, fake), [guiding("gmail", { hide: ["list_*"] })]);
 
 		expect(entries.map((entry) => entry.plugin.name)).toEqual(["fake"]);
+	});
+});
+
+describe("a generated page's area and needs (32.10)", () => {
+	it("takes the plugin's own area when none is given", () => {
+		const [entry] = generatedNav(ui(plugin({ operations: [operation()] })), []);
+		expect(entry?.area).toBe("gmail");
+		expect(entry?.needs).toBeUndefined();
+	});
+
+	it("keeps a null area open to everybody, and marks an admin page", () => {
+		const entries = generatedNav(
+			ui(
+				plugin({ name: "hub-tokens", title: "Tokens", operations: [operation()], area: null }),
+				plugin({
+					name: "hub-invitations",
+					title: "Invitations",
+					operations: [operation()],
+					area: "people",
+					needs: "admin",
+				}),
+			),
+			[],
+		);
+		expect(entries[0]).toMatchObject({ to: "/p/hub-tokens/", area: null });
+		expect(entries[0]?.needs).toBeUndefined();
+		expect(entries[1]).toMatchObject({
+			to: "/p/hub-invitations/",
+			area: "people",
+			needs: "admin",
+		});
 	});
 });

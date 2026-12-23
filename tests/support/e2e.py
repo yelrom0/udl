@@ -22,12 +22,11 @@ own (8765, `udl serve`'s default), where the developer's udl may be answering.
 
 # System Imports
 import asyncio
-import hashlib
 import json
 import os
-import secrets
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -116,12 +115,14 @@ class Said(BaseModel):
     """Who says it (a bot's login)."""
 
 
-class InviteAsked(BaseModel):
-    """What a hub test asks the control to make: an invitation for an email address."""
+class ProjectAsked(BaseModel):
+    """What a hub test asks the control to seed: a project and a person's role in it."""
 
-    email: str = "bob@example.com"
     workspace: str = "default"
-    role: str = "member"
+    name: str = "alpha"
+    title: str = "Alpha"
+    user: str = "guest"
+    role: str = "viewer"
 
 
 _AI: Final = TypeAdapter(list[str])
@@ -190,6 +191,10 @@ name = "hub"
 plugin = "sqlite"
 url = "sqlite:///{root}/hub.db"
 primary = true
+
+[hub.oauth]
+enabled = true
+registration = "open"
 """
 
 
@@ -240,53 +245,78 @@ def write_config(root: Path, port: int, *, hub: bool = False) -> Path:
     return path
 
 
-def create_invite(
+def create_project(
     root: Path,
     *,
-    email: str = "bob@example.com",
     workspace: str = "default",
-    role: str = "member",
+    name: str = "alpha",
+    title: str = "Alpha",
+    user: str = "guest",
+    role: str = "viewer",
 ) -> dict[str, str]:
-    """Make an invitation in a hub's records (32.4's people pages), with the token to redeem it."""
+    """Seed an orch project in a workspace and one person's project role (32.7's web tests)."""
     from udl.config import DBConnectionConfig, DBSettings
     from udl.db.manager import DBManager, DBRole
     from udl.db.records import RecordQuery
-    from udl.hub.records import Workspace
-    from udl.people.records import Invite, Role
+    from udl.people.records import ProjectRole
+    from udl.plugins.apps.orch.records import Project, ProjectMember
     from udl.plugins.registry import PluginRegistry
 
-    token = secrets.token_urlsafe(24)
+    (root / "workspaces").mkdir(parents=True, exist_ok=True)
+    url = f"sqlite:///{root / 'workspaces' / f'{workspace}.db'}"
+    hub_db = root / "hub.db"
+    if hub_db.exists():
+        # (The workspace's database is the node's own [db] when the hub init made it that way,
+        # as `default` is, or the workspace's own connections when it has them.)
+        hub = sqlite3.connect(hub_db)
+        try:
+            row = hub.execute(
+                "select data from record_workspace where name = ?", (workspace,)
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        finally:
+            hub.close()
+        if row is not None:
+            data = json.loads(row[0])
+            if data.get("node_db"):
+                url = f"sqlite:///{root / 'udl.db'}"
+            elif data.get("db"):
+                url = str(data["db"][0]["url"])
     connection = DBConnectionConfig(
-        name="hub",
+        name="workspace",
         plugin="sqlite",
-        url=f"sqlite:///{root / 'hub.db'}",
+        url=url,
         primary=True,
     )
     manager = DBManager(
         DBSettings(connections=[connection]),
         PluginRegistry.discover(builtin_only=True),
-        role=DBRole.HUB,
+        role=DBRole.WORKSPACE,
     )
 
     async def seed() -> None:
         async with manager:
-            found = await manager.list_records(
-                Workspace, RecordQuery(where={"name": workspace}, limit=1)
+            found = await manager.list_records(Project, RecordQuery(where={"name": name}, limit=1))
+            project = (
+                found[0].model_copy(update={"title": title})
+                if found
+                else Project(name=name, title=title)
             )
-            if not found:
-                await manager.upsert_record(Workspace(name=workspace))
-            await manager.upsert_record(
-                Invite(
-                    workspace=workspace,
-                    role=Role(role),
-                    email=email,
-                    token_hash=hashlib.sha256(token.encode()).hexdigest(),
-                    created_by="admin",
-                )
+            await manager.upsert_record(project)
+            member = await manager.list_records(
+                ProjectMember, RecordQuery(where={"project": name, "user": user}, limit=1)
             )
+            wanted = ProjectRole(role)
+            membership = (
+                member[0].model_copy(update={"role": wanted})
+                if member
+                else ProjectMember(project=name, user=user, role=wanted)
+            )
+            await manager.upsert_record(membership)
 
     asyncio.run(seed())
-    return {"token": token, "email": email, "workspace": workspace, "role": role}
+    return {"workspace": workspace, "project": name, "user": user, "role": role}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -426,14 +456,16 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
                     control.script(*_AI.validate_python(body))
                 elif path == "/turns":
                     control.script_turns(list(_TURNS.validate_python(body)))
-                elif path == "/invite":
+                elif path == "/project":
                     if control.hub_root is None:
                         raise ValueError("this control has no hub")
-                    asked = InviteAsked.model_validate(body if body is not None else {})
-                    made = create_invite(
+                    asked = ProjectAsked.model_validate(body if body is not None else {})
+                    made = create_project(
                         control.hub_root,
-                        email=asked.email,
                         workspace=asked.workspace,
+                        name=asked.name,
+                        title=asked.title,
+                        user=asked.user,
                         role=asked.role,
                     )
                     self.answer(200, made)

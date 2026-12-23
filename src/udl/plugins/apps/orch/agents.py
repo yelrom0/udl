@@ -36,11 +36,13 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     TypeAdapter,
+    field_validator,
 )
 
 # Local Imports
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Name
+from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.models import AgentRole, AgentStatus, HostName, QueueEntry, Title
 from udl.plugins.runners.base import (
     AgentEvent,
@@ -151,6 +153,14 @@ class Agent(_Model):
 
     name: Name
     """What it is called (unique; e.g. deepseek-b)."""
+    owner: Name | None = None
+    """The handle of the user who owns it (None: the server's owner)."""
+
+    @field_validator("owner", mode="before")
+    @classmethod
+    def _owner_or_none(cls, value: object) -> object:
+        return None if value == "" else value
+
     title: Title
     """How it is shown (e.g. deepseek-b)."""
     runner: Name
@@ -338,8 +348,17 @@ class SetAgentRequest(_Model):
     """Creating or editing an agent: what is not given is kept, and a new one needs a title and
     a runner. `manager` set to `""` clears it (the agent reports to the humans)."""
 
+    @field_validator("name")
+    @classmethod
+    def _not_a_person(cls, value: str) -> str:
+        return names.agent_name(value)
+
     name: Name
     """The agent's name (unique)."""
+    owner: Name | Literal[""] | None = None
+    """The handle of the user who owns it. Left out: kept, or for a new agent whoever makes it;
+    `""`: the server's owner (on a hub with an active admin, orch gives such an agent to the
+    first admin at its next start)."""
     title: Title | None = None
     """How it is shown."""
     runner: Name | None = None

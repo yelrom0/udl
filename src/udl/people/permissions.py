@@ -89,6 +89,11 @@ NAMED_PERMISSIONS: Final[tuple[PermissionInfo, ...]] = (
         "Add, remove or change a workspace's owners.",
     ),
     _named("hub.admin", "Administer the hub", "Manage the hub's workspaces and settings."),
+    _named(
+        "local.run",
+        "Use this machine",
+        "Run programs and write files on the hub's machine.",
+    ),
 )
 """The permissions named beside the areas' own."""
 
@@ -259,6 +264,7 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
                 "analytics.read",
                 "pages.publish",
                 "sessions.read",
+                "local.run",
             )
         ),
     ),
@@ -321,13 +327,23 @@ def role_table_lines(registry: OperationRegistry) -> list[str]:
         for name in sorted(ops):
             op = ops[name]
             permission = required_permission(op)
-            if name in hub_ops or permission == "hub.admin":
+            if op.hub_rule == "hub" or permission == "hub.admin":
                 resources = ["hub"]
+            elif op.hub_rule == "workspace":
+                resources = ["workspace"]
+            elif op.hub_rule == "own":
+                resources = ["own"]
             elif op.hints.resource is not None:
                 resources = ["project:demo", "project:other"]
             else:
                 resources = ["workspace"]
             for resource in resources:
-                allowed = evaluate(statements, permission, resource).allowed
+                # (An `own` operation is allowed by the hub's `own` rule for every role: it is
+                # about the caller's own account, whatever the role's statements say.)
+                allowed = (
+                    True
+                    if op.hub_rule == "own"
+                    else evaluate(statements, permission, resource).allowed
+                )
                 lines.append(f"{role}\t{name}\t{permission}\t{resource}\t{allowed}")
     return lines

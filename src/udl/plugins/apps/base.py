@@ -47,6 +47,7 @@ from udl.core.operations import APISpec, CLISpec, Operation, OperationHints, UIS
 from udl.db.models import JsonObject
 from udl.db.records import Record, RecordQuery
 from udl.errors import PluginError
+from udl.people.policy import Statement
 from udl.plugins.requirements import Requirement
 from udl.plugins.secrets.base import SecretStore
 from udl.plugins.ui.base import UIBundle
@@ -129,6 +130,11 @@ class AppRecords:
         """Where the app publishes (None when these records were made without it)."""
         return self._events
 
+    @property
+    def db(self) -> DBManager:
+        """The database these records are kept in."""
+        return self._db
+
     async def save[R: Record](self, record: R) -> R:
         """Store `record` (by its id, so storing one again replaces it) and give it back, stamped
         with when it was made and last changed."""
@@ -139,6 +145,11 @@ class AppRecords:
         when they were made and last changed. A queue's positions are written this way (27.3a):
         half of one is a queue with two tasks in one place."""
         return await self._db.upsert_records(records)
+
+    async def swap[R: Record](self, old: R, new: R) -> bool:
+        """Replace `old` with `new` only if the stored record is still `old` (the same id,
+        created_at and updated_at); returns whether it did."""
+        return await self._db.swap_record(old, new)
 
     async def get[R: Record](self, kind: type[R], record_id: UUID) -> R | None:
         """The record of `kind` with that id, or None when there is none."""
@@ -423,6 +434,18 @@ class AppPlugin[S: AppSettings](ABC):
         """The kinds of record it defines (each of which registers itself as its module is
         imported): for the record contract suite to run over them."""
         return ()
+
+    @classmethod
+    async def person_statements(cls, *, records: AppRecords, user: str) -> tuple[Statement, ...]:
+        """The statements `user` has through this app's records in one workspace (32.7): e.g.
+        a project role's permissions. The default gives none."""
+        return ()
+
+    @classmethod
+    async def person_removed(cls, *, records: AppRecords, user: str) -> None:
+        """Forget what this app's records say about `user` when they leave a workspace or their
+        account is deleted (32.7): old project roles must not come back with a new invitation."""
+        return
 
     @classmethod
     def operations(cls) -> list[Operation]:

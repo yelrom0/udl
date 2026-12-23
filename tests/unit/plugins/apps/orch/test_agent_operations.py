@@ -24,6 +24,7 @@ from uuid import UUID, uuid4
 
 # Package Imports
 import pytest
+from pydantic import ValidationError
 
 # Local Imports
 from support.clock import FakeClock
@@ -146,22 +147,36 @@ def test_orch_offers_the_agents_operations() -> None:
     assert [name for name in offered if name in AGENT_OPERATIONS] == AGENT_OPERATIONS
     # (Reading is reading; setting an agent and deleting one are the owner's, and a pause is
     # idempotent: pausing a paused agent is not an error.)
-    assert offered["list_agents"].hints == OperationHints(read_only=True, resource=project_resource)
-    assert offered["get_agent"].hints == OperationHints(read_only=True)
-    assert offered["get_session"].hints == OperationHints(
-        admin=True, read_only=True, permission="sessions.read"
+    assert offered["list_agents"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(read_only=True, resource=project_resource)
+    assert offered["get_agent"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        read_only=True
     )
-    assert offered["set_agent"].hints == OperationHints(admin=True, idempotent=True)
-    assert offered["delete_agent"].hints == OperationHints(
-        admin=True, destructive=True, idempotent=True
+    assert offered["get_session"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(admin=True, read_only=True, permission="sessions.read")
+    assert offered["set_agent"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        admin=True, idempotent=True
     )
+    assert offered["delete_agent"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(admin=True, destructive=True, idempotent=True)
     # (Pausing, resuming, stopping a session and reading its transcript are the owner's: an
     # agent's role table admits every non-admin orch_* operation, and these are not its own.)
-    assert offered["pause_agent"].hints == OperationHints(admin=True, idempotent=True)
-    assert offered["resume_agent"].hints == OperationHints(admin=True, idempotent=True)
-    assert offered["stop_session"].hints == OperationHints(admin=True, destructive=True)
+    assert offered["pause_agent"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(admin=True, idempotent=True)
+    assert offered["resume_agent"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(admin=True, idempotent=True)
+    assert offered["stop_session"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(admin=True, destructive=True)
     # (A turn reaches a harness on a host: that is what the open world is.)
-    assert offered["send"].hints == OperationHints(open_world=True)
+    assert offered["send"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        open_world=True
+    )
 
 
 async def test_the_operations_are_offered_as_orch_s(tmp_path: Path) -> None:
@@ -250,6 +265,34 @@ async def test_an_agent_is_set_and_then_edited(service: UDLService) -> None:
 async def test_a_new_agent_needs_a_title_and_a_runner(service: UDLService) -> None:
     with pytest.raises(NotAllowed, match="needs a title and a runner"):
         await service.call("orch_set_agent", {"name": "boss"})
+
+
+async def test_a_stored_agent_with_a_persons_name_is_still_listed(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(
+        Agent(name="human:legacy", title="legacy", runner="fake")
+    )
+
+    listed = await service.call("orch_list_agents", {})
+
+    assert isinstance(listed, Agents)
+    assert "human:legacy" in [one.agent.name for one in listed.items]
+
+    with pytest.raises(ValidationError, match="names starting with"):
+        await service.call("orch_set_agent", {"name": "user:new", "title": "New", "runner": "fake"})
+
+
+async def test_an_invalid_owner_is_refused_on_a_standalone_instance(service: UDLService) -> None:
+    await service.call("orch_set_agent", {"name": "boss", "title": "Boss", "runner": "fake"})
+
+    with pytest.raises(ValidationError, match="String should match pattern"):
+        await service.call("orch_set_agent", {"name": "boss", "owner": "bad name!"})
+
+    found = await AgentRecords(AppRecords(service.db)).agent("boss")
+    assert found is not None
+    assert found.owner is None
 
 
 async def test_an_agent_that_is_not_one_is_not_found(service: UDLService) -> None:

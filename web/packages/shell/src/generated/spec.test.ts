@@ -124,6 +124,15 @@ describe("what udl answered", () => {
 		expect(generatedUI(answer({ operations: [{ ...one, hints: null } as never] }))).toBeNull();
 	});
 
+	it("accepts a page's area and needs, and refuses a needs that is neither", () => {
+		expect(generatedUI(answer({ area: null, needs: "admin" }))).toEqual({
+			plugins: [plugin({ area: null, needs: "admin" })],
+		});
+		expect(generatedUI(answer({ area: "people", needs: "read" }))).not.toBeNull();
+		expect(generatedUI(answer({ area: 7 as never }))).toBeNull();
+		expect(generatedUI(answer({ needs: "write" as never }))).toBeNull();
+	});
+
 	it("is not one when an operation's view is not one of the four", () => {
 		expect(
 			generatedUI(answer({ operations: [operation("list_sites", { view: "grid" as never })] })),

@@ -39,7 +39,7 @@ function udl({ signedIn = true }: { signedIn?: boolean } = {}): void {
 			}
 			const path = pathOf(input);
 			if (path === "/auth/methods") {
-				return Promise.resolve(answer(200, { people: false }));
+				return Promise.resolve(answer(200, { people: false, oauth: false }));
 			}
 			if (!signedIn) {
 				return Promise.resolve(
@@ -207,7 +207,7 @@ describe("the shell", () => {
 					return Promise.resolve(new Response(null, { status: 204 }));
 				}
 				if (pathOf(input) === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				if (!paired) {
 					return Promise.resolve(
@@ -243,7 +243,7 @@ describe("the shell", () => {
 					);
 				}
 				if (pathOf(input) === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 			}),
@@ -263,7 +263,7 @@ describe("the shell", () => {
 				return Promise.resolve(new Response(null, { status: 204 }));
 			}
 			if (pathOf(input) === "/auth/methods") {
-				return Promise.resolve(answer(200, { people: false }));
+				return Promise.resolve(answer(200, { people: false, oauth: false }));
 			}
 			return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 		});
@@ -396,7 +396,7 @@ describe("the shell", () => {
 			vi.fn((input: RequestInfo | URL) => {
 				const path = pathOf(input);
 				if (path === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				if (path === "/downloads") {
 					return Promise.resolve(
@@ -429,7 +429,7 @@ describe("the shell", () => {
 			vi.fn((input: RequestInfo | URL) => {
 				const path = pathOf(input);
 				if (path === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				if (path === "/sites") {
 					return Promise.resolve(answer(500, { code: "udl_error", message: "udl is unwell" }));
@@ -662,7 +662,7 @@ describe("the shell", () => {
 					);
 				}
 				if (pathOf(input) === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 			}),
@@ -686,7 +686,7 @@ describe("the shell", () => {
 					return Promise.reject(new TypeError("the network is down"));
 				}
 				if (pathOf(input) === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 			}),

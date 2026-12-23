@@ -29,6 +29,7 @@ from udl.db.models import (
 )
 from udl.db.records import Lease, RecordQuery
 from udl.db.sync import SyncCounts, SyncResult, sync
+from udl.interfaces.remote import RemoteHub
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.databases.memory import MemoryDatabase
 
@@ -357,6 +358,15 @@ async def test_kinds_that_belong_to_one_runtime_are_never_copied(
     assert synced.records == {}
     assert await target.list_records(Scratch, RecordQuery()) == []
     assert await target.list_records(Lease, RecordQuery()) == []
+
+
+async def test_a_remote_hub_is_never_synced(source: DatabasePlugin, target: DatabasePlugin) -> None:
+    await source.upsert_record(RemoteHub(name="prod", url="https://hub.example.com"))
+
+    synced = await sync(source, target)
+
+    assert "remote_hub" not in synced.records
+    assert await target.list_records(RemoteHub, RecordQuery()) == []
 
 
 async def test_every_record_is_copied_a_page_at_a_time(

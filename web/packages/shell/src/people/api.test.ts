@@ -69,6 +69,8 @@ const account = {
 			last_used_at: null,
 		},
 	],
+	reads: ["downloads", "events"],
+	manages: [],
 };
 
 describe("people API answers", () => {
@@ -101,7 +103,8 @@ describe("people API answers", () => {
 	it("carries the server's message, hint and retry time", async () => {
 		serve(403, { detail: "No entry", hint: "Ask an admin", retry_after: 1.2 });
 		await expect(api.getAccount()).rejects.toMatchObject({
-			message: "No entry (Ask an admin) Try again in 2 seconds.",
+			message: "No entry",
+			hint: "Ask an admin",
 			status: 403,
 			retryAfter: 1.2,
 		});
@@ -109,11 +112,12 @@ describe("people API answers", () => {
 		serve(401, { message: "Just no", hint: "", retry_after: 0 });
 		await expect(api.getAccount()).rejects.toMatchObject({
 			message: "Just no",
+			hint: "",
 			retryAfter: 0,
 		});
 
 		serve(400, { detail: "Bad thing", hint: 42 });
-		await expect(api.getAccount()).rejects.toMatchObject({ message: "Bad thing" });
+		await expect(api.getAccount()).rejects.toMatchObject({ message: "Bad thing", hint: null });
 
 		serve(400, { detail: 42 });
 		await expect(api.getAccount()).rejects.toThrow("udl answered 400 without a message.");
@@ -124,7 +128,17 @@ describe("people API answers", () => {
 
 	it("describes errors as the server said them", () => {
 		expect(api.said(new PeopleError("Nope"))).toBe("Nope");
+		expect(api.said(new PeopleError("No entry", 403, 1.2, "does_not_exist", "Ask an admin"))).toBe(
+			"No entry (Ask an admin) Try again in 2 seconds.",
+		);
 		expect(api.said("just text")).toBe("just text");
+	});
+
+	it("reads methods strictly and requires oauth", async () => {
+		serve(200, { people: true, oauth: false });
+		await expect(api.getMethods()).resolves.toEqual({ people: true, oauth: false });
+		serve(200, { people: true });
+		await expect(api.getMethods()).rejects.toThrow("udl gave an unexpected answer (oauth)");
 	});
 
 	it("sends GET without a body and POST with JSON and the CSRF header", async () => {
@@ -300,5 +314,8 @@ describe("reading what udl answers", () => {
 		await expect(
 			api.createToken({ name: "n", scopes: ["read"], workspaces: null, expires_at: null }),
 		).rejects.toThrow("unexpected answer (token id)");
+
+		serve(200, {});
+		await expect(api.getOAuthGrants()).rejects.toThrow("unexpected answer (grants)");
 	});
 });

@@ -8,10 +8,16 @@
  * gets — unless its UI plugin brings its own pages.
  */
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { generated, setGenerated } from "../stores/generated";
 import { plugins, type UIPluginInfo } from "../stores/plugins";
-import { GENERATED_URL, loadGenerated } from "./load";
+import {
+	forgetGeneratedLoads,
+	GENERATED_URL,
+	loadGenerated,
+	loadGeneratedAfterSignIn,
+	loadGeneratedOnce,
+} from "./load";
 import { generatedNav } from "./nav";
 import type { GeneratedOperation, GeneratedPlugin, GeneratedUISpec } from "./spec";
 
@@ -75,6 +81,7 @@ function answering(answer: { status?: number; json?: unknown } | Error): typeof 
 }
 
 beforeEach(() => {
+	forgetGeneratedLoads();
 	setGenerated(null, null);
 	plugins.setState({ manifests: [], problems: [], errors: [], nav: [] });
 });
@@ -117,6 +124,25 @@ describe("loading the generated UI", () => {
 
 		expect(generated.getState().ui).toBeNull();
 		expect(generated.getState().error).toBe("offline");
+	});
+
+	it("asks once more after signing in when the first answer was refused", async () => {
+		const fetch = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(JSON.stringify({ message: "no" }), { status: 401 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ plugins: [plugin("udl")] })));
+		vi.stubGlobal("fetch", fetch);
+		try {
+			await loadGeneratedOnce();
+			expect(generated.getState().ui).toBeNull();
+			await loadGeneratedAfterSignIn();
+			expect(generated.getState().ui?.plugins.map((one) => one.name)).toEqual(["udl"]);
+			expect(fetch).toHaveBeenCalledTimes(2);
+			await loadGeneratedAfterSignIn();
+			expect(fetch).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("says what it was told, when what was thrown is not an error", async () => {

@@ -134,7 +134,7 @@ def orch_registry() -> PluginRegistry:
 def test_pr_status_is_read_only_and_waits() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
-    assert offered["pr_status"].hints == OperationHints(
+    assert offered["pr_status"].hints.model_copy(update={"resource_async": None}) == OperationHints(
         read_only=True, open_world=True, resource=project_resource
     )
     assert offered["pr_status"].request is PrStatusRequest
@@ -256,7 +256,7 @@ async def test_ready_s_move_is_on_the_app_s_clock(service: UDLService, clock: Fa
     records = AppRecords(service.db)
     task = await TaskRecords(records).task("udl", "F-1.1")
     assert task is not None
-    await clock.advance(timedelta(hours=2))
+    await clock.jump(timedelta(hours=2))
 
     await service.call("orch_ready", {"key": "F-1.1"})
 

@@ -362,6 +362,7 @@ class EventBus:
             event_type=event.type,
             subscription_id=subscription.id,
             subscription=subscription.name,
+            saved_by=subscription.saved_by,
             dispatch=dispatch,
             depth=event.depth,
             status=RunStatus.QUEUED if skipped is None else RunStatus.SKIPPED,

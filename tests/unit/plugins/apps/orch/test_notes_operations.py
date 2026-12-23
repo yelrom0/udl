@@ -32,7 +32,9 @@ def test_orch_offers_the_notes_operation() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert "add_note" in offered
-    assert offered["add_note"].hints == OperationHints(resource=project_resource)
+    assert offered["add_note"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        resource=project_resource
+    )
     assert offered["add_note"].request is AddNoteRequest
     assert offered["add_note"].response is NoteInfo
     # (Its command is the one the card gives: `udl orch note <key> <text>`.)
@@ -58,7 +60,7 @@ async def test_a_note_is_written_on_a_task(service: UDLService) -> None:
         note_kind="finding",
     )
 
-    assert (made.note_kind, made.author) == ("finding", "human:owner")
+    assert (made.note_kind, made.author) == ("finding", "user:owner")
     read = await service.call("orch_get_task", {"key": "26.2"})
     assert isinstance(read, TaskInfo)
     assert [note.text for note in read.notes] == ["Its links are scanned as it is saved."]
@@ -95,7 +97,7 @@ async def test_a_note_is_the_owner_s_when_the_cli_writes_it(service: UDLService)
     # (No interface set a caller: the person at the keyboard, who is udl's owner.)
     made = await a_note(service, owner_kind="task", owner="26.1", text="Noted.")
 
-    assert made.author == "human:owner"
+    assert made.author == "user:owner"
     assert made.note_kind == "progress"
 
 
@@ -121,7 +123,7 @@ async def test_a_caller_cannot_write_a_system_note(service: UDLService) -> None:
 def test_a_note_s_author_is_not_the_caller_s_to_say() -> None:
     with pytest.raises(ValueError, match="author"):
         AddNoteRequest.model_validate(
-            {"owner_kind": "task", "owner": "26.1", "text": "By me.", "author": "human:claude"}
+            {"owner_kind": "task", "owner": "26.1", "text": "By me.", "author": "user:claude"}
         )
 
 

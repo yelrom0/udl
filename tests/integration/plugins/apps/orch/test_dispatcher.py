@@ -2289,7 +2289,7 @@ async def test_the_transcripts_older_than_session_days_are_pruned(tmp_path: Path
         stale = await sessions.save_event(
             SessionEvent(agent=AGENT, session=made.id, turn=1, event=TextDelta(text="stale"))
         )
-        await clock.advance(timedelta(days=2))
+        await clock.jump(timedelta(days=2))
         kept = await sessions.save_event(
             SessionEvent(agent=AGENT, session=made.id, turn=2, event=TextDelta(text="kept"))
         )
@@ -2305,7 +2305,7 @@ async def test_the_transcripts_older_than_session_days_are_pruned(tmp_path: Path
             later = await sessions.save_event(
                 SessionEvent(agent=AGENT, session=made.id, turn=3, event=TextDelta(text="old"))
             )
-            await clock.advance(PRUNE_EVERY + timedelta(days=2))
+            await clock.jump(PRUNE_EVERY + timedelta(days=2))
             after = {one.id for one in await sessions.transcript(made.id)}
         finally:
             running_task.cancel()

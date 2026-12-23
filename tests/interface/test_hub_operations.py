@@ -377,7 +377,7 @@ async def test_mcp_exposes_the_hub_workspace_tools(hub: Hub) -> None:
         assert {"list_workspaces", "create_workspace", "export_workspace"} <= names
 
 
-async def test_hub_operations_refuse_agent_and_chat_tokens(hub: Hub) -> None:
+async def test_the_hub_rule_refuses_agent_and_chat_tokens(hub: Hub) -> None:
     async with await hub.services() as services:
         ops = HubOperations(services)
         request = ListWorkspacesRequest()
@@ -389,7 +389,7 @@ async def test_hub_operations_refuse_agent_and_chat_tokens(hub: Hub) -> None:
             token = current_principal.set(principal)
             try:
                 with pytest.raises(NotAllowed):
-                    await ops.list_workspaces(request)
+                    await ops.call("list_workspaces", request)
             finally:
                 current_principal.reset(token)
 
@@ -1310,7 +1310,7 @@ async def test_get_status_in_a_workspace_names_no_other_workspace(tmp_path: Path
     assert "off" not in json.dumps(body)
 
 
-async def test_the_hub_status_refuses_agent_and_chat_tokens(hub: Hub) -> None:
+async def test_the_hub_rule_refuses_the_hub_status_to_agent_and_chat_tokens(hub: Hub) -> None:
     async with await hub.services() as services:
         ops = HubOperations(services)
         for principal in (
@@ -1321,7 +1321,7 @@ async def test_the_hub_status_refuses_agent_and_chat_tokens(hub: Hub) -> None:
             token = current_principal.set(principal)
             try:
                 with pytest.raises(NotAllowed):
-                    await ops.get_hub_status(HubStatusRequest())
+                    await ops.call("get_hub_status", HubStatusRequest())
             finally:
                 current_principal.reset(token)
 

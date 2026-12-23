@@ -98,15 +98,19 @@ def test_orch_offers_the_queue_s_operations() -> None:
     assert list(offered)[: len(QUEUE_OPERATIONS)] == QUEUE_OPERATIONS
     # (Reading a queue changes nothing; the ones that move a task are idempotent, and a task
     # that leaves one is not destructive: it is open again.)
-    assert offered["get_queue"].hints == OperationHints(read_only=True, resource=project_resource)
-    assert offered["my_task"].hints == OperationHints(read_only=True, resource=project_resource)
-    assert offered["assign"].hints == OperationHints(
+    assert offered["get_queue"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        read_only=True, resource=project_resource
+    )
+    assert offered["my_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+        read_only=True, resource=project_resource
+    )
+    assert offered["assign"].hints.model_copy(update={"resource_async": None}) == OperationHints(
         idempotent=True, permission="decide.assign", resource=project_resource
     )
-    assert offered["reorder_queue"].hints == OperationHints(
-        idempotent=True, permission="decide.assign", resource=project_resource
-    )
-    assert offered["unassign"].hints == OperationHints(
+    assert offered["reorder_queue"].hints.model_copy(
+        update={"resource_async": None}
+    ) == OperationHints(idempotent=True, permission="decide.assign", resource=project_resource)
+    assert offered["unassign"].hints.model_copy(update={"resource_async": None}) == OperationHints(
         permission="decide.assign", resource=project_resource
     )
     # (Every operation's request and answer are its own models, so the API and MCP have schemas.)
@@ -266,7 +270,7 @@ async def test_my_task_brings_what_the_agent_is_told_before_it_starts(
             owner=task.id,
             note_kind=NoteKind.DECISION,
             text="It is a table, not a list.",
-            author="human:claude",
+            author="user:claude",
         )
     )
     await assign(service, "F-1.1", "ernie-c")
@@ -281,7 +285,7 @@ async def test_my_task_brings_what_the_agent_is_told_before_it_starts(
         (note.note_kind, note.text, note.author)
         for note in found.notes
         if note.note_kind == NoteKind.DECISION
-    ] == [("decision", "It is a table, not a list.", "human:claude")]
+    ] == [("decision", "It is a table, not a list.", "user:claude")]
 
 
 # ---------------------------------------------------------------------------------------------

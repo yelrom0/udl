@@ -4,8 +4,8 @@ import { API_KEY, SIGNED_OUT } from "./helpers";
 
 /**
  * 32.4's people pages, on a real hub: a second `udl serve --hub` that the Playwright config
- * starts beside the main harness, with invitations made in its own records through the
- * control API. The tests run in both themes (the light and dark projects).
+ * starts beside the main harness, with invitations made through the hub's own operation.
+ * The tests run in both themes (the light and dark projects).
  */
 
 test.use({ storageState: SIGNED_OUT });
@@ -23,17 +23,21 @@ function unique(prefix: string): string {
 	return `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1_000_000).toString(36)}`;
 }
 
-async function makeInvite(email: string): Promise<string> {
-	const { controls } = hub();
-	const answer = await fetch(`${controls}/invite`, {
+async function makeInvite(email: string, role = "member"): Promise<string> {
+	const { url } = hub();
+	const answer = await fetch(`${url}/hub/invites`, {
 		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ email, workspace: "default", role: "member" }),
+		headers: { "Content-Type": "application/json", "X-API-Key": API_KEY },
+		body: JSON.stringify({ email, workspace: "default", role }),
 	});
 	const text = await answer.text();
-	expect(answer.status, text).toBe(200);
-	const made = JSON.parse(text) as { token: string };
-	return made.token;
+	expect(answer.status, text).toBe(201);
+	const made = JSON.parse(text) as { link: string };
+	const token = made.link.split("#")[1];
+	if (token === undefined) {
+		throw new Error("the invitation link has no token");
+	}
+	return token;
 }
 
 function base32(secret: string): Buffer {
@@ -105,9 +109,10 @@ async function acceptPasswordInvite(
 	handle: string,
 	password: string,
 	name: string,
+	role = "member",
 ): Promise<string[]> {
 	const { url } = hub();
-	const token = await makeInvite(`${handle}@example.com`);
+	const token = await makeInvite(`${handle}@example.com`, role);
 	await page.goto(`${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
 	await page.getByLabel("Handle").fill(handle);
@@ -185,6 +190,8 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	await page.getByLabel("Password").fill(password);
 	await page.getByLabel("Code or recovery code").fill(codes[0] ?? "");
 	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+	await page.goto(`${url}/ui/account`);
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 
 	const secondFactor = page
@@ -209,6 +216,8 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	await page.getByLabel("Password").fill(password);
 	await page.getByLabel("Code or recovery code").fill(newCodes[0] ?? "");
 	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+	await page.goto(`${url}/ui/account`);
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 
 	const second = await playwright.request.newContext({
@@ -294,7 +303,7 @@ test("accepts a passkey invitation with a virtual authenticator and signs in wit
 	await signOut(page);
 	await page.getByLabel("Handle or email").fill(handle);
 	await page.getByRole("button", { name: "Use a passkey" }).click();
-	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 });
 
 test("a passkey account protects its only way in, adds another passkey and removes one after asking", async ({
@@ -418,19 +427,202 @@ test("makes a personal token, shows it once, and revokes it after asking", async
 	await expect(tokens.getByText("No personal tokens yet.")).toBeVisible();
 });
 
-test("a plain person sees only Account in the nav and other pages say so", async ({ page }) => {
+test("an admin invites a person and makes a token from the hub's generated pages, each secret shown once", async ({
+	page,
+}) => {
+	const handle = unique("ada");
+	await acceptPasswordInvite(page, handle, "correct horse battery", "Ada", "admin");
+	for (const name of ["Members", "Invitations", "Tokens", "Account"]) {
+		await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
+	}
+	await expect(page.getByRole("link", { name: "Hub", exact: true })).toHaveCount(0);
+
+	await page.getByRole("link", { name: "Invitations", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Invitations", level: 2 })).toBeVisible();
+	const inviteCard = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "Invite somebody" }),
+	});
+	const invitee = `${unique("new")}@example.com`;
+	await inviteCard.getByLabel("Workspace").selectOption("default");
+	await inviteCard.getByLabel("Email address").fill(invitee);
+	await inviteCard.getByLabel("Role").selectOption("member");
+	await inviteCard.getByRole("button", { name: "Run" }).click();
+	await expect(inviteCard).toContainText("/ui/invite#");
+	const inviteText = (await inviteCard.textContent()) ?? "";
+	const inviteSecret = inviteText.split("/ui/invite#")[1]?.split('"')[0] ?? "";
+	expect(inviteSecret.length).toBeGreaterThan(10);
+
+	const inviteList = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List a workspace's invitations" }),
+	});
+	await inviteList.getByLabel("Workspace").selectOption("default");
+	await inviteList.getByRole("button", { name: "Run" }).click();
+	await expect(inviteList.getByText(invitee)).toBeVisible();
+	await page.reload();
+	await expect(page.getByText(inviteSecret)).toHaveCount(0);
+	const inviteListAgain = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List a workspace's invitations" }),
+	});
+	await inviteListAgain.getByLabel("Workspace").selectOption("default");
+	await inviteListAgain.getByRole("button", { name: "Run" }).click();
+	await expect(inviteListAgain).toContainText(invitee);
+
+	await page.getByRole("link", { name: "Tokens", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Tokens", level: 2 })).toBeVisible();
+	const tokenCard = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "Create a personal token" }),
+	});
+	await tokenCard.getByLabel("Name").fill("e2e-laptop");
+	await tokenCard.getByLabel("read", { exact: true }).check();
+	await tokenCard.getByRole("button", { name: "Run" }).click();
+	await expect(tokenCard).toContainText("udl_pat_");
+	const tokenText = (await tokenCard.textContent()) ?? "";
+	const tokenSecret = /udl_pat_[A-Za-z0-9_-]+/.exec(tokenText)?.[0] ?? "";
+	expect(tokenSecret.length).toBeGreaterThan(10);
+	const tokenList = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List personal tokens" }),
+	});
+	await tokenList.getByRole("button", { name: "Refresh" }).click();
+	await expect(tokenList.getByText("e2e-laptop")).toBeVisible();
+	await page.reload();
+	await expect(page.getByText(tokenSecret)).toHaveCount(0);
+	await expect(
+		page.locator("article").filter({
+			has: page.getByRole("heading", { name: "List personal tokens" }),
+		}),
+	).toContainText("e2e-laptop");
+	expect(page.url()).not.toContain(tokenSecret);
+	expect(page.url()).not.toContain(inviteSecret);
+});
+
+test("a member opens Members and sees their workspace's people without a refusal", async ({
+	page,
+}) => {
+	const handle = unique("miles");
+	await acceptPasswordInvite(page, handle, "correct horse battery", "Miles");
+	await page.getByRole("link", { name: "Members", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
+	await expect(page.getByText("Your role doesn't include this page.")).toHaveCount(0);
+	const list = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List a workspace's users" }),
+	});
+	await expect(list.getByText(handle, { exact: true })).toBeVisible();
+	await expect(list.getByLabel("Workspace")).toHaveValue("default");
+	await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+async function seedProject(
+	page: Page,
+	url: string,
+	workspace: string,
+	project: string,
+	feature: string,
+	featureTitle: string,
+	taskTitle: string,
+): Promise<void> {
+	const controls = hub().controls;
+	const made = await fetch(`${controls}/project`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ workspace, name: project, title: project }),
+	});
+	expect(made.status, await made.text()).toBe(200);
+	const key = { "X-API-Key": API_KEY };
+	const featureAnswer = await page.request.post(`${url}/plugins/orch/set_feature`, {
+		headers: key,
+		data: { project, key: feature, title: featureTitle },
+	});
+	expect(featureAnswer.ok(), await featureAnswer.text()).toBe(true);
+	const taskAnswer = await page.request.post(`${url}/plugins/orch/set_task`, {
+		headers: key,
+		data: { project, key: `${feature}.1`, feature, title: taskTitle },
+	});
+	expect(taskAnswer.ok(), await taskAnswer.text()).toBe(true);
+}
+
+test("a member sees Downloads and the other udl pages, and the plugin pages", async ({ page }) => {
 	const { url } = hub();
-	const handle = unique("judy");
-	await acceptPasswordInvite(page, handle, "correct horse battery", "Judy");
+	const handle = unique("mira");
+	await acceptPasswordInvite(page, handle, "correct horse battery", "Mira");
+	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
 	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
 	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
 
 	await page.goto(`${url}/ui/downloads`);
+	await expect(page.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
+	await page.goto(`${url}/ui/events`);
+	await expect(page.getByRole("heading", { level: 1, name: "Events" })).toBeVisible();
+	await page.goto(`${url}/ui/p/orch/agents`);
 	await expect(
-		page.getByRole("heading", { name: "This page isn't available for your account yet." }),
+		page.locator(".udl-plugin-slot").getByRole("heading", { name: "Agents" }),
 	).toBeVisible();
-	await expect(page.getByRole("link", { name: "Go to your account" })).toBeVisible();
+
+	// (A phone's width: the page fits, and the drawer still lists their pages.)
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.goto(`${url}/ui/downloads`);
+	await expect(page.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true,
+	);
+	await page.getByRole("button", { name: "Menu" }).click();
+	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+});
+
+test("a guest on one project sees that project's board and none of another", async ({ page }) => {
+	const { url } = hub();
+	const handle = unique("gina");
+	const role = await fetch(`${hub().controls}/project`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({
+			workspace: "default",
+			name: "alpha",
+			title: "Alpha",
+			user: handle,
+			role: "viewer",
+		}),
+	});
+	expect(role.status, await role.text()).toBe(200);
+	await seedProject(page, url, "default", "alpha", "a1", "Alpha screens", "Alpha work");
+	await seedProject(page, url, "default", "beta", "b1", "Beta screens", "Beta work");
+	await acceptPasswordInvite(page, handle, "correct horse battery", "Gina", "guest");
+
+	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
+	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+
+	await page.goto(`${url}/ui/p/orch/board?project=alpha`);
+	await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
+	await expect(page.getByText("Alpha work")).toBeVisible();
+	await expect(page.getByText("Beta work")).toHaveCount(0);
+
+	await page.goto(`${url}/ui/p/orch/board?project=beta`);
+	await expect(page.getByText(/needs the orch\.read permission/)).toBeVisible();
+	await expect(page.getByText("Beta work")).toHaveCount(0);
+
+	await page.goto(`${url}/ui/downloads`);
+	await expect(page.getByText("Your role doesn't include this page.")).toBeVisible();
+	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+
+	// (A phone's width: the board fits, and only their project's page is in the drawer.)
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.goto(`${url}/ui/p/orch/board?project=alpha`);
+	await expect(page.getByText("Alpha work")).toBeVisible();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true,
+	);
+	await page.getByRole("button", { name: "Menu" }).click();
+	const drawer = page.locator(".drawer-side");
+	await expect(drawer.getByRole("link", { name: "Board", exact: true })).toBeVisible();
+	await expect(drawer.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+	await expect(drawer.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
 });
 
 test("an invalid invitation shows the server's words and no form", async ({ page }) => {

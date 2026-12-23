@@ -7,10 +7,16 @@ Fixtures shared by every test
 """
 
 # System Imports
+import asyncio
+import contextlib
 import gc
 import logging
 import os
+import sys
 import tempfile
+import threading
+import time
+import traceback
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -22,6 +28,7 @@ import keyring
 import psycopg
 import pymongo
 import pytest
+from _pytest.capture import CaptureManager
 from hypothesis import HealthCheck, settings
 from keyring.backends import fail
 from psycopg import sql
@@ -67,6 +74,119 @@ NEEDS_A_SLOT = (
     "`~/.local/share/udl-agents/wait-slot agent-push`, which run it for you; to check a few "
     "files first, run them without coverage: `uv run pytest <paths> -q --no-cov`."
 )
+
+
+SLOW_TEST_AFTER = 170.0
+"""Seconds a test may run before the watchdog writes its name and asyncio tasks to stderr."""
+SLOW_TEST_EVERY = 180.0
+"""Seconds between those writes while the test is still running."""
+
+
+def _slow_test_timing() -> tuple[float, float]:
+    """The watchdog's limits (the environment overrides them for its own tests)."""
+
+    def number(name: str, default: float) -> float:
+        try:
+            return float(os.environ.get(name, default))
+        except ValueError:
+            return default
+
+    return (
+        number("PYTEST_SLOW_TEST_AFTER", SLOW_TEST_AFTER),
+        number("PYTEST_SLOW_TEST_EVERY", SLOW_TEST_EVERY),
+    )
+
+
+def _running_loops(thread_id: int) -> list[asyncio.AbstractEventLoop]:
+    """The event loops running on the test's thread, found without needing that thread."""
+    loops: list[asyncio.AbstractEventLoop] = []
+    for obj in gc.get_objects():
+        # (type(obj), not isinstance: isinstance also asks the object for its __class__, and a
+        # worker can hold werkzeug proxies that answer oddly.)
+        if (
+            issubclass(type(obj), asyncio.AbstractEventLoop)
+            and getattr(obj, "_thread_id", None) == thread_id
+            and obj.is_running()
+        ):
+            loops.append(obj)
+    return loops
+
+
+def _slow_test_report(item: pytest.Item, elapsed: float, thread_id: int) -> str:
+    """A slow test's node id, its elapsed time, and each asyncio task with its stack."""
+    lines = [f"\n=== slow test ({elapsed:.1f}s): {item.nodeid} ===\n"]
+    try:
+        tasks: list[asyncio.Task[Any]] = []
+        for loop in _running_loops(thread_id):
+            try:
+                tasks.extend(asyncio.all_tasks(loop))
+            except RuntimeError:
+                continue
+        if not tasks:
+            lines.append("asyncio tasks: none\n")
+            return "".join(lines)
+        lines.append(f"asyncio tasks: {len(tasks)}\n")
+        for task in tasks:
+            name, stack = task.get_name(), task.get_stack()
+            lines.append(f"  task {name}:\n")
+            if not stack:
+                lines.append("    (no frames)\n")
+            for frame in stack:
+                lines.extend(traceback.format_stack(frame))
+    except Exception as error:  # noqa: BLE001 - (the watchdog must never fail a test)
+        lines.append(f"asyncio tasks could not be collected: {type(error).__name__}: {error}\n")
+    return "".join(lines)
+
+
+def _write_real_stderr(config: pytest.Config, text: str) -> None:
+    """Write to the process's stderr, not the pytest capture xdist workers see the other way."""
+    capman = config.pluginmanager.getplugin("capturemanager")
+    if isinstance(capman, CaptureManager):
+        with capman.global_and_fixture_disabled():
+            sys.stderr.write(text)
+            sys.stderr.flush()
+    else:
+        sys.stderr.write(text)
+        sys.stderr.flush()
+
+
+def _watch_slow_test(
+    item: pytest.Item,
+    stop: threading.Event,
+    started: float,
+    after: float,
+    every: float,
+    thread_id: int,
+) -> None:
+    """Name a test that runs past `after`, then every `every` seconds until it ends."""
+    delay = after
+    while not stop.wait(delay):
+        elapsed = time.monotonic() - started
+        with contextlib.suppress(Exception):
+            _write_real_stderr(item.config, _slow_test_report(item, elapsed, thread_id))
+        delay = max(0.001, every)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
+    """Start one watchdog thread per test and stop it as the test ends (23.17)."""
+    del nextitem
+    after, every = _slow_test_timing()
+    started = time.monotonic()
+    thread_id = threading.get_ident()
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=_watch_slow_test,
+        args=(item, stop, started, after, every, thread_id),
+        name=f"udl-slow-test-watch:{item.nodeid}",
+        daemon=True,
+    )
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
 
 
 def pytest_configure(config: pytest.Config) -> None:

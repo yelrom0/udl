@@ -199,7 +199,7 @@ async def test_the_owner_reads_the_catalogue_over_the_api(with_a_project: Harnes
 
 
 async def test_a_move_over_the_api_says_who_made_it(with_a_project: Harness) -> None:
-    # (The server's owner is a person, so the system note the move writes is `human:owner`'s:
+    # (The server's owner is a person, so the system note the move writes is `user:owner`'s:
     # `_by`'s owner branch, through the interface that sets it.)
     async with api_client_for(with_a_project) as client:
         await client.post(
@@ -211,7 +211,7 @@ async def test_a_move_over_the_api_says_who_made_it(with_a_project: Harness) -> 
     assert moved.status_code == 200, moved.text
     assert [
         (note["note_kind"], note["text"], note["author"]) for note in found.json()["notes"]
-    ] == [("system", "open → ready, by human:owner.", "udl")]
+    ] == [("system", "open → ready, by user:owner.", "udl")]
 
 
 async def test_the_owner_sets_a_project_over_the_api(harness: Harness) -> None:

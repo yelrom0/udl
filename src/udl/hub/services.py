@@ -49,6 +49,7 @@ from udl.errors import ConfigError, DoesNotExist, NotAllowed, UDLError
 from udl.hub.manager import connections_for, hub_manager, workspace_manager
 from udl.hub.records import WORKSPACE_NAME_PATTERN, Workspace, WorkspaceStatus
 from udl.hub.secrets import NamespacedStore
+from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.secrets.base import SecretRef, SecretStore, open_secret_store
 from udl.plugins.secrets.resolvers import ResolvingStore, resolving_store
@@ -335,10 +336,12 @@ class WorkspaceServices:
                 secrets=self._store_for(workspace.name, config, node_db=workspace.node_db),
                 workspace=workspace.name,
                 workspace_lock=not workspace.node_db,
+                hub_db=self._hub,
             )
         else:
             service = self._make_service(config)
             service.workspace = workspace.name
+            service.hub_db = self._hub
             if not workspace.node_db:
                 service.use_workspace_lock(workspace.name)
         if self.callback_url is not None:
@@ -361,6 +364,20 @@ class WorkspaceServices:
         finally:
             await service.db.close()
 
+    @contextlib.asynccontextmanager
+    async def read_database(self, workspace: Workspace) -> AsyncGenerator[DBManager]:
+        """The workspace's database for a one-off read (a permission check): its running
+        service's database when it has one, else a temporary connection that is closed after.
+        Takes the workspace's start lock so a temporary connection never races a starting
+        service (SQLite would say "database is locked")."""
+        async with self._lock_for(workspace.name):
+            cached = self._services.get(workspace.name)
+            if cached is not None:
+                yield cached.db
+                return
+            async with self.temporary(workspace) as service:
+                yield service.db
+
     async def resume(self, name: str) -> Workspace:
         """Mark a suspended workspace active again. Raises DoesNotExist when it is unknown and
         NotAllowed when it is being deleted."""
@@ -379,6 +396,31 @@ class WorkspaceServices:
     async def delete_workspace_secrets(self, name: str) -> int:
         """Forget every secret under the workspace's `ws/<name>/` namespace."""
         return await self._base_store().delete_prefix(SecretRef.of("ws", name))
+
+    async def forget_person(self, workspace: str, user: str) -> None:
+        """Tell every app to forget `user` in `workspace` (32.7): when they leave the workspace
+        or their account is deleted, old project roles must not come back. Uses the workspace's
+        running service when there is one, and only builds a temporary one when it is not."""
+        cached = self._services.get(workspace)
+        if cached is not None:
+            await self._forget_with(cached, user)
+            return
+        found = await self._workspace(workspace)
+        service = self._build(found)
+        try:
+            await service.db.connect()
+            await self._forget_with(service, user)
+        finally:
+            await service.db.close()
+
+    async def _forget_with(self, service: UDLService, user: str) -> None:
+        records = AppRecords(service.db)
+        for info, cls in self.registry.entries():
+            if info.kind != APPS.group:
+                continue
+            if not issubclass(cls, AppPlugin):
+                continue
+            await cls.person_removed(records=records, user=user)
 
     def _remember_authorization(self, workspace: str, state: str, until: datetime) -> None:
         now = self.clock.now()
