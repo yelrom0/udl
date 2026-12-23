@@ -690,10 +690,12 @@ class Agent(Record):
     others)."""
 
     kind = "orch_agent"
-    indexed = ("name", "role", "manager")
+    indexed = ("name", "role", "manager", "owner")
     unique = (("name",),)
 
     name: Name
+    owner: str = ""
+    """The handle of the user who owns it (required on a hub)."""
     title: Title
     runner: Name
     runner_options: JsonObject = Field(default_factory=dict)
@@ -720,6 +722,7 @@ class Agent(Record):
     def example(cls) -> Self:
         return cls(
             name="deepseek-b",
+            owner="alice",
             title="deepseek-b",
             runner="opencode",
             runner_options={"args": ["--model", "deepseek-v4"]},

@@ -194,6 +194,21 @@ async def _until(done: Callable[[], bool]) -> None:
     raise AssertionError("the watch did not draw in time")
 
 
+def test_the_cli_inbox_takes_for(with_things_to_do: Harness) -> None:
+    result = CLI(with_things_to_do)("orch", "inbox", "--for", "me", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == _snapshot()
+
+
+async def test_the_api_inbox_takes_for(with_things_to_do: Harness) -> None:
+    async with api_client_for(with_things_to_do) as client:
+        answer = await client.post("/plugins/orch/inbox", json={"for": "me"})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == _snapshot()
+
+
 def test_the_inbox_only_reads() -> None:
     offered = {op.name: op for op in Orch.operations()}
 

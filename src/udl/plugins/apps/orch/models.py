@@ -1676,8 +1676,14 @@ class HostLine(_Model):
 class InboxRequest(_Model):
     """Asking for the inbox: everything that waits on a person (28.4)."""
 
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", populate_by_name=True, use_attribute_docstrings=True
+    )
+
     project: Name | None = None
     """The project it is of (None: the only one, while udl has one)."""
+    for_: Literal["me", "all"] = Field(default="all", alias="for")
+    """Whose inbox: `me` for the current user's own, or `all` for everything."""
 
 
 class Inbox(_Model):

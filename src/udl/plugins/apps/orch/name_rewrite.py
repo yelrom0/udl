@@ -19,7 +19,7 @@ from uuid import UUID
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
 from udl.errors import DuplicateKey, PluginError, UDLError
-from udl.people.records import Membership, User, UserStatus
+from udl.people.records import Membership, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import SessionState
@@ -33,6 +33,7 @@ from udl.plugins.apps.orch.models import (
     OwnerKind,
 )
 from udl.plugins.apps.orch.records import (
+    Agent,
     Chat,
     ChatToken,
     HumanAction,
@@ -124,6 +125,31 @@ async def is_active_member(hub: DBManager, workspace: str, handle: str) -> bool:
     return bool(users) and users[0].status is UserStatus.ACTIVE
 
 
+async def first_admin_handle(hub: DBManager) -> str | None:
+    """The handle of the hub's first admin (a hub admin user, else the first workspace owner or
+    admin), for the agents that have no owner yet (32.8)."""
+    users = await hub.list_records(User, RecordQuery())
+    admins = [one for one in users if one.hub_admin]
+    if admins:
+        return sorted(admins, key=lambda one: (one.created_at, one.handle))[0].handle
+    members = await hub.list_records(Membership, RecordQuery())
+    for role in (Role.OWNER, Role.ADMIN):
+        found = [one for one in members if one.role is role]
+        if found:
+            return sorted(found, key=lambda one: (one.created_at, one.user))[0].user
+    return None
+
+
+async def _assign_agent_owners(records: AppRecords, hub: DBManager) -> None:
+    """Give every agent without an owner the hub's first admin (32.8)."""
+    handle = await first_admin_handle(hub)
+    if handle is None:
+        return
+    for agent in await records.list(Agent, RecordQuery()):
+        if not agent.owner:
+            await records.save(agent.model_copy(update={"owner": handle}))
+
+
 async def rewrite(
     records: AppRecords,
     *,
@@ -142,6 +168,8 @@ async def rewrite(
     such a chat goes to `user:owner`. Events and transcripts stay as they are. A chat whose
     token's life (`idle`, 24 hours by default) ran out before `now` is ended first, not
     revived."""
+    if hub is not None:
+        await _assign_agent_owners(records, hub)
     if await is_rewritten(records):
         return False
     await _end_stale_chats(records, now=now or datetime.now(UTC), idle=idle, secrets=secrets)
