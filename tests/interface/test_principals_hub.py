@@ -52,6 +52,7 @@ from udl.interfaces.web.sessions import (
     _header_principal,  # pyright: ignore[reportPrivateUsage]
     _token_route_allowed,  # pyright: ignore[reportPrivateUsage]
 )
+from udl.people.permissions import AREAS
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import AccessToken, Membership, ProjectRole, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
@@ -790,6 +791,54 @@ async def test_each_role_reaches_what_its_permissions_allow_over_http(tmp_path: 
         assert refused.status_code == 403, (refused.status_code, refused.text)
         refused = await client.post("/plugins/orch/list_projects", json={}, headers=token)
         assert refused.status_code == 403, (refused.status_code, refused.text)
+
+
+async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
+    async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
+        owner = await add_user(hub, "own", hub_admin=False, role=Role.OWNER)
+        admin = await add_user(hub, "adm", hub_admin=False, role=Role.ADMIN)
+        member = await add_user(hub, "mem", hub_admin=False, role=Role.MEMBER)
+        guest_proj = await add_user(hub, "guestproj", hub_admin=False, role=Role.GUEST)
+        guest_none = await add_user(hub, "guestnone", hub_admin=False, role=Role.GUEST)
+        hub_admin = await add_user(hub, "hubadmin", hub_admin=True, role=Role.GUEST)
+        nomem = await hub.upsert_record(
+            User(
+                handle="nomem",
+                display_name="Nomem",
+                email="nomem@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=False,
+            )
+        )
+        workspace_service = await app.state.workspace_services.get("default")
+        records = AppRecords(workspace_service.db)
+        await records.save(Project(name="udl", title="udl"))
+        await records.save(ProjectMember(project="udl", user="guestproj", role=ProjectRole.GUEST))
+
+        all_areas = sorted(
+            set(AREAS)
+            | {op.namespace for op in workspace_service.operations if op.namespace is not None}
+        )
+
+        async def reads_of(user: User) -> list[str]:
+            session = await PersonSessions(hub).sign_in(user)
+            answer = await client.get(
+                "/auth/account", headers={"Cookie": f"{SESSION_COOKIE}={session}"}
+            )
+            assert answer.status_code == 200, answer.text
+            return answer.json()["reads"]
+
+        # (The workspace roles that cover every operation area get every area but the hub's;
+        # the hub's own operations stay for hub admins and the server's owner.)
+        workspace_areas = [area for area in all_areas if area != "hub"]
+        assert await reads_of(owner) == workspace_areas
+        assert await reads_of(admin) == workspace_areas
+        assert await reads_of(member) == workspace_areas
+        assert await reads_of(hub_admin) == all_areas
+        # (A guest's access is what its project roles give it; no membership gives no areas.)
+        assert await reads_of(guest_proj) == ["orch"]
+        assert await reads_of(guest_none) == []
+        assert await reads_of(nomem) == []
 
 
 async def test_a_removed_members_session_is_refused_at_the_next_request(
