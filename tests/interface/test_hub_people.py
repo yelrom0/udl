@@ -441,6 +441,14 @@ def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
         return "POST", "/hub/tokens", {"json": body}
     if name == "revoke_token":
         return "DELETE", f"/hub/tokens/{MATRIX_UUID}", {}
+    if name == "list_oauth_grants":
+        return "GET", "/hub/oauth/grants", {}
+    if name == "revoke_oauth_grant":
+        return "DELETE", f"/hub/oauth/grants/{MATRIX_UUID}", {}
+    if name == "list_oauth_clients":
+        return "GET", "/hub/oauth/clients", {}
+    if name == "delete_oauth_client":
+        return "DELETE", "/hub/oauth/clients", {"params": {"client_id": "https://app.example/c"}}
     raise AssertionError(f"no matrix request for {name}")
 
 
@@ -458,6 +466,8 @@ HUB_ONLY = {
     "disable_user",
     "enable_user",
     "set_hub_admin",
+    "list_oauth_clients",
+    "delete_oauth_client",
 }
 WORKSPACE_ADMIN = {
     "invite_user",
@@ -473,6 +483,8 @@ OWN = {
     "list_tokens",
     "create_token",
     "revoke_token",
+    "list_oauth_grants",
+    "revoke_oauth_grant",
 }
 ALL_OPS = HUB_ONLY | WORKSPACE_ADMIN | OWN | {"list_users"}
 

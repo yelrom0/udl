@@ -18,7 +18,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 # Local Imports
 from udl.hub.records import WorkspaceName
 from udl.people.principals import PrincipalKind
-from udl.people.records import Role, TokenScope, UserHandle, UserStatus
+from udl.people.records import OAuthClientSource, Role, TokenScope, UserHandle, UserStatus
 
 _CONFIG: Final = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
@@ -283,3 +283,74 @@ class TokenRevoked(_Frozen):
     """Whether a token was revoked."""
 
     revoked: bool = Field(description="True when the token existed and was revoked.")
+
+
+class ListOAuthGrantsRequest(_Frozen):
+    """The caller's own OAuth grants."""
+
+
+class OAuthGrantSummary(_Frozen):
+    """One OAuth grant (never its token hashes)."""
+
+    id: UUID = Field(description="The grant's id.")
+    client_id: str = Field(description="The OAuth client's id.")
+    client_name: str = Field(default="", description="The client's name.")
+    workspace: WorkspaceName = Field(description="The workspace the grant is for.")
+    scopes: list[TokenScope] = Field(description="What the program may do.")
+    resource: str = Field(description="The MCP address the grant is for.")
+    created_at: AwareDatetime = Field(description="When it was granted.")
+    access_expires_at: AwareDatetime = Field(description="When the access token expires.")
+    refresh_expires_at: AwareDatetime = Field(description="When the refresh token expires.")
+    last_used_at: AwareDatetime | None = Field(default=None, description="When it was last used.")
+
+
+class OAuthGrantList(_Frozen):
+    """The caller's OAuth grants."""
+
+    grants: list[OAuthGrantSummary] = Field(description="The grants, newest first.")
+
+
+class RevokeOAuthGrantRequest(_Frozen):
+    """Revoke one of the caller's own OAuth grants."""
+
+    grant_id: UUID = Field(description="The grant's id.")
+
+
+class OAuthGrantRevoked(_Frozen):
+    """Whether an OAuth grant was revoked."""
+
+    revoked: bool = Field(description="True when the grant existed and was revoked.")
+
+
+class ListOAuthClientsRequest(_Frozen):
+    """Every OAuth client on the hub."""
+
+
+class OAuthClientSummary(_Frozen):
+    """One OAuth client on the hub."""
+
+    client_id: str = Field(description="The client's id.")
+    name: str = Field(default="", description="The client's name.")
+    redirect_uris: list[str] = Field(description="Its redirect addresses.")
+    source: OAuthClientSource = Field(description="Where its metadata came from.")
+    approved: bool = Field(description="Whether an admin has allowed it.")
+    created_at: AwareDatetime = Field(description="When udl first saw it.")
+    last_used_at: AwareDatetime | None = Field(default=None, description="When it was last used.")
+
+
+class OAuthClientList(_Frozen):
+    """Every OAuth client on the hub."""
+
+    clients: list[OAuthClientSummary] = Field(description="The clients, by id.")
+
+
+class DeleteOAuthClientRequest(_Frozen):
+    """Delete an OAuth client and its grants."""
+
+    client_id: str = Field(min_length=1, max_length=2048, description="The client's id.")
+
+
+class OAuthClientDeleted(_Frozen):
+    """Whether an OAuth client was deleted."""
+
+    deleted: bool = Field(description="True when the client existed and was deleted.")

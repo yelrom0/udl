@@ -21,6 +21,7 @@ import os
 import secrets
 import shutil
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Final
@@ -58,6 +59,7 @@ from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.memberships import Memberships
 from udl.people.operations import (
     CreateTokenRequest,
+    DeleteOAuthClientRequest,
     DisableUserRequest,
     EnableUserRequest,
     GetMeRequest,
@@ -69,12 +71,21 @@ from udl.people.operations import (
     InviteUserRequest,
     ListInvitesRequest,
     ListMySessionsRequest,
+    ListOAuthClientsRequest,
+    ListOAuthGrantsRequest,
     ListTokensRequest,
     ListUsersRequest,
     Me,
     MemberRemoved,
+    OAuthClientDeleted,
+    OAuthClientList,
+    OAuthClientSummary,
+    OAuthGrantList,
+    OAuthGrantRevoked,
+    OAuthGrantSummary,
     RemoveMemberRequest,
     RevokeInviteRequest,
+    RevokeOAuthGrantRequest,
     RevokeSessionRequest,
     RevokeTokenRequest,
     SessionList,
@@ -95,6 +106,8 @@ from udl.people.records import (
     AccessToken,
     Invite,
     Membership,
+    OAuthClient,
+    OAuthGrant,
     Role,
     User,
     UserHandle,
@@ -772,6 +785,97 @@ class HubOperations:
                 self.services.hub, owner, found.id, clock=self.services.clock
             )
         )
+
+    def _oauth_grant_summary(
+        self, grant: OAuthGrant, clients: Mapping[str, OAuthClient]
+    ) -> OAuthGrantSummary:
+        client = clients.get(grant.client_id)
+        return OAuthGrantSummary(
+            id=grant.id,
+            client_id=grant.client_id,
+            client_name=client.name if client is not None else "",
+            workspace=grant.workspace,
+            scopes=list(grant.scopes),
+            resource=grant.resource,
+            created_at=grant.created_at,
+            access_expires_at=grant.access_expires_at,
+            refresh_expires_at=grant.refresh_expires_at,
+            last_used_at=grant.last_used_at,
+        )
+
+    def _oauth_client_summary(self, client: OAuthClient) -> OAuthClientSummary:
+        return OAuthClientSummary(
+            client_id=client.client_id,
+            name=client.name,
+            redirect_uris=list(client.redirect_uris),
+            source=client.source,
+            approved=client.approved,
+            created_at=client.created_at,
+            last_used_at=client.last_used_at,
+        )
+
+    async def list_oauth_grants(self, request: ListOAuthGrantsRequest) -> OAuthGrantList:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get() or OWNER
+        if who.kind is not PrincipalKind.USER or who.user_id is None:
+            return OAuthGrantList(grants=[])
+        grants = await self.hub.list_records(
+            OAuthGrant, RecordQuery(where={"user_id": who.user_id})
+        )
+        clients = {
+            client.client_id: client
+            for client in await self.hub.list_records(OAuthClient, RecordQuery())
+        }
+        return OAuthGrantList(
+            grants=[
+                self._oauth_grant_summary(grant, clients)
+                for grant in sorted(
+                    grants, key=lambda found: (found.created_at, str(found.id)), reverse=True
+                )
+            ]
+        )
+
+    async def revoke_oauth_grant(self, request: RevokeOAuthGrantRequest) -> OAuthGrantRevoked:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get() or OWNER
+        grant = await self.hub.get_record(OAuthGrant, request.grant_id)
+        if (
+            grant is None
+            or who.kind is not PrincipalKind.USER
+            or who.user_id is None
+            or grant.user_id != who.user_id
+        ):
+            raise DoesNotExist(
+                "No such OAuth grant",
+                hint="List your grants with `udl oauth grants` (or GET /hub/oauth/grants).",
+            )
+        return OAuthGrantRevoked(revoked=await self.hub.delete_record(OAuthGrant, grant.id))
+
+    async def list_oauth_clients(self, request: ListOAuthClientsRequest) -> OAuthClientList:
+        clients = await self.hub.list_records(OAuthClient, RecordQuery())
+        return OAuthClientList(
+            clients=[
+                self._oauth_client_summary(client)
+                for client in sorted(clients, key=lambda found: found.client_id)
+            ]
+        )
+
+    async def delete_oauth_client(self, request: DeleteOAuthClientRequest) -> OAuthClientDeleted:
+        found = await self.hub.list_records(
+            OAuthClient, RecordQuery(where={"client_id": request.client_id}, limit=1)
+        )
+        if not found:
+            raise DoesNotExist(
+                "No such OAuth client",
+                hint="List the clients with `udl oauth clients` (or GET /hub/oauth/clients).",
+            )
+        for grant in await self.hub.list_records(
+            OAuthGrant, RecordQuery(where={"client_id": request.client_id})
+        ):
+            await self.hub.delete_record(OAuthGrant, grant.id)
+        return OAuthClientDeleted(deleted=await self.hub.delete_record(OAuthClient, found[0].id))
 
     async def list_workspaces(self, request: ListWorkspacesRequest) -> WorkspaceList:
         found = await self.hub.list_records(Workspace, RecordQuery())
@@ -1628,6 +1732,54 @@ def _make_hub_operations() -> dict[str, Operation]:
             api=APISpec("DELETE", "/hub/tokens/{token_id}", status=200),
             hints=OperationHints(destructive=True),
             hub_rule="own",
+        ),
+        Operation(
+            name="list_oauth_grants",
+            title="List your OAuth grants",
+            request=ListOAuthGrantsRequest,
+            response=OAuthGrantList,
+            summary="List your OAuth grants",
+            description="The OAuth programs you have allowed, newest first.",
+            method=HubOperations.list_oauth_grants,
+            api=APISpec("GET", "/hub/oauth/grants", status=200),
+            hints=OperationHints(read_only=True, idempotent=True),
+            hub_rule="own",
+        ),
+        Operation(
+            name="revoke_oauth_grant",
+            title="Revoke an OAuth grant",
+            request=RevokeOAuthGrantRequest,
+            response=OAuthGrantRevoked,
+            summary="Revoke an OAuth grant",
+            description="Revoke one of your OAuth grants so its tokens stop working.",
+            method=HubOperations.revoke_oauth_grant,
+            api=APISpec("DELETE", "/hub/oauth/grants/{grant_id}", status=200),
+            hints=OperationHints(destructive=True),
+            hub_rule="own",
+        ),
+        Operation(
+            name="list_oauth_clients",
+            title="List OAuth clients",
+            request=ListOAuthClientsRequest,
+            response=OAuthClientList,
+            summary="List the hub's OAuth clients",
+            description="Every OAuth client on the hub, by id (hub.admin only).",
+            method=HubOperations.list_oauth_clients,
+            api=APISpec("GET", "/hub/oauth/clients", status=200),
+            hints=OperationHints(read_only=True, idempotent=True, admin=True),
+            hub_rule="hub",
+        ),
+        Operation(
+            name="delete_oauth_client",
+            title="Delete an OAuth client",
+            request=DeleteOAuthClientRequest,
+            response=OAuthClientDeleted,
+            summary="Delete an OAuth client",
+            description="Delete an OAuth client and every grant it has (hub.admin only).",
+            method=HubOperations.delete_oauth_client,
+            api=APISpec("DELETE", "/hub/oauth/clients", status=200),
+            hints=OperationHints(destructive=True, admin=True),
+            hub_rule="hub",
         ),
     ]
     return {op.name: op for op in built}

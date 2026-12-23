@@ -129,6 +129,10 @@ MATRIX: dict[str, tuple[str, str]] = {
     "list_tokens": ("tokens", "GET /hub/tokens"),
     "create_token": ("tokens create", "POST /hub/tokens"),
     "revoke_token": ("tokens rm", "DELETE /hub/tokens/{token_id}"),
+    "list_oauth_grants": ("oauth", "GET /hub/oauth/grants"),
+    "revoke_oauth_grant": ("oauth revoke-grant", "DELETE /hub/oauth/grants/{grant_id}"),
+    "list_oauth_clients": ("oauth clients", "GET /hub/oauth/clients"),
+    "delete_oauth_client": ("oauth delete-client", "DELETE /hub/oauth/clients"),
 }
 
 # Interface-only, so exempt: they run the other interfaces, need a browser on the user's

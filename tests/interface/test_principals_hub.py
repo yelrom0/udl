@@ -250,6 +250,7 @@ def filled_path(path: str) -> str:
         "task_id",
         "project_id",
         "invite_id",
+        "grant_id",
     }
 
     def replace(match: re.Match[str]) -> str:
@@ -277,6 +278,7 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/fetches"): {"json": {"urls": ["https://example.com"]}},
     ("DELETE", "/hub/invites/{invite_id}"): {"params": {"workspace": "default"}},
     ("DELETE", "/hub/members/{user}"): {"params": {"workspace": "default"}},
+    ("DELETE", "/hub/oauth/clients"): {"params": {"client_id": "x"}},
     ("GET", "/hub/invites"): {"params": {"workspace": "default"}},
     ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
     ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
@@ -1168,6 +1170,7 @@ async def test_every_route_is_public_own_account_or_refused_to_a_guest(
             "/hub/me",
             "/hub/sessions",
             "/hub/tokens",
+            "/hub/oauth/grants",
         )
         ops = all_operations(app)
         plugin_routes: list[tuple[Callable[..., Awaitable[BaseModel]], Operation]] = []
