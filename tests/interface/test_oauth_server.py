@@ -49,6 +49,7 @@ def hub_settings(tmp_path: Path, *, public_url: str | None = ORIGIN) -> HubSetti
         "enabled": True,
         "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
         "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        "oauth": {"enabled": True},
     }
     if public_url is not None:
         data["public_url"] = public_url
@@ -87,13 +88,13 @@ async def test_protected_resource_discovery_is_the_same_for_unknown_workspaces(
         unknown = await client.get("/.well-known/oauth-protected-resource/w/nobody/mcp")
         assert known.status_code == 200, known.text
         assert unknown.status_code == 200, unknown.text
-        assert known.json() == unknown.json()
         assert known.json() == {
             "resource": f"{ORIGIN}/w/default/mcp",
             "authorization_servers": [ORIGIN],
             "scopes_supported": ["read", "write"],
             "bearer_methods_supported": ["header"],
         }
+        assert unknown.json() == {**known.json(), "resource": f"{ORIGIN}/w/nobody/mcp"}
         root = await client.get("/.well-known/oauth-protected-resource/mcp")
         assert root.status_code == 200, root.text
         assert root.json()["resource"] == f"{ORIGIN}/mcp"
@@ -128,9 +129,7 @@ async def test_an_mcp_address_without_a_credential_advertises_the_resource_metad
             ),
             ("/mcp", f"{ORIGIN}/.well-known/oauth-protected-resource/mcp"),
         ):
-            answer = await client.post(
-                path, json=INITIALIZE, headers={**MCP_HEADERS}
-            )
+            answer = await client.post(path, json=INITIALIZE, headers={**MCP_HEADERS})
             assert answer.status_code == 401, answer.text
             header = answer.headers["www-authenticate"]
             assert header.startswith("Bearer "), header
@@ -153,10 +152,48 @@ async def test_an_mcp_address_without_a_credential_advertises_the_resource_metad
         "/oauth/device_authorization",
     ],
 )
-async def test_oauth_routes_are_404_without_a_hub_public_url(
-    tmp_path: Path, path: str
-) -> None:
+async def test_oauth_routes_are_404_without_a_hub_public_url(tmp_path: Path, path: str) -> None:
     async with hub_client(tmp_path, public_url=None) as (client, _clock, _app):
         method = "POST" if path.startswith("/oauth/") else "GET"
         answer = await client.request(method, path, json={})
         assert answer.status_code == 404, answer.text
+
+
+async def test_oauth_routes_are_404_and_mcp_keeps_its_401_when_oauth_is_off_by_default(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock()
+    harness = Harness(
+        tmp_path,
+        clock=clock,
+        api=APISettings(api_key=SecretStr(KEY)),
+        hub=HubSettings.model_validate(
+            {
+                "enabled": True,
+                "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+                "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+                "public_url": ORIGIN,
+            }
+        ),
+        web=WebSettings(enabled=True),
+    )
+    harness.registry.register(DATABASES, SQLitePlugin)
+    app = create_app(harness.settings, make_service=harness.service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
+    ):
+        assert (await client.get("/.well-known/oauth-authorization-server")).status_code == 404
+        assert (
+            await client.get("/.well-known/oauth-protected-resource/w/default/mcp")
+        ).status_code == 404
+        assert (
+            await client.post(
+                "/oauth/register",
+                json={"client_name": "x", "redirect_uris": ["http://localhost/cb"]},
+            )
+        ).status_code == 404
+        refused = await client.post("/w/default/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+        assert refused.status_code == 401
+        assert refused.headers["www-authenticate"] == "X-API-Key"

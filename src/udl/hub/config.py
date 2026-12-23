@@ -38,10 +38,13 @@ class OAuthRegistration(StrEnum):
 
 
 class OAuthSettings(BaseModel):
-    """The `[hub.oauth]` table: how OAuth clients may register."""
+    """The `[hub.oauth]` table: whether remote MCP authorization is on, and how clients may
+    register."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
+    enabled: bool = False
+    """Whether the hub's remote MCP OAuth authorization server is on (off by default)."""
     registration: OAuthRegistration = OAuthRegistration.OPEN
     """Whether registration is open, needs an admin's approval, or is closed."""
 

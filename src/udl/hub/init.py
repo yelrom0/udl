@@ -117,6 +117,8 @@ def config_lines(
                 continue
             lines.append("")
             lines.append("[hub.oauth]")
+            if oauth.enabled:
+                lines.append("enabled = true")
             lines.append(f"registration = {_toml_value(oauth.registration.value)}")
             continue
         if name == "auth":

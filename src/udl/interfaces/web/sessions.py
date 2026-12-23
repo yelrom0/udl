@@ -56,7 +56,7 @@ from udl.interfaces.security import (
 from udl.interfaces.security import authenticate as authenticate_request
 from udl.interfaces.web.records import WebPairing, WebSession
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import TOKEN_PREFIX, Membership, User, UserStatus
+from udl.people.records import OAUTH_ACCESS_PREFIX, TOKEN_PREFIX, Membership, User, UserStatus
 from udl.people.sessions import PERSON_SESSION_IDLE, PersonSessions
 from udl.people.tokens import AccessTokens
 
@@ -669,6 +669,15 @@ async def authenticate(
     header_token = key_header if key_header is not None else bearer
     if (
         header_token is not None
+        and header_token.startswith(OAUTH_ACCESS_PREFIX)
+        and not _is_mcp_path(request)
+    ):
+        raise NotAllowed(
+            "An OAuth access token works only at its MCP address",
+            hint="Use the MCP address the token was issued for, or call the API another way.",
+        )
+    if (
+        header_token is not None
         and is_token_credential(header_token)
         and not _token_route_allowed(request)
     ):
@@ -813,6 +822,11 @@ async def _cookie_principal(
     )
 
 
+def _is_mcp_path(request: Request) -> bool:
+    path = getattr(getattr(request, "url", None), "path", "") or ""
+    return path == "/mcp" or (path.startswith("/w/") and path.rstrip("/").endswith("/mcp"))
+
+
 def _token_route_allowed(request: Request) -> bool:
     """Whether the matched route is an operation, its stream or MCP: the only things a token
     calls. (No route context is a direct Python call; nothing is refused there.)"""
@@ -821,8 +835,7 @@ def _token_route_allowed(request: Request) -> bool:
         return True
     if isinstance(getattr(route, "operation_id", None), str):
         return True
-    path = getattr(getattr(request, "url", None), "path", "") or ""
-    return path == "/mcp" or (path.startswith("/w/") and path.rstrip("/").endswith("/mcp"))
+    return _is_mcp_path(request)
 
 
 async def _header_principal(
@@ -860,6 +873,19 @@ async def _header_principal(
                 "credential": _credential_prefix(token),
             }
         )
+    if token.startswith(OAUTH_ACCESS_PREFIX):
+        oauth = getattr(request.app.state, "oauth_server", None)
+        if oauth is None:
+            raise Unauthorized(
+                "This udl has no OAuth authorization server",
+                hint="Use the API key, or run a hub with a public URL.",
+            )
+        canonical, _ = oauth.resource_for_path(request.url.path)
+        if canonical is None:
+            raise Unauthorized("This is not a hub MCP address")
+        header = _header_value(request.headers, "X-UDL-Workspace") or None
+        found = await oauth.access_principal(token, resource=canonical, workspace_header=header)
+        return found.model_copy(update={"via": via})
     if token.startswith(TOKEN_PREFIX):
         if not hub and settings.api.api_key is None:
             return Principal(kind=PrincipalKind.OWNER, name="owner", via=via, workspace=None)
