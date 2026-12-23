@@ -1,0 +1,186 @@
+"""
+----------------------------------------
+- test_permissions_check.py -
+----------------------------------------
+
+The permission check in `UDLService.call` and the operations that make a decision (32.7):
+refusals happen before a request is validated, `orch_move_task` asks for `decide.done` and
+`decide.merge`, and an agent with a person behind it is checked as that person.
+"""
+
+# System Imports
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+# Package Imports
+import pytest
+
+# Local Imports
+from support.engine import settings
+from support.orch import orch_registry
+from udl.core.service import UDLService
+from udl.db.manager import DBManager
+from udl.db.records import RecordQuery
+from udl.errors import NotAllowed
+from udl.hub.config import HubSettings
+from udl.hub.manager import hub_manager
+from udl.people.principals import Principal, PrincipalKind, current_principal
+from udl.people.records import Membership, ProjectRole, Role
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.models import MergePolicy, Tasks
+from udl.plugins.apps.orch.models import Task as TaskShape
+from udl.plugins.apps.orch.records import (
+    DecisionKind,
+    Feature,
+    FeatureRecords,
+    Project,
+    ProjectMember,
+    ProjectRecords,
+    Task,
+    TaskRecords,
+)
+
+
+def hub_settings() -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+        }
+    )
+
+
+@pytest.fixture
+async def hub_service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, DBManager]]:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        UDLService(settings(tmp_path), registry=registry, workspace="acme", hub_db=hub) as service,
+    ):
+        records = AppRecords(service.db)
+        await ProjectRecords(records).save_project(
+            Project(
+                name="udl",
+                title="udl",
+                merge=MergePolicy.HUMAN,
+                review_bot="claude[bot]",
+                rules="Never push to main.",
+            )
+        )
+        await FeatureRecords(records).save_feature(
+            Feature(project="udl", key="26", title="Work tracking", spec="Phase 26.", order=26)
+        )
+        await TaskRecords(records).save_task(
+            Task(project="udl", feature="26", key="26.1", title="Projects and repos")
+        )
+        yield service, hub
+
+
+async def test_a_stranger_is_refused_before_the_request_is_validated(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, _ = hub_service
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="stranger"))
+    try:
+        with pytest.raises(NotAllowed, match=r"needs the orch\.admin permission"):
+            await service.call("orch_set_project", {})
+    finally:
+        current_principal.reset(token)
+
+
+async def test_moving_to_done_or_merged_asks_for_the_decision_permission(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await hub.upsert_record(Membership(user="alice", workspace="acme", role=Role.MEMBER))
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
+    try:
+        moved = await service.call(
+            "orch_move_task", {"project": "udl", "key": "26.1", "to": "in_progress"}
+        )
+        assert isinstance(moved, TaskShape)
+        assert moved.state == "in_progress"
+
+        with pytest.raises(NotAllowed, match=r"decide\.done is needed here"):
+            await service.call("orch_move_task", {"project": "udl", "key": "26.1", "to": "done"})
+        with pytest.raises(NotAllowed, match=r"decide\.merge is needed here"):
+            await service.call("orch_move_task", {"project": "udl", "key": "26.1", "to": "merged"})
+
+        found = await TaskRecords(AppRecords(service.db)).task("udl", "26.1")
+        assert found is not None
+        assert found.state == "in_progress"
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_project_decision_setting_can_take_merge_from_a_maintainer(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await hub.upsert_record(Membership(user="alice", workspace="acme", role=Role.MEMBER))
+    await AppRecords(service.db).save(
+        ProjectMember(project="udl", user="alice", role=ProjectRole.MAINTAINER)
+    )
+    project = await ProjectRecords(AppRecords(service.db)).project("udl")
+    assert project is not None
+    await ProjectRecords(AppRecords(service.db)).save_project(
+        project.model_copy(update={"decisions": {**project.decisions, DecisionKind.MERGE: []}})
+    )
+    await TaskRecords(AppRecords(service.db)).save_task(
+        Task(project="udl", feature="26", key="26.2", title="Features and tasks")
+    )
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
+    try:
+        await service.call("orch_move_task", {"project": "udl", "key": "26.2", "to": "in_progress"})
+        with pytest.raises(NotAllowed, match=r"decide\.merge is needed here"):
+            await service.call("orch_move_task", {"project": "udl", "key": "26.2", "to": "merged"})
+        done = await service.call("orch_move_task", {"project": "udl", "key": "26.2", "to": "done"})
+        assert isinstance(done, TaskShape)
+        assert done.state == "done"
+    finally:
+        current_principal.reset(token)
+
+    await hub.upsert_record(Membership(user="admin", workspace="acme", role=Role.ADMIN))
+    await TaskRecords(AppRecords(service.db)).save_task(
+        Task(project="udl", feature="26", key="26.3", title="A third task")
+    )
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="admin"))
+    try:
+        await service.call("orch_move_task", {"project": "udl", "key": "26.3", "to": "in_progress"})
+        merged = await service.call(
+            "orch_move_task", {"project": "udl", "key": "26.3", "to": "merged"}
+        )
+        assert isinstance(merged, TaskShape)
+        assert merged.state == "merged"
+    finally:
+        current_principal.reset(token)
+
+
+async def test_an_agent_acting_for_a_person_is_checked_as_that_person_each_call(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await hub.upsert_record(Membership(user="bob", workspace="acme", role=Role.MEMBER))
+    agent = Principal(
+        kind=PrincipalKind.AGENT,
+        name="fake-a",
+        role="reviewer",
+        on_behalf_of=Principal(kind=PrincipalKind.USER, name="bob"),
+    )
+    token = current_principal.set(agent)
+    try:
+        listed = await service.call("orch_list_tasks", {"project": "udl"})
+        assert isinstance(listed, Tasks)
+        assert listed.project == "udl"
+
+        found = await hub.list_records(
+            Membership, RecordQuery(where={"user": "bob", "workspace": "acme"})
+        )
+        await hub.upsert_record(found[0].model_copy(update={"role": Role.GUEST}))
+        with pytest.raises(NotAllowed, match=r"orch\.read"):
+            await service.call("orch_list_tasks", {"project": "udl"})
+
+        members = await AppRecords(service.db).list(ProjectMember, RecordQuery())
+        assert members == []
+    finally:
+        current_principal.reset(token)
