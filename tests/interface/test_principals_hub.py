@@ -10,6 +10,7 @@ disagree are refused; and current_principal does not leak from one request to th
 """
 
 # System Imports
+import asyncio
 import re
 import secrets
 from collections.abc import AsyncGenerator
@@ -29,22 +30,23 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
-from udl.db.manager import DBManager
 from udl.core.operations import Operation, OperationRegistry, operations
+from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
+from udl.errors import NotAllowed
 from udl.hub.config import HubSettings
-from udl.hub.operations import hub_operations
+from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import SESSION_COOKIE
-from udl.people.principals import OWNER, PrincipalKind, current_principal
+from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import AccessToken, Membership, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import Agent as AgentRecord
-from udl.plugins.apps.orch.records import AgentRecords, Chat, ChatRecords, ChatTokenRecords
+from udl.plugins.apps.orch.records import AgentRecords, Chat, ChatTokenRecords
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
@@ -184,6 +186,22 @@ def http_routes(app: FastAPI) -> list[tuple[str, str, str | None]]:
                 if method in ("HEAD", "OPTIONS"):
                     continue
                 found.add((method, path, op_id if isinstance(op_id, str) else None))
+    return sorted(found)
+
+
+def stream_routes(app: FastAPI) -> list[str]:
+    """The server-sent-events stream paths of the app."""
+    found: set[str] = set()
+    for route in app.router.routes:
+        inner = getattr(route, "original_router", None)
+        routes = inner.routes if inner is not None else [route]
+        for one in routes:
+            response_class = getattr(one, "response_class", None)
+            path = getattr(one, "path", None)
+            if getattr(response_class, "__name__", "") == "EventSourceResponse" and isinstance(
+                path, str
+            ):
+                found.add(path)
     return sorted(found)
 
 
@@ -474,13 +492,70 @@ async def test_a_hub_admin_read_token_answers_nothing_but_reads_on_every_route(
             is_read = op.hints.read_only if op is not None else method in ("GET", "HEAD")
             answer = await call_route(client, method, path, headers)
             if not is_read:
-                assert answer.status_code not in {200, 201, 202, 204}, (
+                has_required = op is not None and any(
+                    field.is_required() for field in op.request.model_fields.values()
+                )
+                allowed = answer.status_code == 403 or (answer.status_code == 422 and has_required)
+                assert allowed, (
                     method,
                     path,
                     op_id,
                     answer.status_code,
                     answer.text,
                 )
+
+
+async def test_a_read_principal_is_refused_every_write_operation(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        user = await add_user(hub, "alice", hub_admin=True, role=Role.ADMIN)
+        read = Principal(
+            kind=PrincipalKind.USER,
+            name="alice",
+            user_id=user.id,
+            hub_admin=True,
+            role=str(Role.ADMIN),
+            scopes=frozenset({"read"}),
+        )
+        service = app.state.service
+        hub_ops = HubOperations(app.state.workspace_services)
+        hub_table = hub_operations()
+        checked = 0
+        reset = current_principal.set(read)
+        try:
+            for op in [*service.operations, *hub_table.values()]:
+                if op.hints.read_only:
+                    continue
+                call = (
+                    hub_ops.call(op.name, op.request.model_construct())
+                    if op.name in hub_table
+                    else op.method(service, op.request.model_construct())
+                )
+                with pytest.raises(NotAllowed):
+                    await call
+                checked += 1
+        finally:
+            current_principal.reset(reset)
+        assert checked > 20
+
+
+async def test_streams_refuse_a_read_token_of_another_workspace_and_a_plain_member(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await hub.upsert_record(Workspace(name="other"))
+        await add_user(hub, "alice", hub_admin=True, role=Role.ADMIN, workspace="other")
+        other_token = await token_for(hub, "alice", scopes=("read",), workspaces=["other"])
+        await add_user(hub, "bob", hub_admin=False, role=Role.MEMBER)
+        member_token = await token_for(hub, "bob", scopes=("read", "write", "admin"))
+        streams = stream_routes(app)
+        assert len(streams) == 4
+        for path in streams:
+            for token in (other_token, member_token):
+                answer = await asyncio.wait_for(
+                    client.get(filled_path(path), headers={"Authorization": f"Bearer {token}"}),
+                    timeout=5,
+                )
+                assert answer.status_code in {401, 403}, (path, answer.status_code, answer.text)
 
 
 async def test_a_hub_admin_read_token_is_refused_every_mcp_write_tool(
@@ -492,9 +567,7 @@ async def test_a_hub_admin_read_token_is_refused_every_mcp_write_tool(
         headers = {"Authorization": f"Bearer {token}"}
         session = await mcp_session(client, headers)
         tools = [
-            op
-            for op in [*app.state.service.operations, *hub_operations().values()]
-            if op.hints.mcp
+            op for op in [*app.state.service.operations, *hub_operations().values()] if op.hints.mcp
         ]
         assert len(tools) > 50
         for op in tools:
@@ -543,14 +616,10 @@ async def test_a_plain_members_token_reaches_nothing_on_any_route_or_mcp_tool(
             )
         for path in ("/mcp", "/w/default/mcp"):
             assert (
-                await client.post(
-                    path, json=INITIALIZE, headers={**MCP_HEADERS, **headers}
-                )
+                await client.post(path, json=INITIALIZE, headers={**MCP_HEADERS, **headers})
             ).status_code == 403
         tools = [
-            op
-            for op in [*app.state.service.operations, *hub_operations().values()]
-            if op.hints.mcp
+            op for op in [*app.state.service.operations, *hub_operations().values()] if op.hints.mcp
         ]
         for op in tools[:10]:
             answer = await call_mcp_tool(client, headers, op.name, {})
