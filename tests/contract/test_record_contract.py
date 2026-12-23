@@ -10,7 +10,7 @@ doing the same work. Each test runs once per plugin in conftest.py's CONNECTIONS
 
 # System Imports
 import asyncio
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 # Package Imports
@@ -397,6 +397,21 @@ async def test_records_are_listed_before_an_indexed_time(db: DatabasePlugin) -> 
         await db.list_records(Note, RecordQuery(before={"body": T0}))
     with pytest.raises(ValueError, match="validation error"):
         await db.list_records(Note, RecordQuery(before={"topic": T0}))
+
+
+def test_before_refuses_an_indexed_field_that_is_not_a_datetime() -> None:
+    class DayNote(Record):
+        day: date
+
+        @classmethod
+        def example(cls) -> DayNote:
+            return cls(day=date(2026, 1, 2))
+
+    DayNote.kind = "test_day_note"
+    DayNote.indexed = ("day",)
+
+    with pytest.raises(ValueError, match="is not a time"):
+        DayNote.before({"day": datetime(2026, 1, 2, tzinfo=UTC)})
 
 
 async def test_records_are_listed_a_page_at_a_time(db: DatabasePlugin) -> None:

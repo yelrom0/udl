@@ -14,7 +14,6 @@ import asyncio
 import contextlib
 import hashlib
 import secrets
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Final
@@ -800,15 +799,19 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 )
             await delete_secret(existing.secret)
         else:
-            await hub.upsert_record(
-                TotpCredential(
-                    user=user.handle,
-                    user_id=user.id,
-                    secret=ref,
-                    confirmed=False,
-                    recovery_hashes=recovery_hashes,
+            try:
+                await hub.upsert_record(
+                    TotpCredential(
+                        user=user.handle,
+                        user_id=user.id,
+                        secret=ref,
+                        confirmed=False,
+                        recovery_hashes=recovery_hashes,
+                    )
                 )
-            )
+            except Exception:
+                await delete_secret(ref)
+                raise
         return answer(request, {"secret": secret, "recovery_codes": codes})
 
     async def totp_confirm(request: Request) -> Response:
