@@ -274,7 +274,7 @@ class OrchTokens:
         if handle == "owner":
             return OWNER
         service = self._service
-        hub = getattr(service, "hub_db", None) if service is not None else None
+        hub = service.hub_db if service is not None else None
         if hub is None:
             return OWNER
         users = await hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
@@ -357,13 +357,13 @@ class OrchTokens:
                 return None
             log.info("a call with the chat %s's token, for %s", chat.id, chat.owner)
             handle = names.handle(chat.owner)
+            hub = self._service.hub_db if self._service is not None else None
+            if hub is not None and (handle is None or chat.owner != names.make(handle)):
+                raise Unauthorized(
+                    f"the person of chat {chat.id} ({chat.owner!r}) cannot be read",
+                    hint="Sign in again and start a new chat.",
+                )
             if handle is None:
-                hub = getattr(self._service, "hub_db", None) if self._service is not None else None
-                if hub is not None:
-                    raise Unauthorized(
-                        f"the person of chat {chat.id} ({chat.owner!r}) cannot be read",
-                        hint="Sign in again and start a new chat.",
-                    )
                 handle = "owner"
             person = await self._person(handle, subject=f"the person of chat {chat.id}")
             return Principal(

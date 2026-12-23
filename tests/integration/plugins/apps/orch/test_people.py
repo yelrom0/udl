@@ -23,7 +23,7 @@ from udl.config import APISettings
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed, Unauthorized
+from udl.errors import NotAllowed, UDLError, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -37,6 +37,7 @@ from udl.plugins.apps.orch.records import (
     Agent,
     AgentRecords,
     AgentSession,
+    AgentTokenRecords,
     Chat,
     ChatTokenRecords,
     Feature,
@@ -718,3 +719,67 @@ async def test_an_unreadable_chat_name_is_refused_on_a_hub(
 
     with pytest.raises(Unauthorized, match="cannot be read"):
         await tokens_for(service).principal_for("chat-token")
+
+
+async def test_a_chat_with_the_old_spelling_is_refused_on_a_hub(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.MEMBER)
+    records = AppRecords(service.db)
+    chat = await records.save(Chat(owner="human:alice", runner="fake"))
+    await ChatTokenRecords(records).issue(chat, "chat-token")
+
+    with pytest.raises(Unauthorized, match="cannot be read"):
+        await tokens_for(service).principal_for("chat-token")
+
+
+async def test_a_failed_token_deletion_leaves_the_owner_unchanged(
+    hub_service: tuple[UDLService, DBManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.ADMIN)
+    await add_user(hub, "bob", role=Role.MEMBER)
+    await add_user(hub, "root", role=Role.ADMIN, hub_admin=True)
+    await _agent_with_token(service, hub, "doer", "alice")
+
+    async def broken(self: AgentTokenRecords, agent: str) -> bool:
+        raise UDLError("could not delete tokens")
+
+    monkeypatch.setattr(AgentTokenRecords, "delete_for", broken)
+    root = current_principal.set(Principal(kind=PrincipalKind.USER, name="root", hub_admin=True))
+    try:
+        with pytest.raises(UDLError, match="could not delete tokens"):
+            await service.call("orch_set_agent", {"name": "doer", "owner": "bob"})
+    finally:
+        current_principal.reset(root)
+    found = await AgentRecords(AppRecords(service.db)).agent("doer")
+    assert found is not None
+    assert found.owner == "alice"
+    assert await tokens_for(service).principal_for(TOKEN) is not None
+
+
+async def test_the_inbox_asks_whether_an_assignee_is_active_once_per_handle(
+    hub_service: tuple[UDLService, DBManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "carl", role=Role.MEMBER)
+    records = AppRecords(service.db)
+    for key in ("A-1", "A-2"):
+        await records.save(HumanAction(project="udl", key=key, title=key, assignee="user:ghost"))
+    calls: list[str] = []
+    original = name_rewrite.is_active_member
+
+    async def counted(hub_db: DBManager, workspace: str, handle: str) -> bool:
+        calls.append(handle)
+        return await original(hub_db, workspace, handle)
+
+    monkeypatch.setattr(name_rewrite, "is_active_member", counted)
+    carl = current_principal.set(Principal(kind=PrincipalKind.USER, name="carl"))
+    try:
+        found = await service.call("orch_inbox", {"who": "me"})
+    finally:
+        current_principal.reset(carl)
+    assert isinstance(found, Inbox)
+    assert [one.key for one in found.actions] == ["A-1", "A-2"]
+    assert calls == ["ghost"]

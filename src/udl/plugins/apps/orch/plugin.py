@@ -1811,6 +1811,13 @@ class Orch(AppPlugin[OrchSettings]):
             found = found.model_copy(update=given)
         if request.manager is not None:
             found = found.model_copy(update={"manager": request.manager or None})
+        if owner_changed:
+            # (Delete the old owner's tokens before saving: if that fails, the owner stays as it
+            # was. The old owner could issue a token in between, so delete them again after.)
+            await agents.tokens.delete_for(found.name)
+            if self.service is not None:
+                with contextlib.suppress(UDLError, PluginError):
+                    await self.service.secrets.delete(secret_ref(found.name))
         saved = await agents.save_agent(found)
         if owner_changed:
             await agents.tokens.delete_for(saved.name)
@@ -2007,7 +2014,7 @@ class Orch(AppPlugin[OrchSettings]):
                 "An agent's owner is a user's handle, not a person's name",
                 hint="Give the handle (for example `alice`), without `user:` or `human:`.",
             )
-        hub = getattr(self.service, "hub_db", None)
+        hub = self.service.hub_db if self.service is not None else None
         if hub is None:
             return
         users = await hub.list_records(User, RecordQuery(where={"handle": owner}, limit=1))
@@ -2021,7 +2028,7 @@ class Orch(AppPlugin[OrchSettings]):
                 f"{owner!r} is not an active member of this workspace",
                 hint="Set `owner` to an active member of the workspace.",
             )
-        workspace = getattr(self.service, "workspace", None)
+        workspace = self.service.workspace if self.service is not None else None
         if workspace is not None:
             members = await hub.list_records(
                 Membership,
@@ -2920,8 +2927,8 @@ class Orch(AppPlugin[OrchSettings]):
         if ctx.service:
             await name_rewrite.rewrite(
                 ctx.records,
-                hub=getattr(ctx.service, "hub_db", None),
-                workspace=getattr(ctx.service, "workspace", None),
+                hub=ctx.service.hub_db,
+                workspace=ctx.service.workspace,
                 idle=timedelta(hours=self.settings.chat_idle),
                 now=self.clock.now(),
                 secrets=ctx.service.secrets,
@@ -3505,7 +3512,7 @@ class Orch(AppPlugin[OrchSettings]):
         if who is None:
             who = "all" if principal is None or principal.is_owner or principal.is_agent else "me"
         merge = await self.merge_list(MergeListRequest(project=project), service=service)
-        hub = getattr(service, "hub_db", None)
+        hub = service.hub_db
         from udl.people.grants import needs_permission_check
 
         policy_checked = (
@@ -3577,7 +3584,15 @@ class Orch(AppPlugin[OrchSettings]):
                     await name_rewrite.matching_values(self.records, names.make(personal_handle))
                 )
                 may_write = allows("orch.write")
-                workspace = getattr(service, "workspace", None) or "default"
+                workspace = service.workspace or "default"
+                active: dict[str, bool] = {}
+
+                async def is_active(hub_db: DBManager, handle: str) -> bool:
+                    if handle not in active:
+                        active[handle] = await name_rewrite.is_active_member(
+                            hub_db, workspace, handle
+                        )
+                    return active[handle]
 
                 async def assigned_to_somebody(assignee: str | None) -> bool:
                     if not assignee:
@@ -3589,10 +3604,10 @@ class Orch(AppPlugin[OrchSettings]):
                         if handle == "owner":
                             return True
                         if hub is not None:
-                            return await name_rewrite.is_active_member(hub, workspace, handle)
+                            return await is_active(hub, handle)
                     return True
 
-                kept = []
+                kept: list[Action] = []
                 for one in to_do.actions:
                     if one.assignee in wanted or (
                         may_write and not await assigned_to_somebody(one.assignee)
@@ -4394,13 +4409,13 @@ class Orch(AppPlugin[OrchSettings]):
     async def _check_assignable(self, name: str) -> None:
         """On a hub, a person assigned a task or action must be an active member of this
         workspace, or `user:owner`; a standalone udl takes any name (32.8)."""
-        hub = getattr(self.service, "hub_db", None)
+        hub = self.service.hub_db if self.service is not None else None
         if hub is None or not names.is_person(name):
             return
         handle = names.handle(name) or ""
         if not handle.strip() or handle == "owner":
             return
-        workspace = getattr(self.service, "workspace", None) or "default"
+        workspace = (self.service.workspace if self.service is not None else None) or "default"
         if not await name_rewrite.is_active_member(hub, workspace, handle):
             raise NotAllowed(
                 f"{name!r} is not an active member of this workspace",
