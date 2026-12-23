@@ -24,7 +24,18 @@ from udl.hub.manager import hub_manager
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import Membership, ProjectRole, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.models import MergePolicy, Projects, Tasks
+from udl.plugins.apps.orch.agents import Agents
+from udl.plugins.apps.orch.models import (
+    Actions,
+    Features,
+    FoundTasks,
+    Inbox,
+    MergeList,
+    MergePolicy,
+    Projects,
+    Questions,
+    Tasks,
+)
 from udl.plugins.apps.orch.records import (
     Feature,
     FeatureRecords,
@@ -125,8 +136,10 @@ async def test_a_guest_s_inbox_and_search_default_to_their_project(
     )
     try:
         inbox = await service.call("orch_inbox", {})
+        assert isinstance(inbox, Inbox)
         assert inbox.project == "udl"
         found = await service.call("orch_search", {"query": "Mine"})
+        assert isinstance(found, FoundTasks)
         assert found.project == "udl"
         assert [one.key for one in found.tasks] == ["26.1"]
     finally:
@@ -170,17 +183,21 @@ async def test_a_guest_s_every_project_list_defaults_to_their_project(
     )
     try:
         features = await service.call("orch_list_features", {})
+        assert isinstance(features, Features)
         assert features.project == "udl"
         assert [one.key for one in features.features] == ["26"]
 
         actions = await service.call("orch_list_actions", {})
+        assert isinstance(actions, Actions)
         assert actions.project == "udl"
 
         questions = await service.call("orch_list_questions", {})
+        assert isinstance(questions, Questions)
         assert questions.project == "udl"
 
         merged = await service.call("orch_merge_list", {})
-        assert merged.project == "udl"
+        assert isinstance(merged, MergeList)
+        assert merged.ready == []
 
         for operation in (
             "orch_list_features",
@@ -220,8 +237,12 @@ async def test_a_guest_s_agents_list_shows_only_agents_on_their_projects(
     )
     try:
         listed = await service.call("orch_list_agents", ListAgentsRequest(project="udl"))
-        assert [one.name for one in listed.items] == ["mine"]
+        assert isinstance(listed, Agents)
+        assert [one.agent.name for one in listed.items] == ["mine"]
         with pytest.raises(NotAllowed):
             await service.call("orch_list_agents", ListAgentsRequest(project="other"))
+        all_agents = await service.call("orch_list_agents", ListAgentsRequest())
+        assert isinstance(all_agents, Agents)
+        assert [one.agent.name for one in all_agents.items] == ["mine"]
     finally:
         current_principal.reset(token)

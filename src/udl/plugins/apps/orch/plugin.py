@@ -529,13 +529,39 @@ def _says(task: stored.Task, words: list[str]) -> bool:
     return all(word in haystack for word in words)
 
 
+async def _visible_projects_for(
+    service: PermissionService, projects: Sequence[stored.Project]
+) -> list[stored.Project]:
+    """The projects `projects` the caller may read (`orch.read`): a guest sees only their
+    projects, everybody else sees them all."""
+    from udl.people.grants import needs_permission_check, statements_for
+
+    who = principals.current_principal.get()
+    if who is None or not needs_permission_check(who):
+        return list(projects)
+    statements = await statements_for(
+        who,
+        service.workspace,
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
+    return [
+        one
+        for one in projects
+        if evaluate(statements, "orch.read", f"project:{escape_glob(one.name)}").allowed
+    ]
+
+
 async def _project_resource(service: PermissionService, request: BaseModel) -> str:
-    """A request with a `project` field: that project; left empty, orch's only project; else
-    the workspace."""
+    """A request with a `project` field: that project; left empty, the caller's only project;
+    else the workspace."""
     project = getattr(request, "project", None)
     if isinstance(project, str) and project:
         return f"project:{project}"
-    projects = await AppRecords(service.db).list(stored.Project, RecordQuery())
+    projects = await _visible_projects_for(
+        service, await AppRecords(service.db).list(stored.Project, RecordQuery())
+    )
     if len(projects) == 1:
         return f"project:{projects[0].name}"
     return WORKSPACE
@@ -633,7 +659,6 @@ _PROJECT_OPERATIONS: Final = (
     "remove_link",
     "add_note",
     "import_plan",
-    "list_agents",
 )
 """Operations with a project field: that project, else orch's only project, else workspace."""
 
@@ -678,6 +703,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     # Lists filtered in the query: allowed anywhere, the answer holds only their projects.
     "inbox": _filtered_project_resource,
     "search": _filtered_project_resource,
+    "list_agents": _filtered_project_resource,
     "list_projects": _anywhere_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
 }
@@ -1435,10 +1461,18 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def list_agents(self, request: ListAgentsRequest) -> Agents:
         """Every agent, by name, with what it is doing, its queue and its session (the agents
-        that work `project`, or all of them)."""
+        that work `project`, or the caller's projects; a guest sees only theirs)."""
         found = await stored.AgentRecords(self.records).agents()
         if request.project is not None:
             found = [one for one in found if not one.projects or request.project in one.projects]
+        else:
+            visible = {
+                one.name
+                for one in await _visible_projects_for(
+                    self._permission_service(), await stored.ProjectRecords(self.records).projects()
+                )
+            }
+            found = [one for one in found if not one.projects or bool(visible & set(one.projects))]
         # (No usage line here: a list is polled, and the line costs a transcript read. `orch_usage`
         # is the operation for the whole list, and `orch_get_agent` fills the one agent's line.)
         return Agents(
@@ -1908,24 +1942,17 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def _visible_projects(self, projects: Sequence[stored.Project]) -> list[stored.Project]:
         """The projects the caller may read (`orch.read`): a guest sees only their projects."""
-        from udl.people.grants import needs_permission_check, statements_for
-
         service = self.service
-        who = principals.current_principal.get()
-        if service is None or who is None or not needs_permission_check(who):
+        if service is None:
             return list(projects)
-        statements = await statements_for(
-            who,
-            service.workspace,
-            hub=service.hub_db,
-            db=service.db,
-            registry=service.registry,
-        )
-        return [
-            one
-            for one in projects
-            if evaluate(statements, "orch.read", f"project:{escape_glob(one.name)}").allowed
-        ]
+        return await _visible_projects_for(service, projects)
+
+    def _permission_service(self) -> PermissionService:
+        """The service a permission check reads (the plugin's own service)."""
+        service = self.service
+        if service is None:
+            raise NotAllowed("This operation needs a running service")
+        return service
 
     async def list_projects(self, request: ListProjectsRequest) -> Projects:
         """Every project udl knows, by name (a guest sees only the projects they are in)."""

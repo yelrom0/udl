@@ -50,7 +50,6 @@ async def test_project_operations_use_the_named_project_or_orch_s_only_project(
             "assign",
             "list_tasks",
             "move_task",
-            "list_agents",
         }:
             continue
         named = op.request.model_construct(project="other")
@@ -98,7 +97,7 @@ async def test_filtered_lists_are_allowed_anywhere_and_named_lists_are_not(
         )
         == ANYWHERE
     )
-    for name in ("inbox", "search"):
+    for name in ("inbox", "search", "list_agents"):
         op = by_name[name]
         empty = op.request.model_construct(project=None)
         named = op.request.model_construct(project="other")
@@ -134,7 +133,7 @@ async def test_a_maintainer_may_use_project_operations_without_naming_the_projec
     maintainer = project_statements("maintainer", "udl")
     by_name = {op.name: op for op in Orch.operations()}
 
-    for name in ("assign", "list_tasks", "move_task", "list_agents", "get_feature"):
+    for name in ("assign", "list_tasks", "move_task", "get_feature"):
         op = by_name[name]
         request = op.request.model_construct()
         resource = await resource_of(op, service, request)
