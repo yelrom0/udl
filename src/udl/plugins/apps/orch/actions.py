@@ -282,7 +282,7 @@ async def finish(
             f"{key!r} is already {action.state.value}",
             hint="Only an open action is finished or dropped.",
         )
-    author = names.normalize((by.who if by is not None else "") or "human")
+    author = (by.who if by is not None else "") or "human"
     tasks = TaskRecords(actions.records)
     if action.task is not None:
         task = await tasks.task(project, action.task)

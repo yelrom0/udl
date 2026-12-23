@@ -30,6 +30,7 @@ from udl.plugins.apps.orch.models import (
     Role,
 )
 from udl.plugins.apps.orch.records import Task as TaskRecord
+from udl.plugins.apps.orch.records import move_note
 from udl.plugins.apps.orch.transitions import TRANSITIONS, allowed, move, roles
 
 # ---------------------------------------------------------------------------------------------
@@ -270,6 +271,15 @@ def test_a_tasks_state_is_read_as_its_own() -> None:
 def test_a_task_may_not_be_in_a_state_there_is_not() -> None:
     with pytest.raises(NotAllowed, match="not a state a task is in"):
         move(task_in(OPEN), "wip", by=who("human"))
+
+
+def test_a_move_records_the_caller_s_name_as_it_is_given() -> None:
+    """(udl's own names are already right: nothing rewrites them on the way in.)"""
+    by = Principal(kind="human", name="human:alice")
+    moved = move(task_in(OPEN), "queued", by=by)
+
+    assert moved.updated_by == "human:alice"
+    assert move_note(task_in(OPEN), moved, by=by).text == "open → queued, by human:alice."
 
 
 # ---------------------------------------------------------------------------------------------

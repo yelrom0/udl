@@ -61,7 +61,6 @@ from udl.errors import (
 )
 from udl.people.records import ProjectRole, UserHandle
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import (
     AgentRole,
     AnAgentEvent,
@@ -1849,7 +1848,7 @@ def move_note(task: Task, moved: Task, by: Principal) -> Note:
         owner_kind=OwnerKind.TASK,
         owner=moved.id,
         note_kind=NoteKind.SYSTEM,
-        text=f"{task.state} → {moved.state}, by {names.normalize(by.who)}.",
+        text=f"{task.state} → {moved.state}, by {by.who}.",
         author="udl",
     )
 

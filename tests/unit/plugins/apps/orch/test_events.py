@@ -28,7 +28,14 @@ from udl.plugins.apps.orch import actions, questions
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch.models import BLOCKED, MERGED, QUEUED, READY, ActionWhen, Principal
 from udl.plugins.apps.orch.plugin import Orch
-from udl.plugins.apps.orch.records import QuestionRecords, Task, TaskRecords
+from udl.plugins.apps.orch.records import (
+    Message,
+    Note,
+    Question,
+    QuestionRecords,
+    Task,
+    TaskRecords,
+)
 
 UDL: Final = Principal(kind="system", name="")
 """udl itself, which may move any task (the dispatcher assigns, the watcher merges)."""
@@ -221,6 +228,57 @@ async def test_a_question_s_asking_and_its_answer_are_published(service: UDLServ
     assert len(answered) == 1
     assert answered[0].data["question"] == asked.key
     assert answered[0].data["by"] == "user:claude"
+
+
+async def test_names_udl_makes_are_not_rewritten_when_recorded(service: UDLService) -> None:
+    """(Internal names are already `user:<handle>`: nothing normalizes them again.)"""
+    records = records_of(service)
+    legacy = Principal(kind="human", name="human:alice")
+    made = await questions.ask(
+        QuestionRecords(records),
+        project="udl",
+        task="26.1",
+        title="Which?",
+        asked_by="human:bob",
+    )
+    answered = await questions.answer(
+        QuestionRecords(records),
+        project="udl",
+        key=made.key,
+        answer="This.",
+        by=legacy,
+    )
+    replied = await questions.reply(
+        QuestionRecords(records), project="udl", key=made.key, text="Thanks.", by=legacy
+    )
+    other = await records.save(
+        Question(project="udl", key="Q-9", title="Up?", asked_by="user:bob", to="deepseek-a")
+    )
+    await questions.escalate(QuestionRecords(records), project="udl", key=other.key, by=legacy)
+    task = await TaskRecords(records).task("udl", "26.1")
+    assert task is not None
+    action = await actions.set_action(
+        actions.ActionRecords(records),
+        project="udl",
+        title="Do it",
+        when=ActionWhen.NOW,
+        task=task.key,
+    )
+    await actions.finish(
+        actions.ActionRecords(records),
+        project="udl",
+        key=action.key,
+        result="Did it.",
+        by=legacy,
+    )
+
+    assert made.asked_by == "human:bob"
+    assert answered.answered_by == "human:alice"
+    assert replied.author == "human:alice"
+    raised = await records.list(Message, RecordQuery(where={"question": other.id}))
+    assert [one.author for one in raised if one.text == "Passed up to humans."] == ["human:alice"]
+    notes = await records.list(Note, RecordQuery(where={"owner": task.id}))
+    assert any(note.author == "human:alice" and note.text == "Did it." for note in notes)
 
 
 async def test_a_person_s_action_says_it_is_needed(service: UDLService) -> None:
