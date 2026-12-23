@@ -10,7 +10,9 @@ export type Viewer = "unknown" | "key" | "person";
 
 interface PeopleStore {
 	available: boolean | null;
+	methodsError: string | null;
 	viewer: Viewer;
+	identifyError: string | null;
 	hubAdmin: boolean;
 	loadMethods: () => Promise<boolean>;
 	identify: () => Promise<Viewer>;
@@ -21,7 +23,9 @@ interface PeopleStore {
 
 export const usePeople = create<PeopleStore>((set, get) => ({
 	available: null,
+	methodsError: null,
 	viewer: "unknown",
+	identifyError: null,
 	hubAdmin: false,
 
 	loadMethods: async () => {
@@ -29,21 +33,13 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 		if (known !== null) {
 			return known;
 		}
+		set({ methodsError: null });
 		try {
-			const answer = await fetch("/auth/methods", { credentials: "same-origin" });
-			if (!answer.ok) {
-				return false;
-			}
-			const body: unknown = await answer.json();
-			const people =
-				typeof body === "object" &&
-				body !== null &&
-				"people" in body &&
-				typeof body.people === "boolean" &&
-				body.people;
-			set({ available: people });
+			const people = await peopleApi.getMethods();
+			set({ available: people, methodsError: null });
 			return people;
-		} catch {
+		} catch (error) {
+			set({ methodsError: peopleApi.said(error) });
 			return false;
 		}
 	},
@@ -53,34 +49,49 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 		if (current !== "unknown") {
 			return current;
 		}
-		const available = get().available ?? (await get().loadMethods());
+		set({ identifyError: null });
+		if (get().available === null) {
+			await get().loadMethods();
+		}
+		const available = get().available;
+		if (available === null) {
+			set({ identifyError: get().methodsError ?? "udl could not be reached. Try again." });
+			return "unknown";
+		}
 		if (!available) {
-			set({ viewer: "key", hubAdmin: false });
+			set({ viewer: "key", hubAdmin: false, identifyError: null });
 			return "key";
 		}
 		try {
 			const account = await peopleApi.getAccount();
-			set({ viewer: "person", hubAdmin: account.user.hub_admin });
+			set({ viewer: "person", hubAdmin: account.user.hub_admin, identifyError: null });
 			return "person";
 		} catch (error) {
 			if (error instanceof peopleApi.PeopleError && error.status === 401) {
-				set({ viewer: "key", hubAdmin: false });
+				set({ viewer: "key", hubAdmin: false, identifyError: null });
 				return "key";
 			}
-			throw error;
+			set({ identifyError: peopleApi.said(error) });
+			return "unknown";
 		}
 	},
 
 	setPerson: (hubAdmin: boolean) => {
-		set({ viewer: "person", hubAdmin });
+		set({ viewer: "person", hubAdmin, identifyError: null });
 	},
 
 	resetViewer: () => {
-		set({ viewer: "unknown", hubAdmin: false });
+		set({ viewer: "unknown", hubAdmin: false, identifyError: null });
 	},
 
 	resetPeople: () => {
-		set({ available: null, viewer: "unknown", hubAdmin: false });
+		set({
+			available: null,
+			methodsError: null,
+			viewer: "unknown",
+			identifyError: null,
+			hubAdmin: false,
+		});
 	},
 }));
 

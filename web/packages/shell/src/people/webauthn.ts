@@ -21,11 +21,13 @@ export function passkeysSupported(): boolean {
 }
 
 function errorName(error: unknown): string {
-	if (typeof error === "object" && error !== null && "name" in error) {
-		const name = (error as { name?: unknown }).name;
-		if (typeof name === "string") {
-			return name;
-		}
+	if (
+		typeof error === "object" &&
+		error !== null &&
+		"name" in error &&
+		typeof error.name === "string"
+	) {
+		return error.name;
 	}
 	return "";
 }

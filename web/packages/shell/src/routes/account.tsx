@@ -25,6 +25,7 @@ import {
 import { QrCode } from "../people/QrCode";
 import { RecoveryCodes } from "../people/RecoveryCodes";
 import { usePeople } from "../people/store";
+import { tokenExpiresAt, tokenMaxDate, tokenMinDate } from "../people/tokenDates";
 import { totpAddress } from "../people/totp";
 import { createPasskey, passkeysSupported } from "../people/webauthn";
 import { ask } from "../stores/confirms";
@@ -42,13 +43,6 @@ function when(iso: string): string {
 function whenDate(iso: string): string {
 	const date = new Date(iso);
 	return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString();
-}
-
-function dayText(date: Date): string {
-	const year = date.getFullYear();
-	const month = String(date.getMonth() + 1).padStart(2, "0");
-	const day = String(date.getDate()).padStart(2, "0");
-	return `${year}-${month}-${day}`;
 }
 
 function Card({ title, children }: { title: string; children: ReactNode }) {
@@ -738,8 +732,8 @@ function TokensSection({
 	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 	const [busy, setBusy] = useState<string | null>(null);
 	const today = new Date();
-	const minEnd = dayText(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1));
-	const maxEnd = dayText(new Date(today.getFullYear() + 1, today.getMonth(), today.getDate()));
+	const minEnd = tokenMinDate(today);
+	const maxEnd = tokenMaxDate(today);
 
 	const toggle = (list: string[], value: string): string[] =>
 		list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
@@ -771,12 +765,11 @@ function TokensSection({
 		const scopes = SCOPE_CHOICES.find((choice) => choice.value === scopeChoice)?.scopes ?? ["read"];
 		let expiresAt: string | null = null;
 		if (expires !== "") {
-			const date = new Date(`${expires}T23:59:59`);
-			if (Number.isNaN(date.getTime())) {
+			expiresAt = tokenExpiresAt(expires, new Date());
+			if (expiresAt === null) {
 				onProblem("Enter a valid end date, or leave it empty.");
 				return;
 			}
-			expiresAt = date.toISOString();
 		}
 		setBusy("make");
 		onProblem(null);

@@ -57,6 +57,7 @@ function Layout() {
 	const theme = useTheme();
 	const connection = useLive((live) => live.connection);
 	const viewer = usePeople((people) => people.viewer);
+	const identifyError = usePeople((people) => people.identifyError);
 	const hubAdmin = usePeople((people) => people.hubAdmin);
 	const nav = useRef<HTMLInputElement>(null);
 	const at = useLocation({ select: (location) => location.pathname });
@@ -80,16 +81,45 @@ function Layout() {
 
 	// (Live data only while the page may read it: udl's streams are the API's, behind the session.)
 	useEffect(() => {
-		if (state !== "signed-in" || restricted) {
+		if (state !== "signed-in" || viewer === "unknown" || restricted) {
 			return;
 		}
 		const live = startLive({ reload: () => void router.invalidate() });
 		return live.stop;
-	}, [state, restricted, router]);
+	}, [state, viewer, restricted, router]);
 
 	// (The login page, or the page udl said to show before signing in: `beforeLoad` asked.)
 	if (state !== "signed-in") {
 		return <Outlet />;
+	}
+
+	// (Signed in but who they are could not be checked: no page, nav or live data yet.)
+	if (viewer === "unknown") {
+		return (
+			<div className="flex min-h-screen items-center justify-center p-4">
+				<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
+					<h1 className="card-title text-2xl">udl</h1>
+					{identifyError === null ? (
+						<output className="mt-3">Checking your account…</output>
+					) : (
+						<>
+							<p role="alert" className="mt-3 text-error">
+								{identifyError}
+							</p>
+							<button
+								type="button"
+								className="btn btn-primary mt-4"
+								onClick={() => {
+									void usePeople.getState().identify();
+								}}
+							>
+								Try again
+							</button>
+						</>
+					)}
+				</div>
+			</div>
+		);
 	}
 
 	// (A panel's own window is the panel, and nothing else.)

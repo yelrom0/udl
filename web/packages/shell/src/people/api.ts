@@ -225,6 +225,11 @@ export function said(error: unknown): string {
 	return String(error);
 }
 
+export async function getMethods(): Promise<boolean> {
+	const body = object(await request("/auth/methods"), "methods");
+	return flag(body.people, "people");
+}
+
 export async function signInPerson(user: string, password: string, code: string): Promise<void> {
 	await request("/auth/sign-in", { method: "POST", body: { user, password, code } });
 }

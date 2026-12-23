@@ -8,11 +8,13 @@ delivers a mail, posts a Slack message or scripts the AI through it), and the pr
 """
 
 # System Imports
+import hashlib
 import json
 import os
 import re
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -31,6 +33,7 @@ from support.e2e import (
     E2E_UI_PLUGINS,
     SELF_STOP,
     Control,
+    create_invite,
     environment,
     free_port,
     github,
@@ -404,6 +407,41 @@ def test_the_hub_control_makes_an_invitation_through_the_records(tmp_path: Path)
     assert (tmp_path / "hub.db").is_file()
 
 
+def test_create_invite_seeds_the_workspace_once_and_stores_only_the_token_hash(
+    tmp_path: Path,
+) -> None:
+    first = create_invite(tmp_path, workspace="acme", role="admin", email="a@example.com")
+    second = create_invite(tmp_path, workspace="acme", email="b@example.com")
+
+    db = sqlite3.connect(tmp_path / "hub.db")
+    try:
+        workspaces = db.execute("select name from record_workspace").fetchall()
+        invites = db.execute(
+            "select email, role, token_hash, data from record_invite order by email"
+        ).fetchall()
+    finally:
+        db.close()
+
+    assert workspaces == [("acme",)]
+    assert [(email, role) for email, role, _, _ in invites] == [
+        ("a@example.com", "admin"),
+        ("b@example.com", "member"),
+    ]
+    assert [token_hash for _, _, token_hash, _ in invites] == [
+        hashlib.sha256(first["token"].encode()).hexdigest(),
+        hashlib.sha256(second["token"].encode()).hexdigest(),
+    ]
+    assert all(first["token"] not in data and second["token"] not in data for *_, data in invites)
+
+
+def test_the_hub_control_refuses_a_bad_role(tmp_path: Path) -> None:
+    control = Control(tmp_path)
+    control.hub_root = tmp_path
+
+    with serving(control) as port:
+        refuses(port, "/invite", {"role": "superuser"}, 400)
+
+
 def test_a_control_with_no_hub_refuses_an_invitation() -> None:
     control = Control()
 
@@ -518,6 +556,15 @@ def test_stopping_what_already_stopped_is_quiet() -> None:
 def nothing() -> Generator[None]:
     """A stand-in for the fixture site: the harness's other servers, not this test's subject."""
     yield None
+
+
+def test_main_with_hub_initialises_the_hub_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # (A hub's serve refuses a database `udl hub init` has not made: serving means it ran.)
+    monkeypatch.setattr("support.e2e.SHELL_DIST", tmp_path / "no-shell")
+
+    assert main(port=free_port(), self_stop=0.3, make_site=nothing, argv=["--hub"]) == 0
 
 
 def test_main_stops_itself_when_nothing_else_stops_it(

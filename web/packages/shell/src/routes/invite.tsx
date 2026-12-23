@@ -54,6 +54,12 @@ function InvitePage() {
 			return;
 		}
 		started.current = true;
+		// (Leaving the page drops the token, except during the remount after signing in.)
+		const leave = () => {
+			if (!heldAccepted) {
+				heldToken = null;
+			}
+		};
 		const given = window.location.hash.replace(/^#/, "");
 		if (given !== "") {
 			heldToken = given;
@@ -68,12 +74,12 @@ function InvitePage() {
 				heldToken = null;
 				heldAccepted = false;
 			});
-			return;
+			return leave;
 		}
 		if (token === null || token === "") {
 			setProblem("This invitation link has no token.");
 			setStage("error");
-			return;
+			return leave;
 		}
 		setToken(token);
 		void lookupInvite(token)
@@ -87,6 +93,7 @@ function InvitePage() {
 				setProblem(said(error));
 				setStage("error");
 			});
+		return leave;
 	}, [navigate]);
 
 	const beginPassword = () => {

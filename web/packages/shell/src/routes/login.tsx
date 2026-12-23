@@ -287,5 +287,36 @@ function HubLogin() {
 
 function LoginPage() {
 	const available = usePeople((people) => people.available);
-	return available === true ? <HubLogin /> : <StandaloneLogin />;
+	const methodsError = usePeople((people) => people.methodsError);
+	if (available === true) {
+		return <HubLogin />;
+	}
+	if (available === false) {
+		return <StandaloneLogin />;
+	}
+	return (
+		<div className="flex min-h-screen items-center justify-center p-4">
+			<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
+				<h1 className="card-title text-2xl">udl</h1>
+				{methodsError === null ? (
+					<output className="mt-3">Checking how to sign in…</output>
+				) : (
+					<>
+						<p role="alert" className="mt-3 text-error">
+							{methodsError}
+						</p>
+						<button
+							type="button"
+							className="btn btn-primary mt-4"
+							onClick={() => {
+								void usePeople.getState().loadMethods();
+							}}
+						>
+							Try again
+						</button>
+					</>
+				)}
+			</div>
+		</div>
+	);
 }

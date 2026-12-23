@@ -1,5 +1,5 @@
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onNavigate, routerNavigation } from "../plugins/navigation";
 import { registerPlugins, shellRegistry } from "../plugins/shell";
@@ -12,6 +12,7 @@ import { session } from "../stores/session";
 import { startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import type { Account } from "./api";
 import { resetPeopleForTests, usePeople } from "./store";
+import { tokenExpiresAt, tokenMaxDate, tokenMinDate } from "./tokenDates";
 import { totpAddress } from "./totp";
 
 function answer(status: number, body: unknown): Response {
@@ -179,15 +180,39 @@ describe("the people store", () => {
 		expect(usePeople.getState().viewer).toBe("key");
 	});
 
-	it("treats a standalone udl (or a refused methods call) as no people", async () => {
+	it("treats a standalone udl as no people", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
-				return answer(404, { message: "no" });
+				return answer(200, { people: false });
 			}
 			return answer(401, { message: "no" });
 		});
 		expect(await usePeople.getState().loadMethods()).toBe(false);
 		expect(await usePeople.getState().identify()).toBe("key");
+	});
+
+	it("does not treat a failed methods call as no people, and asks again", async () => {
+		let failing = true;
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return failing
+					? answer(503, { message: "The database is away" })
+					: answer(200, { people: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			return answer(401, { message: "no" });
+		});
+		expect(await usePeople.getState().loadMethods()).toBe(false);
+		expect(usePeople.getState().available).toBeNull();
+		expect(usePeople.getState().methodsError).toBe("The database is away");
+		expect(await usePeople.getState().identify()).toBe("unknown");
+		expect(usePeople.getState().viewer).toBe("unknown");
+		expect(usePeople.getState().identifyError).toBe("The database is away");
+		failing = false;
+		expect(await usePeople.getState().identify()).toBe("person");
+		expect(calls.filter((call) => call.path === "/auth/methods")).toHaveLength(3);
 	});
 
 	it("uses a cached methods answer", async () => {
@@ -236,6 +261,28 @@ describe("signing in to a hub", () => {
 		expect(screen.getByLabelText("API key")).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Back to signing in" }));
 		expect(screen.getByLabelText("Handle or email")).toBeTruthy();
+	});
+
+	it("shows Try again, not the pairing page, when /auth/methods fails", async () => {
+		let count = 0;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				count += 1;
+				return count === 1
+					? answer(503, { message: "The database is away" })
+					: answer(200, { people: true });
+			}
+			if (call.path === "/sites") {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/login");
+		expect(await screen.findByRole("alert")).toHaveProperty("textContent", "The database is away");
+		expect(screen.queryByText(/isn't paired/)).toBeNull();
+		expect(screen.queryByLabelText("API key")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(await screen.findByLabelText("Handle or email")).toBeTruthy();
 	});
 
 	it("signs a person in with password and code, landing on their account", async () => {
@@ -806,6 +853,28 @@ describe("accepting an invitation", () => {
 		);
 	});
 
+	it("drops the invitation token when the page is left, so a later visit with no fragment has none", async () => {
+		window.history.replaceState({}, "", "/ui/invite#good-token");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/invite/lookup") {
+				return answer(200, invite);
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/invite");
+		expect(await screen.findByText("Join acme")).toBeTruthy();
+		cleanup();
+		window.history.replaceState({}, "", "/ui/invite");
+		draw("/ui/invite");
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This invitation link has no token.",
+		);
+	});
+
 	it("asks for a handle before starting either way", async () => {
 		window.history.replaceState({}, "", "/ui/invite#good-token");
 		serve((call) => {
@@ -883,6 +952,33 @@ describe("the account page", () => {
 		fail = false;
 		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 		expect(await screen.findByText("Alice")).toBeTruthy();
+	});
+
+	it("keeps the layout and offers Try again when /auth/account fails on first navigation", async () => {
+		let calls = 0;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account") {
+				calls += 1;
+				return calls === 1
+					? answer(500, { message: "The database is away" })
+					: answer(200, account());
+			}
+			if (call.path === "/sites") {
+				return answer(200, EMPTY);
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		draw("/ui/account");
+		expect(await screen.findByRole("alert")).toHaveProperty("textContent", "The database is away");
+		expect(screen.queryByText(/isn't paired/)).toBeNull();
+		expect(screen.queryByRole("link", { name: "Account" })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(await screen.findByText("Alice")).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
 	});
 
 	it("a plain person's nav shows only Account and Sign out, and other pages say so", async () => {
@@ -1228,12 +1324,8 @@ describe("the account page", () => {
 		await screen.findByLabelText("Token name");
 		const endDate = screen.getByLabelText("End date") as HTMLInputElement;
 		const now = new Date();
-		const day = (date: Date) =>
-			`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
-				date.getDate(),
-			).padStart(2, "0")}`;
-		expect(endDate.min).toBe(day(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)));
-		expect(endDate.max).toBe(day(new Date(now.getFullYear() + 1, now.getMonth(), now.getDate())));
+		expect(endDate.min).toBe(tokenMinDate(now));
+		expect(endDate.max).toBe(tokenMaxDate(now));
 		fireEvent.change(screen.getByLabelText("Token name"), {
 			target: { value: "New token" },
 		});
@@ -1411,6 +1503,62 @@ describe("the account page", () => {
 		fireEvent.change(screen.getByLabelText("New password"), { target: { value: "new" } });
 		fireEvent.click(screen.getByRole("button", { name: "Change password" }));
 		expect(await screen.findByText("Password changed. 1 other session ended.")).toBeTruthy();
+	});
+
+	it("submits the latest end date the picker allows, and that date is within the server's year", async () => {
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/tokens") {
+				return answer(200, {
+					token: "udl_pat_secretvalue",
+					access_token: {
+						id: "t1",
+						name: "Latest",
+						prefix: "p",
+						scopes: ["read"],
+						workspaces: null,
+						created_at: "2026-01-01T00:00:00Z",
+						expires_at: "2027-04-01T00:00:00Z",
+						last_used_at: null,
+					},
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		await screen.findByLabelText("Token name");
+		const maxEnd = (screen.getByLabelText("End date") as HTMLInputElement).max;
+		const now = new Date();
+		fireEvent.change(screen.getByLabelText("Token name"), { target: { value: "Latest" } });
+		fireEvent.change(screen.getByLabelText("End date"), { target: { value: maxEnd } });
+		fireEvent.click(screen.getByRole("button", { name: "Make token" }));
+		expect(await screen.findByText("udl_pat_secretvalue")).toBeTruthy();
+		const body = calls.find((call) => call.path === "/auth/account/tokens")?.body as {
+			expires_at: string;
+		};
+		expect(body.expires_at).toBe(tokenExpiresAt(maxEnd, now));
+		expect(new Date(body.expires_at).getTime()).toBeLessThanOrEqual(
+			now.getTime() + 365 * 24 * 60 * 60 * 1000,
+		);
+	});
+
+	it("works out the last end date across a leap day, and caps a later day at one year", () => {
+		const now = new Date(2027, 2, 1, 12, 0, 0);
+		expect(tokenMaxDate(now)).toBe("2028-02-28");
+		const latest = tokenExpiresAt(tokenMaxDate(now), now);
+		expect(latest).toBe(new Date(2028, 1, 28, 23, 59, 59).toISOString());
+		expect(new Date(latest as string).getTime()).toBeLessThanOrEqual(
+			now.getTime() + 365 * 24 * 60 * 60 * 1000,
+		);
+		expect(tokenExpiresAt("2028-03-05", now)).toBe(
+			new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString(),
+		);
 	});
 
 	it("checks a token's name, permissions and end date, and can copy or dismiss it", async () => {
