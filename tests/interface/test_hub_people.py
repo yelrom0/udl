@@ -704,6 +704,7 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
             await tokens.issue("hank", "matrix-admin", scopes=["admin"], workspaces=["a"])
         ).token
 
+        await db.upsert_record(Membership(user="alice", workspace="default", role=Role.MEMBER))
         ws = await services.get("default")
         records = AppRecords(ws.db)
         await AgentRecords(records).save_agent(
