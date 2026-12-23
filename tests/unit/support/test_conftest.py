@@ -53,7 +53,7 @@ SMOKE_HOME = "tests/smoke/test_home.py"
 """A smoke test, marked `network` by tests/conftest.py as it is collected, that checks the home."""
 LEAVES_TEMP = "tests/unit/support/probes/leaves_temp.py"
 """A test that makes temporary folders, itself and in a child process, and leaves them."""
-SLOW = "tests/unit/support/probes/slow_test.py"
+SLOW = "tests/unit/support/probes/slow.py"
 """Tests that stand still, for the watchdog that names a slow test and its asyncio tasks."""
 
 
