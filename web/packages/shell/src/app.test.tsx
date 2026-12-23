@@ -1,6 +1,7 @@
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetPeopleForTests } from "./people/store";
 import { onNavigate, routerNavigation } from "./plugins/navigation";
 import { OWN_NAV, registerGenerated, registerPlugins, shellRegistry } from "./plugins/shell";
 import { BASE } from "./router";
@@ -36,12 +37,15 @@ function udl({ signedIn = true }: { signedIn?: boolean } = {}): void {
 			if (input === "/session") {
 				return Promise.resolve(new Response(null, { status: 204 }));
 			}
+			const path = pathOf(input);
+			if (path === "/auth/methods") {
+				return Promise.resolve(answer(200, { people: false }));
+			}
 			if (!signedIn) {
 				return Promise.resolve(
 					answer(401, { code: "unauthorized", message: "This udl server needs its API key" }),
 				);
 			}
-			const path = pathOf(input);
 			return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));
 		}),
 	);
@@ -109,6 +113,7 @@ beforeEach(() => {
 	startFakingMatchMedia();
 	window.history.replaceState({}, "", "/");
 	session.setState({ state: "unknown" });
+	resetPeopleForTests();
 	clear();
 	localStorage.clear();
 	// (The page's own pages, as `main.tsx` registers them before the first route is drawn.)
@@ -201,6 +206,9 @@ describe("the shell", () => {
 					paired = true;
 					return Promise.resolve(new Response(null, { status: 204 }));
 				}
+				if (pathOf(input) === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false }));
+				}
 				if (!paired) {
 					return Promise.resolve(
 						answer(401, { code: "unauthorized", message: "This udl server needs its API key" }),
@@ -234,6 +242,9 @@ describe("the shell", () => {
 						}),
 					);
 				}
+				if (pathOf(input) === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false }));
+				}
 				return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 			}),
 		);
@@ -250,6 +261,9 @@ describe("the shell", () => {
 		const fetchSpy = vi.fn((input: RequestInfo | URL) => {
 			if (input === "/session") {
 				return Promise.resolve(new Response(null, { status: 204 }));
+			}
+			if (pathOf(input) === "/auth/methods") {
+				return Promise.resolve(answer(200, { people: false }));
 			}
 			return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 		});
@@ -381,6 +395,9 @@ describe("the shell", () => {
 			"fetch",
 			vi.fn((input: RequestInfo | URL) => {
 				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false }));
+				}
 				if (path === "/downloads") {
 					return Promise.resolve(
 						answer(200, {
@@ -411,6 +428,9 @@ describe("the shell", () => {
 			"fetch",
 			vi.fn((input: RequestInfo | URL) => {
 				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false }));
+				}
 				if (path === "/sites") {
 					return Promise.resolve(answer(500, { code: "udl_error", message: "udl is unwell" }));
 				}
@@ -641,6 +661,9 @@ describe("the shell", () => {
 						answer(401, { code: "unauthorized", message: "This udl server needs its API key" }),
 					);
 				}
+				if (pathOf(input) === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false }));
+				}
 				return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 			}),
 		);
@@ -661,6 +684,9 @@ describe("the shell", () => {
 			vi.fn((input: RequestInfo | URL) => {
 				if (input === "/session") {
 					return Promise.reject(new TypeError("the network is down"));
+				}
+				if (pathOf(input) === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false }));
 				}
 				return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 			}),

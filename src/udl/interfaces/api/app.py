@@ -49,6 +49,7 @@ from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_hub_routes, add_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
+from udl.interfaces.body_limit import BodyLimit
 from udl.interfaces.mcp.server import create_server
 from udl.interfaces.proxy import ForwardedHeaders
 from udl.interfaces.security import (
@@ -66,6 +67,7 @@ from udl.interfaces.web.sessions import (
     PeopleAuth,
     add_session_routes,
     authenticate,
+    caller_known,
     renew_session_cookie,
 )
 from udl.people.oauth_server import OAuthServer
@@ -93,6 +95,8 @@ _STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.CHALLENGE_REQUIRED: 409,  # (an anti-bot check waits for the user)
     ErrorCode.PROVIDER_UNAVAILABLE: 503,  # (an AI provider does not answer)
     ErrorCode.RATE_LIMITED: 429,  # (too many sign-in attempts)
+    ErrorCode.REQUEST_TOO_LARGE: 413,
+    ErrorCode.SERVER_BUSY: 503,
 }
 
 _LOCAL_HOSTS: Final = frozenset({"localhost"})
@@ -125,7 +129,7 @@ class _WorkspaceTokens:
         self.service = service
         self.workspaces = workspaces
 
-    async def principal_for(self, token: str) -> Principal | None:
+    async def principal_for(self, token: str, *, touch: bool = True) -> Principal | None:
         from udl.plugins.apps.orch.tokens import tokens_for
 
         service = self.service
@@ -134,7 +138,7 @@ class _WorkspaceTokens:
                 service = await self.workspaces.get(current_workspace.get() or "default")
             except DoesNotExist, NotAllowed:
                 return None
-        return await tokens_for(service).principal_for(token)
+        return await tokens_for(service).principal_for(token, touch=touch)
 
 
 async def require_api_key(
@@ -301,6 +305,11 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.add_middleware(ForwardedHeaders, trusted_proxies=settings.hub.trusted_proxies)
     if is_local(settings.api.host) or (settings.hub.enabled and public_host is not None):
         app.add_middleware(LocalHostsOnly, public_host=public_host)
+
+    async def caller_is_known(scope: Scope) -> bool:
+        return await caller_known(settings, Request(scope), tokens=tokens, people=people)
+
+    app.add_middleware(BodyLimit, caller_known=caller_is_known)
     return app
 
 

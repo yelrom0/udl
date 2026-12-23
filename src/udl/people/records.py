@@ -93,6 +93,15 @@ class Role(StrEnum):
     GUEST = "guest"
 
 
+class ProjectRole(StrEnum):
+    """What a person may do in one orch project."""
+
+    GUEST = "guest"
+    VIEWER = "viewer"
+    CONTRIBUTOR = "contributor"
+    MAINTAINER = "maintainer"
+
+
 class User(Record):
     """A person with an account on a hub."""
 
