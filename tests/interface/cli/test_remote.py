@@ -27,6 +27,7 @@ from support.api import BASE_URL
 from support.cli import CLI
 from support.interfaces import Harness
 from udl.config import APISettings, DBConnectionConfig
+from udl.core.models import Deleted
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DoesNotExist, UDLError
 from udl.interfaces.api.app import create_app
@@ -520,6 +521,7 @@ async def test_remote_service_calls_operations_over_the_api(keyed: Harness) -> N
             status = await remote.call("get_status", {})
             assert status is not None
             deleted = await remote.call("delete_site", {"site": "example.com"})
+            assert isinstance(deleted, Deleted)
             assert deleted.deleted is False
             with pytest.raises(DoesNotExist):
                 await remote.call("get_site", {"site": "example.com"})
