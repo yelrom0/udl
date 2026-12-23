@@ -1007,14 +1007,14 @@ async def test_password_invitation_options_store_no_secret_and_accept_stores_it(
 
         await clock.advance(timedelta(seconds=30))
         code = totp(secret, at=clock.now())
-        original_upsert = hub.upsert_record
+        original_batch = hub.upsert_records
 
-        async def failing_membership(record: Record) -> Record:
-            if isinstance(record, Membership):
+        async def failing_batch(records: list[Record]) -> list[Record]:
+            if any(isinstance(record, Membership) for record in records):
                 raise RuntimeError("disk full")
-            return await original_upsert(record)
+            return await original_batch(records)
 
-        monkeypatch.setattr(hub, "upsert_record", failing_membership)
+        monkeypatch.setattr(hub, "upsert_records", failing_batch)
         with pytest.raises(RuntimeError, match="disk full"):
             await client.post(
                 "/auth/invite/accept",
@@ -1031,7 +1031,7 @@ async def test_password_invitation_options_store_no_secret_and_accept_stores_it(
         assert unchanged is not None
         assert unchanged.used_by is None
 
-        monkeypatch.setattr(hub, "upsert_record", original_upsert)
+        monkeypatch.setattr(hub, "upsert_records", original_batch)
         accepted = await client.post(
             "/auth/invite/accept",
             json={

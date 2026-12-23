@@ -112,7 +112,7 @@ class PersonSessions:
             }
         )
         if await self._hub.swap_record(record, updated):
-            return await self.get(record.id), True
+            return updated, True
         # (Another request changed or revoked it: read again, and never write it back.)
         return await self._check_after_lost_swap(token), False
 
@@ -158,6 +158,7 @@ class PersonSessions:
 
     async def _sweep(self) -> None:
         now = self._now()
-        for record in await self._hub.list_records(PersonSession, RecordQuery()):
-            if record.expires_at <= now or record.created_at + PERSON_SESSION_MAX <= now:
-                await self._hub.delete_record(PersonSession, record.id)
+        for record in await self._hub.list_records(
+            PersonSession, RecordQuery(before={"expires_at": now})
+        ):
+            await self._hub.delete_record(PersonSession, record.id)

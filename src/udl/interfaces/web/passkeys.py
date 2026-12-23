@@ -25,12 +25,12 @@ from starlette.routing import Route
 from udl.auth.passkeys import Passkeys
 from udl.config import Settings
 from udl.db.models import JsonObject
-from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
 from udl.interfaces.web.sessions import (
     authenticate,
     browser_label,
     check_write_origin,
+    client_of,
     set_person_session_cookie,
 )
 from udl.people.records import PasskeyCredential, User, UserHandle
@@ -140,7 +140,7 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
             )
         except ValueError:
             return _bad_request('Passkey sign-in options are {"user": "handle"} or {}')
-        client = request.client.host if request.client else "unknown"
+        client = client_of(request)
         options = await passkeys.authentication_options(body.user, client=client)
         return JSONResponse(options, headers=_NO_STORE)
 
@@ -150,17 +150,15 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
             body = SignInVerifyRequest.model_validate_json(await request.body())
         except ValueError:
             return _bad_request('A passkey sign-in is {"credential": {...}}')
-        record = await passkeys.verify_authentication(body.credential)
-        found = await services.hub.list_records(
-            User, RecordQuery(where={"handle": record.user}, limit=1)
-        )
-        if not found:
-            raise NotAllowed("Only an active user can sign in with a passkey")
         if person_sessions is None:
             raise NotAllowed("This hub has no people sessions")
+        record = await passkeys.verify_authentication(body.credential)
+        found = await services.hub.get_record(User, record.user_id)
+        if found is None:
+            raise NotAllowed("Only an active user can sign in with a passkey")
         token = await person_sessions.sign_in(
-            found[0],
-            ip=request.client.host if request.client else "unknown",
+            found,
+            ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
         )
         answer = JSONResponse(_record_json(record), headers=_NO_STORE)

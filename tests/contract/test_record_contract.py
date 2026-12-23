@@ -382,6 +382,23 @@ async def test_records_are_listed_since_and_until_when_they_were_made(db: Databa
     assert between == records[2:0:-1]
 
 
+async def test_records_are_listed_before_an_indexed_time(db: DatabasePlugin) -> None:
+    records = await stored(
+        db,
+        note("inbox", "a", due=T0, created_at=T0 + timedelta(seconds=3)),
+        note("inbox", "b", due=T0 + timedelta(hours=1), created_at=T0 + timedelta(seconds=2)),
+        note("inbox", "c", due=None, created_at=T0 + timedelta(seconds=1)),
+    )
+
+    listed = await db.list_records(Note, RecordQuery(before={"due": T0 + timedelta(minutes=30)}))
+
+    assert listed == [records[0]]
+    with pytest.raises(ValueError, match="not looked up"):
+        await db.list_records(Note, RecordQuery(before={"body": T0}))
+    with pytest.raises(ValueError, match="validation error"):
+        await db.list_records(Note, RecordQuery(before={"topic": T0}))
+
+
 async def test_records_are_listed_a_page_at_a_time(db: DatabasePlugin) -> None:
     records = await stored(db, *(note(created_at=T0 - timedelta(seconds=n)) for n in range(5)))
 
