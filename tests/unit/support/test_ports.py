@@ -30,9 +30,6 @@ DEFAULT_RANGE_START = 32768
 BIND_ZERO = re.compile(r"\.bind\(\s*\([^)]*,\s*0\s*\)")
 
 
-# (The sockets that are kept bound for the whole test are the ones this rule allows: a port
-# closed before the server binds it is the race 23.20 removes. The marker is enough to find the
-# allowed line without writing a port-0 bind here for the rule to catch.)
 def _bindable(port: int) -> bool:
     return True
 
@@ -45,6 +42,9 @@ def _all_but_21000(port: int) -> bool:
     return port != 21000
 
 
+# (The sockets that are kept bound for the whole test are the ones this rule allows: a port
+# closed before the server binds it is the race 23.20 removes. The marker is enough to find the
+# allowed line without writing a port-0 bind here for the rule to catch.)
 ALLOWED_BINDS: dict[tuple[str, str], str] = {
     (
         "tests/integration/downloaders/test_ytdlp_memory.py",
@@ -107,8 +107,7 @@ def test_a_child_with_another_tmpdir_does_not_get_the_port_this_process_holds(
         assert parent.returncode == 0, err
 
 
-def test_a_port_is_below_the_kernel_range(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(ports, "LOCK_DIR", tmp_path / "locks")
+def test_a_port_is_below_the_kernel_range() -> None:
     start = DEFAULT_RANGE_START
     if RANGE_FILE.exists():
         start = int(RANGE_FILE.read_text().split()[0])
