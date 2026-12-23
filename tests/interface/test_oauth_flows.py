@@ -1860,6 +1860,20 @@ async def test_bad_input_answers_below_500_and_the_challenge_header_is_encoded(
         assert "%0D%0A" in header
 
 
+async def test_a_refused_oauth_access_token_challenge_says_invalid_token(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, _app):
+        refused = await client.post(
+            "/mcp",
+            json=INITIALIZE,
+            headers={**MCP_HEADERS, "Authorization": "Bearer udl_oat_unknown"},
+        )
+        assert refused.status_code == 401
+        assert 'error="invalid_token"' in refused.headers["www-authenticate"]
+        plain = await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+        assert plain.status_code == 401
+        assert 'error="invalid_token"' not in plain.headers["www-authenticate"]
+
+
 class _FailingFetcher:
     async def fetch(self, url: str) -> tuple[bytes, Mapping[str, str]]:
         raise OAuthFetchError("not fetched in this test")

@@ -426,7 +426,7 @@ class KeyRequired:
         self.people = people
         """The hub's people stores, so a personal token reaches /mcp as it does the API."""
 
-    def _challenge(self, scope: Scope) -> str:
+    def _challenge(self, scope: Scope, *, invalid_token: bool = False) -> str:
         settings = self.settings
         if (
             not settings.hub.enabled
@@ -437,7 +437,8 @@ class KeyRequired:
         path = quote(str(scope.get("path", "")), safe="/")
         base = str(settings.hub.public_url).rstrip("/")
         metadata = f"{base}/.well-known/oauth-protected-resource{path}"
-        return f'Bearer resource_metadata="{metadata}", scope="read write"'
+        error = 'error="invalid_token", ' if invalid_token else ""
+        return f'Bearer {error}resource_metadata="{metadata}", scope="read write"'
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
@@ -453,10 +454,15 @@ class KeyRequired:
                 people=self.people,
             )
         except Unauthorized as e:
+            sent = api_key_of(Request(scope).headers) or ""
             refused = JSONResponse(
                 e.to_info().model_dump(mode="json"),
                 401,
-                {"WWW-Authenticate": self._challenge(scope)},
+                {
+                    "WWW-Authenticate": self._challenge(
+                        scope, invalid_token=sent.startswith(OAUTH_ACCESS_PREFIX)
+                    )
+                },
             )
             await refused(scope, receive, send)
             return
