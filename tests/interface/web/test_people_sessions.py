@@ -1300,7 +1300,7 @@ async def test_an_invited_person_cannot_take_the_handle_owner(tmp_path: Path) ->
         assert await hub.list_records(User, RecordQuery(where={"handle": "owner"})) == []
 
 
-INVITE_ROUTES = (
+INVITE_ROUTES: tuple[tuple[str, str, dict[str, object]], ...] = (
     ("lookup", "/auth/invite/lookup", {}),
     ("password options", "/auth/invite/password/options", {}),
     (

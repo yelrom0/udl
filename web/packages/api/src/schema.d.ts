@@ -1877,6 +1877,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/clear_outage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try a model again after an outage (44.2): clear its outage, so the next turn or tick
+         * @description Try a model again after an outage (44.2): clear its outage, so the next turn or tick
+         *     chooses it as usual. A session already working on a fallback stays on it until its task
+         *     ends (44.1's rule); clearing the outage only lets the next choice pick the model again.
+         *     A person's action only (an agent's or chat's token is refused).
+         */
+        post: operations["orch_clear_outage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/close_question": {
         parameters: {
             query?: never;
@@ -4123,6 +4146,8 @@ export interface components {
              * @description The task it waits for, while `when` is `after` (it becomes `now` when that one merges).
              */
             after?: string | null;
+            /** @description The agent it is about, when it is about one (44.2's model ask). */
+            agent?: components["schemas"]["Name"] | null;
             /**
              * Assignee
              * @description The person it is for (`user:<handle>`), or None for whoever picks it up.
@@ -4358,6 +4383,21 @@ export interface components {
              */
             enabled: boolean;
             /**
+             * @description How long a limit may be before another model is tried (44.1): a shorter one waits.
+             * @default PT10M
+             */
+            fallback_after: components["schemas"]["Duration-Output"];
+            /**
+             * @description How long an outage lasts when the harness gave no time (44.1).
+             * @default PT1H
+             */
+            fallback_retry: components["schemas"]["Duration-Output"];
+            /**
+             * Fallbacks
+             * @description Other models to try, in order, when this one is out of quota or gone (44.1).
+             */
+            fallbacks?: string[];
+            /**
              * Host
              * @description The host it runs on (udl.hosts; local is where udl runs).
              * @default local
@@ -4418,6 +4458,17 @@ export interface components {
             /** @description The agent. */
             agent: components["schemas"]["Agent"];
             /**
+             * Current Model
+             * @description The model it is on now: its session's, or its first choice when it has none (44.2).
+             * @default
+             */
+            current_model: string;
+            /**
+             * Outages
+             * @description The models that are out for it now, earliest back first (44.2).
+             */
+            outages?: components["schemas"]["ModelOutageShape"][];
+            /**
              * Queue
              * @description Its tasks, in the order it will work them.
              */
@@ -4435,6 +4486,12 @@ export interface components {
             /** @description What it is doing now (derived: never stored). */
             status: components["schemas"]["AgentStatus"];
             /**
+             * Switched From
+             * @description The model it switched from, when its session is on another model (44.2).
+             * @default
+             */
+            switched_from: string;
+            /**
              * Usage
              * @description What it has left, in one line (27.14: `$3.36 of $8 left`, or `412 of 1,000 requests
              *     left, resets 11:00`); empty for an agent with nothing to measure.
@@ -4449,14 +4506,31 @@ export interface components {
          */
         AgentLine: {
             /**
+             * Current Model
+             * @description The model it is on now: its session's, or its first choice when it has none (44.2).
+             * @default
+             */
+            current_model: string;
+            /**
              * Line
              * @description It, in a line: `deepseek-a — implementing 27.10`, or `claude — idle` (what the inbox
              *     strip shows; the app writes it, so the API and MCP answer it too).
              * @default
              */
             line: string;
+            /**
+             * Models Out Until
+             * @description When every model it may use is out, the earliest time one is back (44.2); None when at
+             *     least one is usable.
+             */
+            models_out_until?: string | null;
             /** @description Its name. */
             name: components["schemas"]["Name"];
+            /**
+             * Outages
+             * @description The models that are out for it now, earliest back first (44.2).
+             */
+            outages?: components["schemas"]["ModelOutageShape"][];
             /** @description What it does: implements, manages, or reviews. */
             role: components["schemas"]["AgentRole"];
             /**
@@ -4466,6 +4540,12 @@ export interface components {
             since?: string | null;
             /** @description What it is doing now, from its session. */
             state: components["schemas"]["AgentStatus"];
+            /**
+             * Switched From
+             * @description The model it switched from, when its session is on another model (44.2).
+             * @default
+             */
+            switched_from: string;
             /**
              * Task
              * @description The task it is on, when it is on one (None: it has none, or its manager has no task).
@@ -4521,6 +4601,12 @@ export interface components {
              */
             limited_until?: string | null;
             /**
+             * Model
+             * @description What model this session was started with (44.1).
+             * @default
+             */
+            model: string;
+            /**
              * Nudges
              * @description How many times it has been nudged towards finishing.
              * @default 0
@@ -4533,6 +4619,17 @@ export interface components {
              * @default starting
              */
             state: components["schemas"]["SessionState"];
+            /**
+             * Switched At
+             * @description When it switched (the clock's time, 44.1).
+             */
+            switched_at?: string | null;
+            /**
+             * Switched From
+             * @description The model this session took over from, when it switched (44.1).
+             * @default
+             */
+            switched_from: string;
             /**
              * Task
              * @description The task it works (a task's key; empty: its manager's standing session).
@@ -5396,6 +5493,20 @@ export interface components {
              * @description Where it is: queued, in_progress or completed.
              */
             status: string;
+        };
+        /**
+         * ClearOutageRequest
+         * @description Trying a model again after an outage (44.2): the first choice unless `model` names one.
+         */
+        ClearOutageRequest: {
+            /**
+             * Model
+             * @description The model to try again (empty: its first choice).
+             * @default
+             */
+            model: string;
+            /** @description The agent whose outage is cleared. */
+            name: components["schemas"]["Name"];
         };
         /**
          * ClickStep
@@ -8931,6 +9042,35 @@ export interface components {
          */
         Misfire: "skip" | "once";
         /**
+         * ModelOutageShape
+         * @description One model an agent cannot use now (44.1): what is out, and when it may be back.
+         */
+        ModelOutageShape: {
+            /**
+             * Model
+             * @description The model that is out.
+             */
+            model: string;
+            /**
+             * Since
+             * Format: date-time
+             * @description When the outage began.
+             */
+            since: string;
+            /**
+             * Until
+             * Format: date-time
+             * @description When it may be used again.
+             */
+            until: string;
+            /**
+             * Why
+             * @description What the harness said was wrong.
+             * @default
+             */
+            why: string;
+        };
+        /**
          * ModelRow
          * @description One model's work, as the progress page shows it.
          */
@@ -11037,6 +11177,13 @@ export interface components {
              * @description What went wrong.
              */
             message: string;
+            /**
+             * Model Gone
+             * @description Whether the model can't be used with this account: it doesn't exist, isn't available any
+             *     more, or the account behind it is out of credit (402) (44.1).
+             * @default false
+             */
+            model_gone: boolean;
         };
         /**
          * RunnerHealth
@@ -11770,6 +11917,12 @@ export interface components {
              */
             limited_until?: string | null;
             /**
+             * Model
+             * @description What model this session was started with (44.1).
+             * @default
+             */
+            model: string;
+            /**
              * Nudges
              * @description How many times it has been nudged.
              * @default 0
@@ -11785,6 +11938,17 @@ export interface components {
             ref: components["schemas"]["SessionRef"];
             /** @description Where it is. */
             state: components["schemas"]["SessionState"];
+            /**
+             * Switched At
+             * @description When it switched (the clock's time, 44.1).
+             */
+            switched_at?: string | null;
+            /**
+             * Switched From
+             * @description The model this session took over from, when it switched (44.1).
+             * @default
+             */
+            switched_from: string;
             /**
              * Task
              * @description The task it works (empty: its manager's standing session).
@@ -12076,6 +12240,16 @@ export interface components {
              * @description Whether udl starts sessions for it at all.
              */
             enabled?: boolean | null;
+            /** @description How long a limit may be before another model is tried (44.1). */
+            fallback_after?: components["schemas"]["Duration-Input"] | null;
+            /** @description How long an outage lasts when the harness gave no time (44.1). */
+            fallback_retry?: components["schemas"]["Duration-Input"] | null;
+            /**
+             * Fallbacks
+             * @description Other models to try, in order, when its own is out of quota or gone (44.1). To clear the
+             *     list from the CLI, pass an empty list with `--input '{"fallbacks": []}'`.
+             */
+            fallbacks?: string[] | null;
             /**
              * Host
              * @description The host it runs on.
@@ -21417,6 +21591,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChatInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_clear_outage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClearOutageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentInfo"];
                 };
             };
             /** @description Bad Request */

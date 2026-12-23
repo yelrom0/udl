@@ -1350,7 +1350,7 @@ async def test_invite_stands_follows_its_sender_rights_in_the_list(hub: Hub) -> 
     )[0]
     await hub.db.upsert_record(grace_membership.model_copy(update={"role": Role.ADMIN}))
     await hub.db.upsert_record(heidi.model_copy(update={"hub_admin": False}))
-    active_hub = await add_user(hub, "ivan", Role.ADMIN, hub_admin=True)
+    await add_user(hub, "ivan", Role.ADMIN, hub_admin=True)
 
     def invite(
         email: str,
@@ -1390,9 +1390,7 @@ async def test_invite_stands_follows_its_sender_rights_in_the_list(hub: Hub) -> 
     await hub.db.upsert_record(
         invite("expired@example.com", "alice", expires_at=hub.clock.now() - timedelta(days=1))
     )
-    await hub.db.upsert_record(
-        invite("ghost@example.com", "ghost", expires_at=hub.clock.now() - timedelta(days=1))
-    )
+    await hub.db.upsert_record(invite("ghost@example.com", "ghost"))
 
     listed = await call(
         hub, "list_invites", ListInvitesRequest(workspace="a"), user_who("alice", "a")
@@ -1428,4 +1426,45 @@ async def test_invite_stands_follows_its_sender_rights_in_the_list(hub: Hub) -> 
     assert stands_again["dave@example.com"] is False
     assert stands_again["erin@example.com"] is False
     assert stands_again["grace@example.com"] is False
-    assert active_hub.hub_admin is True
+    assert stands_again["ivan@example.com"] is True
+
+
+async def test_invite_stands_is_false_when_its_workspace_is_gone(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    assert hub.ops is not None
+    invite = Invite(
+        workspace="gone",
+        role=Role.MEMBER,
+        email="gone@example.com",
+        token_hash=hashlib.sha256(b"gone").hexdigest(),
+        created_by="alice",
+    )
+    await hub.db.upsert_record(invite)
+    assert await hub.ops.invite_stands(invite) is False
+
+
+async def test_invite_stands_can_reuse_a_sender_check_within_one_list(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    assert hub.ops is not None
+    invites = [
+        Invite(
+            workspace="a",
+            role=Role.MEMBER,
+            email=f"one{number}@example.com",
+            token_hash=hashlib.sha256(f"one{number}".encode()).hexdigest(),
+            created_by="alice",
+        )
+        for number in range(2)
+    ]
+    for invite in invites:
+        await hub.db.upsert_record(invite)
+    cache: dict[tuple[str, str, Role, bool], bool] = {}
+    assert await hub.ops.invite_stands(invites[0], cache=cache) is True
+    membership = (
+        await hub.db.list_records(
+            Membership, RecordQuery(where={"user": "alice", "workspace": "a"}, limit=1)
+        )
+    )[0]
+    await hub.db.delete_record(Membership, membership.id)
+    assert await hub.ops.invite_stands(invites[0]) is False
+    assert await hub.ops.invite_stands(invites[1], cache=cache) is True

@@ -533,16 +533,9 @@ class HubOperations:
         self, who: Principal, workspace: str, role: Role, hub_admin: bool
     ) -> None:
         """Refuse `who` unless they may make this invitation now."""
-        if not await self._holds(who, workspace, "people.admin"):
-            raise NotAllowed(
-                "people.admin is needed here",
-                hint="Ask a workspace owner or admin for access.",
-            )
-        if role is Role.OWNER and not await self._holds(who, workspace, "workspace.owners"):
-            raise NotAllowed(
-                "workspace.owners is needed here",
-                hint="Ask a workspace owner or admin for access.",
-            )
+        await self._require_on_workspace(who, workspace, "people.admin")
+        if role is Role.OWNER:
+            await self._require_on_workspace(who, workspace, "workspace.owners")
         if hub_admin:
             await self._require_hub(who, "invite_user")
 
@@ -566,10 +559,26 @@ class HubOperations:
             workspace=workspace,
         )
 
-    async def invite_stands(self, invite: Invite) -> bool:
+    async def invite_stands(
+        self,
+        invite: Invite,
+        *,
+        cache: dict[tuple[str, str, Role, bool], bool] | None = None,
+    ) -> bool:
         """Whether the link still works: unused, unexpired, and its sender may still make it."""
         if invite.used_by is not None or invite.expires_at <= self.services.clock.now():
             return False
+        if invite.created_by == "owner":
+            return True
+        key = (invite.workspace, invite.created_by, invite.role, invite.hub_admin)
+        if cache is not None and key in cache:
+            return cache[key]
+        stands = await self._invite_stands(invite)
+        if cache is not None:
+            cache[key] = stands
+        return stands
+
+    async def _invite_stands(self, invite: Invite) -> bool:
         who = await self._sender_principal(invite.created_by, workspace=invite.workspace)
         if who is None:
             return False
@@ -714,6 +723,7 @@ class HubOperations:
         )
         found.sort(key=lambda invite: (invite.created_at, invite.id), reverse=True)
         summaries: list[InviteSummary] = []
+        cache: dict[tuple[str, str, Role, bool], bool] = {}
         for invite in found:
             summaries.append(
                 InviteSummary(
@@ -725,7 +735,7 @@ class HubOperations:
                     created_by=invite.created_by,
                     used_by=invite.used_by,
                     expires_at=invite.expires_at,
-                    stands=await self.invite_stands(invite),
+                    stands=await self.invite_stands(invite, cache=cache),
                 )
             )
         return InviteList(invites=summaries)
