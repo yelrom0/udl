@@ -17,7 +17,7 @@ import urllib.request
 import weakref
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, cast
 
 # Package Imports
 import yt_dlp
@@ -53,6 +53,7 @@ from udl.plugins.downloaders.base import (
     ProbeContext,
     ProbeResult,
     ProgressSink,
+    Raw,
     template_parts,
 )
 from udl.plugins.downloaders.errors import ytdlp_error
@@ -85,7 +86,7 @@ class YtDlpOptions(DownloaderOptions):
     socket_timeout: PositiveInt = 30
     # Anything else, passed to YoutubeDL as-is (see `yt_dlp.YoutubeDL`'s docstring); it wins
     # over everything udl sets.
-    params: dict[str, JsonValue] = Field(default_factory=dict[str, JsonValue])
+    params: Annotated[dict[str, JsonValue], Raw()] = Field(default_factory=dict[str, JsonValue])
 
 
 # The parts of yt-dlp's info dict that udl reads.

@@ -21,8 +21,11 @@ own (8765, `udl serve`'s default), where the developer's udl may be answering.
 """
 
 # System Imports
+import asyncio
+import hashlib
 import json
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -111,6 +114,14 @@ class Said(BaseModel):
     """Who says it (a bot's login)."""
 
 
+class InviteAsked(BaseModel):
+    """What a hub test asks the control to make: an invitation for an email address."""
+
+    email: str = "bob@example.com"
+    workspace: str = "default"
+    role: str = "member"
+
+
 _AI: Final = TypeAdapter(list[str])
 # A scripted runner's turns: a list of objects (29.12's chat, and 28.6's orchestration).
 _TURNS: Final = TypeAdapter(list[dict[str, object]])
@@ -159,6 +170,20 @@ dir = "{root}"
 poll_every = "2s"
 """
 
+HUB_CONFIG: Final[str] = """\
+
+[hub]
+enabled = true
+public_url = "http://localhost:{port}"
+workspace_db = "sqlite:///{root}/workspaces/{{workspace}}.db"
+
+[[hub.db]]
+name = "hub"
+plugin = "sqlite"
+url = "sqlite:///{root}/hub.db"
+primary = true
+"""
+
 
 def half_built() -> str | None:
     """What is wrong with the web tree, if it is half built: the shell is there and a plugin the
@@ -181,29 +206,79 @@ def half_built() -> str | None:
     return f"the shell is built and {said} {verb} not built: run `make web`"
 
 
-def write_config(root: Path, port: int) -> Path:
+def write_config(root: Path, port: int, *, hub: bool = False) -> Path:
     """The config `udl serve` reads: a SQLite database and downloads under `root`, the e2e
     plugins as local ones, the memory secret store, and udl on `port`. The web UI is served (a
     browser is what most of the e2e tests are), from the build `make e2e` makes first. The API
     has `API_KEY`, so the tests sign in as a user does (18.4's session) rather than run against
-    an open server."""
+    an open server. With `hub`, the same server is a hub too (32.4's people pages)."""
     # (18.10's two plugins are built by `make e2e`; a run that has not built them serves the
     # hand-written bundles alone.)
     ui_dirs = [E2E_UI_PLUGINS] + [one for one in (SHADCN_EXAMPLE, TEMPLATE) if one.is_dir()]
     path = root / "config.toml"
-    path.write_text(
-        CONFIG.format(
-            downloads=root / "downloads",
-            database=root / "udl.db",
-            plugins=E2E_PLUGINS,
-            orch_plugins=ORCH_E2E_PLUGINS,
-            root=root,
-            ui=json.dumps([str(one) for one in ui_dirs]),
-            port=port,
-            key=API_KEY,
-        )
+    text = CONFIG.format(
+        downloads=root / "downloads",
+        database=root / "udl.db",
+        plugins=E2E_PLUGINS,
+        orch_plugins=ORCH_E2E_PLUGINS,
+        root=root,
+        ui=json.dumps([str(one) for one in ui_dirs]),
+        port=port,
+        key=API_KEY,
     )
+    if hub:
+        text += HUB_CONFIG.format(root=root, port=port)
+    path.write_text(text)
     return path
+
+
+def create_invite(
+    root: Path,
+    *,
+    email: str = "bob@example.com",
+    workspace: str = "default",
+    role: str = "member",
+) -> dict[str, str]:
+    """Make an invitation in a hub's records (32.4's people pages), with the token to redeem it."""
+    from udl.config import DBConnectionConfig, DBSettings
+    from udl.db.manager import DBManager, DBRole
+    from udl.db.records import RecordQuery
+    from udl.hub.records import Workspace
+    from udl.people.records import Invite, Role
+    from udl.plugins.registry import PluginRegistry
+
+    token = secrets.token_urlsafe(24)
+    connection = DBConnectionConfig(
+        name="hub",
+        plugin="sqlite",
+        url=f"sqlite:///{root / 'hub.db'}",
+        primary=True,
+    )
+    manager = DBManager(
+        DBSettings(connections=[connection]),
+        PluginRegistry.discover(builtin_only=True),
+        role=DBRole.HUB,
+    )
+
+    async def seed() -> None:
+        async with manager:
+            found = await manager.list_records(
+                Workspace, RecordQuery(where={"name": workspace}, limit=1)
+            )
+            if not found:
+                await manager.upsert_record(Workspace(name=workspace))
+            await manager.upsert_record(
+                Invite(
+                    workspace=workspace,
+                    role=Role(role),
+                    email=email,
+                    token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                    created_by="admin",
+                )
+            )
+
+    asyncio.run(seed())
+    return {"token": token, "email": email, "workspace": workspace, "role": role}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -216,6 +291,8 @@ class Control:
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = root
+        self.hub_root: Path | None = None
+        """The temp folder of the hub's database, when the harness serves a hub (32.4)."""
         self.lock = threading.Lock()
         self.mails: list[dict[str, object]] = []
         self.messages: list[dict[str, object]] = []
@@ -341,6 +418,18 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
                     control.script(*_AI.validate_python(body))
                 elif path == "/turns":
                     control.script_turns(list(_TURNS.validate_python(body)))
+                elif path == "/invite":
+                    if control.hub_root is None:
+                        raise ValueError("this control has no hub")
+                    asked = InviteAsked.model_validate(body if body is not None else {})
+                    made = create_invite(
+                        control.hub_root,
+                        email=asked.email,
+                        workspace=asked.workspace,
+                        role=asked.role,
+                    )
+                    self.answer(200, made)
+                    return
                 elif path == "/restart":
                     control.restart_udl()
                 elif path == "/github":
@@ -374,7 +463,11 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
 
         def fail(self, status: int, message: str) -> None:
             """Answer a call that was not understood with `status` and `message` as JSON."""
-            body = json.dumps({"error": message}).encode()
+            self.answer(status, {"error": message})
+
+        def answer(self, status: int, payload: object) -> None:
+            """Answer a call with `status` and `payload` as JSON."""
+            body = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Type", JSON)
             self.send_header("Content-Length", str(len(body)))
@@ -557,11 +650,13 @@ def main(
     self_stop: float = SELF_STOP,
     make_site: Callable[[], AbstractContextManager[object]] | None = None,
     argv: list[str] | None = None,
+    hub: bool = False,
 ) -> int:
     port = port_from(argv, port)
     if port is None:
         port = free_port()
     controls = port_for(argv, "--controls", controls)
+    hub = hub or "--hub" in (argv or [])
     if (wrong := half_built()) is not None:
         print(f"e2e: {wrong}", file=sys.stderr, flush=True)  # noqa: T201
         return 1
@@ -587,6 +682,7 @@ def main(
         home = Path(work)
         record(home)
         control = Control(home)
+        control.hub_root = home if hub else None
         with serving(control, controls or 0) as controls_port, repo(home) as made:
             # (A port somebody else holds is said, not fought over: Playwright passes the free one
             # it picked in web/playwright.config.ts, so a taken one was taken since.)
@@ -594,7 +690,18 @@ def main(
                 if sock.connect_ex(("127.0.0.1", port)) == 0:
                     print(f"e2e: {port} is taken", file=sys.stderr, flush=True)  # noqa: T201
                     return 1
-            config = write_config(home, port)
+            config = write_config(home, port, hub=hub)
+            if hub:
+                # (A hub's serve refuses a database `udl hub init` has not made; the harness
+                # makes it in its own home, as a person would before serving.)
+                subprocess.run(
+                    [sys.executable, "-m", "udl", "hub", "init"],
+                    cwd=ROOT,
+                    env=environment(config, home),
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
             gh_url = f"http://127.0.0.1:{gh_port}"
             # (A test's push: what the fake's watcher sees as a new head, so a link is refreshed.)
             control.fake_github = gh

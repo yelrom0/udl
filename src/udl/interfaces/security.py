@@ -123,16 +123,21 @@ def no_tokens(
 class AgentTokens(Protocol):
     """Where a token is looked up: orch's AgentToken records, through its book."""
 
-    async def principal_for(self, token: str) -> Principal | None:
-        """The agent whose token this is, or None when no token of udl's is it."""
+    async def principal_for(self, token: str, *, touch: bool = True) -> Principal | None:
+        """The agent whose token this is, or None when no token of udl's is it. `touch=False`
+        only checks: it notes no use."""
         ...
 
 
 async def authenticate(
-    settings: Settings, given: str | None, tokens: AgentTokens | None = None
+    settings: Settings,
+    given: str | None,
+    tokens: AgentTokens | None = None,
+    *,
+    touch: bool = True,
 ) -> Principal:
     """Who a request is: the server's owner (its API key, or nothing when it has none), or an
-    agent with its own token.
+    agent with its own token. `touch=False` only checks: no token use is noted.
 
     Raises Unauthorized for a key that is not the server's, and for a token udl does not know
     (one it rotated, or never issued)."""
@@ -142,7 +147,7 @@ async def authenticate(
                 "That is a token udl issues, and this udl keeps none",
                 hint="An owner issues one with `udl orch issue-token <agent>`.",
             )
-        found = await tokens.principal_for(given)
+        found = await tokens.principal_for(given, touch=touch)
         if found is None:
             # (Which kind it was, from its prefix: a person reading it can tell what to do.)
             if given.startswith(CHAT_PREFIX):

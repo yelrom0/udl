@@ -49,6 +49,8 @@ class ErrorCode(StrEnum):
     CHALLENGE_REQUIRED = "challenge_required"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     LOGIN_BY_HAND = "login_by_hand"
+    REQUEST_TOO_LARGE = "request_too_large"
+    SERVER_BUSY = "server_busy"
 
 
 class ErrorInfo(BaseModel):
@@ -78,6 +80,19 @@ class UDLError(Exception):
 
     def to_info(self) -> ErrorInfo:
         return ErrorInfo(code=self.code, message=self.message, hint=self.hint)
+
+
+class RequestTooLarge(UDLError):
+    """A request's body is larger than this route allows."""
+
+    code = ErrorCode.REQUEST_TOO_LARGE
+
+
+class ServerBusy(UDLError):
+    """Too much request body is being held right now; retry shortly."""
+
+    code = ErrorCode.SERVER_BUSY
+    retryable = True
 
 
 class ConfigError(UDLError):
