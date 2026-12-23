@@ -18,14 +18,12 @@ import pytest
 
 # Local Imports
 from support.records import Detail, HubNote, Note, NoteStatus, Tally
-from udl.db.records import Lease, Record, RecordQuery, record_kinds
+from udl.db.records import RECORD_KINDS, Lease, Record, RecordQuery, record_kinds
 from udl.errors import DuplicateKey
 from udl.people.records import (
     AccessToken,
     Invite,
     Membership,
-    OAuthClient,
-    OAuthGrant,
     PasskeyCredential,
     PasswordCredential,
     ProjectRole,
@@ -548,11 +546,15 @@ async def test_a_kind_defined_after_connecting_is_stored_too(db: DatabasePlugin)
         def example(cls) -> Later:
             return cls(name="example")
 
-    record = await db.upsert_record(Later(name="late"))
+    try:
+        record = await db.upsert_record(Later(name="late"))
 
-    assert await db.list_records(Later, RecordQuery(where={"name": "late"})) == [record]
-    with pytest.raises(DuplicateKey):
-        await db.upsert_record(Later(name="late"))
+        assert await db.list_records(Later, RecordQuery(where={"name": "late"})) == [record]
+        with pytest.raises(DuplicateKey):
+            await db.upsert_record(Later(name="late"))
+    finally:
+        # (The class registered itself globally; leave the registry as the test found it.)
+        RECORD_KINDS.pop(fresh, None)
 
 
 async def test_migrate_keeps_records(db: DatabasePlugin) -> None:
@@ -612,8 +614,6 @@ async def test_people_records_round_trip_their_examples(db: DatabasePlugin) -> N
         PasswordCredential,
         TotpCredential,
         PasskeyCredential,
-        OAuthClient,
-        OAuthGrant,
     ):
         example = kind.example()
         assert await db.upsert_record(example) == example

@@ -105,15 +105,13 @@ extras you want:
 
 ```sh
 # from a checkout of this repository
-uv export --locked --all-extras --no-dev --no-hashes --no-emit-project -o constraints.txt && uv tool install --editable '.[browser]' --constraints constraints.txt
+scripts/install-tool.sh browser
 uv run playwright install chromium         # (in the checkout) Chromium, for the browser downloader
 ```
 
-`uv tool install` doesn't read `uv.lock`, so `--constraints constraints.txt` installs the
-versions udl is tested with (`--all-extras` is right whichever extras you install, since
-constraints only limit versions). The export runs first, so a failed export stops the install;
-`constraints.txt` is a temporary file you can delete afterwards. After `uv.lock` changes, run it
-again.
+`uv tool install` doesn't read `uv.lock` or check a hash. The script does both: it installs the
+versions udl is tested with, each checked against the hash in `uv.lock`, and changes nothing when
+one doesn't match.
 
 | Extra | Adds |
 |---|---|
@@ -121,12 +119,9 @@ again.
 | `postgres` | the `postgres` database plugin (psycopg) |
 | `mongodb` | the `mongodb` database plugin (pymongo) |
 
-Combine extras as `'.[browser,postgres]'`. After you change udl's dependencies or entry points,
-run `uv lock` first, then reinstall with the same two commands and `--reinstall`:
-
-```sh
-uv export --locked --all-extras --no-dev --no-hashes --no-emit-project -o constraints.txt && uv tool install --editable '.[browser]' --constraints constraints.txt --reinstall
-```
+Combine extras as `scripts/install-tool.sh browser,postgres`. The script replaces the udl that is
+installed, so name every extra you use, and each plugin you added with `--with`. Run it again after
+`uv.lock` changes. After you change udl's dependencies or entry points yourself, run `uv lock` first.
 
 `udl plugins list` shows which plugins can run and what is missing for the rest. The http
 downloader can also use `curl` or `wget` when they are installed.

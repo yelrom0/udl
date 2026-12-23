@@ -60,6 +60,8 @@ FETCH_TIMEOUT: Final = 5.0
 REQUEST_CAPACITY: Final = 1024
 PER_ADDRESS_REQUESTS: Final = 20
 CLIENT_SWEEP: Final = timedelta(hours=24)
+SWEEP_INTERVAL: Final = timedelta(hours=1)
+EXPIRED_DEVICE_MEMORY: Final = 1024
 DEVICE_CLIENT: Final = "udl-cli"
 PUBLIC_AUTH_METHOD: Final = "none"
 ALLOWED_SCOPES: Final[tuple[TokenScope, ...]] = ("read", "write")
@@ -68,6 +70,35 @@ NAT64: Final = ipaddress.ip_network("64:ff9b::/96")
 LOCAL_NAT64: Final = ipaddress.ip_network("64:ff9b:1::/48")
 RELAY_ANYCAST: Final = ipaddress.ip_network("192.88.99.0/24")
 _WORKSPACE_PATH = re.compile(r"^/w/([^/]+)/mcp$")
+
+
+def _address_key(address: str) -> str:
+    """The address a rate limit counts: an IPv6 address by its /64, everything else itself."""
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if isinstance(parsed, ipaddress.IPv6Address):
+        if parsed.ipv4_mapped is not None:
+            return str(parsed.ipv4_mapped)
+        return str(ipaddress.ip_network((parsed, 64), strict=False))
+    return str(parsed)
+
+
+def _oldest_of_busiest[Item](
+    entries: Sequence[tuple[str, Item, datetime]],
+) -> Item | None:
+    """The oldest item in the address group holding the most items (ties: the older group)."""
+    groups: dict[str, list[tuple[datetime, Item]]] = {}
+    for key, item, oldest in entries:
+        groups.setdefault(key, []).append((oldest, item))
+    if not groups:
+        return None
+    busiest = min(
+        groups,
+        key=lambda key: (-len(groups[key]), min(at for at, _item in groups[key])),
+    )
+    return min(groups[busiest], key=lambda pair: pair[0])[1]
 
 
 class OAuthError(Exception):
@@ -195,8 +226,6 @@ def is_public_address(value: str) -> bool:
 
 async def resolve_public_addresses(host: str, port: int) -> list[str]:
     """The addresses of `host`; raises OAuthFetchError when any is not public."""
-    import asyncio
-
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -438,9 +467,11 @@ class OAuthServer:
         self._codes: dict[str, AuthorizationCode] = {}
         self._devices: dict[str, DevicePending] = {}
         self._device_codes: dict[str, str] = {}
+        self._expired_devices: dict[str, None] = {}
         self._documents: dict[str, _CachedDocument] = {}
         self._document_fetch_times: dict[str, list[datetime]] = {}
         self._document_in_flight = 0
+        self._last_sweep: datetime | None = None
         self._registration = settings.hub.oauth.registration
 
     # -- metadata -----------------------------------------------------------------------------
@@ -655,12 +686,12 @@ class OAuthServer:
         a grant still uses them."""
         now = self._now()
         cutoff = now - CLIENT_SWEEP
+        granted: set[str] = set()
         for grant in await self._hub.list_records(OAuthGrant, RecordQuery()):
             if grant.refresh_expires_at <= now:
                 await self._hub.delete_record(OAuthGrant, grant.id)
-        granted = {
-            grant.client_id for grant in await self._hub.list_records(OAuthGrant, RecordQuery())
-        }
+            else:
+                granted.add(grant.client_id)
         removed = 0
         for client in await self._hub.list_records(
             OAuthClient, RecordQuery(where={"source": OAuthClientSource.REGISTERED})
@@ -710,7 +741,10 @@ class OAuthServer:
             raise OAuthError(
                 "invalid_client_metadata", "client_name must be 1 to 80 printable characters"
             )
-        await self.sweep_unused_clients()
+        now = self._now()
+        if self._last_sweep is None or now - self._last_sweep >= SWEEP_INTERVAL:
+            self._last_sweep = now
+            await self.sweep_unused_clients()
         client_id = f"udl_oc_{secrets.token_urlsafe(24)}"
         client = OAuthClient(
             client_id=client_id,
@@ -766,17 +800,22 @@ class OAuthServer:
         now = self._now()
         self._prune()
         own = [
-            one for one in self._requests.values() if one.address == address and not one.answered
+            one
+            for one in self._requests.values()
+            if _address_key(one.address) == _address_key(address) and not one.answered
         ]
         if len(own) >= PER_ADDRESS_REQUESTS:
             oldest = min(own, key=lambda one: one.expires_at)
             del self._requests[oldest.id]
         if len(self._requests) >= REQUEST_CAPACITY:
-            raise OAuthError(
-                "temporarily_unavailable",
-                "Too many waiting authorization requests: try again later",
-                429,
+            victim = _oldest_of_busiest(
+                [
+                    (_address_key(one.address), one.id, one.expires_at)
+                    for one in self._requests.values()
+                ]
             )
+            if victim is not None:
+                del self._requests[victim]
         request = AuthorizationRequest(
             id=uuid4(),
             client_id=client.client_id,
@@ -790,7 +829,7 @@ class OAuthServer:
             address=address,
         )
         self._requests[request.id] = request
-        client = await self.note_client_used(client)
+        await self.note_client_used(client)
         return AuthorizeStart(redirect_url=f"/ui/authorize#{request.id}", request_id=request.id)
 
     def _error_redirect(
@@ -874,16 +913,16 @@ class OAuthServer:
     ) -> str:
         request = self._request(request_id)
         client = await self._client(request.client_id, address=address, persist=True)
-        if not client.approved:
-            raise NotAllowed(
-                "An admin must allow this program first",
-                hint="Ask a hub admin to approve this OAuth client, then try again.",
-            )
         if not allow:
             request.answered = True
             self._requests.pop(request.id, None)
             return self._error_redirect(
                 request.redirect_uri, "access_denied", request.state, "The request was refused"
+            )
+        if not client.approved:
+            raise NotAllowed(
+                "An admin must allow this program first",
+                hint="Ask a hub admin to approve this OAuth client, then try again.",
             )
         named = self.workspace_of_resource(request.resource)
         if workspace is None:
@@ -984,6 +1023,12 @@ class OAuthServer:
         for key in [key for key, one in self._devices.items() if one.expires_at <= now]:
             pending = self._devices.pop(key)
             self._device_codes.pop(pending.user_code, None)
+            self._remember_expired_device(key)
+
+    def _remember_expired_device(self, digest: str) -> None:
+        self._expired_devices[digest] = None
+        while len(self._expired_devices) > EXPIRED_DEVICE_MEMORY:
+            self._expired_devices.pop(next(iter(self._expired_devices)))
 
     async def exchange_code(
         self,
@@ -1043,7 +1088,7 @@ class OAuthServer:
         if found.reused:
             await self._hub.delete_record(OAuthGrant, grant.id)
             raise OAuthError("invalid_grant", "This authorization code was already used")
-        client = await self.note_client_used(client)
+        await self.note_client_used(client)
         return response
 
     async def _new_grant(
@@ -1145,7 +1190,7 @@ class OAuthServer:
                 }
             )
             if await self._hub.swap_record(grant, updated):
-                client = await self.note_client_used(client)
+                await self.note_client_used(client)
                 return {
                     "access_token": access,
                     "token_type": "Bearer",
@@ -1273,17 +1318,25 @@ class OAuthServer:
             raise OAuthError("invalid_request", "name must be 1 to 80 printable characters")
         self._prune()
         now = self._now()
-        own = [one for one in self._devices.values() if one.address == address]
+        own = [
+            one
+            for one in self._devices.values()
+            if _address_key(one.address) == _address_key(address)
+        ]
         if len(own) >= PER_ADDRESS_REQUESTS:
             oldest = min(own, key=lambda one: one.expires_at)
             self._devices.pop(oldest.device_hash, None)
             self._device_codes.pop(oldest.user_code, None)
         if len(self._devices) >= REQUEST_CAPACITY:
-            raise OAuthError(
-                "temporarily_unavailable",
-                "Too many waiting device requests: try again later",
-                429,
+            victim = _oldest_of_busiest(
+                [
+                    (_address_key(one.address), one.device_hash, one.expires_at)
+                    for one in self._devices.values()
+                ]
             )
+            if victim is not None:
+                dropped = self._devices.pop(victim)
+                self._device_codes.pop(dropped.user_code, None)
         user_code = _new_user_code()
         while user_code in self._device_codes:
             user_code = _new_user_code()
@@ -1372,7 +1425,9 @@ class OAuthServer:
         digest = hash_token(device_code)
         pending = self._devices.get(digest)
         if pending is None:
-            raise OAuthError("expired_token", "This device code has expired or is unknown")
+            if digest in self._expired_devices:
+                raise OAuthError("expired_token", "This device code has expired")
+            raise OAuthError("invalid_grant", "Unknown device code")
         if pending.denied:
             self._devices.pop(digest, None)
             self._device_codes.pop(pending.user_code, None)
@@ -1395,6 +1450,7 @@ class OAuthServer:
         pending.issued = True
         self._devices.pop(digest, None)
         self._device_codes.pop(pending.user_code, None)
+        self._remember_expired_device(digest)
         tokens = AccessTokens(self._hub, clock=self._clock)
         try:
             issued = await tokens.issue(

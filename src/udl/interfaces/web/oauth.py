@@ -3,6 +3,7 @@ device authorization and the device-code page's own endpoints."""
 
 from __future__ import annotations
 
+import html
 from datetime import timedelta
 from typing import Final
 from uuid import UUID
@@ -124,7 +125,7 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
             start = await server.authorize(params, address=address)
         except OAuthClientError as error:
             return HTMLResponse(
-                f"<!doctype html><html><body><p>{error.message}</p></body></html>",
+                f"<!doctype html><html><body><p>{html.escape(error.message)}</p></body></html>",
                 400,
                 headers=_NO_STORE,
             )

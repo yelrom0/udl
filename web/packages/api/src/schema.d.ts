@@ -5610,7 +5610,7 @@ export interface components {
          * @description A stable, machine-readable code for each error type.
          * @enum {string}
          */
-        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand";
+        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy";
         /**
          * ErrorInfo
          * @description A UDLError as data, for API / MCP responses and --json output.
@@ -7286,6 +7286,8 @@ export interface components {
              * @default 50
              */
             max_active_runtimes: number;
+            /** @description OAuth client registration settings. */
+            oauth?: components["schemas"]["OAuthSettings"];
             /**
              * Public Url
              * @description The URL other machines reach this hub at (devices, OAuth and passkeys).
@@ -8502,6 +8504,30 @@ export interface components {
          * @enum {string}
          */
         NoteKind: "progress" | "decision" | "finding" | "review" | "system";
+        /**
+         * OAuthRegistration
+         * @description How a stranger may register an OAuth client on this hub.
+         * @enum {string}
+         */
+        OAuthRegistration: "open" | "admin_approval" | "closed";
+        /**
+         * OAuthSettings
+         * @description The `[hub.oauth]` table: whether remote MCP authorization is on, and how clients may
+         *     register.
+         */
+        OAuthSettings: {
+            /**
+             * Enabled
+             * @description Whether the hub's remote MCP OAuth authorization server is on (off by default).
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * @description Whether registration is open, needs an admin's approval, or is closed.
+             * @default open
+             */
+            registration: components["schemas"]["OAuthRegistration"];
+        };
         /**
          * OnePasswordSettings
          * @description The [secrets.onepassword] table: whether udl reads secrets from 1Password, which vaults it

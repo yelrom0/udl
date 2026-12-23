@@ -34,10 +34,10 @@ type UserHandle = Annotated[str, StringConstraints(pattern=USER_HANDLE_PATTERN)]
 INVITE_LIFETIME = timedelta(days=7)
 """How long an invitation works."""
 
-OAUTH_ACCESS_PREFIX: Final = "udl_oat_"  # noqa: S105 - (a prefix, not a key)
+OAUTH_ACCESS_PREFIX: Final = "udl_oat_"
 """What every OAuth access token starts with."""
 
-OAUTH_REFRESH_PREFIX: Final = "udl_ort_"  # noqa: S105 - (a prefix, not a key)
+OAUTH_REFRESH_PREFIX: Final = "udl_ort_"
 """What every OAuth refresh token starts with: `udl_ort_<family>.<secret>`."""
 
 TOKEN_PREFIX: Final = "udl_pat_"  # noqa: S105 - (a prefix, not a key)

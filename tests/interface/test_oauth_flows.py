@@ -34,7 +34,7 @@ from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
-from udl.people.oauth_server import OAuthError, OAuthFetchError, OAuthServer
+from udl.people.oauth_server import OAuthClientError, OAuthError, OAuthFetchError, OAuthServer
 from udl.people.records import (
     AccessToken,
     Membership,
@@ -554,6 +554,22 @@ async def test_authorize_unknown_client_or_redirect_is_an_error_page_never_a_red
         assert other_port.headers["location"].startswith("/ui/authorize#")
 
 
+async def test_an_authorize_error_message_is_html_escaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        server: OAuthServer = app.state.oauth_server
+
+        async def refuse(params: Mapping[str, str], *, address: str = "") -> None:
+            raise OAuthClientError("<script>alert(1)</script>")
+
+        monkeypatch.setattr(server, "authorize", refuse)
+        response = await client.get("/oauth/authorize")
+        assert response.status_code == 400
+        assert "<script>alert(1)</script>" not in response.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in response.text
+
+
 async def test_exchange_requires_the_verifier_redirect_and_resource(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, _clock, app):
         hub = _hub(app)
@@ -1049,6 +1065,27 @@ async def test_admin_approval_holds_for_a_registered_client(tmp_path: Path) -> N
         assert call.status_code == 401
 
 
+async def test_declining_an_unapproved_client_redirects_with_access_denied(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, registration="admin_approval") as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "alice")
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client, client_id=client_id, verifier=verifier, challenge=challenge
+        )
+        assert start.status_code == 302
+        request_id = start.headers["location"].split("#", 1)[1]
+        refused = await _approve(client, app, user, request_id=request_id, allow=False)
+        assert refused.status_code == 200, refused.text
+        redirect = str(refused.json()["redirect_to"])
+        query = parse_qs(urlsplit(redirect).query)
+        assert query["error"] == ["access_denied"]
+        assert query["state"] == ["abc"]
+
+
 async def test_authorization_code_lives_sixty_seconds(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, clock, app):
         hub = _hub(app)
@@ -1345,7 +1382,30 @@ async def test_device_route_errors(tmp_path: Path) -> None:
                 "device_code": "unknown",
             },
         )
-        assert unknown.json()["error"] == "expired_token"
+        assert unknown.json()["error"] == "invalid_grant"
+
+
+async def test_an_expired_device_code_stays_expired_token_while_remembered(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, clock, _app):
+        started = await client.post(
+            "/oauth/device_authorization",
+            data={"client_id": "udl-cli", "scope": "read", "name": "old"},
+        )
+        assert started.status_code == 200, started.text
+        device_code = started.json()["device_code"]
+        await clock.advance(timedelta(minutes=10, seconds=1))
+        expired = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "client_id": "udl-cli",
+                "device_code": device_code,
+            },
+        )
+        assert expired.status_code == 400
+        assert expired.json()["error"] == "expired_token"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1483,6 +1543,32 @@ async def test_a_client_with_a_grant_survives_the_sweep_and_expired_grants_are_s
         assert await hub.list_records(OAuthGrant, RecordQuery()) == []
 
 
+async def test_registration_sweeps_at_most_once_an_hour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, clock, app):
+        server: OAuthServer = app.state.oauth_server
+        calls = 0
+        original = server.sweep_unused_clients
+
+        async def counted() -> int:
+            nonlocal calls
+            calls += 1
+            return await original()
+
+        monkeypatch.setattr(server, "sweep_unused_clients", counted)
+        await _register(client, name="one")
+        assert calls == 1
+        await _register(client, name="two")
+        assert calls == 1
+        await clock.advance(timedelta(minutes=59, seconds=59))
+        await _register(client, name="three")
+        assert calls == 1
+        await clock.advance(timedelta(seconds=2))
+        await _register(client, name="four")
+        assert calls == 2
+
+
 async def test_authorize_and_device_start_are_limited_per_address(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, clock, _app):
         client_id = await _register(client)
@@ -1512,7 +1598,7 @@ async def test_authorize_and_device_start_are_limited_per_address(tmp_path: Path
         assert refused_device.status_code == 429, refused_device.text
 
 
-async def test_waiting_requests_are_capped_per_address_and_refuse_when_full(
+async def test_waiting_requests_are_capped_per_address_and_evict_from_the_busiest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import udl.people.oauth_server as module
@@ -1539,12 +1625,69 @@ async def test_waiting_requests_are_capped_per_address_and_refuse_when_full(
         monkeypatch.setattr(module, "REQUEST_CAPACITY", 2)
         server._requests.clear()  # pyright: ignore[reportPrivateUsage]
         first = await server.authorize(params, address="10.0.0.1")
-        second = await server.authorize(params, address="10.0.0.2")
-        with pytest.raises(OAuthError) as error:
-            await server.authorize(params, address="10.0.0.3")
-        assert error.value.status == 429
-        assert first.request_id in server._requests  # pyright: ignore[reportPrivateUsage]
+        second = await server.authorize(params, address="10.0.0.1")
+        third = await server.authorize(params, address="10.0.0.2")
+        assert first.request_id not in server._requests  # pyright: ignore[reportPrivateUsage]
         assert second.request_id in server._requests  # pyright: ignore[reportPrivateUsage]
+        assert third.request_id in server._requests  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_ipv6_addresses_are_counted_by_their_64_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import udl.people.oauth_server as module
+
+    async with hub_client(tmp_path) as (client, _clock, app):
+        _hub(app)
+        await _add_user(_hub(app), "ada")
+        client_id = await _register(client)
+        _verifier, challenge = _pkce()
+        server: OAuthServer = app.state.oauth_server
+        params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": "http://localhost:12345/callback",
+            "state": "abc",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": f"{ORIGIN}/w/acme/mcp",
+            "scope": "read write",
+        }
+        for index in range(25):
+            await server.authorize(params, address=f"2001:db8:1:2::{index + 1}")
+        assert len(server._requests) == 20  # pyright: ignore[reportPrivateUsage]
+        monkeypatch.setattr(module, "REQUEST_CAPACITY", 2)
+        server._requests.clear()  # pyright: ignore[reportPrivateUsage]
+        first = await server.authorize(params, address="2001:db8:1:2::1")
+        second = await server.authorize(params, address="2001:db8:1:2::2")
+        third = await server.authorize(params, address="2001:db8:1:3::1")
+        assert first.request_id not in server._requests  # pyright: ignore[reportPrivateUsage]
+        assert second.request_id in server._requests  # pyright: ignore[reportPrivateUsage]
+        assert third.request_id in server._requests  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_device_requests_evict_from_the_busiest_address_when_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import udl.people.oauth_server as module
+
+    async with hub_client(tmp_path) as (_client, _clock, app):
+        _hub(app)
+        await _add_user(_hub(app), "ada")
+        server: OAuthServer = app.state.oauth_server
+        monkeypatch.setattr(module, "REQUEST_CAPACITY", 2)
+        first = await server.device_authorization(
+            client_id="udl-cli", scope="read", name="one", address="10.0.0.1"
+        )
+        second = await server.device_authorization(
+            client_id="udl-cli", scope="read", name="two", address="10.0.0.1"
+        )
+        third = await server.device_authorization(
+            client_id="udl-cli", scope="read", name="three", address="10.0.0.2"
+        )
+        assert first["user_code"] not in server._device_codes  # pyright: ignore[reportPrivateUsage]
+        assert second["user_code"] in server._device_codes  # pyright: ignore[reportPrivateUsage]
+        assert third["user_code"] in server._device_codes  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_document_fetches_are_limited_per_address_and_at_once(
@@ -1758,6 +1901,20 @@ async def test_bad_input_answers_below_500_and_the_challenge_header_is_encoded(
         assert "\r" not in header
         assert "\n" not in header
         assert "%0D%0A" in header
+
+
+async def test_a_refused_oauth_access_token_challenge_says_invalid_token(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, _app):
+        refused = await client.post(
+            "/mcp",
+            json=INITIALIZE,
+            headers={**MCP_HEADERS, "Authorization": "Bearer udl_oat_unknown"},
+        )
+        assert refused.status_code == 401
+        assert 'error="invalid_token"' in refused.headers["www-authenticate"]
+        plain = await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+        assert plain.status_code == 401
+        assert 'error="invalid_token"' not in plain.headers["www-authenticate"]
 
 
 class _FailingFetcher:
