@@ -125,6 +125,9 @@ BACKOFF: Final = timedelta(seconds=30)
 PRUNE_EVERY: Final = timedelta(hours=6)
 """How often the transcripts older than `session_days` are forgotten (and once at start-up)."""
 
+SWITCH_WINDOW: Final = timedelta(hours=1)
+"""How long the alternation guard counts a task's model switches (44.1)."""
+
 type Preparing = Callable[[stored.Task, stored.Agent], Awaitable[stored.Task]]
 """What makes a task's worktree: the task, with its branch and path, or a refusal."""
 type Releasing = Callable[[stored.Task], Awaitable[stored.Task]]
@@ -1022,9 +1025,10 @@ class Dispatcher:
             if session.limited_until is None or session.limited_until > self._clock.now():
                 recent = await self._recent_switches(agent, session.task)
                 if len(recent) > len(agent.fallbacks) + 1:
-                    until = min(
-                        one.switched_at for one in recent if one.switched_at is not None
-                    ) + timedelta(hours=1)
+                    until = (
+                        min(one.switched_at for one in recent if one.switched_at is not None)
+                        + SWITCH_WINDOW
+                    )
                     await self._guard_wait(session, until)
                     return None
                 current_model = session.model or agent.model
@@ -1271,7 +1275,7 @@ class Dispatcher:
             if one.task == task_key
             and one.switched_from
             and one.switched_at is not None
-            and one.switched_at > now - timedelta(hours=1)
+            and one.switched_at > now - SWITCH_WINDOW
         ]
 
     async def _guard_wait(self, session: stored.AgentSession, until: datetime) -> None:
@@ -1303,9 +1307,10 @@ class Dispatcher:
         if isinstance(picked, models.Wait) or picked.model == old_model:
             return None, None
         if len(recent) > len(agent.fallbacks) + 1:
-            until = min(
-                one.switched_at for one in recent if one.switched_at is not None
-            ) + timedelta(hours=1)
+            until = (
+                min(one.switched_at for one in recent if one.switched_at is not None)
+                + SWITCH_WINDOW
+            )
             current = await sessions.session(session.id)
             if current is not None and current.state is not SessionState.ENDED:
                 current = await sessions.save_session(

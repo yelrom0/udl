@@ -74,6 +74,7 @@ from udl.plugins.runners.base import (
     TurnReason,
     Usage,
 )
+from udl.plugins.runners.manage import ListRunnersRequest
 
 SCRIPT: dict[str, list[Turn]] = {}
 """The scripted turns, by model (a list consumed in order)."""
@@ -381,6 +382,35 @@ async def test_when_every_model_is_out_it_waits_until_the_earliest_then_carries_
     await run_ticks(service, clock, ticks=3, step=timedelta(minutes=25))
     assert len(PROMPTS) >= 3
     assert PROMPTS[2][0] == "two"
+
+
+async def test_a_402_without_fallbacks_waits_and_does_not_mark_the_harness_limited(
+    service: UDLService,
+) -> None:
+    """(44.1: a 402 is one account's credit at one provider: the agent waits on its model's
+    outage, and the harness is not said to be out of quota as a whole.)"""
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    found = await agents.agent(AGENT)
+    assert found is not None
+    await agents.save_agent(found.model_copy(update={"fallbacks": []}))
+    clock = FakeClock()
+    SCRIPT["one"] = [gone_turn("no credit")]
+
+    await run_ticks(service, clock, ticks=3)
+
+    sessions = await sessions_of(service)
+    assert len(sessions) == 1
+    assert sessions[0].state is SessionState.LIMITED
+    assert sessions[0].limited_until is not None
+    outages = await ModelOutageRecords(records).outages(AGENT)
+    assert [(one.model, one.until) for one in outages] == [("one", sessions[0].limited_until)]
+    assert len(PROMPTS) == 1
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    listed = await app.harnesses.all(ListRunnersRequest(host="local"))
+    [fake] = [one for one in listed.items if one.runner == "fake"]
+    assert fake.health.limited_until is None
 
 
 async def test_an_agent_with_no_fallbacks_and_no_time_tries_again_after_the_retry(

@@ -1571,3 +1571,18 @@ async def test_a_payment_required_status_is_model_gone(service: FakeOpenCode) ->
 
     assert isinstance(events[0], RunnerFailed)
     assert events[0].model_gone is True
+
+
+async def test_a_404_from_opencode_s_own_api_is_not_model_gone(service: FakeOpenCode) -> None:
+    """A 404 about a path or session is the service's own answer, never a provider's answer
+    about a model inside an execution's log (44.1)."""
+    runner = _runner(service, FakeShell())
+    session = await runner.start(SPEC)
+    service.sessions.pop(session.id)
+
+    events = await _turn(runner, session)
+
+    assert not any(isinstance(event, RunnerFailed) and event.model_gone for event in events)
+    assert isinstance(events[-1], TurnEnded)
+    assert events[-1].reason is TurnReason.ERROR
+    assert "404" in (events[-1].text or "")

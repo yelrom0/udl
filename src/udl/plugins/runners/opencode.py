@@ -1015,6 +1015,8 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
                 RunnerLimited(until=until, message=text),
                 TurnEnded(reason=TurnReason.LIMITED, text=text),
             ]
+        # (402: one account's credit at one provider, not OpenCode's whole quota; 404: the
+        # provider's answer inside the execution's log, never OpenCode's own about a path.)
         if failure.status in (402, 404) or says_model_gone(text):
             return [
                 RunnerFailed(message=text, model_gone=True),
