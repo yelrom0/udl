@@ -784,13 +784,30 @@ async def test_a_path_parameter_is_not_guessed_from_another_field() -> None:
     assert "/things/x" not in seen
 
 
-async def test_a_read_timeout_says_the_hub_may_have_done_it() -> None:
+@pytest.mark.parametrize(
+    ("error_type", "phrase"),
+    [
+        (httpx.ConnectError, "Could not reach"),
+        (httpx.ConnectTimeout, "Could not reach"),
+        (httpx.PoolTimeout, "Could not reach"),
+        (httpx.ProxyError, "Could not reach"),
+        (httpx.UnsupportedProtocol, "Could not reach"),
+        (httpx.ReadTimeout, "may have done"),
+        (httpx.ReadError, "may have done"),
+        (httpx.WriteTimeout, "may have done"),
+        (httpx.WriteError, "may have done"),
+        (httpx.RemoteProtocolError, "may have done"),
+    ],
+)
+async def test_a_connection_error_says_whether_the_hub_may_have_done_it(
+    error_type: type[httpx.HTTPError], phrase: str
+) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/openapi.json":
             return httpx.Response(
                 200, json={"paths": {"/status": {"get": {"operationId": "get_status"}}}}
             )
-        raise httpx.ReadTimeout("", request=request)
+        raise error_type("")
 
     service = RemoteService(
         RemoteHub(name="prod", url="https://hub.example.com"),
@@ -800,8 +817,7 @@ async def test_a_read_timeout_says_the_hub_may_have_done_it() -> None:
     async with service:
         with pytest.raises(UDLError) as caught:
             await service.call("get_status", {})
-    assert "did not answer in time" in caught.value.message
-    assert "may still have done" in caught.value.message
+    assert phrase in caught.value.message
 
 
 async def test_check_token_does_not_change_the_services_workspace() -> None:
@@ -839,8 +855,13 @@ def test_a_typed_token_is_stripped(monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
     from types import SimpleNamespace
 
+    import typer
+
     from udl.interfaces.cli.commands import remote as remote_commands
 
+    def fake_prompt(*args: object, **kwargs: object) -> str:
+        return "  secret-token  "
+
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr(remote_commands.typer, "prompt", lambda *args, **kwargs: "  secret-token  ")
+    monkeypatch.setattr(typer, "prompt", fake_prompt)
     assert remote_commands._read_token() == "secret-token"  # pyright: ignore[reportPrivateUsage]

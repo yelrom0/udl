@@ -362,16 +362,23 @@ class RemoteService:
                 headers=self._request_headers(auth=auth, workspace=workspace),
                 follow_redirects=False,
             )
-        except httpx.ReadTimeout as e:
-            raise UDLError(
-                f"Hub {self.name!r} at {self.url} did not answer in time; it may still have "
-                "done the operation, so check before running it again",
-                hint="Check that the hub is running and what it did, before trying again.",
-            ) from e
-        except httpx.HTTPError as e:
+        except (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.PoolTimeout,
+            httpx.ProxyError,
+            httpx.UnsupportedProtocol,
+        ) as e:
             raise UDLError(
                 f"Could not reach hub {self.name!r} at {self.url}: {e}",
                 hint="Check that the hub is running and that the address is right.",
+            ) from e
+        except httpx.HTTPError as e:
+            raise UDLError(
+                f"Hub {self.name!r} at {self.url} failed after the request was sent "
+                f"({type(e).__name__}); it may have done the operation, so check before running "
+                "it again",
+                hint="Check that the hub is running and what it did, before trying again.",
             ) from e
         if 300 <= response.status_code < 400:
             location = response.headers.get("location", "another address")
