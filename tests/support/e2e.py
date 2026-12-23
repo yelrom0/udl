@@ -22,10 +22,8 @@ own (8765, `udl serve`'s default), where the developer's udl may be answering.
 
 # System Imports
 import asyncio
-import hashlib
 import json
 import os
-import secrets
 import signal
 import socket
 import sqlite3
@@ -113,14 +111,6 @@ class Said(BaseModel):
     """What the bot says."""
     login: str = "claude"
     """Who says it (a bot's login)."""
-
-
-class InviteAsked(BaseModel):
-    """What a hub test asks the control to make: an invitation for an email address."""
-
-    email: str = "bob@example.com"
-    workspace: str = "default"
-    role: str = "member"
 
 
 class ProjectAsked(BaseModel):
@@ -245,55 +235,6 @@ def write_config(root: Path, port: int, *, hub: bool = False) -> Path:
         text += HUB_CONFIG.format(root=root, port=port)
     path.write_text(text)
     return path
-
-
-def create_invite(
-    root: Path,
-    *,
-    email: str = "bob@example.com",
-    workspace: str = "default",
-    role: str = "member",
-) -> dict[str, str]:
-    """Make an invitation in a hub's records (32.4's people pages), with the token to redeem it."""
-    from udl.config import DBConnectionConfig, DBSettings
-    from udl.db.manager import DBManager, DBRole
-    from udl.db.records import RecordQuery
-    from udl.hub.records import Workspace
-    from udl.people.records import Invite, Role
-    from udl.plugins.registry import PluginRegistry
-
-    token = secrets.token_urlsafe(24)
-    connection = DBConnectionConfig(
-        name="hub",
-        plugin="sqlite",
-        url=f"sqlite:///{root / 'hub.db'}",
-        primary=True,
-    )
-    manager = DBManager(
-        DBSettings(connections=[connection]),
-        PluginRegistry.discover(builtin_only=True),
-        role=DBRole.HUB,
-    )
-
-    async def seed() -> None:
-        async with manager:
-            found = await manager.list_records(
-                Workspace, RecordQuery(where={"name": workspace}, limit=1)
-            )
-            if not found:
-                await manager.upsert_record(Workspace(name=workspace))
-            await manager.upsert_record(
-                Invite(
-                    workspace=workspace,
-                    role=Role(role),
-                    email=email,
-                    token_hash=hashlib.sha256(token.encode()).hexdigest(),
-                    created_by="admin",
-                )
-            )
-
-    asyncio.run(seed())
-    return {"token": token, "email": email, "workspace": workspace, "role": role}
 
 
 def create_project(
@@ -507,18 +448,6 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
                     control.script(*_AI.validate_python(body))
                 elif path == "/turns":
                     control.script_turns(list(_TURNS.validate_python(body)))
-                elif path == "/invite":
-                    if control.hub_root is None:
-                        raise ValueError("this control has no hub")
-                    asked = InviteAsked.model_validate(body if body is not None else {})
-                    made = create_invite(
-                        control.hub_root,
-                        email=asked.email,
-                        workspace=asked.workspace,
-                        role=asked.role,
-                    )
-                    self.answer(200, made)
-                    return
                 elif path == "/project":
                     if control.hub_root is None:
                         raise ValueError("this control has no hub")

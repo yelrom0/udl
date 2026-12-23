@@ -1291,6 +1291,7 @@ class OAuthServer:
             user_id=user.id,
             hub_admin=user.hub_admin,
             scopes=frozenset(grant.scopes),
+            workspaces=frozenset({str(grant.workspace)}),
             workspace=str(grant.workspace),
             via=None,
             credential=grant.client_id,

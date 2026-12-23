@@ -37,6 +37,7 @@ from udl.interfaces.cli.commands import (
     fetch,
     hosts,
     hub,
+    people,
     probe,
     remote,
     secrets,
@@ -250,6 +251,10 @@ app.add_typer(system.plugins, name="plugins")
 app.add_typer(system.config, name="config")
 app.add_typer(hub.app, name="hub")
 app.add_typer(workspaces.app, name="workspaces")
+app.command("me")(people.me)
+app.add_typer(people.users, name="users")
+app.add_typer(people.tokens, name="tokens")
+app.add_typer(people.sessions, name="sessions")
 app.command("serve")(servers.serve)
 app.command("mcp")(servers.mcp)
 app.command("login")(remote.login)
