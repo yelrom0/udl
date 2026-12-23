@@ -49,6 +49,7 @@ from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_hub_routes, add_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
+from udl.interfaces.body_limit import BodyLimit
 from udl.interfaces.mcp.server import create_server
 from udl.interfaces.proxy import ForwardedHeaders
 from udl.interfaces.security import (
@@ -94,6 +95,8 @@ _STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.CHALLENGE_REQUIRED: 409,  # (an anti-bot check waits for the user)
     ErrorCode.PROVIDER_UNAVAILABLE: 503,  # (an AI provider does not answer)
     ErrorCode.RATE_LIMITED: 429,  # (too many sign-in attempts)
+    ErrorCode.REQUEST_TOO_LARGE: 413,
+    ErrorCode.SERVER_BUSY: 503,
 }
 
 _LOCAL_HOSTS: Final = frozenset({"localhost"})
@@ -281,6 +284,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.add_middleware(ForwardedHeaders, trusted_proxies=settings.hub.trusted_proxies)
     if is_local(settings.api.host) or (settings.hub.enabled and public_host is not None):
         app.add_middleware(LocalHostsOnly, public_host=public_host)
+    app.add_middleware(BodyLimit)
     return app
 
 
