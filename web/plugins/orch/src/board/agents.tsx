@@ -1,5 +1,5 @@
 import type { UIContext } from "@udl/ui-sdk";
-import { type Agent, POINTS, type Progress, type Task } from "../model";
+import { type Agent, POINTS, type Progress, switchedNote, type Task } from "../model";
 import { Section } from "../sections";
 import { carry, carrying, drop, reordered, taskOf } from "./drops";
 
@@ -57,7 +57,8 @@ function Column({
 		const size = tasks.find((task) => task.key === entry.key)?.size ?? null;
 		return sum + (size === null ? 0 : POINTS[size]);
 	}, 0);
-	const hours = hoursOf(points, progress, agent.model);
+	const currentModel = agent.current_model || agent.model;
+	const hours = hoursOf(points, progress, currentModel);
 	return (
 		<section
 			aria-label={agent.name}
@@ -81,6 +82,12 @@ function Column({
 				<span className="font-medium text-sm">{agent.name}</span>
 				<span className="text-xs opacity-60">{agent.status}</span>
 			</div>
+			<p className="flex flex-wrap gap-1 text-xs opacity-70">
+				<span>{currentModel}</span>
+				{agent.switched_from !== "" && (
+					<span>{switchedNote(agent.switched_from, agent.outages)}</span>
+				)}
+			</p>
 			<p className="text-xs opacity-70">
 				{hours === null ? `${points} points` : `${points} points · ${hours} h`}
 			</p>

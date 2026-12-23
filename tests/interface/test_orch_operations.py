@@ -78,6 +78,7 @@ CATALOGUE: Final[dict[str, tuple[str, ...]]] = {
     "orch_list_agents": ("orch", "agents"),
     "orch_get_agent": ("orch", "agents", "show"),
     "orch_set_agent": ("orch", "agents", "set"),
+    "orch_clear_outage": ("orch", "agents", "clear-outage"),
     "orch_delete_agent": ("orch", "agents", "rm"),
     "orch_pause_agent": ("orch", "agents", "pause"),
     "orch_resume_agent": ("orch", "agents", "resume"),
@@ -153,12 +154,65 @@ async def test_the_api_route_is_there(harness: Harness, name: str) -> None:
     assert route["operationId"] == name
 
 
-@pytest.mark.parametrize("name", sorted(CATALOGUE))
+@pytest.mark.parametrize(
+    "name",
+    # (44.2: clear_outage is a person's own button and CLI, never an agent's MCP tool.)
+    sorted(name for name in CATALOGUE if name != "orch_clear_outage"),
+)
 async def test_the_mcp_tool_is_there(harness: Harness, name: str) -> None:
     async with mcp_client_for(harness) as client:
         tools = {tool.name for tool in (await client.list_tools()).tools}
 
     assert name in tools
+
+
+def test_the_cli_sets_and_shows_an_agent_s_fallback_models(with_a_project: Harness) -> None:
+    """(44.2: `udl orch agents set --fallback A --fallback B` keeps the order, and show reads
+    the model it is on, what it switched from and its outages.)"""
+
+    async def seed(db: DBManager) -> object:
+        until = datetime.now(UTC) + timedelta(hours=2)
+        await db.upsert_record(
+            Agent(
+                name="boss",
+                title="Boss",
+                runner="fake",
+                model="one",
+                fallbacks=["two", "three"],
+            )
+        )
+        return await db.upsert_record(
+            ModelOutage(agent="boss", model="one", until=until, why="out", since=datetime.now(UTC))
+        )
+
+    with_a_project.seed(seed)
+    set_result = CLI(with_a_project)(
+        "orch",
+        "agents",
+        "set",
+        "--name",
+        "boss",
+        "--title",
+        "Boss",
+        "--runner",
+        "fake",
+        "--model",
+        "one",
+        "--fallback",
+        "two",
+        "--fallback",
+        "three",
+        "--json",
+    )
+    assert set_result.exit_code == 0, set_result.output
+    assert json.loads(set_result.stdout)["fallbacks"] == ["two", "three"]
+
+    shown = CLI(with_a_project)("orch", "agents", "show", "boss", "--json")
+    assert shown.exit_code == 0, shown.output
+    answer = json.loads(shown.stdout)
+    assert answer["current_model"] == "one"
+    assert answer["switched_from"] == ""
+    assert [one["model"] for one in answer["outages"]] == ["one"]
 
 
 def test_the_cli_clears_an_outage(with_a_project: Harness) -> None:
@@ -336,6 +390,7 @@ TAKEN: Final = ("queue", "add", "26.1", "--agent", "boss")
         ("orch_list_agents", (), ("agents",)),
         ("orch_get_agent", (AN_AGENT,), ("agents", "show", "boss")),
         ("orch_set_agent", (), AN_AGENT),
+        ("orch_clear_outage", (AN_AGENT,), ("agents", "clear-outage", "boss")),
         ("orch_delete_agent", (AN_AGENT,), ("agents", "rm", "boss")),
         ("orch_pause_agent", (AN_AGENT,), ("agents", "pause", "boss")),
         (

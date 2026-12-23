@@ -6,7 +6,7 @@ import { agentCrumbs } from "../crumbs";
 import { counted } from "../format";
 import { useAgent, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
-import type { AgentUsage } from "../model";
+import { type AgentUsage, switchedNote } from "../model";
 import { Page, Said } from "../page";
 import { Contents, entryOf, Section } from "../sections";
 import { AgentEditor } from "./editor";
@@ -122,7 +122,9 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 							{[agent.runner, currentModel, agent.host].filter((one) => one !== "").join(" · ")}
 						</span>
 						{info.switched_from !== "" && (
-							<span className="text-xs opacity-70">{`switched from ${info.switched_from}`}</span>
+							<span className="text-xs opacity-70">
+								{switchedNote(info.switched_from, info.outages)}
+							</span>
 						)}
 						<span className="text-xs opacity-60">{`reports to ${whereOf(agents, agent.name)}`}</span>
 					</div>
@@ -211,7 +213,9 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 										}}
 										type="button"
 									>
-										Clear
+										{outage.model === agent.model || outage.model === info.switched_from
+											? "Try the first choice again"
+											: `Try ${outage.model} again`}
 									</button>
 								</div>
 							))}

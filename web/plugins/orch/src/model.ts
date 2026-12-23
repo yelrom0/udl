@@ -287,6 +287,9 @@ export interface Agent {
 	readonly role: string;
 	readonly status: string;
 	readonly model: string;
+	readonly current_model: string;
+	readonly switched_from: string;
+	readonly outages: readonly ModelOutage[];
 	readonly queue: readonly QueueEntry[];
 	readonly reports: readonly string[];
 }
@@ -474,6 +477,18 @@ export interface ModelOutage {
 	readonly until: string;
 	readonly why: string;
 	readonly since: string;
+}
+
+/** What to say when an agent is on another model (44.2): `instead of <first choice> until
+ * <time>`, with the time it comes back when the first choice is still out. */
+export function switchedNote(switchedFrom: string, outages: readonly ModelOutage[]): string {
+	if (switchedFrom === "") {
+		return "";
+	}
+	const outage = outages.find((one) => one.model === switchedFrom);
+	return outage === undefined
+		? `instead of ${switchedFrom}`
+		: `instead of ${switchedFrom} until ${new Date(outage.until).toLocaleString()}`;
 }
 
 /** An agent, with what its page draws: its status, its session, its queue and its reports. */
@@ -753,6 +768,9 @@ function agentOf(value: JsonValue): Agent {
 		role: asText(agent.role),
 		status: asText(info.status),
 		model: asText(agent.model),
+		current_model: asText(info.current_model),
+		switched_from: asText(info.switched_from),
+		outages: asArray(info.outages).map(modelOutageOf),
 		queue: asArray(info.queue).map(queueEntryOf),
 		reports: asArray(info.reports).map((one) => asText(one)),
 	};

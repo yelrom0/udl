@@ -1349,7 +1349,7 @@ class Orch(AppPlugin[OrchSettings]):
                 "set_agent",
                 title="Create or edit an agent",
                 hints=OperationHints(admin=True, idempotent=True),
-                cli=CLISpec(path=(*_AGENTS, "set")),
+                cli=CLISpec(path=(*_AGENTS, "set"), options={"fallbacks": "--fallback"}),
             ),
             cls.operation(
                 "clear_outage",

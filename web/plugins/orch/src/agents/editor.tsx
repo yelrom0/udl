@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { useRunners } from "../hooks";
 import { messageOf } from "../json";
 import type { AgentDetail, Powers } from "../model";
+import { FallbackList } from "./fallbacks";
 
 /** What the editor is given: the agent it changes (null: a new one), and what to do when it is
  * saved or put away. The harnesses it offers are its own read (`orch_list_runners`). */
@@ -60,7 +61,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 	const [runner, setRunner] = useState(agent?.runner ?? NEW.runner);
 	const [host, setHost] = useState(agent?.host ?? NEW.host);
 	const [model, setModel] = useState(agent?.model ?? NEW.model);
-	const [fallbacks, setFallbacks] = useState((agent?.fallbacks ?? NEW.fallbacks).join("\n"));
+	const [fallbacks, setFallbacks] = useState<readonly string[]>(agent?.fallbacks ?? NEW.fallbacks);
 	const [role, setRole] = useState(agent?.role ?? NEW.role);
 	const [brief, setBrief] = useState(agent?.brief ?? NEW.brief);
 	const [powers, setPowers] = useState<Powers>(agent?.manages ?? NEW.manages);
@@ -81,10 +82,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 				runner,
 				host,
 				model,
-				fallbacks: fallbacks
-					.split(/[\n,]+/)
-					.map((one) => one.trim())
-					.filter((one) => one !== ""),
+				fallbacks: fallbacks.filter((one) => one !== model),
 				role,
 				brief,
 				manages: {
@@ -212,7 +210,9 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 						className="select select-bordered select-sm"
 						id={`${id}-model`}
 						onChange={(event) => {
-							setModel(event.target.value);
+							const next = event.target.value;
+							setModel(next);
+							setFallbacks((current) => current.filter((one) => one !== next));
 						}}
 						value={model}
 					>
@@ -229,19 +229,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 						)}
 					</select>
 				</label>
-				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-fallbacks`}>
-					Fallback models
-					<textarea
-						aria-label="Fallback models"
-						className="textarea textarea-bordered textarea-sm min-h-20 font-mono"
-						id={`${id}-fallbacks`}
-						onChange={(event) => {
-							setFallbacks(event.target.value);
-						}}
-						placeholder="One model id per line, in the order to try them"
-						value={fallbacks}
-					/>
-				</label>
+				<FallbackList models={models} onChange={setFallbacks} primary={model} value={fallbacks} />
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-role`}>
 					Role
 					<select

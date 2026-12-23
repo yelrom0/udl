@@ -253,7 +253,8 @@ test("an agent's fallback models are edited on its page and kept in order (44.2)
 
 	await page.getByRole("button", { name: "Edit" }).click();
 	const form = page.getByRole("form", { name: `Edit ${agent}` });
-	await form.getByLabel("Fallback models").fill("two\nthree");
+	await form.getByLabel("Fallback models").selectOption("sonnet");
+	await form.getByLabel("Fallback models").selectOption("haiku");
 	await form.getByRole("button", { name: "Save" }).click();
 	await expect(form).toHaveCount(0, { timeout: 15_000 });
 
@@ -267,28 +268,31 @@ test("an agent's fallback models are edited on its page and kept in order (44.2)
 			},
 			{ timeout: 15_000 },
 		)
-		.toEqual(["two", "three"]);
+		.toEqual(["sonnet", "haiku"]);
 
 	await page.getByRole("button", { name: "Edit" }).click();
-	await expect(
-		page.getByRole("form", { name: `Edit ${agent}` }).getByLabel("Fallback models"),
-	).toHaveValue("two\nthree");
+	const list = page.getByRole("list", { name: "Fallbacks in order" });
+	await expect(list.getByRole("listitem")).toHaveCount(2);
+	await expect(list.getByRole("listitem", { name: "sonnet" })).toBeVisible();
+	await expect(list.getByRole("listitem", { name: "haiku" })).toBeVisible();
 });
 
-test("an agent's page says its current model, what it switched from, and clears an outage (44.2)", async ({
+test("an agent's page says its current model, what it switched from, and clears an outage without a reload (44.2)", async ({
 	page,
 }, testInfo) => {
 	const { agent } = await seed(page, testInfo.project.name);
 	const until = "2026-12-24T08:00:00Z";
+	let switched = false;
 	let cleared = false;
 	await page.route("**/plugins/orch/get_agent", async (route) => {
 		const response = await route.fetch();
 		const body = (await response.json()) as Record<string, unknown>;
-		body.current_model = "two";
-		body.switched_from = "one";
-		body.outages = cleared
-			? []
-			: [{ model: "one", until, why: "model not found", since: "2026-12-24T01:00:00Z" }];
+		body.current_model = switched ? "two" : "one";
+		body.switched_from = switched ? "one" : "";
+		body.outages =
+			switched && !cleared
+				? [{ model: "one", until, why: "model not found", since: "2026-12-24T01:00:00Z" }]
+				: [];
 		await route.fulfill({ response, json: body });
 	});
 	await page.route("**/plugins/orch/clear_outage", async (route) => {
@@ -297,17 +301,33 @@ test("an agent's page says its current model, what it switched from, and clears 
 		await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
 	});
 
+	let loads = 0;
+	page.on("load", () => {
+		loads += 1;
+	});
 	await page.goto(`/ui/p/orch/agents/${agent}`);
-	await expect(page.locator(".udl-plugin-slot")).toContainText("opencode · two · local");
-	await expect(page.locator(".udl-plugin-slot")).toContainText("switched from one");
-	await expect(page.locator(".udl-plugin-slot")).toContainText("Models out");
-	await expect(page.locator(".udl-plugin-slot")).toContainText("one");
-	await expect(page.locator(".udl-plugin-slot")).toContainText("model not found");
-	await page.getByRole("button", { name: "Clear" }).click();
-	await expect(page.locator(".udl-plugin-slot")).not.toContainText("Models out", {
+	const slot = page
+		.locator(".udl-plugin-slot")
+		.filter({ has: page.locator("h1") })
+		.first();
+	await expect(slot).toContainText("claude-code · one · local");
+
+	// (The agent switches on another model: the page re-reads on the event, as a live page does,
+	// and says what it is on instead of.)
+	switched = true;
+	await call(page, "set_agent", { name: agent, title: "Fake" });
+	await expect(slot).toContainText("claude-code · two · local", {
+		timeout: 15_000,
+	});
+	await expect(slot).toContainText(`instead of one until ${new Date(until).toLocaleString()}`);
+	await expect(slot).toContainText("Models out");
+	await expect(slot).toContainText("model not found");
+	await page.getByRole("button", { name: "Try the first choice again" }).click();
+	await expect(slot).not.toContainText("Models out", {
 		timeout: 15_000,
 	});
 	expect(cleared).toBe(true);
+	expect(loads).toBe(1);
 });
 
 test("says what each agent has left, from udl's own usage (29.6-usage)", async ({

@@ -65,7 +65,14 @@ const ANSWERS: Record<string, unknown> = {
 				host: "local",
 				runner: "opencode",
 				health: { installed: true, signed_in: true, version: "1.2.3" },
-				models: [{ id: "deepseek-v4.1", name: "DeepSeek V4.1" }],
+				models: [
+					{ id: "deepseek-v4.1", name: "DeepSeek V4.1" },
+					{ id: "two", name: "Two" },
+					{ id: "three", name: "Three" },
+					{ id: "four", name: "Four" },
+					{ id: "five", name: "Five" },
+					{ id: "six", name: "Six" },
+				],
 			},
 			{
 				host: "jeff-wiggle",
@@ -342,7 +349,7 @@ describe("the agents' page (29.6)", () => {
 		});
 	});
 
-	it("edits fallback models, one per line or comma-separated, in the order written", async () => {
+	it("edits fallback models as an ordered list picked from the runner's models", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
 		await read();
@@ -352,15 +359,29 @@ describe("the agents' page (29.6)", () => {
 		);
 		await settle();
 		const form = within(screen.getByRole("form", { name: "Edit deepseek-a" }));
-		const field = form.getByLabelText("Fallback models") as HTMLTextAreaElement;
-		expect(field.value).toBe("two\nthree");
-		fireEvent.change(field, { target: { value: " four\nfive, six " } });
+		const list = within(form.getByRole("list", { name: "Fallbacks in order" }));
+		expect(list.getAllByRole("listitem").map((one) => one.getAttribute("aria-label"))).toEqual([
+			"two",
+			"three",
+		]);
+
+		const picker = form.getByLabelText("Fallback models") as HTMLSelectElement;
+		expect([...picker.options].map((one) => one.value)).toEqual(["", "four", "five", "six"]);
+		fireEvent.change(picker, { target: { value: "four" } });
+		expect(
+			within(form.getByRole("list", { name: "Fallbacks in order" }))
+				.getAllByRole("listitem")
+				.map((one) => one.getAttribute("aria-label")),
+		).toEqual(["two", "three", "four"]);
+
+		// (Moved by keyboard on its up button, as a person tabbing through does.)
+		fireEvent.keyDown(form.getByRole("button", { name: "Move four up" }), { key: "Enter" });
 		fireEvent.click(form.getByRole("button", { name: "Save" }));
 		await settle();
 
 		expect(fake.calls.find((one) => one.name === "orch_set_agent")?.request).toMatchObject({
 			name: "deepseek-a",
-			fallbacks: ["four", "five", "six"],
+			fallbacks: ["two", "four", "three"],
 		});
 	});
 
