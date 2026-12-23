@@ -15989,7 +15989,7 @@
                 "type": "null"
               }
             ],
-            "description": "Where bugs go and when their reports make one high or urgent (46.1); given as a whole: what is left out goes back to its default."
+            "description": "Where bugs go and when their reports make one high or urgent (46.1).\n\nGiven as a whole: what is left out goes back to its default."
           },
           "description": {
             "anyOf": [

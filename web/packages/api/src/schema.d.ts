@@ -12954,7 +12954,11 @@ export interface components {
              *     refused — `orch_set_auto_merge` is its only writer.
              */
             auto_merge?: boolean | null;
-            /** @description Where bugs go and when their reports make one high or urgent (46.1); given as a whole: what is left out goes back to its default. */
+            /**
+             * @description Where bugs go and when their reports make one high or urgent (46.1).
+             *
+             *     Given as a whole: what is left out goes back to its default.
+             */
             bugs?: components["schemas"]["BugRules"] | null;
             /**
              * Description
