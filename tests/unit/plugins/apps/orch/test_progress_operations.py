@@ -32,6 +32,7 @@ from udl.plugins.apps.orch.models import (
     IN_PROGRESS,
     MERGED,
     OPEN,
+    DayProgress,
     Estimate,
     EstimateRequest,
     Progress,
@@ -436,3 +437,70 @@ async def test_an_imported_merge_is_not_a_recent_task(service: UDLService) -> No
     assert isinstance(found, Progress)
     assert all(one.key != "27.1" for one in found.recent)
     assert found.estimate_ratio == 1.0, "the five worked tasks, not an imported one at zero"
+
+
+async def test_a_day_lists_the_tasks_merged_that_day(service: UDLService) -> None:
+    found = await service.call("orch_progress", {"project": "udl", "day": TODAY.date().isoformat()})
+
+    assert isinstance(found, Progress)
+    assert isinstance(found.day, DayProgress)
+    assert found.day.day == TODAY.date()
+    assert found.day.points == 1
+    assert [one.key for one in found.day.tasks] == ["26.5"]
+    task = found.day.tasks[0]
+    assert (task.title, task.feature, task.size, task.points) == ("Merged 4", "26", "S", 1)
+    assert task.merged_at == merged_at(0)
+
+
+async def test_a_day_with_no_merges_has_an_empty_list(service: UDLService) -> None:
+    empty = TODAY - timedelta(days=4)
+    found = await service.call("orch_progress", {"project": "udl", "day": empty.date().isoformat()})
+
+    assert isinstance(found, Progress)
+    assert isinstance(found.day, DayProgress)
+    assert (found.day.day, found.day.points, found.day.tasks) == (empty.date(), 0, [])
+
+
+async def test_a_day_is_only_listed_when_it_is_asked_for(service: UDLService) -> None:
+    found = await service.call("orch_progress", {"project": "udl"})
+
+    assert isinstance(found, Progress)
+    assert found.day is None
+
+
+async def test_an_unsized_task_merged_that_day_does_not_make_its_list(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    unsized = await tasks.save_task(
+        Task(project="udl", feature="26", key="26.30", title="Unsized", size=None)
+    )
+    await tasks.import_task(unsized.model_copy(update={"state": MERGED}))
+    await records.save_all(
+        [
+            StateChange(
+                task=unsized.id,
+                from_state=OPEN,
+                to_state=MERGED,
+                at=merged_at(0),
+                by="deepseek-a",
+            )
+        ]
+    )
+
+    found = await service.call("orch_progress", {"project": "udl", "day": TODAY.date().isoformat()})
+
+    assert isinstance(found, Progress)
+    assert isinstance(found.day, DayProgress)
+    assert [one.key for one in found.day.tasks] == ["26.5"]
+    assert found.day.points == 1
+
+
+async def test_all_starts_the_series_at_the_earliest_task_day(service: UDLService) -> None:
+    found = await service.call("orch_progress", {"project": "udl", "all": True})
+
+    assert isinstance(found, Progress)
+    assert found.series[0].day == (TODAY - timedelta(days=10)).date()
+    assert found.series[-1].day == TODAY.date()
+    assert sum(one.merged for one in found.series) == 5

@@ -1,19 +1,41 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { useState } from "react";
 import { pageCrumbs } from "../crumbs";
 import { useProgress } from "../hooks";
 import { KeyLink } from "../keyLink";
-import { asSize, type FeatureProgress, type ModelRow, type RecentTask } from "../model";
+import {
+	asSize,
+	type DayProgress,
+	type FeatureProgress,
+	type ModelRow,
+	progressReportOf,
+	type RecentTask,
+} from "../model";
 import { Page, Said } from "../page";
 import { SizeChip } from "../sizeChip";
-import { BurnUp, dayLabel, longDayLabel } from "./burnUp";
+import { BurnUp, type BurnUpSeries, dayLabel, longDayLabel } from "./burnUp";
 
 /** The page's own route, which its project and day are written onto (`ctx.navigate`'s path of
  * the page's: the shell puts its own base in front of it). */
 export const PROGRESS = "/p/orch/progress";
 
-/** The days a person may start the burn-up from, before udl's own thirty. */
-const SINCE_DAYS: readonly number[] = [14, 90];
+/** The ranges a person may ask the burn-up for (45.5). */
+const RANGES: readonly { readonly value: string; readonly label: string }[] = [
+	{ value: "2w", label: "Last 2 weeks" },
+	{ value: "6w", label: "Last 6 weeks" },
+	{ value: "all", label: "All time" },
+];
+
+/** The series the chart may draw, and their toggles (45.5). */
+const SERIES: readonly { readonly key: BurnUpSeries; readonly label: string }[] = [
+	{ key: "merged", label: "Merged" },
+	{ key: "scope", label: "Scope" },
+	{ key: "forecast", label: "Forecast" },
+];
+
+/** The series shown when the URL names none. */
+const DEFAULT_SERIES = SERIES.map((one) => one.key).join(",");
 
 /** A card with a clear edge (DESIGN.md's rule: a base-content 20 % border and a shadow). */
 const CARD = "card border border-base-content/20 bg-base-100 shadow-sm";
@@ -51,10 +73,11 @@ function ratioClass(ratio: number): string {
 	return ratio < 0.9 ? "text-success font-semibold" : "";
 }
 
-/** The page's path with the project or the day changed: a cleared one leaves the query. */
+/** The page's path with the project, the range or the series changed: a cleared one leaves the
+ * query. */
 function progressPath(
-	current: { readonly project: string; readonly since: string },
-	change: { readonly project?: string; readonly since?: string },
+	current: { readonly project: string; readonly range: string; readonly series: string },
+	change: { readonly project?: string; readonly range?: string; readonly series?: string },
 ): string {
 	const next = { ...current, ...change };
 	const query = new URLSearchParams();
@@ -63,7 +86,7 @@ function progressPath(
 			query.set(key, value);
 		}
 	}
-	const written = query.toString();
+	const written = query.toString().replaceAll("%2C", ",");
 	return written === "" ? PROGRESS : `${PROGRESS}?${written}`;
 }
 
@@ -184,32 +207,55 @@ function ModelRowView({ row }: { readonly row: ModelRow }) {
 }
 
 /**
- * The progress page (29.11): the points merged of all of them, when the rest is forecast to
- * land and how sure that is, the burn-up itself, each feature's share and forecast, the tasks
+ * The progress page (29.11, 45.5): the points merged of all of them, when the rest is forecast
+ * to land and how sure that is, the burn-up itself, each feature's share and forecast, the tasks
  * merged lately against what they were estimated at, and what a point has cost each model.
  *
- * The project and the day the burn-up starts are in the URL, so a view is a page someone can
- * send. A page opened without them is the only project, from udl's own thirty days.
+ * The project, the range and the series drawn are in the URL, so a view is a page someone can
+ * send. A page opened without them is the only project, the last six weeks, and all three
+ * series. A day's list and the table are read from the same series and opened in place.
  */
 export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 	const project = search.project ?? "";
-	const since = search.since ?? "";
-	const { projects, report, loaded, error } = useProgress(ctx, project, since);
+	const askedRange = search.range ?? "6w";
+	const range = RANGES.some((one) => one.value === askedRange) ? askedRange : "6w";
+	const seriesParam = search.series ?? DEFAULT_SERIES;
+	const shownSeries = SERIES.filter((one) => seriesParam.split(",").includes(one.key)).map(
+		(one) => one.key,
+	);
+	const { projects, report, loaded, error } = useProgress(ctx, project, range);
 	const now = new Date();
-	const sinceChoices = [
-		{ value: "", label: `Since ${dayLabel(new Date(now.getTime() - 30 * 86_400_000))}` },
-		...SINCE_DAYS.map((days) => ({
-			value: new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10),
-			label: `Since ${dayLabel(new Date(now.getTime() - days * 86_400_000))}`,
-		})),
-	];
+	const [asTable, setAsTable] = useState(false);
+	const [day, setDay] = useState<DayProgress | null>(null);
+	const openDay = (chosen: string): void => {
+		const wanted = report?.project ?? "";
+		if (wanted === "") {
+			return;
+		}
+		void ctx
+			.call("orch_progress", { project: wanted, day: chosen })
+			.then((answer) => {
+				setDay(progressReportOf(answer).day);
+			})
+			.catch(() => {
+				setDay({ day: chosen, points: 0, tasks: [] });
+			});
+	};
 	// (What the pickers show and what a change carries: the project the page is of — the one it
-	// was opened with, or the one udl took for an empty URL — and the day it starts at.)
-	const shown = { project: project !== "" ? project : (report?.project ?? ""), since };
+	// was opened with, or the one udl took for an empty URL — the range, and the series drawn.)
+	const shown = {
+		project: project !== "" ? project : (report?.project ?? ""),
+		range,
+		series: shownSeries.join(","),
+	};
 	const merged = report?.merged ?? 0;
 	const scope = report?.points ?? 0;
 	// (What was merged before the series' first day: a window cannot hold it, and the line that
 	// starts at nothing would say the work began when the window did.)
+	const mergedBefore = Math.max(
+		0,
+		merged - (report?.series ?? []).reduce((total, one) => total + one.merged, 0),
+	);
 	const left = Math.max(0, scope - merged);
 	const forecast = report?.forecast;
 	const spread =
@@ -244,22 +290,46 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 						</select>
 					</label>
 					<label className="flex flex-col gap-1 text-xs">
-						Since
+						Range
 						<select
-							aria-label="Since"
+							aria-label="Range"
 							className="select select-sm select-bordered"
 							onChange={(event) => {
-								ctx.navigate?.(progressPath(shown, { since: event.target.value }));
+								ctx.navigate?.(progressPath(shown, { range: event.target.value }));
 							}}
-							value={since}
+							value={range}
 						>
-							{sinceChoices.map((choice) => (
+							{RANGES.map((choice) => (
 								<option key={choice.value} value={choice.value}>
 									{choice.label}
 								</option>
 							))}
 						</select>
 					</label>
+					<div className="flex flex-wrap items-center gap-3 text-xs">
+						{SERIES.map((one) => (
+							<label className="flex items-center gap-1" key={one.key}>
+								<input
+									aria-label={one.label}
+									checked={shownSeries.includes(one.key)}
+									className="checkbox checkbox-xs"
+									onChange={(event) => {
+										const next = SERIES.filter((choice) =>
+											choice.key === one.key
+												? event.target.checked
+												: shownSeries.includes(choice.key),
+										).map((choice) => choice.key);
+										ctx.navigate?.(progressPath(shown, { series: next.join(",") }));
+									}}
+									type="checkbox"
+								/>
+								{one.label}
+							</label>
+						))}
+					</div>
+					<button className="btn btn-sm" onClick={() => setAsTable(!asTable)} type="button">
+						{asTable ? "Show as a chart" : "Show as a table"}
+					</button>
 				</div>
 			</div>
 			{error !== null && <p className="text-error">{error}</p>}
@@ -301,7 +371,67 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 					<div className="grid gap-4 xl:grid-cols-3">
 						<div className="flex flex-col gap-4 xl:col-span-2">
 							<Card aside={`project ${report.project}`} name="Burn-up" title="Burn-up">
-								<BurnUp forecast={report.forecast} series={report.series} today={now} />
+								{asTable ? (
+									<table aria-label="The burn-up as a table" className="table table-sm">
+										<thead>
+											<tr className="text-xs uppercase opacity-60">
+												<th>Day</th>
+												<th className="text-right">Merged</th>
+												<th className="text-right">Total</th>
+												<th className="text-right">Scope</th>
+											</tr>
+										</thead>
+										<tbody>
+											{report.series.map((one, index) => {
+												const total =
+													mergedBefore +
+													report.series
+														.slice(0, index + 1)
+														.reduce((sum, point) => sum + point.merged, 0);
+												return (
+													<tr key={one.day}>
+														<td>{longDayLabel(new Date(`${one.day}T00:00:00Z`))}</td>
+														<td className="text-right tabular-nums">{one.merged}</td>
+														<td className="text-right tabular-nums">{total}</td>
+														<td className="text-right tabular-nums">{one.points}</td>
+													</tr>
+												);
+											})}
+										</tbody>
+									</table>
+								) : (
+									<BurnUp
+										baseline={mergedBefore}
+										forecast={report.forecast}
+										onOpenDay={openDay}
+										series={report.series}
+										today={now}
+										visible={shownSeries}
+									/>
+								)}
+								{day !== null && (
+									<section
+										aria-label={`Merged on ${dayLabel(new Date(`${day.day}T00:00:00Z`))}`}
+										className="border-t border-base-content/10 pt-3"
+									>
+										<h3 className="text-sm font-semibold">
+											{`Merged on ${longDayLabel(new Date(`${day.day}T00:00:00Z`))}`}
+										</h3>
+										{day.tasks.length === 0 ? (
+											<Said>Nothing was merged on this day.</Said>
+										) : (
+											<ul className="mt-2 flex flex-col gap-1 text-sm">
+												{day.tasks.map((one) => (
+													<li className="flex flex-wrap items-center gap-2" key={one.key}>
+														<KeyLink kind="task" label={one.key} title={one.title} />
+														<SizeChip size={one.size} />
+														<span className="text-xs opacity-70">{`${one.points} points`}</span>
+													</li>
+												))}
+											</ul>
+										)}
+									</section>
+								)}
 							</Card>
 							<Card aside="estimate vs actual" name="Recently merged" title="Recently merged">
 								{report.recent.length === 0 ? (

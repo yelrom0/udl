@@ -129,10 +129,14 @@ describe("the progress page (29.11)", () => {
 		drawn();
 		await read();
 
-		const stat = within(screen.getByText("Merged").closest("fieldset") as HTMLElement);
+		const stat = within(
+			screen.getByText("Merged", { selector: "legend" }).closest("fieldset") as HTMLElement,
+		);
 		expect(stat.getByText("148")).toBeTruthy();
 		expect(screen.getByText("of 236 points · 63 %")).toBeTruthy();
-		const ahead = within(screen.getByText("Forecast").closest("fieldset") as HTMLElement);
+		const ahead = within(
+			screen.getByText("Forecast", { selector: "legend" }).closest("fieldset") as HTMLElement,
+		);
 		expect(ahead.getByText("Sun 29 Nov")).toBeTruthy();
 		expect(ahead.getByText("±2 days · 88 points left")).toBeTruthy();
 		const pace = within(screen.getByText("Pace").closest("fieldset") as HTMLElement);
@@ -197,7 +201,9 @@ describe("the progress page (29.11)", () => {
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
 		await read();
 
-		const stat = within(screen.getByText("Merged").closest("fieldset") as HTMLElement);
+		const stat = within(
+			screen.getByText("Merged", { selector: "legend" }).closest("fieldset") as HTMLElement,
+		);
 		expect(stat.getByText("148")).toBeTruthy();
 		expect(stat.getByText("of 236 points · 63 %")).toBeTruthy();
 	});
@@ -212,7 +218,7 @@ describe("the progress page (29.11)", () => {
 		expect(merged.getByText("1.26×").className).toContain("warning");
 	});
 
-	it("keeps the project and the day in the URL, and reads again when either changes", async () => {
+	it("keeps the project, the range and the series in the URL, and reads again when they change", async () => {
 		const fake = fakeCtx((name, request) =>
 			name === "orch_progress"
 				? ({ ...(ANSWERS.orch_progress as object), project: request.project } as never)
@@ -228,31 +234,128 @@ describe("the progress page (29.11)", () => {
 
 		fireEvent.change(screen.getByLabelText("Project"), { target: { value: "other" } });
 		await read();
-		expect(fake.navigations.at(-1)).toBe("/p/orch/progress?project=other");
+		expect(fake.navigations.at(-1)).toBe(
+			"/p/orch/progress?project=other&range=6w&series=merged,scope,forecast",
+		);
 
 		rerender(view({ project: "other" }));
 		await read();
-		fireEvent.change(screen.getByLabelText("Since"), { target: { value: "2026-11-13" } });
+		fireEvent.change(screen.getByLabelText("Range"), { target: { value: "2w" } });
 		await read();
-		expect(fake.navigations.at(-1)).toBe("/p/orch/progress?project=other&since=2026-11-13");
-		rerender(view({ project: "other", since: "2026-11-13" }));
+		expect(fake.navigations.at(-1)).toBe(
+			"/p/orch/progress?project=other&range=2w&series=merged,scope,forecast",
+		);
+		rerender(view({ project: "other", range: "2w" }));
 		await read();
 		expect(fake.calls.at(-1)?.request).toEqual({
 			project: "other",
 			since: "2026-11-13T00:00:00Z",
 		});
+
+		fireEvent.click(screen.getByRole("checkbox", { name: "Scope" }));
+		await read();
+		expect(fake.navigations.at(-1)).toBe(
+			"/p/orch/progress?project=other&range=2w&series=merged,forecast",
+		);
+		rerender(view({ project: "other", range: "2w", series: "merged,forecast" }));
+		await read();
+		expect(screen.queryByLabelText("scope")).toBeNull();
+
+		fireEvent.change(screen.getByLabelText("Range"), { target: { value: "all" } });
+		await read();
+		expect(fake.navigations.at(-1)).toBe(
+			"/p/orch/progress?project=other&range=all&series=merged,forecast",
+		);
+		rerender(view({ project: "other", range: "all", series: "merged,forecast" }));
+		await read();
+		expect(fake.calls.at(-1)?.request).toEqual({ project: "other", all: true });
 	});
 
-	it("reads the project the URL names, and the day it names", async () => {
-		const fake = drawn({ project: "other", since: "2026-11-13" });
+	it("reads the project and range the URL names", async () => {
+		const fake = drawn({ project: "other", range: "all" });
 		await read();
 
-		expect(fake.calls.at(-1)?.request).toEqual({
-			project: "other",
-			since: "2026-11-13T00:00:00Z",
-		});
+		expect(fake.calls.at(-1)?.request).toEqual({ project: "other", all: true });
 		expect((screen.getByLabelText("Project") as HTMLSelectElement).value).toBe("other");
-		expect((screen.getByLabelText("Since") as HTMLSelectElement).value).toBe("2026-11-13");
+		expect((screen.getByLabelText("Range") as HTMLSelectElement).value).toBe("all");
+	});
+
+	it("shows the same numbers as a table", async () => {
+		drawn();
+		await read();
+
+		fireEvent.click(screen.getByRole("button", { name: "Show as a table" }));
+		const table = within(screen.getByLabelText("The burn-up as a table"));
+		const rows = table.getAllByRole("row").slice(1);
+		expect(
+			rows.map((row) =>
+				within(row)
+					.getAllByRole("cell")
+					.map((one) => one.textContent),
+			),
+		).toEqual([
+			["Fri 13 Nov", "0", "0", "236"],
+			["Sat 14 Nov", "100", "100", "236"],
+			["Fri 27 Nov", "48", "148", "236"],
+		]);
+		fireEvent.click(screen.getByRole("button", { name: "Show as a chart" }));
+		expect(screen.getByLabelText("The burn-up's lines")).toBeTruthy();
+	});
+
+	it("opens a day's list of what was merged, with links, and says when a day is empty", async () => {
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_progress") {
+				return ANSWERS[name] as never;
+			}
+			const base = { ...(ANSWERS.orch_progress as object), project: request.project };
+			if (typeof request.day !== "string") {
+				return base as never;
+			}
+			if (request.day === "2026-11-14") {
+				return {
+					...base,
+					day: {
+						day: "2026-11-14",
+						points: 5,
+						tasks: [
+							{
+								key: "27.6",
+								title: "Readiness",
+								feature: "27",
+								size: "L",
+								points: 5,
+								merged_at: "2026-11-14T12:00:00Z",
+							},
+						],
+					},
+				} as never;
+			}
+			return { ...base, day: { day: request.day, points: 0, tasks: [] } } as never;
+		});
+		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
+		await read();
+		const svg = screen.getByLabelText("The burn-up's lines");
+		vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+			x: 0,
+			y: 0,
+			width: 720,
+			height: 320,
+			top: 0,
+			right: 720,
+			bottom: 320,
+			left: 0,
+			toJSON: () => ({}),
+		});
+		fireEvent.click(svg, { clientX: 300 });
+		await read();
+		const opened = screen.getByLabelText("Merged on 14 Nov");
+		expect(within(opened).getByRole("link", { name: /27\.6 Readiness/ })).toBeTruthy();
+		expect(within(opened).getByText("5 points")).toBeTruthy();
+
+		fireEvent.click(svg, { clientX: 40 });
+		await read();
+		const empty = screen.getByLabelText("Merged on 13 Nov");
+		expect(within(empty).getByText("Nothing was merged on this day.")).toBeTruthy();
 	});
 
 	it("says it is reading, and then says what a read failed with", async () => {
@@ -272,5 +375,46 @@ describe("the progress page (29.11)", () => {
 		await read();
 
 		expect(screen.getByText("No project yet, so there is nothing to measure.")).toBeTruthy();
+	});
+
+	it("takes the last six weeks when the URL names a range it does not know", async () => {
+		const fake = drawn({ range: "forever" });
+		await read();
+
+		expect((screen.getByLabelText("Range") as HTMLSelectElement).value).toBe("6w");
+		expect(fake.calls.at(-1)?.request).toEqual({
+			project: "udl",
+			since: "2026-10-16T00:00:00Z",
+		});
+	});
+
+	it("says a day is empty when its list could not be read", async () => {
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_progress") {
+				return ANSWERS[name] as never;
+			}
+			if (typeof request.day === "string") {
+				throw new Error("udl is not answering");
+			}
+			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
+		});
+		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
+		await read();
+		const svg = screen.getByLabelText("The burn-up's lines");
+		vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+			x: 0,
+			y: 0,
+			width: 720,
+			height: 320,
+			top: 0,
+			right: 720,
+			bottom: 320,
+			left: 0,
+			toJSON: () => ({}),
+		});
+		fireEvent.click(svg, { clientX: 300 });
+		await read();
+
+		expect(screen.getByText("Nothing was merged on this day.")).toBeTruthy();
 	});
 });

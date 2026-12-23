@@ -1,7 +1,7 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type { Forecast, SeriesPoint } from "../model";
-import { BurnUp, niceStep, plot } from "./burnUp";
+import { BurnUp, dayAt, niceStep, plot } from "./burnUp";
 
 /** Three days of a fixed history: the scope grows once, and five points are merged. */
 const SERIES: readonly SeriesPoint[] = [
@@ -135,5 +135,108 @@ describe("the burn-up (29.11)", () => {
 
 		rerender(<BurnUp forecast={bare} series={[]} today={TODAY} />);
 		expect(screen.getByText("Nothing is sized yet, so there is no burn-up.")).toBeTruthy();
+	});
+});
+
+/** A chart's SVG with a real size, so a pointer's client x is its chart x. */
+function sized(svg: Element): void {
+	vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+		x: 0,
+		y: 0,
+		width: 720,
+		height: 320,
+		top: 0,
+		right: 720,
+		bottom: 320,
+		left: 0,
+		toJSON: () => ({}),
+	});
+}
+
+describe("the burn-up's days (45.5)", () => {
+	it("finds the day under a pointer at both ends, and the nearest between two", () => {
+		const drawn = plot(SERIES, FORECAST, TODAY);
+		if (drawn === null) {
+			throw new Error("the fixture has days");
+		}
+		const first = drawn.x(new Date("2026-11-13"));
+		const second = drawn.x(new Date("2026-11-14"));
+		const last = drawn.x(new Date("2026-11-15"));
+		expect(dayAt(drawn, 0)).toBe("2026-11-13");
+		expect(dayAt(drawn, first)).toBe("2026-11-13");
+		expect(dayAt(drawn, drawn.width)).toBe("2026-11-15");
+		expect(dayAt(drawn, last)).toBe("2026-11-15");
+		expect(dayAt(drawn, first + (second - first) * 0.25)).toBe("2026-11-13");
+		expect(dayAt(drawn, first + (second - first) * 0.75)).toBe("2026-11-14");
+	});
+
+	it("answers with the only day when there is one day of data", () => {
+		const one: readonly SeriesPoint[] = [{ day: "2026-11-15", points: 10, merged: 0 }];
+		const drawn = plot(one, FORECAST, TODAY);
+		if (drawn === null) {
+			throw new Error("one day is still a day");
+		}
+		expect(dayAt(drawn, 0)).toBe("2026-11-15");
+		expect(dayAt(drawn, drawn.width)).toBe("2026-11-15");
+	});
+
+	it("moves the crosshair with the arrow keys, reads the day, and opens it with Enter", () => {
+		const opened = vi.fn();
+		render(<BurnUp forecast={FORECAST} onOpenDay={opened} series={SERIES} today={TODAY} />);
+		const svg = screen.getByLabelText("The burn-up's lines");
+		sized(svg);
+		// (It starts at the last day; left goes back a day, right forward again.)
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("15 Nov");
+		fireEvent.keyDown(svg, { key: "ArrowLeft" });
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("14 Nov");
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("merged 3");
+		fireEvent.keyDown(svg, { key: "Enter" });
+		expect(opened).toHaveBeenCalledWith("2026-11-14");
+		fireEvent.keyDown(svg, { key: "ArrowRight" });
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("15 Nov");
+	});
+
+	it("puts the crosshair on the day under the pointer, reads an empty day, and opens it with a click", () => {
+		const opened = vi.fn();
+		render(<BurnUp forecast={FORECAST} onOpenDay={opened} series={SERIES} today={TODAY} />);
+		const svg = screen.getByLabelText("The burn-up's lines");
+		sized(svg);
+		const drawn = plot(SERIES, FORECAST, TODAY);
+		if (drawn === null) {
+			throw new Error("the fixture has days");
+		}
+		fireEvent.pointerMove(svg, { clientX: drawn.x(new Date("2026-11-13")) });
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("13 Nov");
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("merged 0");
+		fireEvent.click(svg, { clientX: drawn.x(new Date("2026-11-13")) });
+		expect(opened).toHaveBeenCalledWith("2026-11-13");
+	});
+
+	it("shows only the series it is told to show, and reads out only those", () => {
+		render(<BurnUp forecast={FORECAST} series={SERIES} today={TODAY} visible={["merged"]} />);
+		expect(screen.getByLabelText("merged")).toBeTruthy();
+		expect(screen.queryByLabelText("scope")).toBeNull();
+		expect(screen.getByLabelText("The burn-up's readout").textContent).not.toContain("scope");
+	});
+
+	it("jumps to the first and last day with Home and End, and opens with Space", () => {
+		const opened = vi.fn();
+		render(<BurnUp forecast={FORECAST} onOpenDay={opened} series={SERIES} today={TODAY} />);
+		const svg = screen.getByLabelText("The burn-up's lines");
+		fireEvent.keyDown(svg, { key: "Home" });
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("13 Nov");
+		fireEvent.keyDown(svg, { key: " " });
+		expect(opened).toHaveBeenCalledWith("2026-11-13");
+		fireEvent.keyDown(svg, { key: "End" });
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("15 Nov");
+	});
+
+	it("does nothing on a pointer move before the chart has a size", () => {
+		const opened = vi.fn();
+		render(<BurnUp forecast={FORECAST} onOpenDay={opened} series={SERIES} today={TODAY} />);
+		const svg = screen.getByLabelText("The burn-up's lines");
+		fireEvent.pointerMove(svg, { clientX: 100 });
+		fireEvent.click(svg, { clientX: 100 });
+		expect(opened).not.toHaveBeenCalled();
 	});
 });

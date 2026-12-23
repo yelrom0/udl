@@ -127,7 +127,7 @@ test("the progress page draws the burn-up, and the forecast udl gives (29.11)", 
 	await expect(named(page, "Hours per point")).toBeVisible();
 });
 
-test("the progress page keeps the project and the day in the URL (29.11)", async ({
+test("the progress page keeps the project, the range and the series in the URL (29.11, 45.5)", async ({
 	page,
 }, testInfo) => {
 	await seed(page, `${testInfo.project.name}-b`);
@@ -136,17 +136,44 @@ test("the progress page keeps the project and the day in the URL (29.11)", async
 
 	await expect(named(page, "Burn-up")).toBeVisible();
 	await expect(page.getByLabel("Project")).toHaveValue("udl");
-	// (Choosing a day writes it into the URL, which is the page's own state.)
-	const since = page.getByLabel("Since");
-	const choices = await since
-		.locator("option")
-		.evaluateAll((ones) =>
-			ones.map((one) => (one as HTMLOptionElement).value).filter((value) => value !== ""),
-		);
-	await since.selectOption(choices[0] ?? "");
-	await expect(page).toHaveURL(/since=\d{4}-\d{2}-\d{2}/);
-	// (And the page draws again for that day: udl takes the date as the aware datetime it is.)
+	await page.getByLabel("Range", { exact: true }).selectOption("2w");
+	await expect(page).toHaveURL(/range=2w/);
 	await expect(named(page, "Burn-up")).toBeVisible();
 	await expect(page.getByRole("group", { name: "Forecast" })).toBeVisible();
+	await page.getByRole("checkbox", { name: "Scope" }).uncheck();
+	await expect(page).toHaveURL(/series=merged,forecast/);
+	await expect(page.locator('.udl-plugin-slot [aria-label="scope"]')).toHaveCount(0);
 	await expect(page.locator(".text-error")).toHaveCount(0);
+});
+
+test("the burn-up can be questioned with the keyboard alone (45.5)", async ({ page }, testInfo) => {
+	const { merged } = await seed(page, `${testInfo.project.name}-c`);
+	await page.goto("/ui/p/orch/progress?project=udl");
+
+	const chart = named(page, "The burn-up's chart");
+	await chart.focus();
+	await page.keyboard.press("ArrowLeft");
+	await expect(named(page, "The burn-up's readout")).toContainText("merged");
+	await page.keyboard.press("End");
+	await page.keyboard.press("Enter");
+	const day = page.locator('.udl-plugin-slot section[aria-label^="Merged on "]');
+	await expect(day).toBeVisible();
+	await expect(day.getByRole("link", { name: new RegExp(merged[0] ?? "") })).toBeVisible();
+});
+
+test.describe("touch", () => {
+	test.use({ hasTouch: true });
+
+	test("the burn-up can be questioned by touch (45.5)", async ({ page }, testInfo) => {
+		await seed(page, `${testInfo.project.name}-d`);
+		await page.goto("/ui/p/orch/progress?project=udl");
+
+		const svg = named(page, "The burn-up's lines");
+		const box = await svg.boundingBox();
+		if (box === null) {
+			throw new Error("the burn-up is not drawn");
+		}
+		await page.touchscreen.tap(box.x + box.width - 4, box.y + box.height / 2);
+		await expect(page.locator('.udl-plugin-slot section[aria-label^="Merged on "]')).toBeVisible();
+	});
 });

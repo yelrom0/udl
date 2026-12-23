@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import type { Forecast, SeriesPoint } from "../model";
 
 /** The chart's own size, in its viewBox's units (it is scaled to the card it sits in). */
@@ -24,10 +25,18 @@ export interface DayTick {
 	readonly label: string;
 }
 
+/** One day of the series, and where it sits on the chart. */
+export interface DayPoint {
+	readonly day: string;
+	readonly at: number;
+}
+
 /** Everything `<BurnUp>` draws, worked out once so the drawing is only drawing. */
 export interface Plotted {
 	readonly width: number;
 	readonly height: number;
+	/** The series' days, in order, and where each is on the chart. */
+	readonly days: readonly DayPoint[];
 	/** The points merged by the end of each day of the series, in order. */
 	readonly merged: readonly Point[];
 	/** The scope as a step line: along a day's scope, then up to the next day's. */
@@ -98,6 +107,20 @@ export function niceStep(value: number): number {
 	const ratio = positive / magnitude;
 	const step = ratio <= 1 ? 1 : ratio <= 2 ? 2 : ratio <= 2.5 ? 2.5 : ratio <= 5 ? 5 : 10;
 	return step * magnitude;
+}
+
+/** The series' day nearest a point on the chart (the last day when it has none). */
+export function dayAt(drawn: Plotted, x: number): string {
+	let found = drawn.days[0];
+	let distance = Number.POSITIVE_INFINITY;
+	for (const one of drawn.days) {
+		const away = Math.abs(one.at - x);
+		if (away < distance) {
+			found = one;
+			distance = away;
+		}
+	}
+	return found?.day ?? "";
 }
 
 /**
@@ -192,6 +215,7 @@ export function plot(
 	return {
 		width: size.width,
 		height: size.height,
+		days: series.map((one) => ({ day: one.day, at: x(dayOf(one.day)) })),
 		merged,
 		scope,
 		forecast: forecastLine,
@@ -212,6 +236,9 @@ function drawn(points: readonly Point[]): string {
 	return points.map((one) => `${one.x.toFixed(1)},${one.y.toFixed(1)}`).join(" ");
 }
 
+/** A series the burn-up may draw (45.5's three toggles). */
+export type BurnUpSeries = "merged" | "scope" | "forecast";
+
 /** What `<BurnUp>` is given: the series, the forecast, and the day that is today. */
 export interface BurnUpProps {
 	readonly series: readonly SeriesPoint[];
@@ -219,17 +246,36 @@ export interface BurnUpProps {
 	readonly today: Date;
 	/** The points merged before the series' first day (what a windowed series cannot hold). */
 	readonly baseline?: number;
+	/** Which series to draw (all of them when omitted). */
+	readonly visible?: readonly BurnUpSeries[];
+	/** Opens the day under the crosshair (a click, or Enter on the keyboard). */
+	readonly onOpenDay?: (day: string) => void;
 }
 
 /**
  * The burn-up (29.11): the scope, the points merged, the forecast to its likely day, and the
- * band it is likely to land in — two lines and a band, so no chart library.
+ * band it is likely to land in — two lines and a band, so no chart library. A pointer or the
+ * arrow keys move a crosshair from day to day, and a click (or Enter) opens that day (45.5).
  */
-export function BurnUp({ series, forecast, today, baseline = 0 }: BurnUpProps) {
+export function BurnUp({
+	series,
+	forecast,
+	today,
+	baseline = 0,
+	visible = ["merged", "scope", "forecast"],
+	onOpenDay,
+}: BurnUpProps) {
+	const svgRef = useRef<SVGSVGElement>(null);
+	const [activeDay, setActiveDay] = useState<string | null>(null);
 	const drawnUp = plot(series, forecast, today, SIZE, baseline);
 	if (drawnUp === null) {
 		return <p className="text-sm opacity-70">Nothing is sized yet, so there is no burn-up.</p>;
 	}
+	const shows = new Set<BurnUpSeries>(visible);
+	const days = drawnUp.days;
+	const active = days.find((one) => one.day === activeDay) ?? days[days.length - 1] ?? null;
+	const activeIndex = active === null ? -1 : days.findIndex((one) => one.day === active.day);
+	const activePoint = series[activeIndex];
 	const likelyDay = forecast.likely === "" ? null : dayOf(forecast.likely);
 	const earlyDay = forecast.early === "" ? null : dayOf(forecast.early);
 	const lateDay = forecast.late === "" ? null : dayOf(forecast.late);
@@ -239,122 +285,240 @@ export function BurnUp({ series, forecast, today, baseline = 0 }: BurnUpProps) {
 			: earlyDay.getTime() === lateDay.getTime()
 				? dayLabel(earlyDay)
 				: `${dayLabel(earlyDay)} – ${longDayLabel(lateDay)}`;
+	const dayOfPointer = (clientX: number): string | null => {
+		const svg = svgRef.current;
+		if (svg === null) {
+			return null;
+		}
+		const rect = svg.getBoundingClientRect();
+		if (rect.width === 0) {
+			return null;
+		}
+		return dayAt(drawnUp, ((clientX - rect.left) / rect.width) * drawnUp.width);
+	};
+	const move = (by: number): void => {
+		if (days.length === 0) {
+			return;
+		}
+		const next = Math.min(Math.max(activeIndex + by, 0), days.length - 1);
+		const found = days[next];
+		if (found !== undefined) {
+			setActiveDay(found.day);
+		}
+	};
+	const readout: string[] = [];
+	if (active !== null) {
+		readout.push(longDayLabel(dayOf(active.day)));
+		if (activePoint !== undefined && shows.has("merged")) {
+			readout.push(`merged ${activePoint.merged}`);
+		}
+		if (activePoint !== undefined && shows.has("scope")) {
+			readout.push(`scope ${activePoint.points}`);
+		}
+		if (shows.has("forecast") && likelyDay !== null) {
+			readout.push(`forecast ${longDayLabel(likelyDay)}`);
+		}
+	}
 	return (
 		<figure className="flex flex-col gap-2">
-			<svg
-				aria-label="The burn-up's lines"
-				className="w-full"
-				role="img"
-				viewBox={`0 0 ${drawnUp.width} ${drawnUp.height}`}
+			<button
+				aria-label="The burn-up's chart"
+				className="w-full cursor-crosshair border-0 bg-transparent p-0 text-left"
+				onClick={(event) => {
+					const found = dayOfPointer(event.clientX);
+					if (found !== null) {
+						setActiveDay(found);
+						onOpenDay?.(found);
+					}
+				}}
+				onKeyDown={(event) => {
+					if (event.key === "ArrowLeft") {
+						event.preventDefault();
+						move(-1);
+					} else if (event.key === "ArrowRight") {
+						event.preventDefault();
+						move(1);
+					} else if (event.key === "Home") {
+						event.preventDefault();
+						move(-days.length);
+					} else if (event.key === "End") {
+						event.preventDefault();
+						move(days.length);
+					} else if ((event.key === "Enter" || event.key === " ") && active !== null) {
+						event.preventDefault();
+						onOpenDay?.(active.day);
+					}
+				}}
+				onPointerMove={(event) => {
+					const found = dayOfPointer(event.clientX);
+					if (found !== null) {
+						setActiveDay(found);
+					}
+				}}
+				type="button"
 			>
-				{drawnUp.yTicks.map((tick) => (
-					<g key={tick.value}>
-						<line
-							className="stroke-base-content/10"
-							x1={PAD.left}
-							x2={drawnUp.width - PAD.right}
-							y1={tick.at}
-							y2={tick.at}
-						/>
+				<svg
+					aria-label="The burn-up's lines"
+					className="w-full"
+					ref={svgRef}
+					role="img"
+					viewBox={`0 0 ${drawnUp.width} ${drawnUp.height}`}
+				>
+					{drawnUp.yTicks.map((tick) => (
+						<g key={tick.value}>
+							<line
+								className="stroke-base-content/10"
+								x1={PAD.left}
+								x2={drawnUp.width - PAD.right}
+								y1={tick.at}
+								y2={tick.at}
+							/>
+							<text
+								className="fill-base-content/60"
+								textAnchor="end"
+								x={PAD.left - 8}
+								y={tick.at + 4}
+							>
+								{tick.value}
+							</text>
+						</g>
+					))}
+					{drawnUp.xTicks.map((tick) => (
 						<text
 							className="fill-base-content/60"
-							textAnchor="end"
-							x={PAD.left - 8}
-							y={tick.at + 4}
+							key={tick.at}
+							textAnchor="middle"
+							x={tick.at}
+							y={drawnUp.height - 8}
 						>
-							{tick.value}
+							{tick.label}
 						</text>
-					</g>
-				))}
-				{drawnUp.xTicks.map((tick) => (
-					<text
-						className="fill-base-content/60"
-						key={tick.at}
-						textAnchor="middle"
-						x={tick.at}
-						y={drawnUp.height - 8}
-					>
-						{tick.label}
-					</text>
-				))}
-				<polygon
-					aria-label="likely range"
-					className="fill-primary/15"
-					points={drawn(drawnUp.band)}
-				/>
-				<polyline
-					aria-label="scope"
-					className="fill-none stroke-base-content/60"
-					points={drawn(drawnUp.scope)}
-					strokeWidth={1.5}
-				/>
-				<polyline
-					aria-label="merged"
-					className="fill-none stroke-primary"
-					points={drawn(drawnUp.merged)}
-					strokeWidth={2}
-				/>
-				<polyline
-					aria-label="forecast"
-					className="fill-none stroke-primary"
-					points={drawn(drawnUp.forecast)}
-					strokeDasharray="6 5"
-					strokeWidth={2}
-				/>
-				<line
-					aria-label="today"
-					className="stroke-base-content/40"
-					strokeDasharray="4 4"
-					x1={drawnUp.today.x}
-					x2={drawnUp.today.x}
-					y1={PAD.top}
-					y2={drawnUp.height - PAD.bottom}
-				/>
-				<circle className="fill-primary" cx={drawnUp.today.x} cy={drawnUp.today.y} r={4} />
-				<text
-					className="fill-base-content"
-					fontWeight={600}
-					textAnchor="middle"
-					x={drawnUp.today.x}
-					y={drawnUp.today.y - 8}
-				>
-					{drawnUp.todayPoints}
-				</text>
-				<text
-					className="fill-base-content/60"
-					textAnchor="end"
-					x={drawnUp.width - PAD.right}
-					y={drawnUp.y(drawnUp.scopeAtEnd) - 6}
-				>
-					{`scope ${drawnUp.scopeAtEnd}`}
-				</text>
-				{likelyDay !== null && (
+					))}
+					{shows.has("forecast") && (
+						<polygon
+							aria-label="likely range"
+							className="fill-primary/15"
+							points={drawn(drawnUp.band)}
+						/>
+					)}
+					{shows.has("scope") && (
+						<polyline
+							aria-label="scope"
+							className="fill-none stroke-base-content/60"
+							points={drawn(drawnUp.scope)}
+							strokeWidth={1.5}
+						/>
+					)}
+					{shows.has("merged") && (
+						<polyline
+							aria-label="merged"
+							className="fill-none stroke-primary"
+							points={drawn(drawnUp.merged)}
+							strokeWidth={2}
+						/>
+					)}
+					{shows.has("forecast") && (
+						<polyline
+							aria-label="forecast"
+							className="fill-none stroke-primary"
+							points={drawn(drawnUp.forecast)}
+							strokeDasharray="6 5"
+							strokeWidth={2}
+						/>
+					)}
+					<line
+						aria-label="today"
+						className="stroke-base-content/40"
+						strokeDasharray="4 4"
+						x1={drawnUp.today.x}
+						x2={drawnUp.today.x}
+						y1={PAD.top}
+						y2={drawnUp.height - PAD.bottom}
+					/>
+					<circle className="fill-primary" cx={drawnUp.today.x} cy={drawnUp.today.y} r={4} />
 					<text
 						className="fill-base-content"
 						fontWeight={600}
-						textAnchor="end"
-						x={drawnUp.x(likelyDay)}
-						y={drawnUp.y(drawnUp.scopeAtEnd) - 22}
+						textAnchor="middle"
+						x={drawnUp.today.x}
+						y={drawnUp.today.y - 8}
 					>
-						{longDayLabel(likelyDay)}
+						{drawnUp.todayPoints}
 					</text>
-				)}
-			</svg>
+					{shows.has("scope") && (
+						<text
+							className="fill-base-content/60"
+							textAnchor="end"
+							x={drawnUp.width - PAD.right}
+							y={drawnUp.y(drawnUp.scopeAtEnd) - 6}
+						>
+							{`scope ${drawnUp.scopeAtEnd}`}
+						</text>
+					)}
+					{shows.has("forecast") && likelyDay !== null && (
+						<text
+							className="fill-base-content"
+							fontWeight={600}
+							textAnchor="end"
+							x={drawnUp.x(likelyDay)}
+							y={drawnUp.y(drawnUp.scopeAtEnd) - 22}
+						>
+							{longDayLabel(likelyDay)}
+						</text>
+					)}
+					{active !== null && (
+						<>
+							<line
+								aria-label="crosshair"
+								className="stroke-base-content/30"
+								x1={active.at}
+								x2={active.at}
+								y1={PAD.top}
+								y2={drawnUp.height - PAD.bottom}
+							/>
+							{shows.has("merged") && drawnUp.merged[activeIndex] !== undefined && (
+								<circle
+									className="fill-primary stroke-base-100"
+									cx={drawnUp.merged[activeIndex].x}
+									cy={drawnUp.merged[activeIndex].y}
+									r={4}
+									strokeWidth={2}
+								/>
+							)}
+						</>
+					)}
+				</svg>
+			</button>
+			<output
+				aria-label="The burn-up's readout"
+				aria-live="polite"
+				className="text-xs tabular-nums opacity-70"
+			>
+				{readout.join(" · ")}
+			</output>
 			<figcaption className="flex flex-wrap items-center gap-4 text-xs opacity-70">
-				<span className="flex items-center gap-1">
-					<span className="inline-block h-0.5 w-4 bg-primary" /> merged
-				</span>
-				<span className="flex items-center gap-1">
-					<span className="inline-block h-0.5 w-4 bg-base-content/60" /> scope
-				</span>
-				<span className="flex items-center gap-1">
-					<span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-primary" />{" "}
-					forecast
-				</span>
-				<span className="flex items-center gap-1">
-					<span className="inline-block h-3 w-4 bg-primary/15" />
-					{range === "" ? "likely range" : `likely range (${range})`}
-				</span>
+				{shows.has("merged") && (
+					<span className="flex items-center gap-1">
+						<span className="inline-block h-0.5 w-4 bg-primary" /> merged
+					</span>
+				)}
+				{shows.has("scope") && (
+					<span className="flex items-center gap-1">
+						<span className="inline-block h-0.5 w-4 bg-base-content/60" /> scope
+					</span>
+				)}
+				{shows.has("forecast") && (
+					<>
+						<span className="flex items-center gap-1">
+							<span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-primary" />{" "}
+							forecast
+						</span>
+						<span className="flex items-center gap-1">
+							<span className="inline-block h-3 w-4 bg-primary/15" />
+							{range === "" ? "likely range" : `likely range (${range})`}
+						</span>
+					</>
+				)}
 			</figcaption>
 		</figure>
 	);

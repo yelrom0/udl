@@ -873,6 +873,58 @@ describe("reading a project's progress (29.11)", () => {
 		expect(nothing.recent).toEqual([]);
 		expect(nothing.forecast.likely).toBe("");
 		expect(nothing.forecast.unsized).toBe(0);
+		expect(nothing.day).toBeNull();
+	});
+
+	it("reads a day's list of what was merged, with each task's size and points (45.5)", () => {
+		const progress = progressReportOf({
+			project: "udl",
+			day: {
+				day: "2026-11-14",
+				points: 5,
+				tasks: [
+					{
+						key: "27.6",
+						title: "Readiness",
+						feature: "27",
+						size: "L",
+						points: 5,
+						merged_at: "2026-11-14T12:00:00Z",
+					},
+					{
+						key: "27.7",
+						title: "Unsized",
+						feature: "27",
+						size: null,
+						points: 0,
+						merged_at: "2026-11-14T13:00:00Z",
+					},
+				],
+			},
+		});
+
+		expect(progress.day).toEqual({
+			day: "2026-11-14",
+			points: 5,
+			tasks: [
+				{
+					key: "27.6",
+					title: "Readiness",
+					feature: "27",
+					size: "L",
+					points: 5,
+					merged_at: "2026-11-14T12:00:00Z",
+				},
+				{
+					key: "27.7",
+					title: "Unsized",
+					feature: "27",
+					size: null,
+					points: 0,
+					merged_at: "2026-11-14T13:00:00Z",
+				},
+			],
+		});
 	});
 });
 

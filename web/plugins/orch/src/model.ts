@@ -798,24 +798,6 @@ export interface RecentTask {
 	readonly actual: string;
 }
 
-/** A project's progress (27.10), as the progress page draws it. */
-export interface ProgressReport {
-	readonly project: string;
-	readonly series: readonly SeriesPoint[];
-	/** The whole scope: every sized task's points, merged or not. */
-	readonly points: number;
-	/** The points merged, all of them (not only those the series' days hold). */
-	readonly merged: number;
-	/** The points merged a day over the last seven. */
-	readonly pace: number;
-	readonly forecast: Forecast;
-	readonly features: readonly FeatureProgress[];
-	readonly models: readonly ModelRow[];
-	readonly recent: readonly RecentTask[];
-	/** The median of actual ÷ estimated over them. */
-	readonly estimate_ratio: number;
-}
-
 /** A forecast, as `orch_progress` sends it, or one that says nothing. */
 function forecastOf(value: JsonValue | undefined): Forecast {
 	const one = asObject(value);
@@ -875,6 +857,68 @@ function recentTaskOf(value: JsonValue): RecentTask {
 	};
 }
 
+/** One sized task merged on a day, as `orch_progress`'s day list sends it (45.5). */
+export interface DayTask {
+	readonly key: string;
+	readonly title: string;
+	readonly feature: string;
+	readonly size: Size | null;
+	readonly points: number;
+	readonly merged_at: string;
+}
+
+/** The tasks merged on the day asked for (45.5). */
+export interface DayProgress {
+	readonly day: string;
+	readonly points: number;
+	readonly tasks: readonly DayTask[];
+}
+
+/** A project's progress (27.10), as `orch_progress` sends it. */
+export interface ProgressReport {
+	readonly project: string;
+	readonly series: readonly SeriesPoint[];
+	/** The whole scope: every sized task's points, merged or not. */
+	readonly points: number;
+	/** The points merged, all of them (not only those the series' days hold). */
+	readonly merged: number;
+	/** The points merged a day over the last seven. */
+	readonly pace: number;
+	readonly forecast: Forecast;
+	readonly features: readonly FeatureProgress[];
+	readonly models: readonly ModelRow[];
+	readonly recent: readonly RecentTask[];
+	/** The median of actual ÷ estimated over them. */
+	readonly estimate_ratio: number;
+	/** The day's list, when one was asked for (null otherwise). */
+	readonly day: DayProgress | null;
+}
+
+/** One day's task, as `orch_progress` sends it. */
+function dayTaskOf(value: JsonValue): DayTask {
+	const one = asObject(value);
+	return {
+		key: asText(one.key),
+		title: asText(one.title),
+		feature: asText(one.feature),
+		size: asSize(one.size),
+		points: asNumber(one.points),
+		merged_at: asText(one.merged_at),
+	};
+}
+
+/** A day's list, or null when none was asked for. */
+function dayProgressOf(value: JsonValue | undefined): DayProgress | null {
+	if (!isObject(value)) {
+		return null;
+	}
+	return {
+		day: asText(value.day),
+		points: asNumber(value.points),
+		tasks: asArray(value.tasks).map(dayTaskOf),
+	};
+}
+
 /** A project's progress (27.10), as `orch_progress` sends it. */
 export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 	const progress = asObject(value);
@@ -889,6 +933,7 @@ export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 		models: asArray(progress.models).map(modelRowOf),
 		recent: asArray(progress.recent).map(recentTaskOf),
 		estimate_ratio: asNumber(progress.estimate_ratio),
+		day: dayProgressOf(progress.day),
 	};
 }
 
