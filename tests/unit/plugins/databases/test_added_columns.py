@@ -34,7 +34,7 @@ from sqlalchemy.engine import make_url
 # Local Imports
 from udl.config import DBConnectionConfig
 from udl.db.records import RECORD_KINDS, Record, RecordQuery, record_kinds
-from udl.errors import DatabaseError
+from udl.errors import DatabaseError, DuplicateKey
 from udl.plugins.apps.orch.models import AgentRole
 from udl.plugins.apps.orch.records import Agent, NameRewrite
 from udl.plugins.databases.postgres import PostgresPlugin
@@ -625,6 +625,65 @@ async def test_an_up_to_date_sqlite_file_opens_while_another_connection_holds_th
     finally:
         raw.rollback()
         raw.close()
+
+
+async def test_a_long_unique_rule_name_is_created_and_opened_without_writes(
+    postgres_url: str,
+) -> None:
+    fresh = f"long_unique_{uuid4().hex[:6]}"
+    field = "unique_field_name_that_is_long_enough_to_make_the_rule_over_63"
+    try:
+
+        class LongUnique(Record):
+            kind = fresh
+            indexed = (field,)
+            unique = ((field,),)
+
+            unique_field_name_that_is_long_enough_to_make_the_rule_over_63: str = "example"
+
+            @classmethod
+            def example(cls) -> Self:
+                return cls()
+
+        table = record_table(LongUnique)
+        constraint = next(
+            constraint
+            for constraint in table.constraints
+            if isinstance(constraint, UniqueConstraint)
+        )
+        unique_name = str(constraint.name)
+        assert len(unique_name) > 63
+        config = DBConnectionConfig(name="local", plugin="postgres", url=postgres_url)
+        example = LongUnique.example()
+        async with PostgresPlugin(config) as db:
+            await db.upsert_record(example)
+            await make_old_table(db, LongUnique, [example], drop_unique=unique_name)
+        async with PostgresPlugin(config) as db:
+            assert await db.get_record(LongUnique, example.id) == example
+            schema = await schema_of(db, table.name)
+            assert any(columns == (field,) for _, columns in schema.unique)
+            with pytest.raises(DuplicateKey):
+                await db.upsert_record(LongUnique())
+        async with PostgresPlugin(config) as db:
+            statements: list[str] = []
+
+            def count(
+                conn: Connection,
+                cursor: Any,
+                statement: str,
+                parameters: Any,
+                context: Any,
+                executemany: bool,
+            ) -> None:
+                first = statement.split(None, 1)[0].upper() if statement.strip() else ""
+                if first in {"CREATE", "ALTER", "INSERT", "UPDATE", "DELETE", "DROP"}:
+                    statements.append(statement)
+
+            event.listen(db.engine.sync_engine, "before_cursor_execute", count)
+            await db.migrate()
+            assert statements == []
+    finally:
+        RECORD_KINDS.pop(fresh, None)
 
 
 async def test_a_long_index_name_is_created_and_opened_without_writes(postgres_url: str) -> None:
