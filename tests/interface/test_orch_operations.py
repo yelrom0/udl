@@ -42,7 +42,13 @@ from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.models import Actions
 from udl.plugins.apps.orch.plugin import Orch
-from udl.plugins.apps.orch.records import Agent, AgentRecords, AgentSession, SessionRecords
+from udl.plugins.apps.orch.records import (
+    Agent,
+    AgentRecords,
+    AgentSession,
+    ModelOutage,
+    SessionRecords,
+)
 from udl.plugins.registry import AI, APPS, RUNNERS
 from udl.plugins.runners.base import SessionSpec
 
@@ -72,6 +78,7 @@ CATALOGUE: Final[dict[str, tuple[str, ...]]] = {
     "orch_list_agents": ("orch", "agents"),
     "orch_get_agent": ("orch", "agents", "show"),
     "orch_set_agent": ("orch", "agents", "set"),
+    "orch_clear_outage": ("orch", "agents", "clear-outage"),
     "orch_delete_agent": ("orch", "agents", "rm"),
     "orch_pause_agent": ("orch", "agents", "pause"),
     "orch_resume_agent": ("orch", "agents", "resume"),
@@ -147,12 +154,132 @@ async def test_the_api_route_is_there(harness: Harness, name: str) -> None:
     assert route["operationId"] == name
 
 
-@pytest.mark.parametrize("name", sorted(CATALOGUE))
+@pytest.mark.parametrize(
+    "name",
+    # (44.2: clear_outage is a person's own button and CLI, never an agent's MCP tool.)
+    sorted(name for name in CATALOGUE if name != "orch_clear_outage"),
+)
 async def test_the_mcp_tool_is_there(harness: Harness, name: str) -> None:
     async with mcp_client_for(harness) as client:
         tools = {tool.name for tool in (await client.list_tools()).tools}
 
     assert name in tools
+
+
+def test_the_cli_sets_and_shows_an_agent_s_fallback_models(with_a_project: Harness) -> None:
+    """(44.2: `udl orch agents set --fallback A --fallback B` keeps the order, and show reads
+    the model it is on, what it switched from and its outages.)"""
+    help_result = CLI(with_a_project)("orch", "agents", "set", "--help")
+    assert help_result.exit_code == 0, help_result.output
+    assert "empty list" in help_result.output.lower()
+
+    async def seed(db: DBManager) -> object:
+        until = datetime.now(UTC) + timedelta(hours=2)
+        await db.upsert_record(
+            Agent(
+                name="boss",
+                title="Boss",
+                runner="fake",
+                model="one",
+                fallbacks=["two", "three"],
+            )
+        )
+        return await db.upsert_record(
+            ModelOutage(agent="boss", model="one", until=until, why="out", since=datetime.now(UTC))
+        )
+
+    with_a_project.seed(seed)
+    set_result = CLI(with_a_project)(
+        "orch",
+        "agents",
+        "set",
+        "--name",
+        "boss",
+        "--title",
+        "Boss",
+        "--runner",
+        "fake",
+        "--model",
+        "one",
+        "--fallback",
+        "two",
+        "--fallback",
+        "three",
+        "--json",
+    )
+    assert set_result.exit_code == 0, set_result.output
+    assert json.loads(set_result.stdout)["fallbacks"] == ["two", "three"]
+
+    shown = CLI(with_a_project)("orch", "agents", "show", "boss", "--json")
+    assert shown.exit_code == 0, shown.output
+    answer = json.loads(shown.stdout)
+    assert answer["current_model"] == "one"
+    assert answer["switched_from"] == ""
+    assert [one["model"] for one in answer["outages"]] == ["one"]
+
+
+def test_the_cli_inbox_shows_a_model_ask_for_the_agents_owner(with_a_project: Harness) -> None:
+    """(44.2: `udl orch inbox` shows the model ask too, linked to the agent, for its owner.)"""
+
+    async def seed(db: DBManager) -> object:
+        now = datetime.now(UTC)
+        until = now + timedelta(hours=8)
+        await db.upsert_record(Agent(name="boss", title="Boss", runner="fake", model="one"))
+        await db.upsert_record(
+            ModelOutage(agent="boss", model="one", until=until, why="out", since=now)
+        )
+        return None
+
+    with_a_project.seed(seed)
+    result = CLI(with_a_project)("orch", "inbox", "--json")
+
+    assert result.exit_code == 0, result.output
+    found = json.loads(result.stdout)
+    asked = [one for one in found["actions"] if one["agent"] == "boss"]
+    assert len(asked) == 1
+    assert asked[0]["assignee"] == "user:owner"
+    assert asked[0]["title"] == "Choose another model for boss"
+    plain = CLI(with_a_project)("orch", "inbox")
+    assert plain.exit_code == 0, plain.output
+    assert "Choose another model for boss" in plain.stdout
+
+
+def test_the_cli_clears_an_outage(with_a_project: Harness) -> None:
+    """(44.2: `udl orch agents clear-outage` tries a model again.)"""
+
+    async def seed(db: DBManager) -> object:
+        until = datetime.now(UTC) + timedelta(hours=2)
+        await db.upsert_record(Agent(name="boss", title="Boss", runner="fake", model="one"))
+        return await db.upsert_record(
+            ModelOutage(agent="boss", model="one", until=until, why="out", since=datetime.now(UTC))
+        )
+
+    with_a_project.seed(seed)
+    result = CLI(with_a_project)("orch", "agents", "clear-outage", "boss", "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["outages"] == []
+
+
+async def test_the_api_clears_an_outage_and_mcp_does_not_offer_it(
+    harness: Harness,
+) -> None:
+    """(44.2: the API has the route; MCP has no `orch_clear_outage` tool.)"""
+    async with harness.service() as service:
+        await service.call("orch_set_project", {"name": "udl", "title": "udl"})
+        await service.call("orch_set_agent", {"name": "boss", "title": "Boss", "runner": "fake"})
+        until = datetime.now(UTC) + timedelta(hours=2)
+        await service.db.upsert_record(
+            ModelOutage(agent="boss", model="", until=until, why="out", since=datetime.now(UTC))
+        )
+    async with api_client_for(harness) as client:
+        answer = await client.post("/plugins/orch/clear_outage", json={"name": "boss"})
+    async with mcp_client_for(harness) as client:
+        tools = {tool.name for tool in (await client.list_tools()).tools}
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["outages"] == []
+    assert "orch_clear_outage" not in tools
 
 
 # ---------------------------------------------------------------------------------------------
@@ -292,6 +419,7 @@ TAKEN: Final = ("queue", "add", "26.1", "--agent", "boss")
         ("orch_list_agents", (), ("agents",)),
         ("orch_get_agent", (AN_AGENT,), ("agents", "show", "boss")),
         ("orch_set_agent", (), AN_AGENT),
+        ("orch_clear_outage", (AN_AGENT,), ("agents", "clear-outage", "boss")),
         ("orch_delete_agent", (AN_AGENT,), ("agents", "rm", "boss")),
         ("orch_pause_agent", (AN_AGENT,), ("agents", "pause", "boss")),
         (

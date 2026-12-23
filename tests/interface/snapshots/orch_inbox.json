@@ -38,6 +38,7 @@
       "when": "now",
       "after": null,
       "task": "26.4",
+      "agent": null,
       "assignee": null,
       "state": "open",
       "result": null
@@ -52,7 +53,11 @@
       "task": null,
       "since": null,
       "line": "deepseek-a \u2014 idle",
-      "usage": ""
+      "usage": "",
+      "current_model": "",
+      "switched_from": "",
+      "outages": [],
+      "models_out_until": null
     }
   ],
   "hosts": [],

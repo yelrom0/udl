@@ -64,6 +64,7 @@ from udl.plugins.runners.base import (
     TurnReason,
     Usage,
     lines,
+    says_model_gone,
     turn_cap,
     turn_too_long,
 )
@@ -431,6 +432,8 @@ class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
             events.append(RunnerLimited(until=_reset(text), message=text or subtype))
             events.append(TurnEnded(reason=TurnReason.LIMITED, text=text or subtype))
         elif said.is_error or not subtype.startswith("success"):
+            if says_model_gone(text or subtype):
+                events.append(RunnerFailed(message=text or subtype, model_gone=True))
             events.append(TurnEnded(reason=TurnReason.ERROR, text=text or subtype))
         else:
             events.append(TurnEnded(reason=TurnReason.DONE, text=text))

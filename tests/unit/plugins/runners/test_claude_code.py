@@ -434,6 +434,20 @@ async def test_a_failed_turn_says_why(spec: SessionSpec) -> None:
     assert "it broke" in events[-1].text
 
 
+async def test_a_gone_model_is_a_runner_failed_that_says_so(spec: SessionSpec) -> None:
+    shell = FakeShell(_stream(_result(subtype="error", is_error=True, result="model not found")))
+    runner = _runner(shell)
+    session = await runner.start(spec)
+
+    events = await _turn(runner, session, "go")
+
+    failed = [event for event in events if isinstance(event, RunnerFailed)]
+    assert failed
+    assert failed[0].model_gone is True
+    assert isinstance(events[-1], TurnEnded)
+    assert events[-1].reason is TurnReason.ERROR
+
+
 async def test_a_usage_limit_becomes_a_limit_with_its_reset_time(spec: SessionSpec) -> None:
     shell = FakeShell(
         _stream(

@@ -48,6 +48,73 @@ async function blockingKey(page: Page): Promise<string> {
 	return found?.key ?? "";
 }
 
+test("the inbox says when every model is out and draws a model ask without a task link (44.2)", async ({
+	page,
+}) => {
+	const until = "2026-12-24T08:00:00Z";
+	await page.route("**/plugins/orch/inbox", async (route) => {
+		await route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				project: "udl",
+				who: "me",
+				auto_merge: false,
+				merger: null,
+				merge: {
+					project: "udl",
+					auto_merge: false,
+					merger: null,
+					ready: [],
+					coming: [],
+					held: [],
+					done: [],
+				},
+				questions: [],
+				actions: [
+					{
+						key: "model-deepseek-a-one",
+						title: "Choose another model for deepseek-a",
+						text: "Every model deepseek-a may use is out.",
+						when: "now",
+						after: null,
+						task: null,
+						agent: "deepseek-a",
+						assignee: "user:daniel",
+					},
+				],
+				agents: [
+					{
+						name: "deepseek-a",
+						title: "DeepSeek A",
+						role: "implementer",
+						state: "limited",
+						task: null,
+						line: "limited",
+						current_model: "two",
+						switched_from: "one",
+						outages: [
+							{ model: "one", until, why: "model not found", since: "2026-12-24T01:00:00Z" },
+						],
+						models_out_until: until,
+					},
+				],
+				updated_at: new Date().toISOString(),
+			}),
+		});
+	});
+	await page.goto("/ui/p/orch/inbox");
+
+	const strip = page.getByRole("region", { name: "Agents" });
+	await expect(strip).toContainText(`All models out until ${new Date(until).toLocaleString()}`);
+	const actions = page.getByRole("region", { name: "To action" });
+	await expect(actions).toContainText("Choose another model for deepseek-a");
+	await expect(actions.getByRole("link", { name: /Choose another model/ })).toHaveAttribute(
+		"href",
+		"/ui/p/orch/agents/deepseek-a",
+	);
+});
+
 test("the inbox answers a blocking question in one click, and it leaves (29.3)", async ({
 	page,
 }) => {
