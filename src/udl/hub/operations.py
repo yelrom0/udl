@@ -573,12 +573,12 @@ class HubOperations:
         key = (invite.workspace, invite.created_by, invite.role, invite.hub_admin)
         if cache is not None and key in cache:
             return cache[key]
-        stands = await self._invite_stands(invite)
+        stands = await self._sender_stands(invite)
         if cache is not None:
             cache[key] = stands
         return stands
 
-    async def _invite_stands(self, invite: Invite) -> bool:
+    async def _sender_stands(self, invite: Invite) -> bool:
         who = await self._sender_principal(invite.created_by, workspace=invite.workspace)
         if who is None:
             return False
