@@ -328,7 +328,7 @@ def test_the_hubs_principal_is_the_tokens_user(
         assert isinstance(task_answer, CallToolResult)
         assert not task_answer.is_error, task_answer.content
         notes = task_answer.structured_content["notes"]
-        assert notes[-1]["author"] == "human:alice"
+        assert notes[-1]["author"] == "user:alice"
         assert notes[-1]["text"] == "from the remote"
 
 

@@ -92,7 +92,7 @@ Keys, branch names, SHAs, commands and model ids are monospace (`font-mono`).
   top:
   - a header in base-200: the chat icon and "Chat"; the runner picker (Claude Code or Codex); New chat,
     Pop out (into its own window) and Close;
-  - a context line in mono, 10px: model · host · directory · "as human:daniel";
+  - a context line in mono, 10px: model · host · directory · "as user:daniel";
   - the transcript: the user's messages right-aligned in primary at 10 % with a primary 20 % border; the
     model's as plain body text;
   - each tool call, one line in base-200: a success check, the server (`udl`) as a small chip, the tool
@@ -183,7 +183,7 @@ in body-large, never raw HTML.
   host `local`, role implementer, manager `lead`); `lead` (runner `claude-code`, model `claude-sonnet-5-5`,
   role manager); `claude` (runner `claude-code`, model `claude-opus-5-5`, role reviewer); `thevault-a`
   (runner `opencode`, host `thevault`, offline).
-- People: `human:daniel` (the owner).
+- People: `user:daniel` (the owner).
 - PRs: `yelrom0/udl#41` (24.6, green, bot approved), `#42` (26.4, checks running), `#43` (27.2,
   "Merge after #42"), `#39` (merged).
 - Question `Q-8` from `deepseek-b` on `27.3`: "Should a task moved between agents keep its worktree?"

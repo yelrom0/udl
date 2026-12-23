@@ -1319,7 +1319,7 @@ export interface paths {
          * @description Assign a task to an agent: it joins that agent's queue (at its end, or at a position).
          *
          *     A task another agent holds leaves that agent's queue, and a system note says who must
-         *     stop. A person's task is assigned to `human:<name>` (28.2's To action), never to an
+         *     stop. A person's task is assigned to `user:<handle>` (28.2's To action), never to an
          *     agent. The answer is the agent's queue, in the order it will work it.
          */
         post: operations["orch_assign"];
@@ -1802,7 +1802,7 @@ export interface paths {
          * What an agent's queue is: its tasks, in the order it will work them.
          * @description What an agent's queue is: its tasks, in the order it will work them.
          *
-         *     A person's own list is asked for the same way, by `human:<name>`.
+         *     A person's own list is asked for the same way, by `user:<handle>`.
          */
         post: operations["orch_get_queue"];
         delete?: never;
@@ -3761,7 +3761,7 @@ export interface components {
             after?: string | null;
             /**
              * Assignee
-             * @description The person it is for (`human:<name>`), or None for whoever picks it up.
+             * @description The person it is for (`user:<handle>`), or None for whoever picks it up.
              */
             assignee?: string | null;
             /**
@@ -4474,7 +4474,7 @@ export interface components {
         AssignTaskRequest: {
             /**
              * Agent
-             * @description Who takes it: an agent's name, or `human:<name>` for a person's task.
+             * @description Who takes it: an agent's name, or `user:<handle>` for a person's task.
              */
             agent: string;
             /**
@@ -4887,7 +4887,7 @@ export interface components {
             model: string;
             /**
              * Owner
-             * @description Whose it is (`human:<name>`).
+             * @description Whose it is (`user:<handle>`).
              */
             owner: string;
             /**
@@ -7764,7 +7764,7 @@ export interface components {
         Link: {
             /**
              * Added By
-             * @description Who added it (an agent, `human:<name>`, or `scan`).
+             * @description Who added it (an agent, `user:<handle>`, or `scan`).
              * @default
              */
             added_by: string;
@@ -7816,7 +7816,7 @@ export interface components {
         ListActionsRequest: {
             /**
              * Assignee
-             * @description Only the actions of this person (`human:<name>`).
+             * @description Only the actions of this person (`user:<handle>`).
              */
             assignee?: string | null;
             /** @description The project they are of (None: the only one, while udl has one). */
@@ -7895,7 +7895,7 @@ export interface components {
         ListTasksRequest: {
             /**
              * Assignee
-             * @description Only the tasks of this agent (or `human:<name>`).
+             * @description Only the tasks of this agent (or `user:<handle>`).
              */
             assignee?: string | null;
             /**
@@ -8313,7 +8313,7 @@ export interface components {
             at: string;
             /**
              * Author
-             * @description Who said it: an agent's name, `human:<name>`, or `udl`.
+             * @description Who said it: an agent's name, `user:<handle>`, or `udl`.
              * @default
              */
             author: string;
@@ -8393,7 +8393,7 @@ export interface components {
             at: string;
             /**
              * Author
-             * @description Who wrote it: an agent's name, `human:<name>`, or `udl`.
+             * @description Who wrote it: an agent's name, `user:<handle>`, or `udl`.
              */
             author: string;
             /** @description What kind of note it is; `system` is what udl itself writes. */
@@ -8411,7 +8411,7 @@ export interface components {
         MyTaskRequest: {
             /**
              * Agent
-             * @description Whose queue it is: an agent's name, or `human:<name>`.
+             * @description Whose queue it is: an agent's name, or `user:<handle>`.
              */
             agent: string;
             /** @description The project it is in (None: the only one, while udl has one). */
@@ -8493,7 +8493,7 @@ export interface components {
             at: string;
             /**
              * Author
-             * @description Who wrote it: an agent, `human:<name>`, or `udl`.
+             * @description Who wrote it: an agent, `user:<handle>`, or `udl`.
              * @default udl
              */
             author: string;
@@ -9425,12 +9425,12 @@ export interface components {
             answer?: string | null;
             /**
              * Answered By
-             * @description Who answered it: an agent's name, or `human:<name>`.
+             * @description Who answered it: an agent's name, or `user:<handle>`.
              */
             answered_by?: string | null;
             /**
              * Asked By
-             * @description Who asked it: an agent's name, or `human:<name>`.
+             * @description Who asked it: an agent's name, or `user:<handle>`.
              * @default
              */
             asked_by: string;
@@ -9518,7 +9518,7 @@ export interface components {
         QueueEntry: {
             /**
              * Assignee
-             * @description An agent's name, or `human:<name>`; None while it is nobody's.
+             * @description An agent's name, or `user:<handle>`; None while it is nobody's.
              */
             assignee?: string | null;
             /**
@@ -9563,7 +9563,7 @@ export interface components {
         QueueRequest: {
             /**
              * Agent
-             * @description Whose queue it is: an agent's name, or `human:<name>`.
+             * @description Whose queue it is: an agent's name, or `user:<handle>`.
              */
             agent: string;
             /** @description The project it is in (None: the only one, while udl has one). */
@@ -9745,7 +9745,7 @@ export interface components {
         ReorderQueueRequest: {
             /**
              * Agent
-             * @description Whose queue it is: an agent's name, or `human:<name>`.
+             * @description Whose queue it is: an agent's name, or `user:<handle>`.
              */
             agent: string;
             /**
@@ -11153,7 +11153,7 @@ export interface components {
             after?: string | null;
             /**
              * Assignee
-             * @description The person it is for (`human:<name>`).
+             * @description The person it is for (`user:<handle>`).
              */
             assignee?: string | null;
             /** @description The project it is in (None: the only one, while udl has one). */
@@ -12431,7 +12431,7 @@ export interface components {
         Task: {
             /**
              * Assignee
-             * @description An agent's name, or `human:<name>`; None while it is nobody's.
+             * @description An agent's name, or `user:<handle>`; None while it is nobody's.
              */
             assignee?: string | null;
             /**
@@ -12561,7 +12561,7 @@ export interface components {
         TaskQueue: {
             /**
              * Agent
-             * @description Whose queue it is: an agent's name, or `human:<name>`.
+             * @description Whose queue it is: an agent's name, or `user:<handle>`.
              */
             agent: string;
             /** @description The project the tasks are of. */

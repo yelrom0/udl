@@ -954,7 +954,7 @@ async def test_a_chat_token_is_its_own_caller(tmp_path: Path) -> None:
         ws = await services.get("default")
         records = AppRecords(ws.db)
         chat = await records.save(
-            Chat.model_validate({"owner": "human:alice", "runner": "fake", "title": "A chat"})
+            Chat.model_validate({"owner": "user:alice", "runner": "fake", "title": "A chat"})
         )
         token = f"udl_chat_{secrets.token_urlsafe(24)}"
         stored = await ChatTokenRecords(records).issue(chat, token)
@@ -962,7 +962,7 @@ async def test_a_chat_token_is_its_own_caller(tmp_path: Path) -> None:
         who = await client.get("/_whoami", headers=headers)
         assert who.status_code == 200, who.text
         assert who.json()["kind"] == "chat"
-        assert who.json()["name"] == "human:alice"
+        assert who.json()["name"] == "user:alice"
         assert who.json()["scopes"] is None
         assert who.json()["credential"] == str(stored.id)
 
@@ -1224,7 +1224,7 @@ async def test_the_four_streams_refuse_a_caller_without_the_permission_first(
                 ref=SessionRef(runner="fake", id="one", cwd="/work/udl", host="local"),
             )
         )
-        chat = await AppRecords(service.db).save(Chat(owner="human:admin", runner="fake"))
+        chat = await AppRecords(service.db).save(Chat(owner="user:admin", runner="fake"))
         for path in (
             "/events/stream",
             "/downloads/00000000-0000-0000-0000-000000000001/events",
@@ -1242,7 +1242,7 @@ async def test_a_members_stream_of_someone_elses_chat_is_not_found(
         await add_user(hub, "alice", hub_admin=False, role=Role.MEMBER)
         await add_user(hub, "owner", hub_admin=False, role=Role.MEMBER)
         service = app.state.service
-        chat = await AppRecords(service.db).save(Chat(owner="human:owner", runner="fake"))
+        chat = await AppRecords(service.db).save(Chat(owner="user:owner", runner="fake"))
         for handle in ("alice", "owner"):
             token = await token_for(hub, handle, scopes=("read",))
             answer = await asyncio.wait_for(

@@ -45,7 +45,7 @@ describe("the Q&A page (29.7)", () => {
 						title: "Which colour?",
 						state: "answered",
 						answer: "The first one",
-						answered_by: "human:claude",
+						answered_by: "user:claude",
 						blocking: false,
 					}),
 				);
@@ -65,7 +65,7 @@ describe("the Q&A page (29.7)", () => {
 		expect(within(asked).getByText("Which key?")).toBeTruthy();
 		const answered = screen.getByRole("region", { name: "Answered" });
 		expect(within(answered).getByText("Which colour?")).toBeTruthy();
-		expect(within(answered).getByText(/human:claude: The first one/)).toBeTruthy();
+		expect(within(answered).getByText(/user:claude: The first one/)).toBeTruthy();
 		// (And the count says what there is, so a page left open is not read as nothing new.)
 		expect(screen.getByText("2 open")).toBeTruthy();
 	});
@@ -78,13 +78,13 @@ describe("the Q&A page (29.7)", () => {
 			if (name === "orch_list_questions") {
 				return listed(
 					answered
-						? question({ state: "answered", answer: "Keep it", answered_by: "human:claude" })
+						? question({ state: "answered", answer: "Keep it", answered_by: "user:claude" })
 						: question(),
 				);
 			}
 			if (name === "orch_answer") {
 				answered = true;
-				return question({ state: "answered", answer: "Keep it", answered_by: "human:claude" });
+				return question({ state: "answered", answer: "Keep it", answered_by: "user:claude" });
 			}
 			throw new Error(`unexpected call ${name}`);
 		});

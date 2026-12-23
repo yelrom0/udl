@@ -198,6 +198,7 @@ UNPROVEN: dict[str, str] = {
     "orch_agent_token": "tokens are stored hashed and never listed or returned",
     "orch_chat_token": "tokens are stored hashed and never listed or returned",
     "orch_counter": "internal key counters; no operation returns them",
+    "orch_name_rewrite": "the names rewrite's mark; internal to the rewrite, never returned",
     "orch_project_member": (
         "project membership records; read by grants, no read-only operation lists them"
     ),
