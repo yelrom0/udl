@@ -9,6 +9,7 @@ fixture site
 """
 
 # System Imports
+import asyncio
 import os
 import signal
 import socket
@@ -33,6 +34,9 @@ from udl.core.models import ConfigInfo, DownloadBatch, DownloadList, ProbeReport
 from udl.core.operations import Operation
 from udl.db.models import JobStatus
 from udl.interfaces.api.app import create_app
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.records import AgentSession, Chat, SessionRecords
+from udl.plugins.runners.base import SessionRef
 
 
 def free_port() -> int:
@@ -178,9 +182,75 @@ def test_a_client_on_the_events_stream_does_not_hold_up_stopping(served: Served)
     assert client.ended.wait(2), "the live stream did not end"
 
 
-def test_every_live_stream_ends_before_shutdown(served: Served) -> None:
-    session = uuid.uuid4()
-    chat = uuid.uuid4()
+def _seed_stream_records(config: Path) -> tuple[uuid.UUID, uuid.UUID]:
+    """A session and a chat in the config's SQLite database, so both streams answer 200."""
+    settings = Settings.load(config)
+    app = create_app(settings)
+
+    async def seed() -> tuple[uuid.UUID, uuid.UUID]:
+        async with app.router.lifespan_context(app):
+            service = app.state.service
+            records = AppRecords(service.db)
+            session = await SessionRecords(records).save_session(
+                AgentSession(
+                    agent="boss",
+                    ref=SessionRef(runner="fake", id="one", cwd="/work/udl", host="local"),
+                )
+            )
+            chat = await records.save(Chat(owner="human:owner", runner="fake"))
+            return session.id, chat.id
+
+    return asyncio.run(seed())
+
+
+@pytest.fixture
+def served_with_streams(tmp_path: Path) -> Iterator[tuple[Served, uuid.UUID, uuid.UUID]]:
+    port = free_port()
+    db_path = tmp_path / "udl.db"
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'download_dir = "{tmp_path / "downloads"}"\n'
+        'probe_order = ["http", "yt-dlp", "gallery-dl", "scraper"]\n'
+        f'[api]\nport = {port}\nallowed_output_roots = ["{tmp_path}"]\n'
+        '[[db.connections]]\nname = "local"\nplugin = "sqlite"\n'
+        f'url = "sqlite+aiosqlite:///{db_path}"\n'
+        "[automations]\nenabled = false\n"
+    )
+    session, chat = _seed_stream_records(config)
+    log = tmp_path / "serve.log"
+    with log.open("wb") as output:
+        process = subprocess.Popen(  # noqa: S603 - the interpreter running the tests
+            [sys.executable, "-m", "udl", "--config", str(config), "serve"],
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+    url = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                httpx.get(f"{url}/openapi.json", timeout=1).raise_for_status()
+                break
+            except httpx.HTTPError:
+                if process.poll() is not None or time.monotonic() > deadline:
+                    process.kill()
+                    pytest.fail(f"udl serve did not start:\n{log.read_text()}")
+                time.sleep(0.1)
+        yield Served(url, process, log), session, chat
+    finally:
+        if process.poll() is None:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                pytest.fail(f"udl serve did not stop on Ctrl-C:\n{log.read_text()}")
+
+
+def test_every_live_stream_ends_before_shutdown(
+    served_with_streams: tuple[Served, uuid.UUID, uuid.UUID],
+) -> None:
+    served, session, chat = served_with_streams
     clients = [
         _StreamClient(served.url, "/events/stream"),
         _StreamClient(served.url, "/events/stream"),
