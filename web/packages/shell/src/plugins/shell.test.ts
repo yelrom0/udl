@@ -41,7 +41,12 @@ describe("registering the shell's own pages", () => {
 		registerOwn(shellRegistry);
 
 		expect(shellRegistry.nav).toHaveLength(OWN_NAV.length);
-		expect(shellRegistry.nav[0]).toEqual({ plugin: UDL, title: "Dashboard", to: "/" });
+		expect(shellRegistry.nav[0]).toEqual({
+			plugin: UDL,
+			title: "Dashboard",
+			to: "/",
+			area: "downloads",
+		});
 	});
 
 	it("does not put them in twice", () => {
@@ -59,6 +64,7 @@ describe("registering a plugin", () => {
 		expect(shellRegistry.nav.map((item) => item.to)).toEqual(["/p/gmail/inbox", "/p/gmail/sent"]);
 		expect(shellRegistry.nav[0]).toMatchObject({ title: "Gmail", icon: "mail" });
 		expect(shellRegistry.nav[1]?.icon).toBeUndefined();
+		expect(shellRegistry.nav[0]?.area).toBe("gmail");
 	});
 
 	it("puts each of its contributions under the key its point uses", () => {

@@ -15,10 +15,6 @@ export const Route = createFileRoute("/login")({
 	beforeLoad: () => {
 		// (A page already signed in has nothing to do here: the dashboard is where it goes.)
 		if (session.getState().state === "signed-in") {
-			const people = usePeople.getState();
-			if (people.viewer === "person" && !people.hubAdmin) {
-				throw redirect({ to: "/account" });
-			}
 			throw redirect({ to: "/" });
 		}
 	},
@@ -122,11 +118,8 @@ function HubLogin() {
 	const [busy, setBusy] = useState(false);
 
 	const goOn = async () => {
-		const viewer = await usePeople.getState().identify();
-		const people = usePeople.getState();
-		void navigate({
-			to: viewer === "person" && !people.hubAdmin ? "/account" : "/",
-		});
+		await usePeople.getState().identify();
+		void navigate({ to: "/" });
 	};
 
 	const signInWithPassword = () => {

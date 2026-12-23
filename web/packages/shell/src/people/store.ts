@@ -14,6 +14,8 @@ interface PeopleStore {
 	viewer: Viewer;
 	identifyError: string | null;
 	hubAdmin: boolean;
+	/** The areas whose `<area>.read` permission this person has (32.7), from `/auth/account`. */
+	reads: readonly string[];
 	loadMethods: () => Promise<boolean>;
 	identify: () => Promise<Viewer>;
 	setPerson: (hubAdmin: boolean) => void;
@@ -27,6 +29,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 	viewer: "unknown",
 	identifyError: null,
 	hubAdmin: false,
+	reads: [],
 
 	loadMethods: async () => {
 		const known = get().available;
@@ -59,16 +62,21 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			return "unknown";
 		}
 		if (!available) {
-			set({ viewer: "key", hubAdmin: false, identifyError: null });
+			set({ viewer: "key", hubAdmin: false, reads: [], identifyError: null });
 			return "key";
 		}
 		try {
 			const account = await peopleApi.getAccount();
-			set({ viewer: "person", hubAdmin: account.user.hub_admin, identifyError: null });
+			set({
+				viewer: "person",
+				hubAdmin: account.user.hub_admin,
+				reads: account.reads,
+				identifyError: null,
+			});
 			return "person";
 		} catch (error) {
 			if (error instanceof peopleApi.PeopleError && error.status === 401) {
-				set({ viewer: "key", hubAdmin: false, identifyError: null });
+				set({ viewer: "key", hubAdmin: false, reads: [], identifyError: null });
 				return "key";
 			}
 			set({ identifyError: peopleApi.said(error) });
@@ -77,11 +85,11 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 	},
 
 	setPerson: (hubAdmin: boolean) => {
-		set({ viewer: "person", hubAdmin, identifyError: null });
+		set({ viewer: "person", hubAdmin, reads: [], identifyError: null });
 	},
 
 	resetViewer: () => {
-		set({ viewer: "unknown", hubAdmin: false, identifyError: null });
+		set({ viewer: "unknown", hubAdmin: false, reads: [], identifyError: null });
 	},
 
 	resetPeople: () => {
@@ -91,6 +99,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			viewer: "unknown",
 			identifyError: null,
 			hubAdmin: false,
+			reads: [],
 		});
 	},
 }));

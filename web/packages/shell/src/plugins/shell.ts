@@ -30,6 +30,7 @@ export function registerPlugin(info: UIPluginInfo): void {
 			title: item.title,
 			to: `/p/${info.name}/${item.route}`,
 			route: item.route,
+			area: info.plugin ?? info.name,
 			...(item.icon === null || item.icon === undefined ? {} : { icon: item.icon }),
 		});
 	}
@@ -150,6 +151,6 @@ export function registerOwn(registry: Registry): void {
 		return;
 	}
 	for (const item of OWN_NAV) {
-		registry.nav.push({ plugin: UDL, title: item.title, to: item.to });
+		registry.nav.push({ plugin: UDL, title: item.title, to: item.to, area: item.area });
 	}
 }

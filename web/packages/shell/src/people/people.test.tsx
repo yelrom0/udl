@@ -9,7 +9,7 @@ import { setGenerated } from "../stores/generated";
 import { clear } from "../stores/live";
 import { plugins } from "../stores/plugins";
 import { session } from "../stores/session";
-import { startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
+import { QuietEventSource, startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import type { Account } from "./api";
 import { resetPeopleForTests, usePeople } from "./store";
 import { tokenExpiresAt, tokenMaxDate, tokenMinDate } from "./tokenDates";
@@ -96,6 +96,17 @@ function account(overrides: Partial<Account> = {}): Account {
 			},
 		],
 		tokens: [],
+		reads: [
+			"downloads",
+			"events",
+			"automations",
+			"accounts",
+			"ai",
+			"hosts",
+			"settings",
+			"people",
+			"orch",
+		],
 		...overrides,
 	};
 }
@@ -285,18 +296,20 @@ describe("signing in to a hub", () => {
 		expect(await screen.findByLabelText("Handle or email")).toBeTruthy();
 	});
 
-	it("signs a person in with password and code, landing on their account", async () => {
+	it("signs a person in with password and code, landing on the dashboard", async () => {
+		let signedIn = false;
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true });
 			}
 			if (call.path === "/auth/sign-in") {
+				signedIn = true;
 				return answer(200, { user: "alice" });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account());
 			}
-			if (call.path === "/sites") {
+			if (call.path === "/sites" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -312,7 +325,7 @@ describe("signing in to a hub", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();
+		expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
 		expect(calls.find((call) => call.path === "/auth/sign-in")?.body).toEqual({
 			user: "alice",
 			password: "correct horse",
@@ -354,6 +367,7 @@ describe("signing in to a hub", () => {
 
 	it("signs in with a passkey", async () => {
 		const keys = fakePasskeys();
+		let signedIn = false;
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true });
@@ -362,12 +376,13 @@ describe("signing in to a hub", () => {
 				return answer(200, { challenge: "x" });
 			}
 			if (call.path === "/auth/passkeys/sign-in/verify") {
+				signedIn = true;
 				return answer(200, { user: "alice" });
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account());
 			}
-			if (call.path === "/sites") {
+			if (call.path === "/sites" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -378,7 +393,7 @@ describe("signing in to a hub", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Use a passkey" }));
 
-		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();
+		expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
 		expect(keys.get).toHaveBeenCalled();
 		expect(calls.find((call) => call.path === "/auth/passkeys/sign-in/verify")?.body).toEqual({
 			credential: { id: "cred-1", type: "public-key" },
@@ -981,13 +996,77 @@ describe("the account page", () => {
 		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
 	});
 
-	it("a plain person's nav shows only Account and Sign out, and other pages say so", async () => {
-		hubAccount();
+	it("a member sees the pages whose area is in reads, and Account", async () => {
+		hubAccount({ reads: ["downloads", "events"] });
 		draw("/ui/downloads");
-		expect(await screen.findByText("This page isn't available for your account yet.")).toBeTruthy();
+		expect(await screen.findByRole("heading", { name: "Downloads" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Downloads" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Events" })).toBeTruthy();
 		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
-		expect(screen.queryByRole("link", { name: "Downloads" })).toBeNull();
+		expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
+		expect(screen.queryByRole("link", { name: "AI" })).toBeNull();
 		expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+	});
+
+	it("a page their role doesn't include shows one plain sentence, not an error or an empty page", async () => {
+		hubAccount({ reads: ["downloads"] });
+		draw("/ui/settings");
+		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
+		expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+	});
+
+	it("a plugin's page is read by its namespace", async () => {
+		hubAccount({ reads: [] });
+		draw("/ui/p/orch/");
+		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
+	});
+
+	it("opens no events stream without events.read, and reloads lists when the page comes back", async () => {
+		let streams = 0;
+		class Counting extends QuietEventSource {
+			constructor(url: string | URL) {
+				super(url);
+				streams += 1;
+			}
+		}
+		vi.stubGlobal("EventSource", Counting);
+		const calls = hubAccount({ reads: ["downloads"] });
+		let visible: DocumentVisibilityState = "hidden";
+		Object.defineProperty(document, "visibilityState", {
+			configurable: true,
+			get: () => visible,
+		});
+		try {
+			draw("/ui/");
+			expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+			expect(streams).toBe(0);
+			expect(screen.queryByText("connecting")).toBeNull();
+			const before = calls.filter((call) => call.path === "/sites").length;
+			visible = "visible";
+			document.dispatchEvent(new Event("visibilitychange"));
+			await waitFor(() =>
+				expect(calls.filter((call) => call.path === "/sites").length).toBeGreaterThan(before),
+			);
+		} finally {
+			Reflect.deleteProperty(document, "visibilityState");
+		}
+	});
+
+	it("opens the events stream when the person has events.read", async () => {
+		let streams = 0;
+		class Counting extends QuietEventSource {
+			constructor(url: string | URL) {
+				super(url);
+				streams += 1;
+			}
+		}
+		vi.stubGlobal("EventSource", Counting);
+		hubAccount({ reads: ["downloads", "events"] });
+		draw("/ui/");
+		expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+		expect(streams).toBe(1);
 	});
 
 	it("shows a hub admin the ordinary nav plus Account", async () => {

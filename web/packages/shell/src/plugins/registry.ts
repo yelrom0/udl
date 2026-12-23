@@ -96,6 +96,8 @@ export interface NavEntry {
 	readonly count?: number;
 	/** The icon's name (the shell maps it to lucide's). */
 	readonly icon?: string;
+	/** The area whose `<area>.read` permission lets a person see this page (32.7). */
+	readonly area?: string;
 }
 
 /**
