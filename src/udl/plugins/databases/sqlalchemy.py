@@ -391,14 +391,58 @@ class SQLAlchemyDatabase(DatabasePlugin):
 
     async def migrate(self) -> None:
         try:
-            async with self.engine.begin() as conn:
+            if await self._schema_is_current_async():
+                self._record_tables.update(kind.kind for kind in record_kinds())
+                return
+            async with self._schema_write_transaction() as conn:
                 await conn.run_sync(self._migrate)
         except SQLAlchemyError as e:
             raise self._error(e) from e
 
+    async def _schema_is_current_async(self) -> bool:
+        """Look, in an ordinary transaction, whether the database needs no migration or
+        record-table change at all (a read-only pass, so an up-to-date SQLite file takes no
+        write lock)."""
+        async with self.engine.begin() as conn:
+            return await conn.run_sync(self._schema_is_current)
+
+    @asynccontextmanager
+    async def _schema_write_transaction(self) -> AsyncGenerator[AsyncConnection]:
+        """A transaction for changing the schema. SQLite overrides it to take the write lock
+        from the start (`BEGIN IMMEDIATE`), so a second process waits and then finds nothing
+        left to do."""
+        async with self.engine.begin() as conn:
+            yield conn
+
+    def _schema_is_current(self, conn: Connection) -> bool:
+        """Whether `conn`'s schema is at the current version and every record table has all
+        its columns, indexes and unique constraints (read-only)."""
+        schema = _current_schema(conn)
+        if conn.dialect.name == "postgresql" and schema is None:
+            return False
+        versions = _registry.metadata.tables[SchemaVersionTable.__tablename__]
+        if not sa.inspect(conn).has_table(versions.name, schema=schema):
+            return False
+        stored: int | None = conn.execute(select(versions.c.version)).scalar_one_or_none()
+        if stored != self.schema_version:
+            return False
+        kinds = list(record_kinds())
+        columns, existing = _inspect_tables(conn, kinds)
+        for kind in kinds:
+            table = record_table(kind)
+            present = columns.get(table.name)
+            if present is None or any(column.name not in present for column in table.columns):
+                return False
+            if not self._indexes_current(conn, table, existing.get(table.name, _Existing())):
+                return False
+        return True
+
     def _migrate(self, conn: Connection) -> None:
         self._lock_schema(conn)
         self._before_migrate(conn)
+        if self._schema_is_current(conn):
+            self._record_tables.update(kind.kind for kind in record_kinds())
+            return
         versions = _registry.metadata.tables[SchemaVersionTable.__tablename__]
         versions.create(conn, checkfirst=True)
         stored: int | None = conn.execute(select(versions.c.version)).scalar_one_or_none()
@@ -439,7 +483,7 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 table.create(conn, checkfirst=True)
             else:
                 self._update_record_table(
-                    conn, kind, table, present, existing.get(table.name, set())
+                    conn, kind, table, present, existing.get(table.name, _Existing())
                 )
         self._record_tables.update(kind.kind for kind in kinds)
 
@@ -449,7 +493,7 @@ class SQLAlchemyDatabase(DatabasePlugin):
         kind: type[Record],
         table: Table,
         present: set[str],
-        existing: set[str],
+        existing: _Existing,
     ) -> None:
         """Give a record table that is already there each indexed column it lacks, filled from
         the records' `data`, and each index and unique constraint the kind has."""
@@ -465,7 +509,7 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 )
             self._fill_columns(conn, kind, table, missing)
             changes.append(f"the new column{'s' if len(missing) != 1 else ''} {', '.join(missing)}")
-        changes.extend(self._add_indexes(conn, kind, table, existing))
+        changes.extend(self._add_indexes(conn, table, existing))
         if changes:
             log.info(
                 "The %r database's %s table got %s",
@@ -507,34 +551,39 @@ class SQLAlchemyDatabase(DatabasePlugin):
             if len(rows) < batch:
                 break
 
-    def _add_indexes(
-        self, conn: Connection, kind: type[Record], table: Table, existing: set[str]
-    ) -> list[str]:
-        """Make each index and unique constraint of `kind` that `table` does not have yet;
-        return a description of each."""
+    def _add_indexes(self, conn: Connection, table: Table, existing: _Existing) -> list[str]:
+        """Make each index and unique constraint `table` does not have yet; return a
+        description of each."""
         added: list[str] = []
         for index in list(table.indexes):
             if index.name is None:
                 continue
             name = str(index.name)
-            if name in existing:
-                continue
             columns = [column.name for column in index.columns]
-            _create_index(conn, table, name, columns, unique=index.unique)
+            if self._index_present(
+                conn, columns, unique=bool(index.unique), name=name, existing=existing
+            ):
+                continue
+            index.create(conn)
             added.append(f"the index {name}")
         for constraint in list(table.constraints):
             if not isinstance(constraint, UniqueConstraint) or constraint.name is None:
                 continue
             name = str(constraint.name)
-            if name in existing:
-                continue
             columns = [column.name for column in constraint.columns]
+            if self._index_present(conn, columns, unique=True, name=name, existing=existing):
+                continue
             try:
                 _create_index(conn, table, name, columns, unique=True)
             except IntegrityError as e:
                 fields = ", ".join(columns)
                 raise DatabaseError(
-                    f"The {kind.kind} records already have two rows with the same {fields}"
+                    f"The {self.connection.name!r} database cannot add the unique rule on "
+                    f"{fields} to {table.name}: two rows have the same {fields}",
+                    hint=(
+                        f"Remove one of the two rows in {table.name} with the same {fields}, "
+                        f"then open the {self.connection.name!r} database again."
+                    ),
                 ) from e
             added.append(f"the unique index {name}")
         return added
@@ -544,17 +593,74 @@ class SQLAlchemyDatabase(DatabasePlugin):
         migrated the database)."""
         if kind.kind not in self._record_tables:
             try:
-                async with self.engine.begin() as conn:
-                    await conn.run_sync(self._lock_schema)
-                    await conn.run_sync(self._make_record_tables, [kind])
+                if await self._record_current_async(kind):
+                    self._record_tables.add(kind.kind)
+                else:
+                    async with self._schema_write_transaction() as conn:
+                        await conn.run_sync(self._lock_schema)
+                        await conn.run_sync(self._make_record_tables, [kind])
             except SQLAlchemyError as e:
                 raise self._error(e) from e
         return record_table(kind)
 
+    async def _record_current_async(self, kind: type[Record]) -> bool:
+        """Look, in an ordinary transaction, whether `kind`'s table has all its columns,
+        indexes and unique constraints (read-only, so no write lock is taken when it has)."""
+        async with self.engine.begin() as conn:
+            return await conn.run_sync(self._record_current, kind)
+
+    def _record_current(self, conn: Connection, kind: type[Record]) -> bool:
+        table = record_table(kind)
+        columns, existing = _inspect_tables(conn, [kind])
+        present = columns.get(table.name)
+        if present is None or any(column.name not in present for column in table.columns):
+            return False
+        return self._indexes_current(conn, table, existing.get(table.name, _Existing()))
+
+    def _indexes_current(self, conn: Connection, table: Table, existing: _Existing) -> bool:
+        for index in table.indexes:
+            if index.name is None:
+                continue
+            if not self._index_present(
+                conn,
+                [column.name for column in index.columns],
+                unique=bool(index.unique),
+                name=str(index.name),
+                existing=existing,
+            ):
+                return False
+        for constraint in table.constraints:
+            if not isinstance(constraint, UniqueConstraint) or constraint.name is None:
+                continue
+            if not self._index_present(
+                conn,
+                [column.name for column in constraint.columns],
+                unique=True,
+                name=str(constraint.name),
+                existing=existing,
+            ):
+                return False
+        return True
+
+    def _index_present(
+        self,
+        conn: Connection,
+        columns: Sequence[str],
+        *,
+        unique: bool,
+        name: str,
+        existing: _Existing,
+    ) -> bool:
+        """Whether an index on `columns` exists. PostgreSQL truncates names over 63 characters,
+        so there an index is compared by its columns; SQLite by its name."""
+        if conn.dialect.name == "postgresql":
+            return (tuple(columns), unique) in existing.signatures
+        return name in existing.names
+
     def _lock_schema(self, conn: Connection) -> None:
-        """Keep other udls from migrating the database until `conn`'s transaction ends, so
-        udls that connect to a new database at once do not each create its tables. Databases
-        that take one writer at a time (SQLite) need nothing."""
+        """Keep other udls from migrating the database until `conn`'s transaction ends.
+        PostgreSQL takes an advisory lock; SQLite takes its write lock from the start of the
+        transaction that changes the schema (`BEGIN IMMEDIATE`, in `sqlite.py`)."""
 
     def _before_migrate(self, conn: Connection) -> None:
         """Subclasses can make what their schema needs before udl's tables (after the lock)."""
@@ -884,9 +990,18 @@ def _current_schema(conn: Connection) -> str | None:
     return conn.dialect.default_schema_name
 
 
+class _Existing:
+    """What indexes and unique constraints a record table already has: their names, and (for
+    PostgreSQL, where long names are truncated) their column lists and uniqueness."""
+
+    def __init__(self) -> None:
+        self.names: set[str] = set()
+        self.signatures: set[tuple[tuple[str, ...], bool]] = set()
+
+
 def _inspect_tables(
     conn: Connection, kinds: Sequence[type[Record]]
-) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+) -> tuple[dict[str, set[str]], dict[str, _Existing]]:
     """The columns and the existing index and constraint names of `kinds`' tables in `conn`'s
     own schema, each kind of inspection done once (other applications' tables are not looked
     at)."""
@@ -902,23 +1017,37 @@ def _inspect_tables(
     }
     if conn.dialect.name == "sqlite":
         return columns, _sqlite_existing(conn, kinds, columns)
-    existing: dict[str, set[str]] = {table: set() for table in columns}
+    existing: dict[str, _Existing] = {table: _Existing() for table in columns}
     for (table_schema, table), indexes in inspector.get_multi_indexes(
         schema=schema, filter_names=names
     ).items():
         if schema is not None and table_schema != schema:
             continue
+        found = existing.setdefault(table, _Existing())
         for index in indexes:
             if index["name"] is not None:
-                existing.setdefault(table, set()).add(str(index["name"]))
+                found.names.add(str(index["name"]))
+            found.signatures.add(
+                (
+                    tuple(str(name) for name in index["column_names"] if name is not None),
+                    bool(index.get("unique")),
+                )
+            )
     for (table_schema, table), constraints in inspector.get_multi_unique_constraints(
         schema=schema, filter_names=names
     ).items():
         if schema is not None and table_schema != schema:
             continue
+        found = existing.setdefault(table, _Existing())
         for constraint in constraints:
             if constraint["name"] is not None:
-                existing.setdefault(table, set()).add(str(constraint["name"]))
+                found.names.add(str(constraint["name"]))
+            found.signatures.add(
+                (
+                    tuple(str(name) for name in constraint["column_names"]),
+                    True,
+                )
+            )
     return columns, existing
 
 
@@ -926,7 +1055,7 @@ def _sqlite_existing(
     conn: Connection,
     kinds: Sequence[type[Record]],
     columns: dict[str, set[str]],
-) -> dict[str, set[str]]:
+) -> dict[str, _Existing]:
     """The existing index and constraint names of `kinds`' tables in SQLite, read from
     `sqlite_master` in one query (SQLite's SQLAlchemy reflection runs hundreds of PRAGMAs for
     every table, too slow for every connect)."""
@@ -944,13 +1073,13 @@ def _sqlite_existing(
     statement = sa.select(master.c.name, master.c.tbl_name, master.c.type, master.c.sql).where(
         master.c.type.in_(("table", "index")), master.c.tbl_name.in_(names)
     )
-    existing: dict[str, set[str]] = {table: set() for table in columns}
+    existing: dict[str, _Existing] = {table: _Existing() for table in columns}
     table_sql: dict[str, str] = {}
     for name, table, kind, sql in conn.execute(statement).all():
         if table not in existing:
             continue
         if kind == "index":
-            existing[table].add(str(name))
+            existing[table].names.add(str(name))
         elif sql is not None:
             table_sql[table] = str(sql)
     for kind in kinds:
@@ -961,7 +1090,7 @@ def _sqlite_existing(
                 continue
             name = str(constraint.name)
             if re.search(rf"\b{re.escape(name)}\b", sql):
-                existing[table.name].add(name)
+                existing[table.name].names.add(name)
     return existing
 
 

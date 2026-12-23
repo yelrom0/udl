@@ -10,12 +10,14 @@ The default database: one SQLite file
 import asyncio
 import contextlib
 import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 # Package Imports
 from sqlalchemy import Connection, event
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 # Local Imports
 from udl.config import DBConnectionConfig, expand_path
@@ -32,7 +34,10 @@ def _no_implicit_transactions(dbapi_connection: Any, _: Any) -> None:
 
 
 def _begin(conn: Connection) -> None:
-    conn.exec_driver_sql("BEGIN")
+    if conn.get_execution_options().get("sqlite_immediate", False):
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+    else:
+        conn.exec_driver_sql("BEGIN")
 
 
 class SQLitePlugin(SQLAlchemyDatabase):
@@ -75,6 +80,13 @@ class SQLitePlugin(SQLAlchemyDatabase):
         event.listen(engine.sync_engine, "connect", _no_implicit_transactions)
         event.listen(engine.sync_engine, "begin", _begin)
         return engine
+
+    @asynccontextmanager
+    async def _schema_write_transaction(self) -> AsyncGenerator[AsyncConnection]:
+        async with self.engine.connect() as conn:
+            immediate = await conn.execution_options(sqlite_immediate=True)
+            async with immediate.begin():
+                yield immediate
 
     async def connect(self) -> None:
         if self._file is not None:

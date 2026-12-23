@@ -22,6 +22,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 OPEN = """
@@ -62,7 +63,7 @@ def main() -> None:
                 check=True,
                 env=environment,
             )
-            with sqlite3.connect(database) as raw:
+            with closing(sqlite3.connect(database)) as raw:
                 sys.stdout.write("\n".join(raw.iterdump()) + "\n")
         finally:
             subprocess.run(  # noqa: S603 - (removing the worktree this script made)
