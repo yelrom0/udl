@@ -9,25 +9,35 @@ import type { NavEntry } from "./registry";
 /** What the shell itself contributes: its name, as a plugin's is. */
 export const UDL = { name: "udl", version: "0.0.0", baseUrl: "/ui/" } as const;
 
-/** The shell's own pages: what `__root`'s drawer used to hold as one list. */
-export const OWN_NAV: readonly { readonly title: string; readonly to: string }[] = [
-	{ to: "/", title: "Dashboard" },
-	{ to: "/downloads", title: "Downloads" },
-	{ to: "/sites", title: "Sites" },
-	{ to: "/chains", title: "Chains" },
-	{ to: "/events", title: "Events" },
-	{ to: "/subscriptions", title: "Subscriptions" },
-	{ to: "/actions", title: "Actions" },
-	{ to: "/runs", title: "Runs" },
-	{ to: "/schedules", title: "Schedules" },
-	{ to: "/ai", title: "AI" },
-	{ to: "/accounts", title: "Accounts" },
-	{ to: "/plugins", title: "Plugins" },
-	{ to: "/databases", title: "Databases" },
-	{ to: "/settings", title: "Settings" },
+/** The shell's own pages: what `__root`'s drawer used to hold as one list, and the area each
+ * one reads (32.7: the permission area whose `<area>.read` lets a person see it). */
+export const OWN_NAV: readonly {
+	readonly title: string;
+	readonly to: string;
+	readonly area: string;
+}[] = [
+	{ to: "/", title: "Dashboard", area: "downloads" },
+	{ to: "/downloads", title: "Downloads", area: "downloads" },
+	{ to: "/sites", title: "Sites", area: "downloads" },
+	{ to: "/chains", title: "Chains", area: "downloads" },
+	{ to: "/events", title: "Events", area: "events" },
+	{ to: "/subscriptions", title: "Subscriptions", area: "automations" },
+	{ to: "/actions", title: "Actions", area: "automations" },
+	{ to: "/runs", title: "Runs", area: "automations" },
+	{ to: "/schedules", title: "Schedules", area: "automations" },
+	{ to: "/ai", title: "AI", area: "ai" },
+	{ to: "/accounts", title: "Accounts", area: "accounts" },
+	{ to: "/plugins", title: "Plugins", area: "settings" },
+	{ to: "/databases", title: "Databases", area: "settings" },
+	{ to: "/settings", title: "Settings", area: "settings" },
 ];
 
 /** The shell's own pages, as the navigation's entries (what a page has before the list is read). */
 export function ownNav(): NavEntry[] {
-	return OWN_NAV.map((item) => ({ plugin: UDL, title: item.title, to: item.to }));
+	return OWN_NAV.map((item) => ({
+		plugin: UDL,
+		title: item.title,
+		to: item.to,
+		area: item.area,
+	}));
 }
