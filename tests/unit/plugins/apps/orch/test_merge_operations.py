@@ -1412,9 +1412,7 @@ async def test_an_auto_merging_reviewer_is_named_not_written_as_reviewer(
     service: UDLService,
 ) -> None:
     await set_project(service, auto_merge=True, merger="claude")
-    caller = current_principal.set(
-        Caller(kind=PrincipalKind.AGENT, name="claude", role="reviewer")
-    )
+    caller = current_principal.set(Caller(kind=PrincipalKind.AGENT, name="claude", role="reviewer"))
     try:
         await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
     finally:

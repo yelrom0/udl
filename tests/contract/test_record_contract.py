@@ -26,13 +26,13 @@ from udl.people.records import (
     Membership,
     PasskeyCredential,
     PasswordCredential,
+    ProjectRole,
     Role,
     TotpCredential,
     User,
 )
 from udl.plugins.apps.orch.records import ProjectMember
 from udl.plugins.databases.base import DatabasePlugin
-from udl.people.records import ProjectRole
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
 LONG = timedelta(minutes=5)
