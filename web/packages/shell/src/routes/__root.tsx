@@ -44,6 +44,11 @@ export const Route = createRootRoute({
 		}
 		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
 		if (state === "signed-out" && path !== "/login" && path !== "/pair" && path !== "/invite") {
+			if (path === "/authorize" || path === "/device") {
+				const hash = location.hash === "" ? "" : `#${location.hash}`;
+				const next = `/ui${location.pathname}${location.searchStr}${hash}`;
+				throw redirect({ to: "/login", search: { next } });
+			}
 			throw redirect({ to: "/login" });
 		}
 	},
@@ -75,6 +80,11 @@ function Layout() {
 
 	useEffect(() => {
 		if (state === "signed-out" && path !== "/pair" && path !== "/login" && path !== "/invite") {
+			if (path === "/authorize" || path === "/device") {
+				const next = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+				void navigate({ to: "/login", search: { next } });
+				return;
+			}
 			void navigate({ to: "/login" });
 		}
 	}, [state, path, navigate]);
@@ -124,6 +134,12 @@ function Layout() {
 
 	// (A panel's own window is the panel, and nothing else.)
 	if (at.startsWith("/panel/")) {
+		return <Outlet />;
+	}
+
+	// (OAuth's consent and device pages are standalone like the login page: any person may allow
+	// a program, not only a hub admin.)
+	if (path === "/authorize" || path === "/device") {
 		return <Outlet />;
 	}
 

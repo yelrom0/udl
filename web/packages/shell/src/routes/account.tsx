@@ -13,15 +13,19 @@ import {
 	createToken,
 	endOtherSessions,
 	getAccount,
+	getOAuthGrants,
+	type OAuthGrantInfo,
 	PeopleError,
 	registerPasskeyOptions,
 	removePasskey,
+	revokeOAuthGrant,
 	revokeSession,
 	revokeToken,
 	said,
 	startTotpSetup,
 	verifyPasskeyRegistration,
 } from "../people/api";
+import { scopesInWords } from "../people/oauth";
 import { QrCode } from "../people/QrCode";
 import { RecoveryCodes } from "../people/RecoveryCodes";
 import { usePeople } from "../people/store";
@@ -74,14 +78,16 @@ function AccountPage() {
 	const available = usePeople((people) => people.available);
 	const viewer = usePeople((people) => people.viewer);
 	const [account, setAccount] = useState<Account | null>(null);
+	const [grants, setGrants] = useState<OAuthGrantInfo[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [problem, setProblem] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 
 	const reload = useCallback(async () => {
 		try {
-			const fresh = await getAccount();
+			const [fresh, connected] = await Promise.all([getAccount(), getOAuthGrants()]);
 			setAccount(fresh);
+			setGrants(connected);
 			setProblem(null);
 		} catch (error) {
 			if (
@@ -208,6 +214,12 @@ function AccountPage() {
 				onProblem={setProblem}
 				onNotice={setNotice}
 				navigate={navigate}
+			/>
+			<ConnectedProgramsSection
+				grants={grants}
+				reload={reload}
+				onProblem={setProblem}
+				onNotice={setNotice}
 			/>
 			<TokensSection
 				account={account}
@@ -699,6 +711,80 @@ function SessionsSection({
 			>
 				End all other sessions
 			</button>
+		</Card>
+	);
+}
+
+function ConnectedProgramsSection({
+	grants,
+	reload,
+	onProblem,
+	onNotice,
+}: {
+	grants: readonly OAuthGrantInfo[];
+	reload: () => Promise<void>;
+	onProblem: (text: string | null) => void;
+	onNotice: (text: string | null) => void;
+}) {
+	const [busy, setBusy] = useState<string | null>(null);
+
+	const disconnect = (grant: OAuthGrantInfo) => {
+		void ask(`Disconnect the program "${grant.client_name}"? It will lose access to this hub.`, {
+			ok: "Disconnect",
+		}).then(async (yes) => {
+			if (!yes) {
+				return;
+			}
+			setBusy(`disconnect:${grant.id}`);
+			onProblem(null);
+			onNotice(null);
+			try {
+				await revokeOAuthGrant(grant.id);
+				await reload();
+				onNotice("Program disconnected.");
+			} catch (error) {
+				onProblem(said(error));
+			} finally {
+				setBusy(null);
+			}
+		});
+	};
+
+	return (
+		<Card title="Connected programs">
+			{grants.length === 0 ? (
+				<p className="text-sm opacity-75">No connected programs yet.</p>
+			) : (
+				<ul className="space-y-2">
+					{grants.map((grant) => (
+						<li
+							key={grant.id}
+							className="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-3 sm:flex-row sm:items-center sm:justify-between"
+						>
+							<div className="min-w-0">
+								<p className="font-medium break-words">{grant.client_name}</p>
+								<p className="text-xs opacity-80">
+									{grant.workspace} · {scopesInWords(grant.scopes)}
+								</p>
+								<p className="text-xs opacity-70">
+									Connected {when(grant.created_at)}
+									{grant.last_used_at === null
+										? " · last used never"
+										: ` · last used ${when(grant.last_used_at)}`}
+								</p>
+							</div>
+							<button
+								type="button"
+								className="btn btn-sm btn-outline self-start sm:self-auto"
+								disabled={busy !== null}
+								onClick={() => disconnect(grant)}
+							>
+								Disconnect
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
 		</Card>
 	);
 }

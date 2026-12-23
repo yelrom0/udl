@@ -120,6 +120,17 @@ def _is_local(host: str) -> bool:
         return False
 
 
+def hub_client(url: str) -> httpx.AsyncClient:
+    """An HTTP client for a hub: it never follows a redirect, and does not pick up a proxy
+    from the environment for a hub on this machine."""
+    host = urlsplit(url).hostname or ""
+    return httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=httpx.Timeout(30.0),
+        trust_env=not _is_local(host),
+    )
+
+
 def validate_hub_url(url: str) -> str:
     """The hub's URL, normalised (no trailing slash). Raises ConfigError when it is not https
     (or http to this machine's loopback)."""
@@ -309,13 +320,16 @@ class RemoteService:
 
     def _make_client(self) -> httpx.AsyncClient:
         if self._client is None:
-            host = urlsplit(self.url).hostname or ""
-            self._client = httpx.AsyncClient(
-                transport=self._transport,
-                follow_redirects=False,
-                timeout=httpx.Timeout(30.0),
-                trust_env=not _is_local(host),
-            )
+            if self._transport is None:
+                self._client = hub_client(self.url)
+            else:
+                host = urlsplit(self.url).hostname or ""
+                self._client = httpx.AsyncClient(
+                    transport=self._transport,
+                    follow_redirects=False,
+                    timeout=httpx.Timeout(30.0),
+                    trust_env=not _is_local(host),
+                )
         return self._client
 
     async def __aenter__(self) -> RemoteService:

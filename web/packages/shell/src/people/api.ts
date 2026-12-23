@@ -102,6 +102,32 @@ export interface PasskeyInviteStart {
 	readonly options: unknown;
 }
 
+export interface OAuthGrantInfo {
+	readonly id: string;
+	readonly client_name: string;
+	readonly workspace: string;
+	readonly scopes: readonly string[];
+	readonly created_at: string;
+	readonly last_used_at: string | null;
+}
+
+export interface OAuthRequestInfo {
+	readonly client_name: string;
+	readonly redirect_host: string;
+	readonly local: boolean;
+	readonly workspaces: readonly string[];
+	readonly scopes: readonly string[];
+	readonly approved: boolean;
+	readonly workspace: string | null;
+}
+
+export interface DevicePageInfo {
+	readonly client_name: string;
+	readonly name: string;
+	readonly scopes: readonly string[];
+	readonly workspaces: readonly string[];
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -482,4 +508,83 @@ export async function removePasskey(credentialId: string): Promise<void> {
 	await request(`/auth/account/passkeys/${encodeURIComponent(credentialId)}`, {
 		method: "DELETE",
 	});
+}
+
+export async function getOAuthGrants(): Promise<OAuthGrantInfo[]> {
+	const body = object(await request("/auth/account/oauth/grants"), "connected programs");
+	if (!("grants" in body)) {
+		return [];
+	}
+	return list(body.grants, "grants").map((item) => {
+		const grant = object(item, "connected program");
+		return {
+			id: text(grant.id, "program id"),
+			client_name: text(grant.client_name, "program name"),
+			workspace: text(grant.workspace, "workspace"),
+			scopes: strings(grant.scopes, "scopes"),
+			created_at: text(grant.created_at, "created_at"),
+			last_used_at: optionalText(grant.last_used_at, "last_used_at"),
+		};
+	});
+}
+
+export async function revokeOAuthGrant(id: string): Promise<void> {
+	await request(`/auth/account/oauth/grants/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function getOAuthRequest(id: string): Promise<OAuthRequestInfo> {
+	const body = object(
+		await request(`/auth/oauth/requests/${encodeURIComponent(id)}`),
+		"authorization request",
+	);
+	return {
+		client_name: text(body.client_name, "program name"),
+		redirect_host: text(body.redirect_host, "program host"),
+		local: flag(body.local, "local"),
+		workspaces: strings(body.workspaces, "workspaces"),
+		scopes: strings(body.scopes, "scopes"),
+		approved: flag(body.approved, "approved"),
+		workspace: optionalText(body.workspace, "workspace"),
+	};
+}
+
+export async function answerOAuthRequest(
+	id: string,
+	input: { allow: boolean; workspace?: string; scopes?: readonly string[] },
+): Promise<string> {
+	const body = object(
+		await request(`/auth/oauth/requests/${encodeURIComponent(id)}`, {
+			method: "POST",
+			body: input,
+		}),
+		"authorization answer",
+	);
+	return text(body.redirect_to, "redirect address");
+}
+
+export async function getDevicePage(code: string): Promise<DevicePageInfo> {
+	const body = object(
+		await request(`/auth/oauth/device?user_code=${encodeURIComponent(code)}`),
+		"device sign-in",
+	);
+	return {
+		client_name: text(body.client_name, "program name"),
+		name: text(body.name, "device name"),
+		scopes: strings(body.scopes, "scopes"),
+		workspaces: strings(body.workspaces, "workspaces"),
+	};
+}
+
+export async function answerDevice(
+	code: string,
+	input: { allow: boolean; workspace?: string; scopes?: readonly string[] },
+): Promise<string> {
+	const body = object(
+		await request("/auth/oauth/device", {
+			method: "POST",
+			body: { user_code: code, ...input },
+		}),
+		"device answer",
+	);
+	return text(body.status, "status");
 }
