@@ -10,13 +10,17 @@ settings (Granian is stood in for here; tests/integration/test_servers.py runs t
 # System Imports
 import asyncio
 import logging
+import os
+import signal
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
 # Package Imports
 import pytest
 from fastapi import FastAPI
+from granian import _signals
 from granian.constants import Interfaces
 from pydantic import SecretStr
 
@@ -32,6 +36,9 @@ from udl.interfaces.api import serve
 def granian(monkeypatch: pytest.MonkeyPatch) -> type[FakeGranian]:
     FakeGranian.made = []
     monkeypatch.setattr(serve, "Granian", FakeGranian)
+    monkeypatch.setattr(serve, "stopping_event", None)
+    monkeypatch.setitem(vars(_signals), "set_loop_signals", vars(_signals)["set_loop_signals"])
+    monkeypatch.setitem(vars(_signals), "_udl_stopping_hooked", False)
     return FakeGranian
 
 
@@ -60,8 +67,6 @@ def test_the_worker_makes_the_app_from_the_settings(granian: type[FakeGranian]) 
 
 
 def test_granian_still_has_the_signal_hook_udl_wraps() -> None:
-    from granian import _signals
-
     assert callable(getattr(_signals, "set_loop_signals", None))
 
 
@@ -75,6 +80,82 @@ def test_a_missing_granian_signal_hook_is_a_warning_not_a_start_failure(
     assert isinstance(app, FastAPI)
     assert any("set_loop_signals" in record.message for record in caplog.records)
     assert isinstance(app.state.stopping, asyncio.Event)
+
+
+def test_a_missing_granian_signals_module_is_a_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setitem(sys.modules, "granian._signals", None)
+
+    stopping = asyncio.Event()
+    serve.hook_granian_signals(stopping)
+
+    assert any("granian._signals is unavailable" in record.message for record in caplog.records)
+    assert stopping.is_set() is False
+
+
+class _SignalEvent:
+    def __init__(self) -> None:
+        self.was_set = False
+
+    def set(self) -> None:
+        self.was_set = True
+
+
+class _FakeSignals(ModuleType):
+    set_loop_signals: Callable[[asyncio.AbstractEventLoop], _SignalEvent]
+
+    def __init__(
+        self, set_loop_signals: Callable[[asyncio.AbstractEventLoop], _SignalEvent]
+    ) -> None:
+        super().__init__("granian._signals")
+        self.set_loop_signals = set_loop_signals
+
+
+async def test_the_signal_hook_sets_stopping_and_granians_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signal_event = _SignalEvent()
+    called: list[asyncio.AbstractEventLoop] = []
+
+    def original(loop: asyncio.AbstractEventLoop) -> _SignalEvent:
+        called.append(loop)
+        return signal_event
+
+    fake = _FakeSignals(original)
+    monkeypatch.setitem(sys.modules, "granian._signals", fake)
+    stopping = asyncio.Event()
+    serve.hook_granian_signals(stopping)
+    loop = asyncio.get_running_loop()
+    result = fake.set_loop_signals(loop)
+    assert result is signal_event
+    assert called == [loop]
+    old_term = signal.getsignal(signal.SIGTERM)
+    old_int = signal.getsignal(signal.SIGINT)
+    try:
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(0.05)
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+        loop.remove_signal_handler(signal.SIGINT)
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
+    assert stopping.is_set()
+    assert signal_event.was_set
+
+
+async def test_a_second_signal_hook_call_is_a_no_op(monkeypatch: pytest.MonkeyPatch) -> None:
+    signal_event = _SignalEvent()
+    fake = _FakeSignals(lambda loop: signal_event)
+    monkeypatch.setitem(sys.modules, "granian._signals", fake)
+    first = asyncio.Event()
+    serve.hook_granian_signals(first)
+    wrapped = fake.set_loop_signals
+    second = asyncio.Event()
+    serve.hook_granian_signals(second)
+    assert fake.set_loop_signals is wrapped
+    assert serve.stopping_event is first
+    assert second.is_set() is False
 
 
 def test_serving_beyond_localhost_without_an_api_key_warns(

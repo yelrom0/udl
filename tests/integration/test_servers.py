@@ -13,12 +13,14 @@ import asyncio
 import os
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,13 +48,22 @@ def free_port() -> int:
         return port
 
 
-def write_config(tmp_path: Path, port: int) -> Path:
+def write_config(
+    tmp_path: Path, port: int, *, sqlite: Path | None = None, automations: bool = True
+) -> Path:
     config = tmp_path / "config.toml"
+    db = (
+        '[[db.connections]]\nname = "local"\nplugin = "memory"\nurl = "memory://"\n'
+        if sqlite is None
+        else '[[db.connections]]\nname = "local"\nplugin = "sqlite"\n'
+        f'url = "sqlite+aiosqlite:///{sqlite}"\n'
+    )
     config.write_text(
         f'download_dir = "{tmp_path / "downloads"}"\n'
         'probe_order = ["http", "yt-dlp", "gallery-dl", "scraper"]\n'
         f'[api]\nport = {port}\nallowed_output_roots = ["{tmp_path}"]\n'
-        '[[db.connections]]\nname = "local"\nplugin = "memory"\nurl = "memory://"\n'
+        f"{db}"
+        f"{'' if automations else '[automations]\nenabled = false\n'}"
     )
     return config
 
@@ -64,35 +75,48 @@ class Served:
     log: Path
 
 
-@pytest.fixture
-def served(tmp_path: Path) -> Iterator[Served]:
-    """`udl serve` on a free port, until the test ends (then stopped with Ctrl-C)."""
-    port = free_port()
+@contextmanager
+def _serve(config: Path, tmp_path: Path) -> Generator[Served]:
+    """`udl serve` on the config's port, until the context ends (then stopped with Ctrl-C)."""
+    settings = Settings.load(config)
+    port = settings.api.port
     log = tmp_path / "serve.log"
     with log.open("wb") as output:
         process = subprocess.Popen(  # noqa: S603 - the interpreter running the tests
-            [sys.executable, "-m", "udl", "--config", str(write_config(tmp_path, port)), "serve"],
+            [sys.executable, "-m", "udl", "--config", str(config), "serve"],
             stdout=output,
             stderr=subprocess.STDOUT,
         )
     url = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 30
-    while True:
-        try:
-            httpx.get(f"{url}/openapi.json", timeout=1).raise_for_status()
-            break
-        except httpx.HTTPError:
-            if process.poll() is not None or time.monotonic() > deadline:
-                process.kill()
-                pytest.fail(f"udl serve did not start:\n{log.read_text()}")
-            time.sleep(0.1)
-    yield Served(url, process, log)
-    process.send_signal(signal.SIGINT)
     try:
-        process.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        pytest.fail(f"udl serve did not stop on Ctrl-C:\n{log.read_text()}")
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                httpx.get(f"{url}/openapi.json", timeout=1).raise_for_status()
+                break
+            except httpx.HTTPError:
+                if process.poll() is not None or time.monotonic() > deadline:
+                    process.kill()
+                    process.wait(timeout=20)
+                    pytest.fail(f"udl serve did not start:\n{log.read_text()}")
+                time.sleep(0.1)
+        yield Served(url, process, log)
+    finally:
+        if process.poll() is None:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=20)
+                pytest.fail(f"udl serve did not stop on Ctrl-C:\n{log.read_text()}")
+
+
+@pytest.fixture
+def served(tmp_path: Path) -> Iterator[Served]:
+    """`udl serve` on a free port, until the test ends (then stopped with Ctrl-C)."""
+    with _serve(write_config(tmp_path, free_port()), tmp_path) as server:
+        yield server
 
 
 def test_udl_serve_serves_the_api(served: Served) -> None:
@@ -205,46 +229,10 @@ def _seed_stream_records(config: Path) -> tuple[uuid.UUID, uuid.UUID]:
 
 @pytest.fixture
 def served_with_streams(tmp_path: Path) -> Iterator[tuple[Served, uuid.UUID, uuid.UUID]]:
-    port = free_port()
-    db_path = tmp_path / "udl.db"
-    config = tmp_path / "config.toml"
-    config.write_text(
-        f'download_dir = "{tmp_path / "downloads"}"\n'
-        'probe_order = ["http", "yt-dlp", "gallery-dl", "scraper"]\n'
-        f'[api]\nport = {port}\nallowed_output_roots = ["{tmp_path}"]\n'
-        '[[db.connections]]\nname = "local"\nplugin = "sqlite"\n'
-        f'url = "sqlite+aiosqlite:///{db_path}"\n'
-        "[automations]\nenabled = false\n"
-    )
+    config = write_config(tmp_path, free_port(), sqlite=tmp_path / "udl.db", automations=False)
     session, chat = _seed_stream_records(config)
-    log = tmp_path / "serve.log"
-    with log.open("wb") as output:
-        process = subprocess.Popen(  # noqa: S603 - the interpreter running the tests
-            [sys.executable, "-m", "udl", "--config", str(config), "serve"],
-            stdout=output,
-            stderr=subprocess.STDOUT,
-        )
-    url = f"http://127.0.0.1:{port}"
-    try:
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                httpx.get(f"{url}/openapi.json", timeout=1).raise_for_status()
-                break
-            except httpx.HTTPError:
-                if process.poll() is not None or time.monotonic() > deadline:
-                    process.kill()
-                    pytest.fail(f"udl serve did not start:\n{log.read_text()}")
-                time.sleep(0.1)
-        yield Served(url, process, log), session, chat
-    finally:
-        if process.poll() is None:
-            process.send_signal(signal.SIGINT)
-            try:
-                process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                pytest.fail(f"udl serve did not stop on Ctrl-C:\n{log.read_text()}")
+    with _serve(config, tmp_path) as server:
+        yield server, session, chat
 
 
 def test_every_live_stream_ends_before_shutdown(
@@ -335,36 +323,11 @@ def test_a_waiting_download_request_gets_a_503_when_stopping(
 def test_the_lifespan_shutdown_runs_when_stopping_with_a_download_running(
     tmp_path: Path, fixture_site: FixtureSite
 ) -> None:
-    port = free_port()
     db_path = tmp_path / "udl.db"
-    config = tmp_path / "config.toml"
-    config.write_text(
-        f'download_dir = "{tmp_path / "downloads"}"\n'
-        'probe_order = ["http", "yt-dlp", "gallery-dl", "scraper"]\n'
-        f'[api]\nport = {port}\nallowed_output_roots = ["{tmp_path}"]\n'
-        '[[db.connections]]\nname = "local"\nplugin = "sqlite"\n'
-        f'url = "sqlite+aiosqlite:///{db_path}"\n'
-    )
-    log = tmp_path / "serve.log"
-    with log.open("wb") as output:
-        process = subprocess.Popen(  # noqa: S603 - the interpreter running the tests
-            [sys.executable, "-m", "udl", "--config", str(config), "serve"],
-            stdout=output,
-            stderr=subprocess.STDOUT,
-        )
-    url = f"http://127.0.0.1:{port}"
-    try:
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                httpx.get(f"{url}/openapi.json", timeout=1).raise_for_status()
-                break
-            except httpx.HTTPError:
-                if process.poll() is not None or time.monotonic() > deadline:
-                    pytest.fail(f"udl serve did not start:\n{log.read_text()}")
-                time.sleep(0.1)
+    config = write_config(tmp_path, free_port(), sqlite=db_path)
+    with _serve(config, tmp_path) as served:
         response = httpx.post(
-            f"{url}/downloads",
+            f"{served.url}/downloads",
             json={"urls": [fixture_site.url(Page.SLOW_FILE)], "output_dir": str(tmp_path / "out")},
             timeout=5,
         )
@@ -372,7 +335,7 @@ def test_the_lifespan_shutdown_runs_when_stopping_with_a_download_running(
         job = DownloadBatch.model_validate(response.json()).jobs[0]
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            listed = httpx.get(f"{url}/downloads", timeout=5)
+            listed = httpx.get(f"{served.url}/downloads", timeout=5)
             if listed.status_code == 200:
                 downloads = DownloadList.model_validate(listed.json()).downloads
                 if any(
@@ -383,13 +346,8 @@ def test_the_lifespan_shutdown_runs_when_stopping_with_a_download_running(
             time.sleep(0.05)
         else:
             pytest.fail("the slow download never started")
-        process.send_signal(signal.SIGTERM)
-        assert process.wait(timeout=20) == 0
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait(timeout=20)
-    import sqlite3
+        served.process.send_signal(signal.SIGTERM)
+        assert served.process.wait(timeout=20) == 0
 
     connection = sqlite3.connect(db_path)
     try:

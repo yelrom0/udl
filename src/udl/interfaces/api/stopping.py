@@ -6,30 +6,42 @@
 The middleware that lets a server told to stop end its open responses promptly (42.12).
 
 Live streams (`text/event-stream`) are cancelled at once; any other request gets a short grace to
-finish and is then cancelled. A response that has started ends cleanly with an empty final body;
-one that has not started gets a 503 in udl's usual error shape.
+finish and is then cancelled. A stream that has started ends cleanly with an empty final body;
+any other response that has started is left incomplete so the server aborts the transfer; one
+that has not started gets a 503 in udl's usual error shape.
 """
 
 # System Imports
 import asyncio
 import logging
-from contextlib import suppress
 from typing import Final
 
 # Package Imports
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Local Imports
-from udl.errors import ErrorCode, ErrorInfo
+from udl.errors import ServerBusy
 
 log = logging.getLogger(__name__)
 
 STOP_GRACE: Final[float] = 3.0
 _STOPPING_BODY: Final[bytes] = (
-    ErrorInfo(code=ErrorCode.UDL_ERROR, message="udl is stopping, try again")
+    ServerBusy("udl is stopping, try again", hint="Wait a moment and try again.")
+    .to_info()
     .model_dump_json()
     .encode()
 )
+
+
+async def _settle(*tasks: asyncio.Task[object]) -> list[BaseException | None]:
+    """Wait for tasks that were cancelled; absorb their cancellation, but not one of our own."""
+    try:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise asyncio.CancelledError
+    return [result if isinstance(result, BaseException) else None for result in results]
 
 
 async def _refuse(send: Send) -> None:
@@ -40,6 +52,8 @@ async def _refuse(send: Send) -> None:
             "headers": [
                 (b"content-type", b"application/json"),
                 (b"content-length", str(len(_STOPPING_BODY)).encode()),
+                (b"connection", b"close"),
+                (b"retry-after", b"1"),
             ],
         }
     )
@@ -99,8 +113,7 @@ class StopRequests:
                 await app_task
                 return
             stop_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await stop_task
+            await _settle(stop_task)
             if app_task.done():
                 await app_task
                 return
@@ -131,26 +144,24 @@ class StopRequests:
             else:
                 await self._cancel(app_task, progress, send)
         finally:
+            pending: list[asyncio.Task[object]] = []
             for task in (stop_task, started_task):
                 if task is not None and not task.done():
-                    task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await task
+                    pending.append(task)
             if not app_task.done():
-                app_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await app_task
+                pending.append(app_task)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await _settle(*pending)
 
     async def _cancel(self, task: asyncio.Task[None], progress: _Progress, send: Send) -> None:
         task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            log.exception("A request failed while stopping")
+        for error in await _settle(task):
+            if error is not None and not isinstance(error, asyncio.CancelledError):
+                log.error("A request failed while stopping", exc_info=error)
         if progress.started:
-            if not progress.finished:
+            if progress.is_sse and not progress.finished:
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
         else:
             await _refuse(send)

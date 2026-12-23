@@ -34,14 +34,14 @@ from udl.log import configure_logging
 log = logging.getLogger(__name__)
 
 _GRANIAN_LEVELS: Final[dict[int, LogLevels]] = {-1: LogLevels.warning, 0: LogLevels.info}
-_stopping_event: asyncio.Event | None = None
+stopping_event: asyncio.Event | None = None
 
 
 class _SignalEvent(Protocol):
     def set(self) -> None: ...
 
 
-def _hook_granian_signals(stopping: asyncio.Event) -> None:
+def hook_granian_signals(stopping: asyncio.Event) -> None:
     """Set `stopping` when Granian's worker gets SIGTERM or SIGINT, before Granian waits for
     its open connections to end (42.12).
 
@@ -52,28 +52,28 @@ def _hook_granian_signals(stopping: asyncio.Event) -> None:
     one that sets `stopping` and then does what Granian's own handler did (sets its signal
     event). If a future Granian renames it, log a warning rather than refusing to start; the
     test suite fails on the rename."""
-    global _stopping_event
-    _stopping_event = stopping
+    global stopping_event
     try:
         signals = importlib.import_module("granian._signals")
     except ImportError as error:
         log.warning("granian._signals is unavailable; live streams may hold up stopping: %s", error)
         return
+    if signals.__dict__.get("_udl_stopping_hooked", False):
+        return
+    stopping_event = stopping
     name = "set_loop_signals"
     raw = getattr(signals, name, None)
     if raw is None:
         log.warning("granian._signals.%s is missing; live streams may hold up stopping", name)
         return
     original: Callable[[asyncio.AbstractEventLoop], _SignalEvent] = raw
-    if signals.__dict__.get("_udl_stopping_hooked", False):
-        return
 
     def set_loop_signals(loop: asyncio.AbstractEventLoop) -> _SignalEvent:
         signal_event = original(loop)
 
         def tell() -> None:
-            if _stopping_event is not None:
-                _stopping_event.set()
+            if stopping_event is not None:
+                stopping_event.set()
             signal_event.set()
 
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -134,5 +134,5 @@ def worker_app(settings: Settings, verbosity: int) -> FastAPI:
     """The app, made in Granian's worker process."""
     configure_logging(verbosity)
     stopping = asyncio.Event()
-    _hook_granian_signals(stopping)
+    hook_granian_signals(stopping)
     return create_app(settings, stopping=stopping)
