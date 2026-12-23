@@ -8029,6 +8029,11 @@ export interface components {
             id: string;
             /** @description Their role in the workspace. */
             role: components["schemas"]["Role"];
+            /**
+             * Stands
+             * @description Whether the link still works: not used, not expired, and its sender may still make it.
+             */
+            stands: boolean;
             /** @description Who accepted it, if used. */
             used_by?: components["schemas"]["UserHandle"] | null;
             /** @description The workspace it invites to. */

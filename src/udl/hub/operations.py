@@ -525,15 +525,57 @@ class HubOperations:
         user = await self._user(request.user)
         return self._user_summary(user, admin=True)
 
+    async def _require_invite(
+        self, who: Principal, workspace: str, role: Role, hub_admin: bool
+    ) -> None:
+        """Refuse `who` unless they may make this invitation now."""
+        if not await self._holds(who, workspace, "people.admin"):
+            raise NotAllowed(
+                "people.admin is needed here",
+                hint="Ask a workspace owner or admin for access.",
+            )
+        if role is Role.OWNER and not await self._holds(who, workspace, "workspace.owners"):
+            raise NotAllowed(
+                "workspace.owners is needed here",
+                hint="Ask a workspace owner or admin for access.",
+            )
+        if hub_admin:
+            await self._require_hub(who, "invite_user")
+
+    async def invite_stands(self, invite: Invite) -> bool:
+        """Whether the link still works: unused, unexpired, and its sender may still make it."""
+        if invite.used_by is not None or invite.expires_at <= self.services.clock.now():
+            return False
+        if invite.created_by == "owner":
+            return True
+        found = await self.hub.list_records(
+            User, RecordQuery(where={"handle": invite.created_by}, limit=1)
+        )
+        if not found:
+            return False
+        user = found[0]
+        if user.status is not UserStatus.ACTIVE:
+            return False
+        who = Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            hub_admin=user.hub_admin,
+            workspace=invite.workspace,
+        )
+        try:
+            await self._require_invite(who, invite.workspace, invite.role, invite.hub_admin)
+        except NotAllowed, DoesNotExist:
+            return False
+        return True
+
     async def invite_user(self, request: InviteUserRequest) -> InviteLink:
         from udl.people.principals import current_principal
 
         who = current_principal.get()
         await self._workspace(request.workspace)
-        if request.role is Role.OWNER and who is not None:
-            await self._require_on_workspace(who, request.workspace, "workspace.owners")
-        if request.hub_admin and who is not None:
-            await self._require_hub(who, "invite_user")
+        if who is not None:
+            await self._require_invite(who, request.workspace, request.role, request.hub_admin)
         email = request.email.strip().lower()
         if not email:
             raise ConfigError(
@@ -591,8 +633,9 @@ class HubOperations:
             Invite, RecordQuery(where={"workspace": request.workspace})
         )
         found.sort(key=lambda invite: (invite.created_at, invite.id), reverse=True)
-        return InviteList(
-            invites=[
+        summaries: list[InviteSummary] = []
+        for invite in found:
+            summaries.append(
                 InviteSummary(
                     id=invite.id,
                     workspace=invite.workspace,
@@ -602,10 +645,10 @@ class HubOperations:
                     created_by=invite.created_by,
                     used_by=invite.used_by,
                     expires_at=invite.expires_at,
+                    stands=await self.invite_stands(invite),
                 )
-                for invite in found
-            ]
-        )
+            )
+        return InviteList(invites=summaries)
 
     async def revoke_invite(self, request: RevokeInviteRequest) -> InviteRevoked:
         await self._workspace(request.workspace)

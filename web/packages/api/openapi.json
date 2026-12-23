@@ -7521,6 +7521,11 @@
             "$ref": "#/components/schemas/Role",
             "description": "Their role in the workspace."
           },
+          "stands": {
+            "description": "Whether the link still works: not used, not expired, and its sender may still make it.",
+            "title": "Stands",
+            "type": "boolean"
+          },
           "used_by": {
             "anyOf": [
               {
@@ -7543,7 +7548,8 @@
           "email",
           "role",
           "created_by",
-          "expires_at"
+          "expires_at",
+          "stands"
         ],
         "title": "InviteSummary",
         "type": "object"
