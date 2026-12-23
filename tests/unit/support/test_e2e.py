@@ -34,6 +34,7 @@ from support.e2e import (
     SELF_STOP,
     Control,
     create_invite,
+    create_project,
     environment,
     free_port,
     github,
@@ -432,6 +433,55 @@ def test_create_invite_seeds_the_workspace_once_and_stores_only_the_token_hash(
         hashlib.sha256(second["token"].encode()).hexdigest(),
     ]
     assert all(first["token"] not in data and second["token"] not in data for *_, data in invites)
+
+
+def test_create_project_seeds_a_project_and_a_persons_role(tmp_path: Path) -> None:
+    made = create_project(
+        tmp_path, workspace="default", name="alpha", title="Alpha", user="gina", role="viewer"
+    )
+    create_project(
+        tmp_path,
+        workspace="default",
+        name="alpha",
+        title="Alpha renamed",
+        user="gina",
+        role="guest",
+    )
+
+    db = sqlite3.connect(tmp_path / "workspaces" / "default.db")
+    try:
+        projects = db.execute("select name, data from record_orch_project").fetchall()
+        members = db.execute(
+            "select project, user, data from record_orch_project_member"
+        ).fetchall()
+    finally:
+        db.close()
+
+    assert made == {"workspace": "default", "project": "alpha", "user": "gina", "role": "viewer"}
+    assert [(name, json.loads(data)["title"]) for name, data in projects] == [
+        ("alpha", "Alpha renamed")
+    ]
+    assert [(project, user, json.loads(data)["role"]) for project, user, data in members] == [
+        ("alpha", "gina", "guest")
+    ]
+
+
+def test_the_hub_control_seeds_a_project(tmp_path: Path) -> None:
+    control = Control(tmp_path)
+    control.hub_root = tmp_path
+
+    with serving(control) as port:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/project",
+            data=json.dumps({"name": "alpha", "user": "gina", "role": "viewer"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=10) as answer:  # noqa: S310
+            made = json.loads(answer.read())
+
+    assert made["project"] == "alpha"
+    assert (tmp_path / "workspaces" / "default.db").is_file()
 
 
 def test_the_hub_control_refuses_a_bad_role(tmp_path: Path) -> None:
