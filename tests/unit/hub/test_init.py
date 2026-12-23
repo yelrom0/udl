@@ -38,8 +38,8 @@ from udl.hub.init import (
 )
 from udl.hub.manager import hub_manager, plugin_for_url
 from udl.hub.records import Workspace, WorkspaceStatus
-from udl.people.records import User, UserStatus
 from udl.hub.services import WorkspaceServices
+from udl.people.records import User, UserStatus
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 

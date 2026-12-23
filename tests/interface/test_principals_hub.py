@@ -14,19 +14,19 @@ import asyncio
 import inspect
 import re
 import secrets
-from types import SimpleNamespace
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Final
 
 # Package Imports
 import httpx
 import pytest
 from fastapi import FastAPI, Request
-from starlette.requests import Request as StarletteRequest
 from pydantic import SecretStr
+from starlette.requests import Request as StarletteRequest
 
 # Local Imports
 from support.api import BASE_URL
@@ -41,9 +41,13 @@ from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
-from udl.interfaces.mcp.server import _as_caller
+from udl.interfaces.mcp.server import _as_caller  # pyright: ignore[reportPrivateUsage]
 from udl.interfaces.web import sessions as sessions_module
-from udl.interfaces.web.sessions import SESSION_COOKIE, _token_route_allowed, authenticate
+from udl.interfaces.web.sessions import (
+    SESSION_COOKIE,
+    _token_route_allowed,  # pyright: ignore[reportPrivateUsage]
+    authenticate,
+)
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import AccessToken, Membership, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
@@ -56,7 +60,6 @@ from udl.plugins.apps.orch.records import (
     AgentTokenRecords,
     Chat,
     ChatTokenRecords,
-    hash_token,
 )
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin

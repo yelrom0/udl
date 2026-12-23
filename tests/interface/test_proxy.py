@@ -40,13 +40,13 @@ from udl.errors import ConfigError, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.init import init_hub
 from udl.hub.manager import hub_manager
-from udl.people.records import User, UserStatus
 from udl.hub.records import Workspace
 from udl.interfaces.api import app as app_module
 from udl.interfaces.api import serve
 from udl.interfaces.api.app import create_app
 from udl.interfaces.proxy import ForwardedHeaders, client_from_forwarded, parse_networks
 from udl.interfaces.web.sessions import check_write_origin
+from udl.people.records import User, UserStatus
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
 
