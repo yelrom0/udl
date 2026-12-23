@@ -293,13 +293,28 @@ def test_project_statements_need_a_project_role() -> None:
 def test_the_table_includes_the_hub_operations_on_the_hub_resource(
     registry: OperationRegistry,
 ) -> None:
-    hub_names = set(hub_operations())
+    hub_names = {name for name, op in hub_operations().items() if op.hub_rule == "hub"}
     lines = role_table_lines(registry)
     hub_lines = [line for line in lines if line.split("\t")[1] in hub_names]
 
     assert hub_lines
     assert all(line.split("\t")[3] == "hub" for line in hub_lines)
     assert all(line.split("\t")[4] == "False" for line in hub_lines)
+
+
+def test_the_table_puts_workspace_people_operations_on_the_workspace(
+    registry: OperationRegistry,
+) -> None:
+    names = {"list_users", "get_user", "invite_user", "set_membership", "remove_member"}
+    lines = [
+        line.split("\t") for line in role_table_lines(registry) if line.split("\t")[1] in names
+    ]
+    by_role = {(parts[0], parts[1]): parts for parts in lines}
+
+    assert by_role[("owner", "list_users")][2:5] == ["people.read", "workspace", "True"]
+    assert by_role[("admin", "invite_user")][2:5] == ["people.admin", "workspace", "True"]
+    assert by_role[("member", "invite_user")][2:5] == ["people.admin", "workspace", "False"]
+    assert by_role[("guest", "list_users")][2:5] == ["people.read", "workspace", "False"]
 
 
 def test_browser_pairing_operations_are_hub_admins_only(

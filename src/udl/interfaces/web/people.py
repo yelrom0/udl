@@ -547,6 +547,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 email=invite.email,
                 status=UserStatus.ACTIVE,
                 default_workspace=invite.workspace,
+                hub_admin=invite.hub_admin,
             )
         except ValueError as error:
             return _bad_body(str(error))
@@ -645,6 +646,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 email=invite.email,
                 status=UserStatus.ACTIVE,
                 default_workspace=invite.workspace,
+                hub_admin=invite.hub_admin,
             )
         except ValueError as error:
             return _bad_body(str(error))

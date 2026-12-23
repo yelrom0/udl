@@ -110,6 +110,25 @@ MATRIX: dict[str, tuple[str, str]] = {
     "export_workspace": ("workspaces export", "POST /hub/workspaces/{name}/export"),
     "import_workspace": ("workspaces import", "POST /hub/workspaces/import"),
     "get_hub_status": ("hub status", "GET /hub/status"),
+    "get_me": ("me", "GET /hub/me"),
+    "list_users": ("users", "GET /hub/workspaces/{workspace}/users"),
+    "get_user": ("users show", "GET /hub/workspaces/{workspace}/users/{user}"),
+    "invite_user": ("users invite", "POST /hub/workspaces/{workspace}/invites"),
+    "list_invites": ("users invites", "GET /hub/workspaces/{workspace}/invites"),
+    "revoke_invite": (
+        "users revoke-invite",
+        "DELETE /hub/workspaces/{workspace}/invites/{invite_id}",
+    ),
+    "set_membership": ("users set-role", "PUT /hub/workspaces/{workspace}/members/{user}"),
+    "remove_member": ("users rm", "DELETE /hub/workspaces/{workspace}/members/{user}"),
+    "disable_user": ("users disable", "POST /hub/users/{user}/disable"),
+    "enable_user": ("users enable", "POST /hub/users/{user}/enable"),
+    "set_hub_admin": ("users hub-admin", "PUT /hub/users/{user}/hub-admin"),
+    "list_my_sessions": ("sessions", "GET /hub/sessions"),
+    "revoke_session": ("sessions revoke", "DELETE /hub/sessions/{session_id}"),
+    "list_tokens": ("tokens", "GET /hub/tokens"),
+    "create_token": ("tokens create", "POST /hub/tokens"),
+    "revoke_token": ("tokens rm", "DELETE /hub/tokens/{token_id}"),
 }
 
 # Interface-only, so exempt: they run the other interfaces, need a browser on the user's

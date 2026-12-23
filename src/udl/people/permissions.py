@@ -327,8 +327,12 @@ def role_table_lines(registry: OperationRegistry) -> list[str]:
         for name in sorted(ops):
             op = ops[name]
             permission = required_permission(op)
-            if name in hub_ops or permission == "hub.admin":
+            if op.hub_rule == "hub" or permission == "hub.admin":
                 resources = ["hub"]
+            elif op.hub_rule == "workspace":
+                resources = ["workspace"]
+            elif op.hub_rule == "own":
+                resources = ["own"]
             elif op.hints.resource is not None:
                 resources = ["project:demo", "project:other"]
             else:

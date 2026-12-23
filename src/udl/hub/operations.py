@@ -15,8 +15,10 @@ secrets with it.
 """
 
 # System Imports
+import hashlib
 import logging
 import os
+import secrets
 import shutil
 import tempfile
 from dataclasses import dataclass, field
@@ -53,6 +55,53 @@ from udl.errors import (
 from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
+from udl.people.memberships import Memberships
+from udl.people.operations import (
+    CreateTokenRequest,
+    DisableUserRequest,
+    EnableUserRequest,
+    GetMeRequest,
+    GetUserRequest,
+    InviteLink,
+    InviteList,
+    InviteRevoked,
+    InviteSummary,
+    InviteUserRequest,
+    ListInvitesRequest,
+    ListMySessionsRequest,
+    ListTokensRequest,
+    ListUsersRequest,
+    Me,
+    MemberRemoved,
+    RemoveMemberRequest,
+    RevokeInviteRequest,
+    RevokeSessionRequest,
+    RevokeTokenRequest,
+    SessionList,
+    SessionRevoked,
+    SessionSummary,
+    SetHubAdminRequest,
+    SetMembershipRequest,
+    TokenIssued,
+    TokenList,
+    TokenRevoked,
+    TokenSummary,
+    UserList,
+    UserSummary,
+)
+from udl.people.principals import OWNER, Principal, PrincipalKind
+from udl.people.records import (
+    INVITE_LIFETIME,
+    AccessToken,
+    Invite,
+    Membership,
+    Role,
+    User,
+    UserHandle,
+    UserStatus,
+)
+from udl.people.sessions import PersonSessions
+from udl.people.tokens import AccessTokens
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import DATABASES
 from udl.plugins.secrets.base import SecretRef
@@ -199,31 +248,80 @@ class HubOperations:
         return self.services.settings
 
     async def call(self, name: str, request: BaseModel) -> BaseModel:
-        """Run the hub operation called `name`, with `request`."""
+        """Run the hub operation called `name`, with `request`, checking its hub rule."""
+        from udl.people.permissions import required_permission
         from udl.people.principals import current_principal
 
         op = hub_operations()[name]
         who = current_principal.get()
         if who is not None:
             refuse_scopes(who, name, op.hints)
-            from udl.people.grants import statements_for
-            from udl.people.policy import evaluate
-
-            statements = await statements_for(
-                who,
-                None,
-                hub=self.services.hub,
-                db=None,
-                registry=self.services.registry,
-            )
-            if not evaluate(statements, "hub.admin", "hub").allowed:
+            rule = op.hub_rule or "hub"
+            if rule in ("own", "workspace") and who.kind not in (
+                PrincipalKind.OWNER,
+                PrincipalKind.USER,
+            ):
                 raise NotAllowed(
-                    f"{name} needs the hub.admin permission",
-                    hint="Only a hub admin may manage the hub's workspaces.",
+                    f"{name} is only for a person's own account",
+                    hint="Sign in as a person, or use the server's owner's key.",
                 )
+            if rule == "hub":
+                await self._require_hub(who, name)
+            elif rule == "workspace":
+                workspace = getattr(request, "workspace", None)
+                if isinstance(workspace, str) and workspace:
+                    await self._require_on_workspace(who, workspace, required_permission(op))
+            elif rule == "own":
+                target = getattr(request, "user", None)
+                if (
+                    isinstance(target, str)
+                    and target
+                    and not (who.kind is PrincipalKind.USER and target == who.name)
+                ):
+                    await self._require_hub(who, name)
         if not isinstance(request, op.request):
             request = op.request.model_validate(request.model_dump())
         return await op.method(self, request)
+
+    async def _require_hub(self, who: Principal, name: str) -> None:
+        """Refuse `who` unless they hold hub.admin on the hub."""
+        from udl.people.grants import statements_for
+        from udl.people.policy import evaluate
+
+        statements = await statements_for(
+            who,
+            None,
+            hub=self.services.hub,
+            db=None,
+            registry=self.services.registry,
+        )
+        if not evaluate(statements, "hub.admin", "hub").allowed:
+            raise NotAllowed(
+                f"{name} needs the hub.admin permission",
+                hint="Only a hub admin may do that.",
+            )
+
+    async def _require_on_workspace(self, who: Principal, workspace: str, permission: str) -> None:
+        """Refuse `who` unless they hold `permission` on the workspace named in the request."""
+        if who.is_hub_admin:
+            return
+        from udl.people.grants import statements_for
+        from udl.people.policy import evaluate
+
+        record = await self._workspace(workspace)
+        async with self.services.read_database(record) as db:
+            statements = await statements_for(
+                who,
+                workspace,
+                hub=self.services.hub,
+                db=db,
+                registry=self.services.registry,
+            )
+        if not evaluate(statements, permission, "workspace").allowed:
+            raise NotAllowed(
+                f"{permission} is needed here",
+                hint="Ask a workspace owner or admin for access.",
+            )
 
     async def _authorize(self, name: str) -> None:
         """Only the hub's owner (its key or its user) runs the hub's operations. An agent's
@@ -251,6 +349,333 @@ class HubOperations:
                 hint="List the workspaces with `udl workspaces` (or GET /hub/workspaces).",
             )
         return found[0]
+
+    def _memberships(self) -> Memberships:
+        return Memberships(self.services.hub, on_removed=self._forget_person)
+
+    async def _forget_person(self, user: UserHandle, workspace: WorkspaceName) -> None:
+        await self.services.forget_person(workspace, user)
+
+    async def _user(self, handle: str) -> User:
+        found = await self.hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
+        if not found:
+            raise DoesNotExist(
+                f"No user called {handle!r}",
+                hint="List the users with `udl users` (or GET /hub/workspaces/{workspace}/users).",
+            )
+        return found[0]
+
+    def _user_summary(self, user: User, role: Role | None = None) -> UserSummary:
+        return UserSummary(
+            id=user.id,
+            handle=user.handle,
+            display_name=user.display_name,
+            email=user.email,
+            status=user.status,
+            hub_admin=user.hub_admin,
+            role=role,
+        )
+
+    def _token_summary(self, record: AccessToken) -> TokenSummary:
+        return TokenSummary(
+            id=record.id,
+            user=record.user,
+            name=record.name,
+            prefix=record.prefix,
+            scopes=list(record.scopes),
+            workspaces=list(record.workspaces) if record.workspaces is not None else None,
+            created_at=record.created_at,
+            expires_at=record.expires_at,
+            last_used_at=record.last_used_at,
+        )
+
+    async def _target_user(self, who: Principal, user: UserHandle | None) -> User | None:
+        if user is not None:
+            return await self._user(user)
+        if who.kind is PrincipalKind.USER:
+            return await self._user(who.name)
+        return None
+
+    async def get_me(self, request: GetMeRequest) -> Me:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get() or OWNER
+        return Me(
+            kind=who.kind,
+            name=who.name,
+            workspace=who.workspace,
+            role=who.role,
+            scopes=sorted(who.scopes) if who.scopes is not None else None,
+            hub_admin=who.is_hub_admin,
+        )
+
+    async def list_users(self, request: ListUsersRequest) -> UserList:
+        await self._workspace(request.workspace)
+        memberships = await self._memberships().for_workspace(request.workspace)
+        users = await self.hub.list_records(User, RecordQuery())
+        by_handle = {user.handle: user for user in users}
+        summaries: list[UserSummary] = []
+        for membership in sorted(memberships, key=lambda one: one.user):
+            user = by_handle.get(membership.user)
+            if user is not None:
+                summaries.append(self._user_summary(user, membership.role))
+        return UserList(users=summaries)
+
+    async def get_user(self, request: GetUserRequest) -> UserSummary:
+        await self._workspace(request.workspace)
+        user = await self._user(request.user)
+        membership = await self._memberships().get(user.handle, request.workspace)
+        return self._user_summary(user, membership.role if membership is not None else None)
+
+    async def invite_user(self, request: InviteUserRequest) -> InviteLink:
+        from udl.interfaces.web.sessions import web_links
+        from udl.people.principals import current_principal
+
+        who = current_principal.get()
+        await self._workspace(request.workspace)
+        if request.role is Role.OWNER and who is not None:
+            await self._require_on_workspace(who, request.workspace, "workspace.owners")
+        if request.hub_admin and who is not None and not who.is_hub_admin:
+            raise NotAllowed(
+                "Only a hub admin may invite another hub admin",
+                hint="Ask a hub admin to send the invitation, or invite them as a workspace user.",
+            )
+        email = request.email.strip().lower()
+        if not email:
+            raise ConfigError(
+                "An invitation needs an email address",
+                hint="Give the email address to invite.",
+            )
+        existing = await self.hub.list_records(User, RecordQuery(where={"email": email}, limit=1))
+        if existing:
+            raise AlreadyExists(
+                "An account with that email already exists",
+                hint="Add them to the workspace with set_membership instead.",
+            )
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        created_by = who.name if who is not None and who.kind is PrincipalKind.USER else "owner"
+        stored = await self.hub.upsert_record(
+            Invite(
+                workspace=request.workspace,
+                role=request.role,
+                email=email,
+                token_hash=digest,
+                expires_at=self.services.clock.now() + INVITE_LIFETIME,
+                created_by=created_by,
+                hub_admin=request.hub_admin,
+            )
+        )
+        bases = web_links(self.settings)
+        base = bases[0].rstrip("/") if bases else ""
+        link = f"{base}/invite#{token}" if base else f"/ui/invite#{token}"
+        return InviteLink(
+            id=stored.id,
+            workspace=stored.workspace,
+            email=stored.email,
+            role=stored.role,
+            hub_admin=stored.hub_admin,
+            link=link,
+            expires_at=stored.expires_at,
+        )
+
+    async def list_invites(self, request: ListInvitesRequest) -> InviteList:
+        await self._workspace(request.workspace)
+        found = await self.hub.list_records(
+            Invite, RecordQuery(where={"workspace": request.workspace})
+        )
+        found.sort(key=lambda invite: (invite.created_at, invite.id), reverse=True)
+        return InviteList(
+            invites=[
+                InviteSummary(
+                    id=invite.id,
+                    workspace=invite.workspace,
+                    email=invite.email,
+                    role=invite.role,
+                    hub_admin=invite.hub_admin,
+                    created_by=invite.created_by,
+                    used_by=invite.used_by,
+                    expires_at=invite.expires_at,
+                )
+                for invite in found
+            ]
+        )
+
+    async def revoke_invite(self, request: RevokeInviteRequest) -> InviteRevoked:
+        await self._workspace(request.workspace)
+        invite = await self.hub.get_record(Invite, request.invite_id)
+        if invite is None or invite.workspace != request.workspace:
+            raise DoesNotExist(
+                "No such invitation for that workspace",
+                hint="List the invitations with `udl users invites`.",
+            )
+        return InviteRevoked(revoked=await self.hub.delete_record(Invite, invite.id))
+
+    async def set_membership(self, request: SetMembershipRequest) -> Membership:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get()
+        await self._workspace(request.workspace)
+        await self._user(request.user)
+        memberships = self._memberships()
+        existing = await memberships.get(request.user, request.workspace)
+        if who is not None and (
+            request.role is Role.OWNER or (existing is not None and existing.role is Role.OWNER)
+        ):
+            await self._require_on_workspace(who, request.workspace, "workspace.owners")
+        return await memberships.set(request.user, request.workspace, request.role)
+
+    async def remove_member(self, request: RemoveMemberRequest) -> MemberRemoved:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get()
+        await self._workspace(request.workspace)
+        memberships = self._memberships()
+        existing = await memberships.get(request.user, request.workspace)
+        if existing is None:
+            return MemberRemoved(removed=False)
+        if who is not None and existing.role is Role.OWNER:
+            await self._require_on_workspace(who, request.workspace, "workspace.owners")
+        return MemberRemoved(removed=await memberships.remove(request.user, request.workspace))
+
+    async def disable_user(self, request: DisableUserRequest) -> UserSummary:
+        user = await self._user(request.user)
+        updated = await self.hub.upsert_record(
+            user.model_copy(update={"status": UserStatus.DISABLED})
+        )
+        return self._user_summary(updated)
+
+    async def enable_user(self, request: EnableUserRequest) -> UserSummary:
+        user = await self._user(request.user)
+        updated = await self.hub.upsert_record(
+            user.model_copy(update={"status": UserStatus.ACTIVE})
+        )
+        return self._user_summary(updated)
+
+    async def set_hub_admin(self, request: SetHubAdminRequest) -> UserSummary:
+        user = await self._user(request.user)
+        updated = await self.hub.upsert_record(
+            user.model_copy(update={"hub_admin": request.hub_admin})
+        )
+        return self._user_summary(updated)
+
+    async def list_my_sessions(self, request: ListMySessionsRequest) -> SessionList:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get()
+        if who is None or who.kind is not PrincipalKind.USER or who.user_id is None:
+            return SessionList(sessions=[])
+        sessions = await PersonSessions(self.services.hub, clock=self.services.clock).for_user(
+            who.user_id
+        )
+        return SessionList(
+            sessions=[
+                SessionSummary(
+                    id=session.id,
+                    ip=session.ip,
+                    user_agent=session.user_agent,
+                    created_at=session.created_at,
+                    last_seen_at=session.last_seen_at,
+                    expires_at=session.expires_at,
+                    current=who.credential == str(session.id),
+                )
+                for session in sessions
+            ]
+        )
+
+    async def revoke_session(self, request: RevokeSessionRequest) -> SessionRevoked:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get()
+        if who is None or who.kind is not PrincipalKind.USER or who.user_id is None:
+            raise DoesNotExist(
+                "No such session",
+                hint="List your sessions with `udl sessions` (or GET /hub/sessions).",
+            )
+        sessions = PersonSessions(self.services.hub, clock=self.services.clock)
+        target = await sessions.get(request.session_id)
+        if target is None or target.user_id != who.user_id:
+            raise DoesNotExist(
+                "No such session",
+                hint="List your sessions with `udl sessions` (or GET /hub/sessions).",
+            )
+        return SessionRevoked(revoked=await sessions.revoke(target.id))
+
+    async def list_tokens(self, request: ListTokensRequest) -> TokenList:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get() or OWNER
+        store = AccessTokens(self.services.hub, clock=self.services.clock)
+        if request.user is None and who.kind is PrincipalKind.OWNER:
+            tokens = await store.list()
+            return TokenList(tokens=[self._token_summary(token) for token in tokens])
+        target = await self._target_user(who, request.user)
+        if target is None:
+            return TokenList(tokens=[])
+        tokens = await store.list(target.handle)
+        return TokenList(tokens=[self._token_summary(token) for token in tokens])
+
+    async def create_token(self, request: CreateTokenRequest) -> TokenIssued:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get() or OWNER
+        if not (
+            who.kind is PrincipalKind.OWNER
+            or (who.kind is PrincipalKind.USER and who.scopes is None)
+        ):
+            raise NotAllowed(
+                "A personal token cannot create another token",
+                hint="Create it from a browser session, or with the server's owner's key.",
+            )
+        target_handle = request.user
+        if target_handle is None:
+            if who.kind is PrincipalKind.USER:
+                target_handle = who.name
+            else:
+                raise NotAllowed(
+                    "The server's owner has no personal account to issue a token for",
+                    hint="Name the user with user=... (--user).",
+                )
+        user = await self._user(target_handle)
+        if request.workspaces is not None:
+            memberships = await self._memberships().for_user(user.handle)
+            member_of = {membership.workspace for membership in memberships}
+            if any(workspace not in member_of for workspace in request.workspaces):
+                raise NotAllowed(
+                    "You are not a member of that workspace",
+                    hint="Ask a hub admin to add you to the workspace first.",
+                )
+        issued = await AccessTokens(self.services.hub, clock=self.services.clock).issue(
+            user.handle,
+            request.name,
+            scopes=request.scopes,
+            workspaces=request.workspaces,
+            expires_at=request.expires_at,
+            allow_long=who.is_hub_admin or user.hub_admin,
+        )
+        return TokenIssued(
+            token=issued.token, access_token=self._token_summary(issued.access_token)
+        )
+
+    async def revoke_token(self, request: RevokeTokenRequest) -> TokenRevoked:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get() or OWNER
+        tokens = AccessTokens(self.services.hub, clock=self.services.clock)
+        found = await tokens.get(request.token_id)
+        if found is None:
+            raise DoesNotExist(
+                "No such personal token",
+                hint="List the tokens with `udl tokens` (or GET /hub/tokens).",
+            )
+        if request.user is not None and request.user != found.user:
+            raise DoesNotExist(
+                "No such personal token for that user",
+                hint="List the user's tokens with `udl tokens --user`.",
+            )
+        if who.kind is PrincipalKind.USER and who.name != found.user:
+            await self._require_hub(who, "revoke_token")
+        return TokenRevoked(revoked=await tokens.revoke(found.id))
 
     async def list_workspaces(self, request: ListWorkspacesRequest) -> WorkspaceList:
         await self._authorize("list_workspaces")
@@ -810,6 +1235,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Every workspace on this hub, with its status, title and database.",
             method=HubOperations.list_workspaces,
             api=APISpec("GET", "/hub/workspaces", status=200),
+            hub_rule="hub",
             hints=OperationHints(read_only=True, idempotent=True, admin=True),
         ),
         Operation(
@@ -821,6 +1247,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Each workspace's runtime on this hub, and any hub database error.",
             method=HubOperations.get_hub_status,
             api=APISpec("GET", "/hub/status", status=200),
+            hub_rule="hub",
             hints=OperationHints(read_only=True, idempotent=True, admin=True),
         ),
         Operation(
@@ -832,6 +1259,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="A workspace's details, by name.",
             method=HubOperations.get_workspace,
             api=APISpec("GET", "/hub/workspaces/{name}", status=200),
+            hub_rule="hub",
             hints=OperationHints(read_only=True, idempotent=True, admin=True),
         ),
         Operation(
@@ -843,6 +1271,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Create a new workspace on the hub, with its own database.",
             method=HubOperations.create_workspace,
             api=APISpec("POST", "/hub/workspaces", status=201),
+            hub_rule="hub",
             hints=OperationHints(admin=True),
         ),
         Operation(
@@ -856,6 +1285,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             ),
             method=HubOperations.suspend_workspace,
             api=APISpec("POST", "/hub/workspaces/{name}/suspend", status=200),
+            hub_rule="hub",
             hints=OperationHints(idempotent=True, admin=True),
         ),
         Operation(
@@ -867,6 +1297,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Resume a suspended workspace, starting its service again.",
             method=HubOperations.resume_workspace,
             api=APISpec("POST", "/hub/workspaces/{name}/resume", status=200),
+            hub_rule="hub",
             hints=OperationHints(idempotent=True, admin=True),
         ),
         Operation(
@@ -878,6 +1309,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Delete a workspace and its data, after confirming its name.",
             method=HubOperations.delete_workspace,
             api=APISpec("DELETE", "/hub/workspaces/{name}", status=200),
+            hub_rule="hub",
             hints=OperationHints(destructive=True, admin=True),
         ),
         Operation(
@@ -891,6 +1323,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             ),
             method=HubOperations.export_workspace,
             api=APISpec("POST", "/hub/workspaces/{name}/export", status=200),
+            hub_rule="hub",
             hints=OperationHints(admin=True),
         ),
         Operation(
@@ -902,7 +1335,209 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Import a workspace from an export file, as a new workspace.",
             method=HubOperations.import_workspace,
             api=APISpec("POST", "/hub/workspaces/import", status=201),
+            hub_rule="hub",
             hints=OperationHints(admin=True),
+        ),
+        Operation(
+            name="get_me",
+            title="Show who you are",
+            request=GetMeRequest,
+            response=Me,
+            summary="Show who you are",
+            description=(
+                "Who the caller is: the server's owner, or a person with their workspace, "
+                "role and scopes."
+            ),
+            method=HubOperations.get_me,
+            api=APISpec("GET", "/hub/me", status=200),
+            hints=OperationHints(read_only=True, idempotent=True),
+            hub_rule="own",
+        ),
+        Operation(
+            name="list_users",
+            title="List a workspace's users",
+            request=ListUsersRequest,
+            response=UserList,
+            summary="List a workspace's users",
+            description="The users who are members of a workspace, with their roles.",
+            method=HubOperations.list_users,
+            api=APISpec("GET", "/hub/workspaces/{workspace}/users", status=200),
+            hints=OperationHints(read_only=True, idempotent=True),
+            hub_rule="workspace",
+        ),
+        Operation(
+            name="get_user",
+            title="Show a user",
+            request=GetUserRequest,
+            response=UserSummary,
+            summary="Show a user",
+            description="One user, seen from a workspace.",
+            method=HubOperations.get_user,
+            api=APISpec("GET", "/hub/workspaces/{workspace}/users/{user}", status=200),
+            hints=OperationHints(read_only=True, idempotent=True),
+            hub_rule="workspace",
+        ),
+        Operation(
+            name="invite_user",
+            title="Invite somebody",
+            request=InviteUserRequest,
+            response=InviteLink,
+            summary="Invite somebody",
+            description="Invite an email address to a workspace; answers with the link to send.",
+            method=HubOperations.invite_user,
+            api=APISpec("POST", "/hub/workspaces/{workspace}/invites", status=201),
+            hints=OperationHints(admin=True),
+            hub_rule="workspace",
+        ),
+        Operation(
+            name="list_invites",
+            title="List a workspace's invitations",
+            request=ListInvitesRequest,
+            response=InviteList,
+            summary="List a workspace's invitations",
+            description="The invitations made for a workspace, newest first (never their secrets).",
+            method=HubOperations.list_invites,
+            api=APISpec("GET", "/hub/workspaces/{workspace}/invites", status=200),
+            hints=OperationHints(read_only=True, idempotent=True, admin=True),
+            hub_rule="workspace",
+        ),
+        Operation(
+            name="revoke_invite",
+            title="Revoke an invitation",
+            request=RevokeInviteRequest,
+            response=InviteRevoked,
+            summary="Revoke an invitation",
+            description="Revoke an invitation so its link stops working.",
+            method=HubOperations.revoke_invite,
+            api=APISpec("DELETE", "/hub/workspaces/{workspace}/invites/{invite_id}", status=200),
+            hints=OperationHints(destructive=True, admin=True),
+            hub_rule="workspace",
+        ),
+        Operation(
+            name="set_membership",
+            title="Give a user a role",
+            request=SetMembershipRequest,
+            response=Membership,
+            summary="Give a user a role",
+            description="Give a user a role in a workspace, creating or changing their membership.",
+            method=HubOperations.set_membership,
+            api=APISpec("PUT", "/hub/workspaces/{workspace}/members/{user}", status=200),
+            hints=OperationHints(idempotent=True, admin=True),
+            hub_rule="workspace",
+        ),
+        Operation(
+            name="remove_member",
+            title="Remove a workspace member",
+            request=RemoveMemberRequest,
+            response=MemberRemoved,
+            summary="Remove a workspace member",
+            description="Remove a user from a workspace and forget their project roles there.",
+            method=HubOperations.remove_member,
+            api=APISpec("DELETE", "/hub/workspaces/{workspace}/members/{user}", status=200),
+            hints=OperationHints(destructive=True, admin=True),
+            hub_rule="workspace",
+        ),
+        Operation(
+            name="disable_user",
+            title="Disable a user",
+            request=DisableUserRequest,
+            response=UserSummary,
+            summary="Disable a user",
+            description="Disable a user's account on the hub.",
+            method=HubOperations.disable_user,
+            api=APISpec("POST", "/hub/users/{user}/disable", status=200),
+            hints=OperationHints(idempotent=True, admin=True, permission="hub.admin"),
+            hub_rule="hub",
+        ),
+        Operation(
+            name="enable_user",
+            title="Enable a user",
+            request=EnableUserRequest,
+            response=UserSummary,
+            summary="Enable a user",
+            description="Enable a user's account on the hub.",
+            method=HubOperations.enable_user,
+            api=APISpec("POST", "/hub/users/{user}/enable", status=200),
+            hints=OperationHints(idempotent=True, admin=True, permission="hub.admin"),
+            hub_rule="hub",
+        ),
+        Operation(
+            name="set_hub_admin",
+            title="Set whether a user is a hub admin",
+            request=SetHubAdminRequest,
+            response=UserSummary,
+            summary="Set whether a user is a hub admin",
+            description="Make a user a hub admin, or take that away.",
+            method=HubOperations.set_hub_admin,
+            api=APISpec("PUT", "/hub/users/{user}/hub-admin", status=200),
+            hints=OperationHints(idempotent=True, admin=True, permission="hub.admin"),
+            hub_rule="hub",
+        ),
+        Operation(
+            name="list_my_sessions",
+            title="List your sessions",
+            request=ListMySessionsRequest,
+            response=SessionList,
+            summary="List your sessions",
+            description="The caller's own browser sessions, newest first.",
+            method=HubOperations.list_my_sessions,
+            api=APISpec("GET", "/hub/sessions", status=200),
+            hints=OperationHints(read_only=True, idempotent=True),
+            hub_rule="own",
+        ),
+        Operation(
+            name="revoke_session",
+            title="End one of your sessions",
+            request=RevokeSessionRequest,
+            response=SessionRevoked,
+            summary="End one of your sessions",
+            description="End one of the caller's own browser sessions.",
+            method=HubOperations.revoke_session,
+            api=APISpec("DELETE", "/hub/sessions/{session_id}", status=200),
+            hints=OperationHints(destructive=True),
+            hub_rule="own",
+        ),
+        Operation(
+            name="list_tokens",
+            title="List personal tokens",
+            request=ListTokensRequest,
+            response=TokenList,
+            summary="List personal tokens",
+            description=(
+                "A person's personal access tokens: the caller's own, or another user's for a "
+                "hub admin."
+            ),
+            method=HubOperations.list_tokens,
+            api=APISpec("GET", "/hub/tokens", status=200),
+            hints=OperationHints(read_only=True, idempotent=True),
+            hub_rule="own",
+        ),
+        Operation(
+            name="create_token",
+            title="Create a personal token",
+            request=CreateTokenRequest,
+            response=TokenIssued,
+            summary="Create a personal token",
+            description=(
+                "Issue a personal access token, shown once. Only a browser session or the "
+                "server's owner may create one."
+            ),
+            method=HubOperations.create_token,
+            api=APISpec("POST", "/hub/tokens", status=201),
+            hints=OperationHints(),
+            hub_rule="own",
+        ),
+        Operation(
+            name="revoke_token",
+            title="Revoke a personal token",
+            request=RevokeTokenRequest,
+            response=TokenRevoked,
+            summary="Revoke a personal token",
+            description="Revoke a personal access token so it stops working at once.",
+            method=HubOperations.revoke_token,
+            api=APISpec("DELETE", "/hub/tokens/{token_id}", status=200),
+            hints=OperationHints(destructive=True),
+            hub_rule="own",
         ),
     ]
     return {op.name: op for op in built}
