@@ -3641,28 +3641,28 @@ class Orch(AppPlugin[OrchSettings]):
         now = self.clock.now()
         actions = list(to_do.actions)
         owners = {one.name: one.owner for one in await stored.AgentRecords(self.records).agents()}
-        agent_projects: dict[str, set[str]] = {}
-        for task in await self.records.list(stored.Task, RecordQuery()):
-            if task.assignee:
-                agent_projects.setdefault(task.assignee, set()).add(task.project)
         member_projects: dict[str, set[str]] = {}
-        for member in await self.records.list(stored.ProjectMember, RecordQuery()):
-            member_projects.setdefault(member.user, set()).add(member.project)
 
-        def asks_here(agent: str, owner: str | None) -> bool:
-            worked = agent_projects.get(agent)
+        async def asks_here(line: AgentLine, owner: str | None) -> bool:
+            tasks = await self.records.list(stored.Task, RecordQuery(where={"assignee": line.name}))
+            worked = {task.project for task in tasks}
             if worked:
                 return project in worked
             if owner is None or owner == "owner":
                 return True
             handle = names.handle(owner) or owner
-            return project in member_projects.get(handle, set())
+            if handle not in member_projects:
+                members = await self.records.list(
+                    stored.ProjectMember, RecordQuery(where={"user": handle})
+                )
+                member_projects[handle] = {member.project for member in members}
+            return project in member_projects[handle]
 
         for line in agents:
             if (
                 line.models_out_until is not None
                 and line.models_out_until - now > MODEL_OUT_ASK_AFTER
-                and asks_here(line.name, owners.get(line.name))
+                and await asks_here(line, owners.get(line.name))
             ):
                 actions.append(
                     _model_action(project, line, line.models_out_until, owners.get(line.name))

@@ -30,6 +30,7 @@ from udl.automations.models import EventList
 from udl.clock import Clock
 from udl.config import APISettings, DBConnectionConfig
 from udl.core.service import UDLService
+from udl.db.records import Record, RecordQuery
 from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginFailed
 from udl.hosts.shell import HostShell
 from udl.people.principals import Principal as Caller
@@ -1013,6 +1014,25 @@ async def test_inbox_says_when_every_model_is_out_and_asks_for_another_model_lat
     assert until.isoformat() in asked[0].text
     assert asked[0].agent == AGENT
     assert asked[0].assignee == "user:owner"
+
+
+async def test_inbox_reads_no_tasks_or_memberships_when_no_model_is_out(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[type[Record], RecordQuery | None]] = []
+    original = AppRecords.list
+
+    async def spy[R: Record](
+        self: AppRecords, kind: type[R], query: RecordQuery | None = None
+    ) -> list[R]:
+        seen.append((kind, query))
+        return await original(self, kind, query)
+
+    monkeypatch.setattr(AppRecords, "list", spy)
+    await service.call("orch_inbox", {"project": "udl"})
+
+    assert not any(kind is Task and (query is None or not query.where) for kind, query in seen)
+    assert not any(kind is ProjectMember for kind, _ in seen)
 
 
 async def test_a_model_ask_belongs_to_the_agents_owner_and_says_why_it_cannot_be_finished(
