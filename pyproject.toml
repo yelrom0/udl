@@ -150,6 +150,9 @@ asyncio_default_fixture_loop_scope = "function"
 # loaded CI runner shows how long each wait took.
 log_format = "%(asctime)s.%(msecs)03d %(levelname)-8s %(name)s:%(filename)s:%(lineno)d %(message)s"
 log_date_format = "%H:%M:%S"
+# A test that takes longer prints where every thread is (23.17: GitHub's checks sometimes stand
+# still for minutes).
+faulthandler_timeout = 180
 
 [tool.coverage.run]
 branch = true
