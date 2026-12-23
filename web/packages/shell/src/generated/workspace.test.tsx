@@ -10,6 +10,7 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { FieldSpec, FieldWidgetProps } from "@udl/ui-sdk";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePeople } from "../people/store";
 import { startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
@@ -149,6 +150,32 @@ function workspaceProps(overrides: Partial<FieldWidgetProps> = {}): FieldWidgetP
 	};
 }
 
+function Controlled({ initial }: { readonly initial: string[] | undefined }) {
+	const [value, setValue] = useState<string[] | undefined>(initial);
+	return (
+		<>
+			<WorkspacesField
+				{...workspaceProps({
+					value,
+					onChange: (next) => {
+						setValue(
+							Array.isArray(next)
+								? next.filter((one): one is string => typeof one === "string")
+								: [],
+						);
+					},
+				})}
+			/>
+			<button type="button" onClick={() => setValue(["delta"])}>
+				load
+			</button>
+			<button type="button" onClick={() => setValue(undefined)}>
+				reset
+			</button>
+		</>
+	);
+}
+
 describe("the workspaces widget", () => {
 	it("draws a person's memberships as boxes, ticking them into a list and clearing the last", () => {
 		usePeople.setState({
@@ -211,5 +238,64 @@ describe("the workspaces widget", () => {
 			expect(cleared).toHaveBeenCalled();
 			view.unmount();
 		}
+	});
+
+	it("draws the loaded or reset value again in the text field", () => {
+		usePeople.setState({ viewer: "person", hubAdmin: true, memberships: [] });
+		const view = render(
+			<WorkspacesField {...workspaceProps({ value: ["alpha"], onChange: vi.fn() })} />,
+		);
+		const input = screen.getByLabelText("Workspaces") as HTMLInputElement;
+		expect(input.value).toBe("alpha");
+
+		view.rerender(<WorkspacesField {...workspaceProps({ value: ["beta", "gamma"] })} />);
+		expect(input.value).toBe("beta, gamma");
+
+		view.rerender(<WorkspacesField {...workspaceProps({ value: undefined })} />);
+		expect(input.value).toBe("");
+	});
+
+	it("draws the loaded or reset value again after the person typed in the text field", () => {
+		usePeople.setState({ viewer: "person", hubAdmin: true, memberships: [] });
+		render(<Controlled initial={["alpha"]} />);
+		const input = screen.getByLabelText("Workspaces") as HTMLInputElement;
+		expect(input.value).toBe("alpha");
+		fireEvent.change(input, { target: { value: "typed" } });
+		expect(input.value).toBe("typed");
+		fireEvent.click(screen.getByRole("button", { name: "load" }));
+		expect(input.value).toBe("delta");
+		fireEvent.click(screen.getByRole("button", { name: "reset" }));
+		expect(input.value).toBe("");
+	});
+
+	it("keeps what was half typed in the text field while the value it sent stays the same", () => {
+		usePeople.setState({ viewer: "person", hubAdmin: true, memberships: [] });
+		render(<Controlled initial={[]} />);
+		const input = screen.getByLabelText("Workspaces") as HTMLInputElement;
+		fireEvent.change(input, { target: { value: "alpha, " } });
+		expect(input.value).toBe("alpha, ");
+		fireEvent.change(input, { target: { value: "alpha, beta" } });
+		expect(input.value).toBe("alpha, beta");
+	});
+
+	it("draws a loaded or reset value again in the checkboxes", () => {
+		usePeople.setState({
+			viewer: "person",
+			hubAdmin: false,
+			memberships: ["alpha", "beta", "gamma"],
+		});
+		const view = render(<WorkspacesField {...workspaceProps({ value: ["alpha"] })} />);
+		const box = (name: string): HTMLInputElement =>
+			screen.getByRole("checkbox", { name }) as HTMLInputElement;
+		expect(box("alpha").checked).toBe(true);
+		expect(box("beta").checked).toBe(false);
+
+		view.rerender(<WorkspacesField {...workspaceProps({ value: ["beta"] })} />);
+		expect(box("alpha").checked).toBe(false);
+		expect(box("beta").checked).toBe(true);
+
+		view.rerender(<WorkspacesField {...workspaceProps({ value: undefined })} />);
+		expect(box("alpha").checked).toBe(false);
+		expect(box("beta").checked).toBe(false);
 	});
 });

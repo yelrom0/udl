@@ -123,8 +123,16 @@ export function WorkspacesField(props: FieldWidgetProps) {
 	const chosen = Array.isArray(props.value)
 		? props.value.filter((item): item is string => typeof item === "string")
 		: [];
-	const initial = chosen.join(", ");
-	const [draft, setDraft] = useState(initial);
+	const printed = chosen.join(", ");
+	const [draft, setDraft] = useState(printed);
+	const [was, setWas] = useState(printed);
+
+	// (The value changed from outside the box — a reset, a loaded one: draw it again. What was
+	// typed is what set it, so `was` follows the names the box sent.)
+	if (printed !== was) {
+		setWas(printed);
+		setDraft(printed);
+	}
 	if (viewer === "person" && !hubAdmin) {
 		const toggle = (workspace: string, checked: boolean): void => {
 			const next = memberships.filter((one) =>
@@ -172,6 +180,7 @@ export function WorkspacesField(props: FieldWidgetProps) {
 							.filter((one) => one !== ""),
 					),
 				);
+				setWas(names.join(", "));
 				if (names.length === 0) {
 					props.onClear();
 				} else {
