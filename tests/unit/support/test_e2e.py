@@ -8,11 +8,13 @@ delivers a mail, posts a Slack message or scripts the AI through it), and the pr
 """
 
 # System Imports
+import hashlib
 import json
 import os
 import re
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,7 @@ from support.e2e import (
     E2E_UI_PLUGINS,
     SELF_STOP,
     Control,
+    create_invite,
     environment,
     free_port,
     github,
@@ -111,6 +114,16 @@ def test_the_config_is_what_the_server_reads(tmp_path: Path) -> None:
     assert f'ui_plugin_dirs = ["{E2E_UI_PLUGINS}"' in text
     assert (E2E_UI_PLUGINS / "hello" / "manifest.json").is_file()
     assert (E2E_UI_PLUGINS / "boom" / "manifest.json").is_file()
+
+
+def test_a_hub_config_enables_the_hub_and_its_database(tmp_path: Path) -> None:
+    text = write_config(tmp_path, port=9123, hub=True).read_text()
+
+    assert "[hub]\nenabled = true" in text
+    assert 'public_url = "http://localhost:9123"' in text
+    assert f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"' in text
+    assert "[[hub.db]]" in text
+    assert f'url = "sqlite:///{tmp_path / "hub.db"}"' in text
 
 
 def test_the_example_and_the_template_are_served_when_they_are_built(
@@ -374,6 +387,71 @@ def test_a_control_with_no_udl_refuses_a_restart() -> None:
     assert control.restart is None
 
 
+def test_the_hub_control_makes_an_invitation_through_the_records(tmp_path: Path) -> None:
+    control = Control(tmp_path)
+    control.hub_root = tmp_path
+
+    with serving(control) as port:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/invite",
+            data=json.dumps({"email": "bob@example.com"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=10) as answer:  # noqa: S310
+            made = json.loads(answer.read())
+
+    assert made["email"] == "bob@example.com"
+    assert made["workspace"] == "default"
+    assert made["role"] == "member"
+    assert len(made["token"]) >= 20
+    assert (tmp_path / "hub.db").is_file()
+
+
+def test_create_invite_seeds_the_workspace_once_and_stores_only_the_token_hash(
+    tmp_path: Path,
+) -> None:
+    first = create_invite(tmp_path, workspace="acme", role="admin", email="a@example.com")
+    second = create_invite(tmp_path, workspace="acme", email="b@example.com")
+
+    db = sqlite3.connect(tmp_path / "hub.db")
+    try:
+        workspaces = db.execute("select name from record_workspace").fetchall()
+        invites = db.execute(
+            "select email, role, token_hash, data from record_invite order by email"
+        ).fetchall()
+    finally:
+        db.close()
+
+    assert workspaces == [("acme",)]
+    assert [(email, role) for email, role, _, _ in invites] == [
+        ("a@example.com", "admin"),
+        ("b@example.com", "member"),
+    ]
+    assert [token_hash for _, _, token_hash, _ in invites] == [
+        hashlib.sha256(first["token"].encode()).hexdigest(),
+        hashlib.sha256(second["token"].encode()).hexdigest(),
+    ]
+    assert all(first["token"] not in data and second["token"] not in data for *_, data in invites)
+
+
+def test_the_hub_control_refuses_a_bad_role(tmp_path: Path) -> None:
+    control = Control(tmp_path)
+    control.hub_root = tmp_path
+
+    with serving(control) as port:
+        refuses(port, "/invite", {"role": "superuser"}, 400)
+
+
+def test_a_control_with_no_hub_refuses_an_invitation() -> None:
+    control = Control()
+
+    with serving(control) as port:
+        refuses(port, "/invite", {"email": "bob@example.com"}, 400)
+
+    assert control.hub_root is None
+
+
 def test_the_control_api_says_no_to_what_it_does_not_take() -> None:
     control = Control()
 
@@ -479,6 +557,15 @@ def test_stopping_what_already_stopped_is_quiet() -> None:
 def nothing() -> Generator[None]:
     """A stand-in for the fixture site: the harness's other servers, not this test's subject."""
     yield None
+
+
+def test_main_with_hub_initialises_the_hub_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # (A hub's serve refuses a database `udl hub init` has not made: serving means it ran.)
+    monkeypatch.setattr("support.e2e.SHELL_DIST", tmp_path / "no-shell")
+
+    assert main(port=free_port(), self_stop=0.3, make_site=nothing, argv=["--hub"]) == 0
 
 
 def test_main_stops_itself_when_nothing_else_stops_it(
@@ -594,8 +681,8 @@ def test_main_tries_another_port_when_udl_cannot_bind_the_first(
     monkeypatch.setattr("support.e2e.free_port", lambda: next(picks))
     held: list[socket.socket] = []
 
-    def write_then_bind(root: Path, port: int) -> Path:
-        path = write_config(root, port)
+    def write_then_bind(root: Path, port: int, *, hub: bool = False) -> Path:
+        path = write_config(root, port, hub=hub)
         if port == first:
             sock = socket.socket()
             sock.bind(("127.0.0.1", first))

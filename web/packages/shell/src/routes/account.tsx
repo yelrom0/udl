@@ -1,0 +1,981 @@
+/**
+ * A person's own account page (32.4): their name, memberships, passkeys, password, second
+ * factor, sessions and personal tokens. A hub's API key and a standalone udl get a plain
+ * sentence here instead; every refusal is shown in the server's own words.
+ */
+
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
+import {
+	type Account,
+	changePassword,
+	confirmTotp,
+	createToken,
+	endOtherSessions,
+	getAccount,
+	PeopleError,
+	registerPasskeyOptions,
+	removePasskey,
+	revokeSession,
+	revokeToken,
+	said,
+	startTotpSetup,
+	verifyPasskeyRegistration,
+} from "../people/api";
+import { QrCode } from "../people/QrCode";
+import { RecoveryCodes } from "../people/RecoveryCodes";
+import { usePeople } from "../people/store";
+import { tokenExpiresAt, tokenMaxDate, tokenMinDate } from "../people/tokenDates";
+import { totpAddress } from "../people/totp";
+import { createPasskey, passkeysSupported } from "../people/webauthn";
+import { ask } from "../stores/confirms";
+import { session } from "../stores/session";
+
+export const Route = createFileRoute("/account")({
+	component: AccountPage,
+});
+
+function when(iso: string): string {
+	const date = new Date(iso);
+	return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+}
+
+function whenDate(iso: string): string {
+	const date = new Date(iso);
+	return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString();
+}
+
+function Card({ title, children }: { title: string; children: ReactNode }) {
+	return (
+		<section className="card border border-base-300 bg-base-100">
+			<div className="card-body gap-3">
+				<h2 className="card-title text-lg">{title}</h2>
+				{children}
+			</div>
+		</section>
+	);
+}
+
+function PlainMessage({ title, children }: { title: string; children: ReactNode }) {
+	return (
+		<div className="mx-auto w-full max-w-2xl p-4">
+			<h1 className="mb-3 text-2xl font-bold">{title}</h1>
+			<div className="card border border-base-300 bg-base-100">
+				<div className="card-body">
+					<p>{children}</p>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+function AccountPage() {
+	const navigate = useNavigate();
+	const available = usePeople((people) => people.available);
+	const viewer = usePeople((people) => people.viewer);
+	const [account, setAccount] = useState<Account | null>(null);
+	const [loading, setLoading] = useState(true);
+	const [problem, setProblem] = useState<string | null>(null);
+	const [notice, setNotice] = useState<string | null>(null);
+
+	const reload = useCallback(async () => {
+		try {
+			const fresh = await getAccount();
+			setAccount(fresh);
+			setProblem(null);
+		} catch (error) {
+			if (
+				error instanceof PeopleError &&
+				error.status === 401 &&
+				usePeople.getState().viewer === "person"
+			) {
+				usePeople.getState().resetViewer();
+				session.setState({ state: "signed-out" });
+				return;
+			}
+			setProblem(said(error));
+		}
+	}, []);
+
+	useEffect(() => {
+		if (viewer !== "person") {
+			setLoading(false);
+			return;
+		}
+		setLoading(true);
+		void reload().finally(() => setLoading(false));
+	}, [viewer, reload]);
+
+	if (available === false) {
+		return (
+			<PlainMessage title="Account">
+				This udl isn't a hub, so there is no account page here.
+			</PlainMessage>
+		);
+	}
+
+	if (viewer === "key") {
+		return (
+			<PlainMessage title="Account">
+				You're signed in with this hub's API key. Sign in as a person to manage an account.
+			</PlainMessage>
+		);
+	}
+
+	if (account === null) {
+		if (loading) {
+			return (
+				<div className="mx-auto w-full max-w-3xl p-4">
+					<output>Loading your account…</output>
+				</div>
+			);
+		}
+		return (
+			<div className="mx-auto w-full max-w-3xl p-4">
+				<h1 className="mb-3 text-2xl font-bold">Account</h1>
+				<div role="alert" className="alert alert-error">
+					<span>{problem ?? "Your account could not be read."}</span>
+				</div>
+				<button
+					type="button"
+					className="btn btn-primary mt-3"
+					onClick={() => {
+						setLoading(true);
+						void reload().finally(() => setLoading(false));
+					}}
+				>
+					Try again
+				</button>
+			</div>
+		);
+	}
+
+	return (
+		<div className="mx-auto w-full max-w-3xl min-w-0 space-y-4 p-4">
+			<h1 className="text-2xl font-bold">Account</h1>
+			{problem === null ? null : (
+				<p role="alert" className="alert alert-error text-sm">
+					{problem}
+				</p>
+			)}
+			{notice === null ? null : <output className="alert alert-success text-sm">{notice}</output>}
+			<Card title="You">
+				<p className="text-lg font-semibold break-words">
+					{account.user.display_name || account.user.handle}{" "}
+					<span className="font-normal opacity-70">@{account.user.handle}</span>
+				</p>
+				{account.user.email === null ? null : (
+					<p className="text-sm break-all opacity-80">{account.user.email}</p>
+				)}
+				<div className="text-sm">
+					<p className="opacity-70">Workspaces</p>
+					{account.memberships.length === 0 ? (
+						<p>No workspaces yet.</p>
+					) : (
+						<ul className="mt-1 flex flex-wrap gap-2">
+							{account.memberships.map((membership) => (
+								<li key={membership.workspace} className="badge badge-outline">
+									{membership.workspace} — {membership.role}
+								</li>
+							))}
+						</ul>
+					)}
+				</div>
+			</Card>
+			<PasskeysSection
+				account={account}
+				reload={reload}
+				onProblem={setProblem}
+				onNotice={setNotice}
+			/>
+			<PasswordSection
+				account={account}
+				reload={reload}
+				onProblem={setProblem}
+				onNotice={setNotice}
+			/>
+			{account.has_password ? (
+				<SecondFactorSection
+					account={account}
+					reload={reload}
+					onProblem={setProblem}
+					onNotice={setNotice}
+				/>
+			) : null}
+			<SessionsSection
+				account={account}
+				reload={reload}
+				onProblem={setProblem}
+				onNotice={setNotice}
+				navigate={navigate}
+			/>
+			<TokensSection
+				account={account}
+				reload={reload}
+				onProblem={setProblem}
+				onNotice={setNotice}
+			/>
+		</div>
+	);
+}
+
+function PasskeysSection({
+	account,
+	reload,
+	onProblem,
+	onNotice,
+}: {
+	account: Account;
+	reload: () => Promise<void>;
+	onProblem: (text: string | null) => void;
+	onNotice: (text: string | null) => void;
+}) {
+	const [name, setName] = useState("Passkey");
+	const [busy, setBusy] = useState<string | null>(null);
+	const onlyWayIn = account.passkeys.length === 1 && !account.has_password;
+
+	const add = () => {
+		if (!passkeysSupported()) {
+			onProblem("This browser can't use passkeys.");
+			return;
+		}
+		const given = name.trim();
+		if (given === "") {
+			onProblem("Enter a name for the passkey.");
+			return;
+		}
+		setBusy("add");
+		onProblem(null);
+		onNotice(null);
+		void (async () => {
+			const options = await registerPasskeyOptions(account.user.handle);
+			const result = await createPasskey(options);
+			if (result.kind === "cancelled") {
+				onNotice("Adding a passkey was cancelled.");
+				return;
+			}
+			if (result.kind === "unsupported") {
+				onProblem("This browser can't use passkeys.");
+				return;
+			}
+			await verifyPasskeyRegistration(account.user.handle, result.credential, given);
+			await reload();
+			onNotice("Passkey added.");
+		})()
+			.catch((error: unknown) => onProblem(said(error)))
+			.finally(() => setBusy(null));
+	};
+
+	const remove = (credentialId: string, passkeyName: string) => {
+		void ask(`Remove the passkey "${passkeyName}"? You won't be able to sign in with it again.`, {
+			ok: "Remove passkey",
+		}).then(async (yes) => {
+			if (!yes) {
+				return;
+			}
+			setBusy(`remove:${credentialId}`);
+			onProblem(null);
+			onNotice(null);
+			try {
+				await removePasskey(credentialId);
+				await reload();
+				onNotice("Passkey removed.");
+			} catch (error) {
+				onProblem(said(error));
+			} finally {
+				setBusy(null);
+			}
+		});
+	};
+
+	return (
+		<Card title="Passkeys">
+			{account.passkeys.length === 0 ? (
+				<p className="text-sm opacity-75">No passkeys yet.</p>
+			) : (
+				<ul className="space-y-2">
+					{account.passkeys.map((passkey) => (
+						<li
+							key={passkey.id}
+							className="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-3 sm:flex-row sm:items-center sm:justify-between"
+						>
+							<div className="min-w-0">
+								<p className="font-medium break-words">{passkey.name}</p>
+								<p className="text-xs opacity-70">
+									Added {whenDate(passkey.created_at)}
+									{passkey.last_used_at === null
+										? " · never used"
+										: ` · last used ${whenDate(passkey.last_used_at)}`}
+								</p>
+							</div>
+							<button
+								type="button"
+								className="btn btn-sm btn-outline self-start sm:self-auto"
+								disabled={busy !== null || onlyWayIn}
+								onClick={() => remove(passkey.credential_id, passkey.name)}
+							>
+								Remove passkey
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
+			{onlyWayIn ? (
+				<p className="text-xs opacity-70">
+					This is your only way in, so it can't be removed. Add another passkey first.
+				</p>
+			) : null}
+			<div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+				<div className="min-w-0 flex-1">
+					<label className="label" htmlFor="account-passkey-name">
+						Passkey name
+					</label>
+					<input
+						id="account-passkey-name"
+						className="input w-full"
+						value={name}
+						onChange={(event) => setName(event.target.value)}
+					/>
+				</div>
+				<button type="button" className="btn btn-primary" disabled={busy !== null} onClick={add}>
+					Add a passkey
+				</button>
+			</div>
+		</Card>
+	);
+}
+
+function PasswordSection({
+	account,
+	reload,
+	onProblem,
+	onNotice,
+}: {
+	account: Account;
+	reload: () => Promise<void>;
+	onProblem: (text: string | null) => void;
+	onNotice: (text: string | null) => void;
+}) {
+	const [current, setCurrent] = useState("");
+	const [next, setNext] = useState("");
+	const [busy, setBusy] = useState(false);
+
+	if (!account.has_password) {
+		return (
+			<Card title="Password">
+				<p className="text-sm">This account has no password. Sign in with your passkey.</p>
+			</Card>
+		);
+	}
+
+	const submit = () => {
+		if (current === "" || next === "") {
+			onProblem("Enter your current password and a new password.");
+			return;
+		}
+		setBusy(true);
+		onProblem(null);
+		onNotice(null);
+		void changePassword(current, next)
+			.then(async (ended) => {
+				setCurrent("");
+				setNext("");
+				await reload();
+				onNotice(
+					ended === 1
+						? "Password changed. 1 other session ended."
+						: `Password changed. ${ended} other sessions ended.`,
+				);
+			})
+			.catch((error: unknown) => onProblem(said(error)))
+			.finally(() => setBusy(false));
+	};
+
+	return (
+		<Card title="Password">
+			<form
+				className="space-y-3"
+				onSubmit={(event) => {
+					event.preventDefault();
+					submit();
+				}}
+			>
+				<div>
+					<label className="label" htmlFor="account-current-password">
+						Current password
+					</label>
+					<input
+						id="account-current-password"
+						className="input w-full"
+						type="password"
+						autoComplete="current-password"
+						value={current}
+						onChange={(event) => setCurrent(event.target.value)}
+					/>
+				</div>
+				<div>
+					<label className="label" htmlFor="account-new-password">
+						New password
+					</label>
+					<input
+						id="account-new-password"
+						className="input w-full"
+						type="password"
+						autoComplete="new-password"
+						value={next}
+						onChange={(event) => setNext(event.target.value)}
+					/>
+				</div>
+				<p className="text-xs opacity-70">Changing your password signs out your other sessions.</p>
+				<button type="submit" className="btn btn-primary" disabled={busy}>
+					Change password
+				</button>
+			</form>
+		</Card>
+	);
+}
+
+function SecondFactorSection({
+	account,
+	reload,
+	onProblem,
+	onNotice,
+}: {
+	account: Account;
+	reload: () => Promise<void>;
+	onProblem: (text: string | null) => void;
+	onNotice: (text: string | null) => void;
+}) {
+	const [currentCode, setCurrentCode] = useState("");
+	const [pending, setPending] = useState<{
+		secret: string;
+		recovery_codes: readonly string[];
+	} | null>(null);
+	const [newCode, setNewCode] = useState("");
+	const [newCodes, setNewCodes] = useState<readonly string[] | null>(null);
+	const [busy, setBusy] = useState(false);
+
+	const start = (code: string | null) => {
+		setBusy(true);
+		onProblem(null);
+		onNotice(null);
+		setNewCodes(null);
+		void startTotpSetup(code)
+			.then((answer) => {
+				setPending(answer);
+				setCurrentCode("");
+				setNewCode("");
+			})
+			.catch((error: unknown) => onProblem(said(error)))
+			.finally(() => setBusy(false));
+	};
+
+	const confirm = () => {
+		if (pending === null) {
+			return;
+		}
+		setBusy(true);
+		onProblem(null);
+		onNotice(null);
+		void confirmTotp(newCode)
+			.then(async () => {
+				setNewCodes(pending.recovery_codes);
+				setPending(null);
+				setNewCode("");
+				await reload();
+				onNotice("Second factor confirmed.");
+			})
+			.catch((error: unknown) => onProblem(said(error)))
+			.finally(() => setBusy(false));
+	};
+
+	return (
+		<Card title="Second factor">
+			<p className="text-sm">
+				{account.totp.confirmed
+					? "Authenticator app is set up."
+					: account.totp.configured
+						? "Authenticator app setup is not confirmed."
+						: "No authenticator app is set up."}
+			</p>
+			<p className="text-sm opacity-75">
+				{account.recovery_codes_left === 0
+					? "No recovery codes left."
+					: `Recovery codes left: ${account.recovery_codes_left}`}
+			</p>
+			{newCodes === null ? null : (
+				<RecoveryCodes codes={newCodes} onDone={() => setNewCodes(null)} />
+			)}
+			{pending === null ? (
+				account.totp.confirmed ? (
+					<div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+						<div className="min-w-0 flex-1">
+							<label className="label" htmlFor="account-current-code">
+								Current code
+							</label>
+							<input
+								id="account-current-code"
+								className="input w-full"
+								autoComplete="one-time-code"
+								value={currentCode}
+								onChange={(event) => setCurrentCode(event.target.value)}
+							/>
+						</div>
+						<button
+							type="button"
+							className="btn btn-outline"
+							disabled={busy || currentCode === ""}
+							onClick={() => start(currentCode)}
+						>
+							Replace second factor
+						</button>
+					</div>
+				) : (
+					<button
+						type="button"
+						className="btn btn-primary self-start"
+						disabled={busy}
+						onClick={() => start(null)}
+					>
+						Set up second factor
+					</button>
+				)
+			) : (
+				<div className="space-y-3">
+					<div className="flex flex-col items-start gap-3 sm:flex-row">
+						<QrCode
+							text={totpAddress(account.user.handle, pending.secret)}
+							label={`QR code for ${account.user.handle}'s authenticator app`}
+						/>
+						<div className="min-w-0">
+							<p className="text-xs opacity-70">Secret</p>
+							<code className="break-all rounded-box bg-base-200 px-2 py-1 text-sm">
+								{pending.secret}
+							</code>
+						</div>
+					</div>
+					<p className="text-sm opacity-80">
+						{account.totp.confirmed
+							? "Your current authenticator app keeps working until you confirm this new one."
+							: "Scan the QR code with your authenticator app, then enter the first code it shows."}
+					</p>
+					<div>
+						<label className="label" htmlFor="account-new-code">
+							Code from the new authenticator app
+						</label>
+						<input
+							id="account-new-code"
+							className="input w-full"
+							autoComplete="one-time-code"
+							value={newCode}
+							onChange={(event) => setNewCode(event.target.value)}
+						/>
+					</div>
+					<div className="flex flex-col gap-2 sm:flex-row">
+						<button
+							type="button"
+							className="btn btn-primary"
+							disabled={busy || newCode === ""}
+							onClick={confirm}
+						>
+							Confirm new second factor
+						</button>
+						<button
+							type="button"
+							className="btn btn-ghost"
+							onClick={() => {
+								setPending(null);
+								setNewCode("");
+							}}
+						>
+							Cancel
+						</button>
+					</div>
+				</div>
+			)}
+		</Card>
+	);
+}
+
+function SessionsSection({
+	account,
+	reload,
+	onProblem,
+	onNotice,
+	navigate,
+}: {
+	account: Account;
+	reload: () => Promise<void>;
+	onProblem: (text: string | null) => void;
+	onNotice: (text: string | null) => void;
+	navigate: ReturnType<typeof useNavigate>;
+}) {
+	const [busy, setBusy] = useState<string | null>(null);
+	const others = account.sessions.filter((item) => !item.current).length;
+
+	const end = (id: string, label: string, current: boolean) => {
+		void ask(`End the session on ${label}? You will be signed out there.`, {
+			ok: "End session",
+		}).then(async (yes) => {
+			if (!yes) {
+				return;
+			}
+			setBusy(`end:${id}`);
+			onProblem(null);
+			onNotice(null);
+			try {
+				await revokeSession(id);
+				if (current) {
+					usePeople.getState().resetViewer();
+					session.setState({ state: "signed-out" });
+					void navigate({ to: "/login" });
+					return;
+				}
+				await reload();
+				onNotice("Session ended.");
+			} catch (error) {
+				onProblem(said(error));
+			} finally {
+				setBusy(null);
+			}
+		});
+	};
+
+	const endOthers = () => {
+		void ask("End all other sessions? They will be signed out everywhere else.", {
+			ok: "End others",
+		}).then(async (yes) => {
+			if (!yes) {
+				return;
+			}
+			setBusy("others");
+			onProblem(null);
+			onNotice(null);
+			try {
+				const ended = await endOtherSessions();
+				await reload();
+				onNotice(ended === 1 ? "Ended 1 other session." : `Ended ${ended} other sessions.`);
+			} catch (error) {
+				onProblem(said(error));
+			} finally {
+				setBusy(null);
+			}
+		});
+	};
+
+	return (
+		<Card title="Sessions">
+			<ul className="space-y-2">
+				{account.sessions.map((item) => (
+					<li
+						key={item.id}
+						className="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-3 sm:flex-row sm:items-center sm:justify-between"
+					>
+						<div className="min-w-0">
+							<p className="font-medium break-words">
+								{item.user_agent || "Unknown device"}{" "}
+								{item.current ? <span className="badge badge-sm">This session</span> : null}
+							</p>
+							<p className="text-xs break-all opacity-70">
+								{item.ip} · started {when(item.created_at)} · last seen {when(item.last_seen_at)}
+							</p>
+						</div>
+						<button
+							type="button"
+							className="btn btn-sm btn-outline self-start sm:self-auto"
+							disabled={busy !== null}
+							onClick={() => end(item.id, item.user_agent || "Unknown device", item.current)}
+						>
+							End session
+						</button>
+					</li>
+				))}
+			</ul>
+			<button
+				type="button"
+				className="btn btn-outline self-start"
+				disabled={busy !== null || others === 0}
+				onClick={endOthers}
+			>
+				End all other sessions
+			</button>
+		</Card>
+	);
+}
+
+const SCOPE_CHOICES = [
+	{ value: "read", label: "Read", scopes: ["read"] },
+	{ value: "write", label: "Read and write", scopes: ["read", "write"] },
+	{ value: "admin", label: "Everything (admin included)", scopes: ["read", "write", "admin"] },
+] as const;
+
+type ScopeChoice = (typeof SCOPE_CHOICES)[number]["value"];
+type WorkspaceChoice = "all" | "some";
+
+function TokensSection({
+	account,
+	reload,
+	onProblem,
+	onNotice,
+}: {
+	account: Account;
+	reload: () => Promise<void>;
+	onProblem: (text: string | null) => void;
+	onNotice: (text: string | null) => void;
+}) {
+	const [name, setName] = useState("");
+	const [scopeChoice, setScopeChoice] = useState<ScopeChoice>("read");
+	const [workspaceChoice, setWorkspaceChoice] = useState<WorkspaceChoice>("all");
+	const [workspaces, setWorkspaces] = useState<string[]>([]);
+	const [expires, setExpires] = useState("");
+	const [issued, setIssued] = useState<string | null>(null);
+	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+	const [busy, setBusy] = useState<string | null>(null);
+	const today = new Date();
+	const minEnd = tokenMinDate(today);
+	const maxEnd = tokenMaxDate(today);
+
+	const toggle = (list: string[], value: string): string[] =>
+		list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+
+	const copyIssued = () => {
+		if (issued === null) {
+			return;
+		}
+		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+			setCopyState("failed");
+			return;
+		}
+		void navigator.clipboard
+			.writeText(issued)
+			.then(() => setCopyState("copied"))
+			.catch(() => setCopyState("failed"));
+	};
+
+	const make = () => {
+		const given = name.trim();
+		if (given === "") {
+			onProblem("Enter a name for the token.");
+			return;
+		}
+		if (workspaceChoice === "some" && workspaces.length === 0) {
+			onProblem("Choose at least one workspace for the token.");
+			return;
+		}
+		const scopes = SCOPE_CHOICES.find((choice) => choice.value === scopeChoice)?.scopes ?? ["read"];
+		let expiresAt: string | null = null;
+		if (expires !== "") {
+			expiresAt = tokenExpiresAt(expires, new Date());
+			if (expiresAt === null) {
+				onProblem("Enter a valid end date, or leave it empty.");
+				return;
+			}
+		}
+		setBusy("make");
+		onProblem(null);
+		onNotice(null);
+		void createToken({
+			name: given,
+			scopes: [...scopes],
+			workspaces: workspaceChoice === "all" ? null : workspaces,
+			expires_at: expiresAt,
+		})
+			.then(async (answer) => {
+				setIssued(answer.token);
+				setCopyState("idle");
+				setName("");
+				setExpires("");
+				await reload();
+				onNotice("Token created.");
+			})
+			.catch((error: unknown) => onProblem(said(error)))
+			.finally(() => setBusy(null));
+	};
+
+	const revoke = (id: string, tokenName: string) => {
+		void ask(`Revoke the token "${tokenName}"? It will stop working at once.`, {
+			ok: "Revoke token",
+		}).then(async (yes) => {
+			if (!yes) {
+				return;
+			}
+			setBusy(`revoke:${id}`);
+			onProblem(null);
+			onNotice(null);
+			try {
+				await revokeToken(id);
+				await reload();
+				onNotice("Token revoked.");
+			} catch (error) {
+				onProblem(said(error));
+			} finally {
+				setBusy(null);
+			}
+		});
+	};
+
+	return (
+		<Card title="Personal tokens">
+			{issued === null ? null : (
+				<div className="alert alert-warning flex-col items-start gap-2">
+					<p className="text-sm font-medium">Copy this token now. It will not be shown again.</p>
+					<code className="w-full break-all rounded-box bg-base-100 px-2 py-1 text-sm">
+						{issued}
+					</code>
+					<div className="flex flex-wrap gap-2">
+						<button type="button" className="btn btn-sm" onClick={copyIssued}>
+							{copyState === "copied" ? "Copied" : "Copy token"}
+						</button>
+						<button type="button" className="btn btn-sm btn-ghost" onClick={() => setIssued(null)}>
+							Dismiss
+						</button>
+					</div>
+					{copyState === "failed" ? (
+						<p role="alert" className="text-sm text-error">
+							Could not copy. Select the token and copy it by hand.
+						</p>
+					) : null}
+				</div>
+			)}
+			{account.tokens.length === 0 ? (
+				<p className="text-sm opacity-75">No personal tokens yet.</p>
+			) : (
+				<ul className="space-y-2">
+					{account.tokens.map((token) => (
+						<li
+							key={token.id}
+							className="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-3 sm:flex-row sm:items-center sm:justify-between"
+						>
+							<div className="min-w-0">
+								<p className="font-medium break-words">
+									{token.name} <code className="text-xs opacity-70">{token.prefix}…</code>
+								</p>
+								<p className="text-xs break-words opacity-70">
+									{token.scopes.join(", ")} ·{" "}
+									{token.workspaces === null
+										? "All workspaces"
+										: token.workspaces.length === 0
+											? "No workspaces"
+											: token.workspaces.join(", ")}{" "}
+									· ends {whenDate(token.expires_at)} ·{" "}
+									{token.last_used_at === null
+										? "Never used"
+										: `Last used ${whenDate(token.last_used_at)}`}
+								</p>
+							</div>
+							<button
+								type="button"
+								className="btn btn-sm btn-outline self-start sm:self-auto"
+								disabled={busy !== null}
+								onClick={() => revoke(token.id, token.name)}
+							>
+								Revoke token
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
+			<form
+				className="space-y-3 border-t border-base-300 pt-3"
+				onSubmit={(event) => {
+					event.preventDefault();
+					make();
+				}}
+			>
+				<div>
+					<label className="label" htmlFor="account-token-name">
+						Token name
+					</label>
+					<input
+						id="account-token-name"
+						className="input w-full"
+						value={name}
+						onChange={(event) => setName(event.target.value)}
+					/>
+				</div>
+				<fieldset>
+					<legend className="label">Permissions</legend>
+					<div className="flex flex-wrap gap-4">
+						{SCOPE_CHOICES.map((choice) => (
+							<label key={choice.value} className="flex items-center gap-2 text-sm">
+								<input
+									type="radio"
+									name="account-token-scope"
+									className="radio radio-sm"
+									checked={scopeChoice === choice.value}
+									onChange={() => setScopeChoice(choice.value)}
+								/>
+								{choice.label}
+							</label>
+						))}
+					</div>
+				</fieldset>
+				<fieldset>
+					<legend className="label">Workspaces</legend>
+					<div className="flex flex-wrap gap-4">
+						<label className="flex items-center gap-2 text-sm">
+							<input
+								type="radio"
+								name="account-token-workspaces"
+								className="radio radio-sm"
+								checked={workspaceChoice === "all"}
+								onChange={() => setWorkspaceChoice("all")}
+							/>
+							All my workspaces
+						</label>
+						<label className="flex items-center gap-2 text-sm">
+							<input
+								type="radio"
+								name="account-token-workspaces"
+								className="radio radio-sm"
+								checked={workspaceChoice === "some"}
+								disabled={account.memberships.length === 0}
+								onChange={() => setWorkspaceChoice("some")}
+							/>
+							Only these
+						</label>
+					</div>
+					{workspaceChoice === "some" ? (
+						account.memberships.length === 0 ? (
+							<p className="mt-1 text-xs opacity-70">No workspaces; the token reaches none.</p>
+						) : (
+							<div className="mt-2 flex flex-wrap gap-4">
+								{account.memberships.map((membership) => (
+									<label key={membership.workspace} className="flex items-center gap-2 text-sm">
+										<input
+											type="checkbox"
+											className="checkbox checkbox-sm"
+											checked={workspaces.includes(membership.workspace)}
+											onChange={() =>
+												setWorkspaces((current) => toggle(current, membership.workspace))
+											}
+										/>
+										{membership.workspace}
+									</label>
+								))}
+							</div>
+						)
+					) : null}
+				</fieldset>
+				<div>
+					<label className="label" htmlFor="account-token-expires">
+						End date
+					</label>
+					<input
+						id="account-token-expires"
+						className="input w-full"
+						type="date"
+						min={minEnd}
+						max={maxEnd}
+						value={expires}
+						onChange={(event) => setExpires(event.target.value)}
+					/>
+					<p className="mt-1 text-xs opacity-60">Empty: 90 days; at most a year.</p>
+				</div>
+				<button type="submit" className="btn btn-primary" disabled={busy !== null}>
+					Make token
+				</button>
+			</form>
+		</Card>
+	);
+}
