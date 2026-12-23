@@ -465,18 +465,37 @@ async def test_a_backfilled_hub_admin_who_is_not_a_member_owns_the_agent(
     found = await AgentRecords(records).agent("old")
     assert found is not None
     assert found.owner == alice.handle
-    made = await service.call(
-        "orch_set_agent",
-        {"name": "doer", "title": "Doer", "runner": "fake", "owner": alice.handle},
-    )
-    assert isinstance(made, AgentShape)
-    assert made.owner == alice.handle
+    again = await service.call("orch_set_agent", {"name": "old", "owner": alice.handle})
+    assert isinstance(again, AgentShape)
+    assert again.owner == alice.handle
     await tokens_for(service).issue("old", TOKEN)
     who = await tokens_for(service).principal_for(TOKEN)
     assert who is not None
     assert who.on_behalf_of is not None
     assert who.on_behalf_of.name == alice.handle
     assert who.on_behalf_of.hub_admin is True
+
+
+async def test_the_inbox_says_which_who_it_used(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.MEMBER)
+
+    alice = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
+    try:
+        mine = await service.call("orch_inbox", {})
+        assert isinstance(mine, Inbox)
+        assert mine.who == "me"
+        everything = await service.call("orch_inbox", {"who": "all"})
+        assert isinstance(everything, Inbox)
+        assert everything.who == "all"
+    finally:
+        current_principal.reset(alice)
+
+    owner = await service.call("orch_inbox", {})
+    assert isinstance(owner, Inbox)
+    assert owner.who == "all"
 
 
 async def test_each_person_has_their_own_inbox(

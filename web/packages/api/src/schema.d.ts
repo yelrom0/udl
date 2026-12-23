@@ -7523,6 +7523,12 @@ export interface components {
              * @description When this was read (the dispatcher and the watcher's events change it, 28.5).
              */
             updated_at: string;
+            /**
+             * Who
+             * @description Whose inbox this is: `me` or `all` (the default the server used).
+             * @enum {string}
+             */
+            who: "me" | "all";
         };
         /**
          * InboxRequest
@@ -11257,9 +11263,11 @@ export interface components {
             name: components["schemas"]["Name"];
             /**
              * Owner
-             * @description The handle of the user who owns it (required on a hub).
+             * @description The handle of the user who owns it. Left out: kept, or for a new agent whoever makes it;
+             *     `""`: the server's owner (on a hub with an active admin, orch gives such an agent to the
+             *     first admin at its next start).
              */
-            owner?: string | null;
+            owner?: components["schemas"]["Name"] | "" | null;
             /**
              * Paused
              * @description Whether a person paused it.

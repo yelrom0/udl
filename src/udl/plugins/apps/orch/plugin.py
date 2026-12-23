@@ -3514,6 +3514,7 @@ class Orch(AppPlugin[OrchSettings]):
             )
             return Inbox(
                 project=project,
+                who=who,
                 merge=empty_merge,
                 auto_merge=merge.auto_merge,
                 merger=merge.merger,
@@ -3606,6 +3607,7 @@ class Orch(AppPlugin[OrchSettings]):
         agents = await self._agent_lines(self.service, visibility)
         return Inbox(
             project=project,
+            who=who,
             merge=merge,
             auto_merge=merge.auto_merge,
             merger=merge.merger,

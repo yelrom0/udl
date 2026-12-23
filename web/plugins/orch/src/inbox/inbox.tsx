@@ -42,7 +42,7 @@ const WHAT = "What needs you: questions, PRs ready to merge, and things only a p
  * waiting for `orch.question.answered` (28.5) to arrive.
  */
 export const InboxPage: Component<RouteProps> = ({ ctx }) => {
-	const [who, setWho] = useState<"me" | "all">("me");
+	const [who, setWho] = useState<"me" | "all" | undefined>(undefined);
 	const { inbox, error, refresh } = useInbox(ctx, who);
 	const now = useNow();
 	// (29.3's handler, shared with 29.7's page: one place decides what answering does. It is
@@ -69,6 +69,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 	const blocking = inbox.questions.filter((one) => one.blocking);
 	const rest = inbox.questions.filter((one) => !one.blocking);
 	const actions = inbox.actions;
+	const shown = who ?? inbox.who;
 	return (
 		<Page ctx={ctx} crumbs={trail()} title="Inbox">
 			<Said>{WHAT}</Said>
@@ -76,7 +77,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 				<button
 					type="button"
 					className="btn btn-xs btn-ghost"
-					aria-pressed={who === "me"}
+					aria-pressed={shown === "me"}
 					onClick={() => setWho("me")}
 				>
 					Mine
@@ -84,7 +85,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 				<button
 					type="button"
 					className="btn btn-xs btn-ghost"
-					aria-pressed={who === "all"}
+					aria-pressed={shown === "all"}
 					onClick={() => setWho("all")}
 				>
 					All

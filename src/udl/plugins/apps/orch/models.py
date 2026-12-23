@@ -1694,6 +1694,8 @@ class Inbox(_Model):
 
     project: Name
     """The project it is of."""
+    who: Literal["me", "all"]
+    """Whose inbox this is: `me` or `all` (the default the server used)."""
     merge: MergeList
     """Ready to merge (28.3's own list: ready, coming, held, done)."""
     auto_merge: bool = False

@@ -7211,10 +7211,20 @@
             "format": "date-time",
             "title": "Updated At",
             "type": "string"
+          },
+          "who": {
+            "description": "Whose inbox this is: `me` or `all` (the default the server used).",
+            "enum": [
+              "me",
+              "all"
+            ],
+            "title": "Who",
+            "type": "string"
           }
         },
         "required": [
           "project",
+          "who",
           "merge",
           "updated_at"
         ],
@@ -13778,13 +13788,17 @@
           "owner": {
             "anyOf": [
               {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "const": "",
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "The handle of the user who owns it (required on a hub).",
+            "description": "The handle of the user who owns it. Left out: kept, or for a new agent whoever makes it;\n`\"\"`: the server's owner (on a hub with an active admin, orch gives such an agent to the\nfirst admin at its next start).",
             "title": "Owner"
           },
           "paused": {
