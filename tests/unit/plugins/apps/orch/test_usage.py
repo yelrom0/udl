@@ -26,7 +26,7 @@ from udl.clock import Clock
 from udl.db.manager import DBManager
 from udl.plugins.ai.base import KeyStatus, ProviderHealth
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import Agent
+from udl.plugins.apps.orch.agents import Agent, SessionState
 from udl.plugins.apps.orch.plugin import allowance_of, pick_connection
 from udl.plugins.apps.orch.records import AgentSession, SessionEvent, SessionRecords
 from udl.plugins.apps.orch.usage import (
@@ -722,6 +722,39 @@ def test_a_provider_with_no_key_says_nothing_of_it() -> None:
 
     assert found.paid is None
     assert found.state == "ok"
+
+
+def test_free_allowances_does_not_read_an_ended_session_from_before_today() -> None:
+    records = _records()
+    now = clock().now()
+    old = AgentSession.example().model_copy(
+        update={
+            "id": uuid4(),
+            "agent": "a",
+            "model": "openrouter/a/free",
+            "state": SessionState.ENDED,
+            "updated_at": now - timedelta(days=1),
+        }
+    )
+
+    class _EndedOld(SessionRecords):
+        async def sessions(self, agent: str) -> list[AgentSession]:
+            return [old] if agent == "a" else []
+
+        async def transcript(self, session: object) -> list[SessionEvent]:
+            raise AssertionError("should not read an ended session from before today")
+
+    found = asyncio.run(
+        free_allowances(
+            records,
+            [agent("a", model="openrouter/a/free")],
+            clock=clock(),
+            sessions=_EndedOld(records),
+            models=["openrouter/a/free"],
+        )
+    )
+
+    assert found["openrouter"].requests_today == 0
 
 
 def test_free_allowances_counts_by_session_model_and_since_the_last_reset() -> None:
