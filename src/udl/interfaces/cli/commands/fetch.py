@@ -306,8 +306,8 @@ def solve(
         from udl.interfaces.remote import RemoteService
 
         if isinstance(service, RemoteService):
-            answer = await service.call("solve_challenges", request)
-            return SolveReport.model_validate(answer.model_dump())
+            await service.call("solve_challenges", request)
+            raise AssertionError("solve_challenges is local and never sent to a hub")
         if not isinstance(service, UDLService):
             raise AssertionError("unknown service")
         return await service.fetches.solve(request.sites, told=passed)
