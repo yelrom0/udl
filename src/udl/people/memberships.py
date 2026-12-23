@@ -9,6 +9,7 @@ keeping every workspace with at least one owner.
 
 # System Imports
 import asyncio
+from collections.abc import Awaitable, Callable
 from weakref import WeakValueDictionary
 
 # Local Imports
@@ -33,8 +34,14 @@ _LOCKS: WeakValueDictionary[tuple[tuple[tuple[str, str, str], ...], str], asynci
 class Memberships:
     """A workspace's memberships: every change keeps at least one owner."""
 
-    def __init__(self, hub: DBManager) -> None:
+    def __init__(
+        self,
+        hub: DBManager,
+        *,
+        on_removed: Callable[[UserHandle, WorkspaceName], Awaitable[None]] | None = None,
+    ) -> None:
         self._hub = hub
+        self._on_removed = on_removed
 
     def _database_key(self) -> tuple[tuple[str, str, str], ...]:
         """What identifies the hub's database across managers and Memberships."""
@@ -99,6 +106,8 @@ class Memberships:
             removing_owner = existing.role is Role.OWNER
             if removing_owner:
                 await self._keep_owner(workspace)
+            if self._on_removed is not None:
+                await self._on_removed(user, workspace)
             removed = await self._hub.delete_record(Membership, existing.id)
             if removed and removing_owner:
                 await self._ensure_owner(workspace, existing)

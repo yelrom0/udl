@@ -117,8 +117,8 @@ class DecisionKind(StrEnum):
     ACCEPT_PROPOSAL = "accept_proposal"
 
 
-def _default_decisions() -> dict[DecisionKind, list[str]]:
-    return {kind: ["maintainer"] for kind in DecisionKind}
+def _default_decisions() -> dict[DecisionKind, list[ProjectRole]]:
+    return {kind: [ProjectRole.MAINTAINER] for kind in DecisionKind}
 
 
 class Project(Record):
@@ -147,14 +147,14 @@ class Project(Record):
     """Whether a merger merges this project's ready pulls by itself (28.7)."""
     merger: str | None = None
     """The agent that merges them (28.7)."""
-    decisions: dict[DecisionKind, list[str]] = Field(default_factory=_default_decisions)
+    decisions: dict[DecisionKind, list[ProjectRole]] = Field(default_factory=_default_decisions)
     """Which project roles may make each decision (32.7): default maintainers."""
 
     @model_validator(mode="after")
     def _fill_decisions(self) -> Self:
         """Every decision has its roles: one left out keeps the default maintainers."""
         for kind in DecisionKind:
-            self.decisions.setdefault(kind, ["maintainer"])
+            self.decisions.setdefault(kind, [ProjectRole.MAINTAINER])
         return self
 
     @classmethod

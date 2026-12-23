@@ -16,10 +16,12 @@ module does.
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
+from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import UUID, uuid4
@@ -30,6 +32,7 @@ from pydantic import BaseModel, SecretStr, ValidationError
 # Local Imports
 from udl.automations.events import EventType
 from udl.clock import Clock
+from udl.core.contracts import PermissionService
 from udl.core.models import Deleted
 from udl.core.operations import CLISpec, Operation, OperationHints, UISpec
 from udl.db.manager import DBManager
@@ -45,6 +48,8 @@ from udl.errors import (
 )
 from udl.hosts import LOCAL, Host
 from udl.people import principals
+from udl.people.permissions import project_statements
+from udl.people.policy import ANYWHERE, WORKSPACE, Statement
 from udl.plugins.ai.base import AIProviderConnection, ProviderHealth
 from udl.plugins.apps.base import (
     AppContext,
@@ -501,6 +506,171 @@ def _says(task: stored.Task, words: list[str]) -> bool:
     return all(word in haystack for word in words)
 
 
+async def _project_resource(service: PermissionService, request: BaseModel) -> str:
+    """A request with a `project` field: that project; left empty, orch's only project; else
+    the workspace."""
+    project = getattr(request, "project", None)
+    if isinstance(project, str) and project:
+        return f"project:{project}"
+    projects = await AppRecords(service.db).list(stored.Project, RecordQuery())
+    if len(projects) == 1:
+        return f"project:{projects[0].name}"
+    return WORKSPACE
+
+
+async def _named_project_resource(service: PermissionService, request: BaseModel) -> str:
+    """A project named by the request (`get_project`, `delete_project`)."""
+    name = getattr(request, "name", None)
+    return f"project:{name}" if isinstance(name, str) and name else WORKSPACE
+
+
+async def _set_project_resource(service: PermissionService, request: BaseModel) -> str:
+    """A project being set: the project when it exists, the workspace when it is new."""
+    name = getattr(request, "name", None)
+    if not isinstance(name, str) or not name:
+        return WORKSPACE
+    found = await AppRecords(service.db).list(
+        stored.Project, RecordQuery(where={"name": name}, limit=1)
+    )
+    return f"project:{name}" if found else WORKSPACE
+
+
+async def _session_resource(service: PermissionService, request: BaseModel) -> str:
+    """A session's own project, or the workspace when it has none (or is missing)."""
+    session_id = getattr(request, "session", None)
+    if isinstance(session_id, UUID):
+        session = await AppRecords(service.db).get(stored.AgentSession, session_id)
+        if session is not None and session.project:
+            return f"project:{session.project}"
+    return WORKSPACE
+
+
+async def _filtered_project_resource(service: PermissionService, request: BaseModel) -> str:
+    """A list filtered in the query: a named project, or anywhere (its answer is filtered)."""
+    project = getattr(request, "project", None)
+    if isinstance(project, str) and project:
+        return f"project:{project}"
+    return ANYWHERE
+
+
+async def _anywhere_resource(service: PermissionService, request: BaseModel) -> str:
+    """A list of everything the caller may see: the permission may be held on any project."""
+    return ANYWHERE
+
+
+async def _workspace_resource(service: PermissionService, request: BaseModel) -> str:
+    """Everything that is not a project's: tokens, runners, hosts, agents, usage, chats."""
+    return WORKSPACE
+
+
+type ResourceRule = Callable[[PermissionService, BaseModel], Awaitable[str]]
+
+_PROJECT_OPERATIONS: Final = (
+    "assign",
+    "reorder_queue",
+    "unassign",
+    "push",
+    "pr_status",
+    "get_queue",
+    "my_task",
+    "suggest",
+    "set_action",
+    "list_actions",
+    "finish_action",
+    "drop_action",
+    "ask",
+    "block",
+    "answer",
+    "reply",
+    "escalate",
+    "close_question",
+    "list_questions",
+    "get_question",
+    "review_task",
+    "readiness",
+    "ready",
+    "merge_list",
+    "merge",
+    "promotion",
+    "promote",
+    "set_auto_merge",
+    "set_repo",
+    "delete_repo",
+    "list_features",
+    "get_feature",
+    "set_feature",
+    "progress",
+    "estimate",
+    "list_tasks",
+    "get_task",
+    "set_task",
+    "move_task",
+    "split_task",
+    "add_link",
+    "remove_link",
+    "add_note",
+    "import_plan",
+    "list_agents",
+)
+"""Operations with a project field: that project, else orch's only project, else workspace."""
+
+_WORKSPACE_OPERATIONS: Final = (
+    "issue_token",
+    "list_runners",
+    "runner_install",
+    "runner_setup",
+    "runner_login",
+    "runner_login_reply",
+    "runner_login_status",
+    "runner_logout",
+    "host_health",
+    "find_links",
+    "usage",
+    "get_agent",
+    "set_agent",
+    "delete_agent",
+    "pause_agent",
+    "resume_agent",
+    "send",
+    "chat_start",
+    "chat_send",
+    "chat_list",
+    "chat_get",
+    "chat_stop",
+    "chat_delete",
+    "chat_ask_permission",
+    "chat_permission",
+)
+"""Everything else that is the workspace's: tokens, runners, hosts, agents, usage and chats."""
+
+ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
+    **dict.fromkeys(_PROJECT_OPERATIONS, _project_resource),
+    # Projects named by the request.
+    "get_project": _named_project_resource,
+    "delete_project": _named_project_resource,
+    "set_project": _set_project_resource,
+    # A session's own project.
+    "get_session": _session_resource,
+    "stop_session": _session_resource,
+    # Lists filtered in the query: allowed anywhere, the answer holds only their projects.
+    "inbox": _filtered_project_resource,
+    "search": _filtered_project_resource,
+    "list_projects": _anywhere_resource,
+    **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
+}
+
+
+def _orch_resource(name: str) -> ResourceRule:
+    """The resource rule for the operation called `name`; every orch operation has one."""
+    try:
+        return ORCH_RESOURCES[name]
+    except KeyError:
+        raise PluginError(
+            f"The orch operation {name} has no resource rule",
+            hint="Add it to ORCH_RESOURCES so the permission check knows what it touches.",
+        ) from None
+
+
 class Orch(AppPlugin[OrchSettings]):
     """udl's orchestrator: the projects and repos it tracks, and the agents that work them.
 
@@ -516,6 +686,56 @@ class Orch(AppPlugin[OrchSettings]):
     ui_folder = UI_FOLDER
 
     @classmethod
+    async def person_statements(cls, *, records: AppRecords, user: str) -> tuple[Statement, ...]:
+        """The project roles `user` has in this workspace, and the decisions each project's
+        `decisions` gives that role (32.7)."""
+        members = await records.list(stored.ProjectMember, RecordQuery(where={"user": user}))
+        if not members:
+            return ()
+        projects = {
+            project.name: project for project in await records.list(stored.Project, RecordQuery())
+        }
+        statements: list[Statement] = []
+        decisions = {
+            stored.DecisionKind.ANSWER: "decide.answer",
+            stored.DecisionKind.ASSIGN: "decide.assign",
+            stored.DecisionKind.MERGE: "decide.merge",
+            stored.DecisionKind.DONE: "decide.done",
+            stored.DecisionKind.ACCEPT_PROPOSAL: "decide.accept_proposal",
+        }
+        for member in members:
+            project = projects.get(member.project)
+            if project is None:
+                continue
+            for statement in project_statements(member.role.value, project.name):
+                permissions = tuple(
+                    permission
+                    for permission in statement.permissions
+                    if not permission.startswith("decide.")
+                )
+                if permissions:
+                    statements.append(
+                        Statement(
+                            effect=statement.effect,
+                            permissions=permissions,
+                            resources=statement.resources,
+                        )
+                    )
+            resource = f"project:{escape_glob(project.name)}"
+            for kind, permission in decisions.items():
+                if member.role in project.decisions.get(kind, []):
+                    statements.append(
+                        Statement(effect="allow", permissions=(permission,), resources=(resource,))
+                    )
+        return tuple(statements)
+
+    @classmethod
+    async def person_removed(cls, *, records: AppRecords, user: str) -> None:
+        """Delete `user`'s project roles in this workspace (32.7)."""
+        for member in await records.list(stored.ProjectMember, RecordQuery(where={"user": user})):
+            await records.delete(stored.ProjectMember, member.id)
+
+    @classmethod
     def record_kinds(cls) -> Sequence[type[Record]]:
         """The kinds of record orch defines: a project, a repo, a feature, a task, a note and the
         counter their keys come from (26.2-26.5), a link (26.4), an agent, its session and the
@@ -525,6 +745,7 @@ class Orch(AppPlugin[OrchSettings]):
         token it was given (27.11)."""
         return (
             stored.Project,
+            stored.ProjectMember,
             stored.Repo,
             stored.Feature,
             stored.Task,
@@ -618,7 +839,7 @@ class Orch(AppPlugin[OrchSettings]):
     def operations(cls) -> list[Operation]:
         """The operations it adds: the queue's (27.3), what to do next (27.4), the agent token's
         (27.2) and the harnesses' (25.11), each one of its methods (the rest are 26.6's)."""
-        return [
+        ops = [
             cls.operation(
                 "issue_token",
                 title="Issue an agent's token",
@@ -1071,6 +1292,13 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(local=True, permission="decide.answer"),
                 cli=CLISpec(path=(*_CHATS, "allow"), arguments=("chat", "request")),
             ),
+        ]
+        return [
+            replace(
+                op,
+                hints=op.hints.model_copy(update={"resource_async": _orch_resource(op.name)}),
+            )
+            for op in ops
         ]
 
     # -- a person's chat with their own harness (27.11) -----------------------------------------
@@ -2014,6 +2242,13 @@ class Orch(AppPlugin[OrchSettings]):
         found = await self._require_task(project, request.key)
         from udl.core.service import principal  # (the caller's, as each interface set it)
 
+        if request.to in (DONE, MERGED):
+            from udl.people.grants import require_permission
+
+            if self.service is None:
+                raise NotAllowed("The orch app is not running on a service")
+            needed = "decide.done" if request.to == DONE else "decide.merge"
+            await require_permission(self.service, needed, f"project:{project}")
         moved = await tasks.move(found, request.to, by=_by(principal()), note=request.note)
         return as_shape(Task, moved)
 

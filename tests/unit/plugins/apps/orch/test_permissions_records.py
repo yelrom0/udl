@@ -58,6 +58,13 @@ def test_a_project_member_refuses_an_unknown_role() -> None:
         ProjectMember.model_validate({"project": "udl", "user": "alice", "role": "owner"})
 
 
+def test_a_project_s_decisions_refuse_a_role_it_does_not_have() -> None:
+    with pytest.raises(ValidationError):
+        Project.model_validate(
+            {"name": "udl", "title": "udl", "decisions": {"merge": ["maintainers"]}}
+        )
+
+
 async def test_a_project_member_is_unique_by_project_and_user(service: UDLService) -> None:
     records = AppRecords(service.db)
     await records.save(ProjectMember(project="udl", user="alice", role=ProjectRole.VIEWER))

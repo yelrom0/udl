@@ -20,6 +20,8 @@ WORKSPACE: Final = "workspace"
 """The workspace itself, and the resource for operations that touch no single project."""
 EVERY: Final = "*"
 """The wildcard permission or resource."""
+ANYWHERE: Final = "anywhere"
+"""The resource of a filtered list: the permission may be held on any project or the workspace."""
 NAMED_AREAS: Final = frozenset(
     {"decide", "audit", "analytics", "pages", "sessions", "workspace", "hub"}
 )

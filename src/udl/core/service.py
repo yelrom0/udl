@@ -133,6 +133,7 @@ from udl.core.operations import (
     APISpec,
     Caller,
     CLISpec,
+    Operation,
     OperationHints,
     OperationRegistry,
     UISpec,
@@ -203,6 +204,7 @@ from udl.integrations.models import (
 )
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
+from udl.people.policy import Statement
 from udl.people.principals import Principal, current_principal
 from udl.plugins.ai.models import (
     AIModelList,
@@ -290,10 +292,13 @@ class UDLService:
         person: Person | None = None,
         workspace: str | None = None,
         workspace_lock: bool = True,
+        hub_db: DBManager | None = None,
     ) -> None:
         self.settings = settings
         self.workspace = workspace
         """The workspace this service belongs to on a hub, or None on a standalone udl."""
+        self.hub_db = hub_db
+        """The hub's database when this service belongs to a hub's workspace (None standalone)."""
         self.clock: Clock = clock or SystemClock()
         if registry is None:
             registry = PluginRegistry.discover(settings.plugin_dirs)
@@ -482,14 +487,18 @@ class UDLService:
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
-        await _refuse_caller(self, principal(), name, admin=op.hints.admin, hints=op.hints)
+        who = principal()
+        await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
+        statements = await _call_statements(self, who)
         if isinstance(request, Mapping):
+            await _check_permission(self, op, statements, None)
             request = op.request.model_validate(request)
         elif not isinstance(request, op.request):
             raise TypeError(
                 f"The {name} operation takes a {op.request.__name__}, "
                 f"not a {type(request).__name__}"
             )
+        await _check_permission(self, op, statements, request)
         return await op.method(self, request)
 
     async def _download_ended(self, job: JobInfo) -> None:
@@ -2184,3 +2193,57 @@ async def _refuse_caller(
     from udl.plugins.apps.orch.tokens import refused_for  # (orch's role table)
 
     await refused_for(service, who, name, admin=admin)
+
+
+async def _call_statements(
+    service: UDLService, who: Principal | None
+) -> tuple[Statement, ...] | None:
+    """The statements for one operation call (32.7), read once and used for both checks.
+    None means the caller is not held to the policy: udl's own Python, or an agent or chat
+    without a person behind it (its role table is the check)."""
+    from udl.people.grants import needs_permission_check, statements_for
+
+    if who is None or not needs_permission_check(who):
+        return None
+    return await statements_for(
+        who,
+        service.workspace,
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
+
+
+async def _check_permission(
+    service: UDLService,
+    op: Operation,
+    statements: tuple[Statement, ...] | None,
+    request: BaseModel | None,
+) -> None:
+    """Check the operation's permission (32.7), on anything at all before the request is read
+    (`request` is None) and on its own resource afterwards."""
+    if statements is None:
+        return
+    from udl.people.grants import allowed_anywhere
+    from udl.people.permissions import required_permission
+    from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
+
+    permission = required_permission(op)
+    if request is None:
+        allowed = allowed_anywhere(statements, permission)
+    else:
+        if op.hints.resource_async is not None:
+            resource = await op.hints.resource_async(service, request)
+        elif op.hints.resource is not None:
+            resource = op.hints.resource(request)
+        else:
+            resource = WORKSPACE
+        if resource == ANYWHERE:
+            allowed = allowed_anywhere(statements, permission)
+        else:
+            allowed = evaluate(statements, permission, resource).allowed
+    if not allowed:
+        raise NotAllowed(
+            f"{op.name} needs the {permission} permission",
+            hint="Ask a workspace owner or admin for access.",
+        )
