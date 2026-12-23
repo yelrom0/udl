@@ -15,7 +15,7 @@ import enum
 import logging
 import re
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -170,7 +170,7 @@ async def make_old(
     db: SQLAlchemyDatabase,
     kind: type[Record],
     name: str,
-    records: list[Record],
+    records: Sequence[Record],
     *,
     forget: bool = False,
 ) -> None:
@@ -328,6 +328,64 @@ async def test_a_second_migrate_writes_nothing(database: Database) -> None:
         event.listen(db.engine.sync_engine, "before_cursor_execute", count)
         await db.migrate()
         assert statements == []
+
+
+async def test_an_empty_old_table_is_upgraded_and_logged(
+    database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with database.open() as db:
+        await make_old(db, Agent, "owner", [])
+
+    with caplog.at_level(logging.INFO):
+        async with database.open() as db:
+            assert await db.list_records(Agent, RecordQuery()) == []
+    changed = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.INFO and "record_orch_agent" in record.getMessage()
+    ]
+    assert len(changed) == 1
+    assert "'local'" in changed[0]
+    assert "record_orch_agent" in changed[0]
+    assert "owner" in changed[0]
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        async with database.open() as db:
+            assert await db.list_records(Agent, RecordQuery()) == []
+    assert not [r for r in caplog.records if "record_orch_agent" in r.getMessage()]
+
+
+async def test_rows_are_filled_in_more_than_one_batch(database: Database) -> None:
+    fresh = f"test_batch_{uuid4().hex[:12]}"
+    try:
+        async with database.open() as db:
+
+            class Batch(Record):  # (defined after connecting, as a plugin's kind is)
+                kind = fresh
+                indexed = ("name", "owner")
+
+                name: str
+                owner: str | None = None
+
+                @classmethod
+                def example(cls) -> Self:
+                    return cls(name="example", owner="alice")
+
+            records = [Batch(name=f"row-{i}", owner="alice") for i in range(501)]
+
+            def create_table(conn: Connection) -> None:
+                record_table(Batch).create(conn)
+
+            async with db.engine.begin() as conn:
+                await conn.run_sync(create_table)
+            await make_old(db, Batch, "owner", records)
+        async with database.open() as db:
+            found = await db.list_records(Batch, RecordQuery(where={"owner": "alice"}, limit=1000))
+            assert len(found) == 501
+            assert {one.name for one in found} == {f"row-{i}" for i in range(501)}
+    finally:
+        RECORD_KINDS.pop(fresh, None)
 
 
 async def test_two_udls_open_an_old_postgres_database_at_once(postgres_url: str) -> None:
