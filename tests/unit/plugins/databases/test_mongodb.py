@@ -405,5 +405,6 @@ async def test_a_unique_rule_old_documents_break_after_filling_is_a_database_err
     assert "shared" in message
     assert "record_test_unique_old_fill" in message
     assert "code" in message
-    assert caught.value.hint is not None and "Remove one" in caught.value.hint
+    assert caught.value.hint is not None
+    assert "Remove one" in caught.value.hint
     assert marker not in message
