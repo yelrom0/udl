@@ -11,9 +11,10 @@ disagree are refused; and current_principal does not leak from one request to th
 
 # System Imports
 import asyncio
+import inspect
 import re
 import secrets
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -24,10 +25,11 @@ from typing import Any, Final
 import httpx
 import pytest
 from fastapi import FastAPI, Request
+from fastapi.routing import APIRoute
 from mcp.server.context import ServerRequestContext
 from mcp.server.mcpserver import Context
 from mcp.server.session import ServerSession
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 from starlette.requests import Request as StarletteRequest
 
 # Local Imports
@@ -42,6 +44,7 @@ from udl.errors import NotAllowed, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.records import Workspace
+from udl.interfaces import adapters
 from udl.interfaces.api.app import create_app
 from udl.interfaces.mcp.server import _as_caller  # pyright: ignore[reportPrivateUsage]
 from udl.interfaces.web import sessions as sessions_module
@@ -56,6 +59,7 @@ from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole
+from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import Agent as AgentRecord
 from udl.plugins.apps.orch.records import (
     AgentRecords,
@@ -67,7 +71,7 @@ from udl.plugins.apps.orch.records import (
 )
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
-from udl.plugins.registry import DATABASES
+from udl.plugins.registry import APPS, DATABASES
 from udl.plugins.runners.base import SessionRef
 
 KEY = "s3cret"
@@ -123,6 +127,7 @@ async def hub_client(
     tmp_path: Path,
     *,
     api_key: str | None = KEY,
+    orch: bool = False,
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, FastAPI]]:
     clock = FakeClock()
     api = APISettings(api_key=SecretStr(api_key)) if api_key is not None else APISettings()
@@ -134,6 +139,8 @@ async def hub_client(
         web=WebSettings(enabled=True),
     )
     harness.registry.register(DATABASES, SQLitePlugin)
+    if orch:
+        harness.registry.register(APPS, Orch)
     app = create_app(harness.settings, make_service=harness.service)
 
     @app.get("/_whoami", operation_id="whoami_test")
@@ -917,18 +924,61 @@ def _allow_all_people(path: str) -> bool:
     return True
 
 
+class _Recorder:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def call(self, name: str, request: BaseModel) -> BaseModel:
+        self.calls.append(name)
+        return request
+
+
 async def test_every_route_is_public_own_account_or_refused_to_a_guest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+    async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
         monkeypatch.setattr(sessions_module, "person_allowed", _allow_all_people)
         await add_user(hub, "guest", hub_admin=False, role=Role.GUEST)
         token = await token_for(hub, "guest", scopes=("read", "write", "admin"))
         headers = {"Authorization": f"Bearer {token}"}
         own = ("/auth/account", "/auth/passkeys/register", "/auth/invite", "/session")
+        ops = all_operations(app)
+        plugin_routes: list[tuple[Callable[..., Awaitable[BaseModel]], Operation]] = []
+        for route in app.router.routes:
+            if not isinstance(route, APIRoute):
+                continue
+            op_id = route.operation_id
+            op = ops.get(op_id) if isinstance(op_id, str) else None
+            if op is None or op.namespace is None:
+                continue
+            endpoint = route.endpoint
+            assert endpoint.__module__ == adapters.__name__
+            assert "_endpoint" in endpoint.__qualname__
+            plugin_routes.append((endpoint, op))
+        plugin_ops = {op.name for op in app.state.service.operations if op.namespace is not None}
+        assert len(plugin_routes) > 50
+        assert {op.name for _, op in plugin_routes} == plugin_ops
+
+        # (Every plugin route is made by adapters.add_routes and goes through service.call.)
+        recorder = _Recorder()
+        for endpoint, op in plugin_routes:
+            parameters = inspect.signature(endpoint).parameters
+            given: dict[str, object] = {name: None for name in parameters if name != "udl_service"}
+            given["udl_service"] = recorder
+
+            def construct(_data: object, *, _op: Operation = op) -> BaseModel:
+                return _op.request.model_construct()
+
+            with monkeypatch.context() as patch:
+                patch.setattr(op.request, "model_validate", construct)
+                await endpoint(**given)
+            assert recorder.calls[-1] == op.name
+
         for method, path, _op_id in http_routes(app):
             if path in ("/mcp", "/w/{workspace}/mcp", "/_whoami"):
                 continue
+            if path.startswith("/plugins/"):
+                continue  # (checked above, and with valid bodies below)
             if path == "/" or path.startswith("/ui/") or path.startswith(own):
                 continue
             if method in ("GET", "HEAD"):
@@ -942,6 +992,14 @@ async def test_every_route_is_public_own_account_or_refused_to_a_guest(
                 answer.status_code,
                 answer.text,
             )
+
+        for path, body in (
+            ("/plugins/orch/list_projects", {}),
+            ("/plugins/orch/set_task", {}),
+            ("/plugins/orch/set_project", {"name": "other"}),
+        ):
+            answer = await client.post(path, json=body, headers=headers)
+            assert answer.status_code == 403, (path, answer.status_code, answer.text)
 
 
 async def test_the_four_streams_refuse_a_caller_without_the_permission_first(

@@ -22,7 +22,7 @@ import types
 import typing
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Annotated, Any, Final, Protocol, Union
+from typing import Annotated, Any, Final, Union
 from uuid import UUID
 
 # Package Imports
@@ -220,17 +220,7 @@ def _annotations(op: Operation) -> ToolAnnotations:
     )
 
 
-class _RequestContext(Protocol):
-    @property
-    def request(self) -> object: ...
-
-
-class _ContextWithRequest(Protocol):
-    @property
-    def request_context(self) -> _RequestContext: ...
-
-
-async def _as_caller(ctx: _ContextWithRequest, service: UDLService) -> None:
+async def _as_caller(ctx: Context, service: UDLService) -> None:
     """Bind who the message's own request is — its session, token or API key — so a call is
     never made as whoever opened the session it belongs to.
 
