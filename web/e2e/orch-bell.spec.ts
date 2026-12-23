@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { holdFirstInbox, inbox } from "./helpers";
 
 /**
  * The notification bell (29.16), in a real browser: it says how many things wait on a person, it
@@ -54,21 +55,17 @@ async function ask(page: Page, title: string): Promise<string> {
 test("the bell counts what waits, moves as a question is asked and answered, and links to it", async ({
 	page,
 }, testInfo) => {
+	const held = await holdFirstInbox(page);
 	await page.goto("/ui/");
 	await seeded(page);
+	await held.held;
 	// (The bell is drawn before the inbox answers, and says 0 until it does: the expected count
-	// is worked out from the response body, and the bell's own read is waited for with a poll
-	// that can fail — the page's read and the bell's are two POSTs, so the poll is what waits.)
-	const read = page.waitForResponse(
-		(one) => one.url().includes("/plugins/orch/inbox") && one.request().method() === "POST",
-		{ timeout: 30_000 },
-	);
+	// is worked out from the new page's own answer, and the bell's own read is waited for with a
+	// poll that can fail — the page's read and the bell's are two POSTs, so the poll is what
+	// waits.)
 	await page.goto("/ui/p/orch/inbox");
-	const said = (await (await read).json()) as {
-		questions?: { state: string }[];
-		actions?: { when: string }[];
-		merge?: { ready?: unknown[] };
-	};
+	const said = await inbox(page);
+	held.release();
 	const open = (said.questions ?? []).filter((one) => one.state === "open").length;
 	const due = (said.actions ?? []).filter((one) => one.when === "now").length;
 	const ready = (said.merge?.ready ?? []).length;
