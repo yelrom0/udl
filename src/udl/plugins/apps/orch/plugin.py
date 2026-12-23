@@ -4162,7 +4162,9 @@ class Orch(AppPlugin[OrchSettings]):
         when there is none, or more than one and none is named."""
         if project is not None:
             return project
-        projects = await stored.ProjectRecords(self.records).projects()
+        projects = await self._visible_projects(
+            await stored.ProjectRecords(self.records).projects()
+        )
         if len(projects) == 1:
             return projects[0].name
         if not projects:

@@ -109,6 +109,30 @@ async def test_a_guest_lists_only_their_projects(
         current_principal.reset(token)
 
 
+async def test_a_guest_s_inbox_and_search_default_to_their_project(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    user = await add_guest(service, hub)
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        inbox = await service.call("orch_inbox", {})
+        assert inbox.project == "udl"
+        found = await service.call("orch_search", {"query": "Mine"})
+        assert found.project == "udl"
+        assert [one.key for one in found.tasks] == ["26.1"]
+    finally:
+        current_principal.reset(token)
+
+
 async def test_a_member_lists_every_project(hub_service: tuple[UDLService, DBManager]) -> None:
     service, hub = hub_service
     user = await hub.upsert_record(User(handle="mia", display_name="Mia", status=UserStatus.ACTIVE))
