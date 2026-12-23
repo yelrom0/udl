@@ -318,7 +318,7 @@ export function BurnUp({
 			readout.push(`scope ${activePoint.points}`);
 		}
 		if (shows.has("forecast") && likelyDay !== null) {
-			readout.push(`forecast ${longDayLabel(likelyDay)}`);
+			readout.push(`likely done ${longDayLabel(likelyDay)}`);
 		}
 	}
 	return (

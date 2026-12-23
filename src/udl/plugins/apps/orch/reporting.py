@@ -155,29 +155,7 @@ class Reporting:
         else:
             start = since or self._now - timedelta(days=SPAN)
         points = series(cards, since=start, now=self._now)
-        day_progress: DayProgress | None = None
-        if day is not None:
-            merged_tasks: list[DayTask] = []
-            for task in tasks:
-                at = moved_at(history[task.id])
-                if at is None or at.date() != day:
-                    continue
-                merged_tasks.append(
-                    DayTask(
-                        key=task.key,
-                        title=task.title,
-                        feature=task.feature,
-                        size=task.size,
-                        points=points_of(task.size) or 0,
-                        merged_at=at,
-                    )
-                )
-            merged_tasks.sort(key=lambda one: one.key)
-            day_progress = DayProgress(
-                day=day,
-                points=sum(one.points for one in merged_tasks),
-                tasks=merged_tasks,
-            )
+        day_progress = self._day(tasks, merged, day) if day is not None else None
         features = await FeatureRecords(self._records).features(project)
         return Progress(
             project=project,
@@ -215,6 +193,29 @@ class Reporting:
             recent=self._recent(tasks, history, rests, rates, agents),
             estimate_ratio=self._ratio(tasks, history, rests, rates, agents),
             day=day_progress,
+        )
+
+    def _day(
+        self, tasks: Sequence[Task], merged: Mapping[UUID, datetime | None], day: date
+    ) -> DayProgress:
+        """The tasks merged on `day`, by key (unsized ones have no size and no points)."""
+        merged_tasks = [
+            DayTask(
+                key=task.key,
+                title=task.title,
+                feature=task.feature,
+                size=task.size,
+                points=points_of(task.size) or 0,
+                merged_at=at,
+            )
+            for task in tasks
+            if (at := merged[task.id]) is not None and at.date() == day
+        ]
+        merged_tasks.sort(key=lambda one: one.key)
+        return DayProgress(
+            day=day,
+            points=sum(one.points for one in merged_tasks),
+            tasks=merged_tasks,
         )
 
     async def estimate(self, project: str, key: str) -> Estimate:

@@ -136,6 +136,14 @@ describe("the burn-up (29.11)", () => {
 		rerender(<BurnUp forecast={bare} series={[]} today={TODAY} />);
 		expect(screen.getByText("Nothing is sized yet, so there is no burn-up.")).toBeTruthy();
 	});
+
+	it("names the project's likely finish day in the readout, not a per-day forecast", () => {
+		render(<BurnUp forecast={FORECAST} series={SERIES} today={TODAY} />);
+
+		const readout = screen.getByLabelText("The burn-up's readout").textContent ?? "";
+		expect(readout).toContain("likely done Fri 20 Nov");
+		expect(readout).not.toContain("forecast");
+	});
 });
 
 /** A chart's SVG with a real size, so a pointer's client x is its chart x. */

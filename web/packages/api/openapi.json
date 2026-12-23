@@ -3285,7 +3285,7 @@
             "type": "integer"
           },
           "tasks": {
-            "description": "The sized tasks merged that day, by key.",
+            "description": "The tasks merged that day, by key (unsized ones have size None and 0 points).",
             "items": {
               "$ref": "#/components/schemas/DayTask"
             },
@@ -3301,7 +3301,7 @@
       },
       "DayTask": {
         "additionalProperties": false,
-        "description": "One sized task merged on a day: what the day's list says it was.",
+        "description": "One task merged on a day: what the day's list says it was.",
         "properties": {
           "feature": {
             "description": "The feature it is part of.",
@@ -9885,7 +9885,7 @@
         "properties": {
           "all": {
             "default": false,
-            "description": "Start the series at the earliest task day, not thirty days before now.",
+            "description": "Start the series at the earliest task day, not thirty days before now (ignores `since`).",
             "title": "All",
             "type": "boolean"
           },
@@ -9916,7 +9916,7 @@
                 "type": "null"
               }
             ],
-            "description": "The day the series starts (None: thirty days before now).",
+            "description": "The day the series starts (None: thirty days before now; ignored when `all` is true).",
             "title": "Since"
           }
         },

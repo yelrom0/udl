@@ -236,10 +236,11 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 	const activeProject = project !== "" ? project : (report?.project ?? "");
 	useEffect(() => {
 		void activeProject;
+		void range;
 		dayRequest.current += 1;
 		setDay(null);
 		setDayError(null);
-	}, [activeProject]);
+	}, [activeProject, range]);
 	const openDay = (chosen: string): void => {
 		const wanted = report?.project ?? "";
 		if (wanted === "") {

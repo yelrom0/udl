@@ -506,3 +506,30 @@ async def test_all_starts_the_series_at_the_earliest_task_day(service: UDLServic
     assert found.series[0].day == (TODAY - timedelta(days=10)).date()
     assert found.series[-1].day == TODAY.date()
     assert sum(one.merged for one in found.series) == 5
+
+
+async def test_all_with_no_sized_tasks_starts_today(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    await ProjectRecords(records).save_project(Project(name="bare", title="Bare"))
+    await FeatureRecords(records).save_feature(
+        Feature(project="bare", key="1", title="Bare", order=1)
+    )
+    await TaskRecords(records).save_task(
+        Task(project="bare", feature="1", key="1.1", title="Unsized", size=None)
+    )
+
+    found = await service.call("orch_progress", {"project": "bare", "all": True})
+
+    assert isinstance(found, Progress)
+    assert [one.day for one in found.series] == [TODAY.date()]
+    assert (found.points, found.merged) == (0, 0)
+
+
+async def test_all_ignores_a_since(service: UDLService) -> None:
+    found = await service.call(
+        "orch_progress",
+        {"project": "udl", "all": True, "since": (TODAY - timedelta(days=2)).isoformat()},
+    )
+
+    assert isinstance(found, Progress)
+    assert found.series[0].day == (TODAY - timedelta(days=10)).date()

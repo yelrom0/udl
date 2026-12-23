@@ -5389,13 +5389,13 @@ export interface components {
             points: number;
             /**
              * Tasks
-             * @description The sized tasks merged that day, by key.
+             * @description The tasks merged that day, by key (unsized ones have size None and 0 points).
              */
             tasks?: components["schemas"]["DayTask"][];
         };
         /**
          * DayTask
-         * @description One sized task merged on a day: what the day's list says it was.
+         * @description One task merged on a day: what the day's list says it was.
          */
         DayTask: {
             /**
@@ -9013,7 +9013,7 @@ export interface components {
         ProgressRequest: {
             /**
              * All
-             * @description Start the series at the earliest task day, not thirty days before now.
+             * @description Start the series at the earliest task day, not thirty days before now (ignores `since`).
              * @default false
              */
             all: boolean;
@@ -9026,7 +9026,7 @@ export interface components {
             project: components["schemas"]["Name"];
             /**
              * Since
-             * @description The day the series starts (None: thirty days before now).
+             * @description The day the series starts (None: thirty days before now; ignored when `all` is true).
              */
             since?: string | null;
         };

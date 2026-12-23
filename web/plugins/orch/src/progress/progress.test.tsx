@@ -208,6 +208,49 @@ describe("the progress page (29.11)", () => {
 		expect(stat.getByText("of 236 points · 63 %")).toBeTruthy();
 	});
 
+	it("starts the chart and the table's total at what was merged before the window", async () => {
+		const fake = fakeCtx((name, request) =>
+			name === "orch_progress"
+				? ({
+						...(ANSWERS.orch_progress as object),
+						project: request.project,
+						series: [
+							{ day: "2026-11-13", points: 236, merged: 60 },
+							{ day: "2026-11-27", points: 236, merged: 48 },
+						],
+					} as never)
+				: (ANSWERS[name] as never),
+		);
+		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
+		await read();
+		const svg = screen.getByLabelText("The burn-up's lines");
+		vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+			x: 0,
+			y: 0,
+			width: 720,
+			height: 320,
+			top: 0,
+			right: 720,
+			bottom: 320,
+			left: 0,
+			toJSON: () => ({}),
+		});
+		fireEvent.click(svg, { clientX: 0 });
+		await read();
+		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain(
+			"merged 60 that day, 100 in all",
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Show as a table" }));
+		const table = within(screen.getByLabelText("The burn-up as a table"));
+		const first = table.getByText("Fri 13 Nov").closest("tr") as HTMLElement;
+		expect(within(first).getByText("60")).toBeTruthy();
+		expect(within(first).getByText("100")).toBeTruthy();
+		const last = table.getByText("Fri 27 Nov").closest("tr") as HTMLElement;
+		expect(within(last).getByText("48")).toBeTruthy();
+		expect(within(last).getByText("148")).toBeTruthy();
+	});
+
 	it("colours a ratio: amber over 1.25×, green under 0.9×, and plain in between", async () => {
 		drawn();
 		await read();
@@ -480,6 +523,59 @@ describe("the progress page (29.11)", () => {
 		await read();
 
 		expect(screen.getByLabelText("Merged on 13 Nov")).toBeTruthy();
+		expect(screen.queryByLabelText("Merged on 14 Nov")).toBeNull();
+	});
+
+	it("drops a day's list when the range changes", async () => {
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_progress") {
+				return ANSWERS[name] as never;
+			}
+			const base = { ...(ANSWERS.orch_progress as object), project: request.project };
+			if (request.day === "2026-11-14") {
+				return {
+					...base,
+					day: {
+						day: "2026-11-14",
+						points: 5,
+						tasks: [
+							{
+								key: "27.6",
+								title: "Readiness",
+								feature: "27",
+								size: "L",
+								points: 5,
+								merged_at: "2026-11-14T12:00:00Z",
+							},
+						],
+					},
+				} as never;
+			}
+			return base as never;
+		});
+		const view = (search: Record<string, string>) => (
+			<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={search} />
+		);
+		const { rerender } = render(view({}));
+		await read();
+		const svg = screen.getByLabelText("The burn-up's lines");
+		vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+			x: 0,
+			y: 0,
+			width: 720,
+			height: 320,
+			top: 0,
+			right: 720,
+			bottom: 320,
+			left: 0,
+			toJSON: () => ({}),
+		});
+		fireEvent.click(svg, { clientX: 300 });
+		await read();
+		expect(screen.getByLabelText("Merged on 14 Nov")).toBeTruthy();
+
+		rerender(view({ range: "2w" }));
+		await read();
 		expect(screen.queryByLabelText("Merged on 14 Nov")).toBeNull();
 	});
 

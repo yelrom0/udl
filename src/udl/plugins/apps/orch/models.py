@@ -2129,7 +2129,7 @@ class RecentTask(_Model):
 
 
 class DayTask(_Model):
-    """One sized task merged on a day: what the day's list says it was."""
+    """One task merged on a day: what the day's list says it was."""
 
     key: Key
     """Its key."""
@@ -2153,7 +2153,7 @@ class DayProgress(_Model):
     points: NonNegativeInt = 0
     """The points merged that day."""
     tasks: list[DayTask] = Field(default_factory=list[DayTask])
-    """The sized tasks merged that day, by key."""
+    """The tasks merged that day, by key (unsized ones have size None and 0 points)."""
 
 
 class Progress(_Model):
@@ -2190,9 +2190,9 @@ class ProgressRequest(_Model):
     project: Name
     """The project."""
     since: AwareDatetime | None = None
-    """The day the series starts (None: thirty days before now)."""
+    """The day the series starts (None: thirty days before now; ignored when `all` is true)."""
     all: bool = False
-    """Start the series at the earliest task day, not thirty days before now."""
+    """Start the series at the earliest task day, not thirty days before now (ignores `since`)."""
     day: date | None = None
     """The day whose merged tasks to list (None: none)."""
 
