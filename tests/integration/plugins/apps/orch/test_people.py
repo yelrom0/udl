@@ -31,6 +31,7 @@ from udl.people.records import Membership, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite
 from udl.plugins.apps.orch.agents import Agent as AgentShape
+from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.agents import AgentRole, SessionState
 from udl.plugins.apps.orch.models import Inbox, QuestionState
 from udl.plugins.apps.orch.records import (
@@ -537,6 +538,7 @@ async def test_an_agent_or_chat_makes_an_agent_for_the_person_behind_it(
     service, hub = hub_service
     await add_user(hub, "alice", role=Role.ADMIN)
     app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
     alice_person = Principal(kind=PrincipalKind.USER, name="alice")
     for caller in (
         Principal(kind=PrincipalKind.AGENT, name="maker", on_behalf_of=alice_person),
@@ -697,6 +699,7 @@ async def test_somebody_without_any_permission_sees_an_empty_inbox(
     from udl.plugins.apps.orch.models import InboxRequest
 
     app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
     nobody = current_principal.set(Principal(kind=PrincipalKind.USER, name="nobody"))
     try:
         found = await app.inbox(InboxRequest(project="udl", who="all"), service=service)
