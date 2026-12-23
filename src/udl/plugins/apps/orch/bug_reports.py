@@ -13,7 +13,7 @@ from uuid import UUID
 
 from udl.automations.events import EventType
 from udl.clock import Clock
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import DatabaseError, DoesNotExist, DuplicateKey, NotAllowed
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import bugs as bug_rules
@@ -35,6 +35,8 @@ from udl.plugins.apps.orch.models import (
     MergeBugsRequest,
     MergedBugs,
     MoveReportRequest,
+    NoteKind,
+    OwnerKind,
     Principal,
     Priority,
     ReportBugRequest,
@@ -52,8 +54,6 @@ from udl.plugins.apps.orch.records import (
     Link,
     LinkRecords,
     Note,
-    NoteKind,
-    OwnerKind,
     Project,
     ProjectRecords,
     Task,
@@ -352,7 +352,7 @@ async def report(
                 hold=hold,
             )
             report = _bug_report(project, key, request, received=received)
-            batch: list[object] = []
+            batch: list[Record] = []
             if request.fingerprint:
                 round_no = (current_fp.round + 1) if current_fp is not None else 1
                 batch.append(
@@ -548,7 +548,7 @@ async def merge(
         rules=rules,
     )
     updated_into = into.model_copy(update={"priority": raised}) if raised != into.priority else None
-    also: list[object] = [*moved_reports, *moved_fps]
+    also: list[Record] = [*moved_reports, *moved_fps]
     if moved_source is not None:
         also.append(move_note(source, moved_source, by))
     url = f"udl:task/{project}/{into.key}"
