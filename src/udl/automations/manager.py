@@ -725,7 +725,7 @@ def _saved_by() -> UUID | None:
 
 
 def _saved_by_of(who: Principal | None) -> UUID | None:
-    if who is None or who.kind in (PrincipalKind.OWNER, PrincipalKind.PUBLIC):
+    if who is None or who.kind is PrincipalKind.OWNER:
         return None
     if who.kind is PrincipalKind.USER:
         if who.user_id is None:
@@ -736,7 +736,10 @@ def _saved_by_of(who: Principal | None) -> UUID | None:
         return who.user_id
     if who.on_behalf_of is not None:
         return _saved_by_of(who.on_behalf_of)
-    return None
+    raise NotAllowed(
+        "This caller cannot save an automation: udl does not know who it is for",
+        hint="Save it as a person, or with the server's key.",
+    )
 
 
 def _secrets_of(action: Action) -> SecretRef:

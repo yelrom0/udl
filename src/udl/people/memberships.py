@@ -38,7 +38,7 @@ class Memberships:
         self,
         hub: DBManager,
         *,
-        on_removed: Callable[[UserHandle, WorkspaceName], Awaitable[None]] | None = None,
+        on_removed: Callable[[UserHandle, WorkspaceName], Awaitable[None]],
     ) -> None:
         self._hub = hub
         self._on_removed = on_removed
@@ -106,8 +106,7 @@ class Memberships:
             removing_owner = existing.role is Role.OWNER
             if removing_owner:
                 await self._keep_owner(workspace)
-            if self._on_removed is not None:
-                await self._on_removed(user, workspace)
+            await self._on_removed(user, workspace)
             removed = await self._hub.delete_record(Membership, existing.id)
             if removed and removing_owner:
                 await self._ensure_owner(workspace, existing)

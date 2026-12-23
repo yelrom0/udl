@@ -375,13 +375,13 @@ class ActionRunner:
             subscription=run.subscription,
             depth=run.depth,
         )
+        who = await self._principal_for(await self._saved_by_for(run, action))
         running = current_run.set(
             CurrentRun(
                 id=run.id, depth=run.depth, action=action.name, subscription=run.subscription
             )
         )
         called = current_caller.set(Caller.AUTOMATION)
-        who = await self._principal_for(await self._saved_by_for(run, action))
         principal = current_principal.set(who)
         try:
             try:
@@ -399,19 +399,21 @@ class ActionRunner:
             current_run.reset(running)
 
     async def _saved_by_for(self, run: ActionRun, action: Action) -> UUID | None:
-        """Who the run acts for: the action's saver, or (when the action was saved by the
-        server's key or before there were people) the subscription's saver."""
+        """Who the run acts for: the action's saver, else the person kept on the run from its
+        subscription; a run queued before that field existed looks its subscription up by id,
+        and fails when that subscription is gone rather than becoming the owner."""
         if action.saved_by is not None:
             return action.saved_by
-        subscription: Subscription | None = None
-        if run.subscription_id is not None:
-            subscription = await self.service.db.get_record(Subscription, run.subscription_id)
-        if subscription is None and run.subscription is not None:
-            found = await self.service.db.list_records(
-                Subscription, RecordQuery(where={"name": run.subscription}, limit=1)
+        if run.saved_by is not None:
+            return run.saved_by
+        if run.subscription_id is None:
+            return None
+        subscription = await self.service.db.get_record(Subscription, run.subscription_id)
+        if subscription is None:
+            raise ActionFailed(
+                "The subscription this run was for is gone, so who it runs for is unknown"
             )
-            subscription = found[0] if found else None
-        return subscription.saved_by if subscription is not None else None
+        return subscription.saved_by
 
     async def _principal_for(self, saved_by: UUID | None) -> Principal:
         """The principal an automation runs as: the owner for one saved by the server's key (or

@@ -1,7 +1,7 @@
 """
--------------------------
+-----------------------
 - test_guest_lists.py -
--------------------------
+-----------------------
 
 A guest sees only the projects they are a member of in orch's lists (32.7).
 """

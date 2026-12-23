@@ -275,7 +275,11 @@ async def test_a_removal_that_fails_to_forget_the_project_roles_leaves_the_membe
     tmp_path: Path,
 ) -> None:
     async with hub_manager(hub_settings(), orch_registry()) as hub:
-        memberships = Memberships(hub)
+
+        async def noop(user: UserHandle, workspace: WorkspaceName) -> None:
+            pass
+
+        memberships = Memberships(hub, on_removed=noop)
         await memberships.set("alice", "acme", Role.MEMBER)
         failed = True
 

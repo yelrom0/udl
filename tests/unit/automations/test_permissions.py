@@ -387,3 +387,138 @@ async def test_a_disabled_or_removed_person_s_automation_stops_with_a_plain_erro
     assert result.run.status is RunStatus.FAILED
     assert result.run.error is not None
     assert "no longer active" in result.run.error.message
+
+
+async def test_a_run_keeps_the_saver_of_its_subscription_when_it_is_deleted_and_replaced(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    """(A run never becomes the owner because its subscription was deleted or replaced.)"""
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", Role.MEMBER)
+    bob = await add_user(hub, "bob", Role.ADMIN)
+    await save_action(service, None, {"name": "who", "plugin": "who", "options": {}})
+    await save_subscription(
+        service,
+        alice,
+        {"name": "on-hello", "events": ["custom.hello"], "actions": ["who"]},
+    )
+    published = await service.bus.publish(NewEvent(type="custom.hello", data={}))
+    assert published is not None
+    await service.bus.dispatch(published)
+    old = await stored_subscription(service, "on-hello")
+    await service.db.delete_record(Subscription, old.id)
+    await save_subscription(
+        service,
+        bob,
+        {"name": "on-hello", "events": ["custom.hello"], "actions": ["who"]},
+    )
+    await service.runner.run_due()
+    await service.runner.idle()
+    runs = await service.db.list_records(ActionRun, RecordQuery())
+    assert len(runs) == 1
+    assert runs[0].status is RunStatus.SUCCEEDED
+    assert runs[0].output == {
+        "kind": "system",
+        "on_behalf_of": "alice",
+        "on_behalf_of_kind": "user",
+    }
+
+
+async def test_an_old_run_whose_subscription_is_gone_fails_instead_of_becoming_the_owner(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", Role.MEMBER)
+    await save_action(service, None, {"name": "who", "plugin": "who", "options": {}})
+    await save_subscription(
+        service,
+        alice,
+        {"name": "on-hello", "events": ["custom.hello"], "actions": ["who"]},
+    )
+    published = await service.bus.publish(NewEvent(type="custom.hello", data={}))
+    assert published is not None
+    await service.bus.dispatch(published)
+    run = (await service.db.list_records(ActionRun, RecordQuery()))[0]
+    # (A run queued before the field existed has no saved_by; only the subscription id.)
+    await service.db.upsert_record(run.model_copy(update={"saved_by": None}))
+    subscription = await stored_subscription(service, "on-hello")
+    await service.db.delete_record(Subscription, subscription.id)
+    await service.runner.run_due()
+    await service.runner.idle()
+    stored = await service.db.get_record(ActionRun, run.id)
+    assert stored is not None
+    assert stored.status is RunStatus.FAILED
+    assert stored.error is not None
+    assert "gone" in stored.error.message
+
+
+async def test_a_run_that_cannot_find_its_person_leaves_no_current_run_behind(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.automations.events import current_run
+
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", Role.MEMBER)
+    await save_action(service, alice, {"name": "who", "plugin": "who", "options": {}})
+    await hub.upsert_record(alice.model_copy(update={"status": UserStatus.DISABLED}))
+    result = await call(service, None, "run_action", {"name": "who"})
+    assert result.run.status is RunStatus.FAILED
+    assert current_run.get() is None
+
+
+async def test_a_public_or_agent_caller_without_a_person_cannot_save_an_automation(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.errors import NotAllowed
+
+    service, _ = hub_service
+    public = current_principal.set(Principal(kind=PrincipalKind.PUBLIC, name="public"))
+    try:
+        with pytest.raises(NotAllowed):
+            await service.automations.set_action(
+                SetActionRequest.model_validate({"name": "who", "plugin": "who", "options": {}})
+            )
+    finally:
+        current_principal.reset(public)
+    agent = current_principal.set(Principal(kind=PrincipalKind.AGENT, name="claude", role="admin"))
+    try:
+        with pytest.raises(NotAllowed):
+            await service.automations.set_action(
+                SetActionRequest.model_validate({"name": "who", "plugin": "who", "options": {}})
+            )
+    finally:
+        current_principal.reset(agent)
+
+
+async def test_an_automation_s_move_and_question_name_the_person_behind_it(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.plugins.apps.orch.records import StateChange
+
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", Role.ADMIN)
+    automation = current_principal.set(
+        Principal(
+            kind=PrincipalKind.SYSTEM,
+            name="automation",
+            on_behalf_of=Principal(
+                kind=PrincipalKind.USER,
+                name="alice",
+                user_id=alice.id,
+                workspace="acme",
+                role="admin",
+            ),
+        )
+    )
+    try:
+        await service.call("orch_move_task", {"project": "udl", "key": "26.1", "to": "done"})
+        question = await service.call(
+            "orch_ask", {"project": "udl", "task": "26.2", "title": "Who?"}
+        )
+    finally:
+        current_principal.reset(automation)
+    task = await TaskRecords(AppRecords(service.db)).task("udl", "26.1")
+    assert task is not None
+    changes = await AppRecords(service.db).list(StateChange, RecordQuery(where={"task": task.id}))
+    assert changes[-1].by == "human:alice"
+    assert question.asked_by == "human:alice"

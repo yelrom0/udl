@@ -344,6 +344,17 @@ move a task anywhere, so an `open` or `blocked` task would be marked ready with 
 cleared. The table allows `ready` from `in_progress` only.)"""
 
 
+def _behind(who: principals.Principal | None) -> principals.Principal | None:
+    """The person behind a system caller (an automation), or `who` itself."""
+    while (
+        who is not None
+        and who.kind is principals.PrincipalKind.SYSTEM
+        and who.on_behalf_of is not None
+    ):
+        who = who.on_behalf_of
+    return who
+
+
 def _by(who: principals.Principal | None) -> Principal:
     """Who a move or a note is by: the person at the keyboard when no interface set a caller
     (the CLI, a test), the agent when one is calling, and a person for the server's owner.
@@ -351,11 +362,12 @@ def _by(who: principals.Principal | None) -> Principal:
     A person may move a task anywhere (the table is for the agents, orch.transitions); an agent
     is held to its own tasks and to the roles its state allows. A reviewer is the one agent the
     table lets review anyone's work, so its role is kept (`transitions` knows it by name)."""
-    if who is not None and who.is_agent:
-        if who.role == "reviewer":
+    person = _behind(who)
+    if person is not None and person.is_agent:
+        if person.role == "reviewer":
             return _REVIEWER
-        return Principal(kind="agent", name=who.name)
-    return Principal(kind="human", name=f"human:{who.name if who is not None else 'owner'}")
+        return Principal(kind="agent", name=person.name)
+    return Principal(kind="human", name=f"human:{_name_of(who)}")
 
 
 def _listed(keys: Sequence[str]) -> str:
@@ -2989,17 +3001,18 @@ class Orch(AppPlugin[OrchSettings]):
         who = _caller()
         if who is None:
             return ""
-        if not who.is_agent:
-            return f"human:{who.name}"
+        person = _behind(who)
+        if person is None or not person.is_agent:
+            return f"human:{_name_of(who)}"
         found = await stored.TaskRecords(self.records).task(project, key)
         if found is None:
             raise DoesNotExist(f"There is no task called {key!r} in {project!r}")
-        if found.assignee != who.name:
+        if found.assignee != person.name:
             raise NotAllowed(
                 f"{key!r} is not yours to ask about: it is {found.assignee or 'nobody'}'s",
                 hint="An agent asks only in the task it is on.",
             )
-        return who.name
+        return person.name
 
     # -- readiness (27.6) ----------------------------------------------------------------------
 
@@ -3489,7 +3502,7 @@ class Orch(AppPlugin[OrchSettings]):
             task=task,
             pull=pull,
             confirm=expected,
-            by=who.name if who is not None else "udl",
+            by=_by(who).name if who is not None else "udl",
             # (An auto merge is a review — the merger approved this head — so a project with
             # nothing after its base sees it done, as a person's merge does.)
             reviewed=auto or who is None or not who.is_agent,
@@ -4184,10 +4197,12 @@ def _caller() -> Caller | None:
 
 
 def _name_of(who: Caller | None) -> str:
-    """What `who` is called, as a person's name in a chat: udl's owner, or the agent's name."""
-    if who is None or who.is_owner:
+    """What `who` is called, as a person's name in a chat: udl's owner, the agent's name, or the
+    person behind a system caller (an automation)."""
+    person = _behind(who)
+    if person is None or person.is_owner:
         return "owner"
-    return who.name
+    return person.name
 
 
 def _principal() -> Principal | None:
@@ -4195,9 +4210,10 @@ def _principal() -> Principal | None:
     who = _caller()
     if who is None:
         return None
-    if who.is_agent:
-        return Principal(kind="agent", name=who.name)
-    return Principal(kind="human", name=f"human:{who.name}")
+    person = _behind(who)
+    if person is not None and person.is_agent:
+        return Principal(kind="agent", name=person.name)
+    return Principal(kind="human", name=f"human:{_name_of(who)}")
 
 
 def _question(found: stored.Question) -> Question:
