@@ -2754,8 +2754,8 @@ class Orch(AppPlugin[OrchSettings]):
         if ctx.service:
             await name_rewrite.rewrite(
                 ctx.records,
-                hub=getattr(ctx.service, "hub_db", None),
-                workspace=getattr(ctx.service, "workspace", None),
+                hub=ctx.service.hub_db,
+                workspace=ctx.service.workspace,
                 idle=timedelta(hours=self.settings.chat_idle),
                 now=self.clock.now(),
                 secrets=ctx.service.secrets,
@@ -4144,13 +4144,13 @@ class Orch(AppPlugin[OrchSettings]):
     async def _check_assignable(self, name: str) -> None:
         """On a hub, a person assigned a task or action must be an active member of this
         workspace, or `user:owner`; a standalone udl takes any name (32.8)."""
-        hub = getattr(self.service, "hub_db", None)
+        hub = self.service.hub_db if self.service is not None else None
         if hub is None or not names.is_person(name):
             return
         handle = names.handle(name) or ""
         if not handle.strip() or handle == "owner":
             return
-        workspace = getattr(self.service, "workspace", None) or "default"
+        workspace = (self.service.workspace if self.service is not None else None) or "default"
         if not await name_rewrite.is_active_member(hub, workspace, handle):
             raise NotAllowed(
                 f"{name!r} is not an active member of this workspace",

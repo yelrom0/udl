@@ -46,6 +46,7 @@ from udl.plugins.apps.orch.records import (
     ProjectRecords,
     Task,
     TaskRecords,
+    matching_values,
 )
 
 __all__ = [
@@ -132,10 +133,8 @@ class ActionRecords:
         if assignee is None:
             found = await self._records.list(HumanAction, RecordQuery(where=where))
         else:
-            from udl.plugins.apps.orch import name_rewrite
-
             found: list[HumanAction] = []
-            values: list[str] = await name_rewrite.matching_values(self._records, assignee)
+            values: list[str] = await matching_values(self._records, assignee)
             for value in values:
                 found.extend(
                     await self._records.list(

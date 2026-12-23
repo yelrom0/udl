@@ -128,7 +128,7 @@ def _queues_of(project: str, task: Task, agent: str) -> list[tuple[str, str]]:
     """The queues an assignment of `task` to `agent` writes: the agent's, and the one it leaves
     (in a fixed order, so two opposite reassigns cannot deadlock)."""
     held = [(project, agent)]
-    if task.assignee is not None and task.assignee != agent:
+    if task.assignee is not None and names.normalize(task.assignee) != agent:
         held.append((project, task.assignee))
     return sorted(held)
 
@@ -145,7 +145,11 @@ async def _assign(
     """`task` put in `agent`'s queue, at `position`, as one write (its two queues' locks held)."""
     key = task.key
     await _check_agent(tasks, task, agent, key=key)
-    if task.assignee == agent and task.state != QUEUED:
+    if (
+        task.assignee is not None
+        and names.normalize(task.assignee) == agent
+        and task.state != QUEUED
+    ):
         # (Its session is working the task: putting it back on that queue would leave the
         # session working what is no longer its own, and nobody told to stop.)
         raise NotAllowed(
@@ -161,7 +165,11 @@ async def _assign(
             f"{key!r} cannot go to position {at} of {agent}'s queue",
             hint=f"The positions are 0 to {len(others)} (its end, when it is {len(others)}).",
         )
-    stopped = task.assignee if task.assignee is not None and task.assignee != agent else None
+    stopped = (
+        task.assignee
+        if task.assignee is not None and names.normalize(task.assignee) != agent
+        else None
+    )
     # (A reassign is one move, twice: to `moved` for the agent that had it, then to `queued` for
     # the new one, both with the role `move` the table gives that pair.)
     role: Role = "move" if stopped is not None else "assign"
