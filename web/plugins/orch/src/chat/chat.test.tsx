@@ -13,7 +13,7 @@ import { ChatPanel } from "./chat";
 function chat(over: JsonObject = {}): JsonObject {
 	return {
 		id: "c-1",
-		owner: "human:claude",
+		owner: "user:claude",
 		runner: "claude-code",
 		model: "claude-opus-5-5",
 		permission_mode: "manual",
@@ -122,7 +122,7 @@ describe("the chat's panel", () => {
 		const line = await screen.findByText("claude-opus-5-5");
 		expect(line.parentElement?.textContent).toContain("local");
 		expect(line.parentElement?.textContent).toContain("/work/udl");
-		expect(line.parentElement?.textContent).toContain("as human:claude");
+		expect(line.parentElement?.textContent).toContain("as user:claude");
 	});
 
 	it("draws a tool as one line that opens", async () => {

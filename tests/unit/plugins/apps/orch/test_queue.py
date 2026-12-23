@@ -42,7 +42,7 @@ from udl.plugins.apps.orch.records import (
     TaskRecords,
 )
 
-ME = Principal(kind="human", name="human:claude")
+ME = Principal(kind="human", name="user:claude")
 
 
 @pytest.fixture
@@ -179,9 +179,9 @@ async def test_a_task_another_agent_holds_leaves_its_queue_and_says_who_stops(
     # the new one.)
     moved = [text for text in texts if " → " in text]
     assert moved == [
-        "open → queued, by human:claude.",
-        "queued → moved, by human:claude.",
-        "moved → queued, by human:claude.",
+        "open → queued, by user:claude.",
+        "queued → moved, by user:claude.",
+        "moved → queued, by user:claude.",
     ]
 
 
@@ -238,13 +238,13 @@ async def test_a_task_is_moved_through_the_table_not_around_it(tasks: TaskRecord
 async def test_a_human_task_is_a_persons_and_never_an_agents(tasks: TaskRecords) -> None:
     await a_task(tasks, "F-1.1", task_kind="human")
 
-    with pytest.raises(NotAllowed, match="human"):
+    with pytest.raises(NotAllowed, match="user"):
         await assign(tasks, "F-1.1", "ernie-c", project="udl", by=ME)
 
-    assigned = await assign(tasks, "F-1.1", "human:claude", project="udl", by=ME)
+    assigned = await assign(tasks, "F-1.1", "user:claude", project="udl", by=ME)
 
-    assert (assigned.state, assigned.assignee) == ("queued", "human:claude")
-    assert await keys_of(tasks, "human:claude") == ["F-1.1"]
+    assert (assigned.state, assigned.assignee) == ("queued", "user:claude")
+    assert await keys_of(tasks, "user:claude") == ["F-1.1"]
     assert await keys_of(tasks, "ernie-c") == []
 
 
@@ -263,17 +263,17 @@ async def test_a_person_is_named_and_a_persons_task_is_their_own(tasks: TaskReco
     await a_task(tasks, "F-1.1", task_kind="human")
     await a_task(tasks, "F-1.2")
 
-    # (A person is named: `human:` alone is nobody.)
-    with pytest.raises(NotAllowed, match="human"):
-        await assign(tasks, "F-1.1", "human:", project="udl", by=ME)
+    # (A person is named: `user:` alone is nobody.)
+    with pytest.raises(NotAllowed, match="user"):
+        await assign(tasks, "F-1.1", "user:", project="udl", by=ME)
 
     # (And a task that is nobody's person's work is not a person's to take: a build task is an
     # agent's, and a person's is theirs.)
     with pytest.raises(NotAllowed, match="not a person's task"):
-        await assign(tasks, "F-1.2", "human:claude", project="udl", by=ME)
+        await assign(tasks, "F-1.2", "user:claude", project="udl", by=ME)
 
-    assigned = await assign(tasks, "F-1.1", "human:claude", project="udl", by=ME)
-    assert assigned.assignee == "human:claude"
+    assigned = await assign(tasks, "F-1.1", "user:claude", project="udl", by=ME)
+    assert assigned.assignee == "user:claude"
 
 
 async def test_a_task_an_agent_is_on_is_not_requeued_to_it(tasks: TaskRecords) -> None:
@@ -291,6 +291,26 @@ async def test_a_task_an_agent_is_on_is_not_requeued_to_it(tasks: TaskRecords) -
 
     with pytest.raises(NotAllowed, match="on it"):
         await assign(tasks, "F-1.1", "ernie-c", project="udl", by=ME)
+
+
+async def test_a_legacy_persons_task_on_itself_is_not_requeued_to_the_same_person(
+    tasks: TaskRecords,
+) -> None:
+    saved = await tasks.save_task(
+        Task(
+            project="udl",
+            feature="F-1",
+            key="F-1.1",
+            title="Bob's",
+            task_kind="human",
+            assignee="human:bob",
+        )
+    )
+    await tasks.move(
+        saved, "in_progress", by=Principal(kind="human", name="user:bob", role="start")
+    )
+    with pytest.raises(NotAllowed, match="on it"):
+        await assign(tasks, "F-1.1", "user:bob", project="udl", by=ME)
 
 
 async def test_a_refused_reassign_leaves_the_task_where_it_was(tasks: TaskRecords) -> None:
@@ -318,7 +338,7 @@ async def test_a_refused_reassign_leaves_the_task_where_it_was(tasks: TaskRecord
     assert (found.state, found.assignee) == ("ready", "ernie-c")
     # (Only the two moves the setup made — the refused reassign wrote nothing of its own.)
     assert [note.text for note in await notes_on(tasks, "F-1.1")] == [
-        "open → queued, by human:claude.",
+        "open → queued, by user:claude.",
         "queued → in_progress, by ernie-c.",
         "in_progress → ready, by ernie-c.",
     ]

@@ -388,7 +388,7 @@ async def test_deleting_an_agent_that_had_no_token_is_fine(agents: AgentRecords)
 
 async def a_chat(records: AppRecords) -> Chat:
     """A chat of the owner's, with a token issued for it."""
-    chat = await records.save(Chat(owner="human:owner", runner="claude-code"))
+    chat = await records.save(Chat(owner="user:owner", runner="claude-code"))
     await ChatTokenRecords(records).issue(chat, CHAT_TOKEN)
     return chat
 
@@ -404,7 +404,21 @@ async def test_a_chat_s_token_is_its_chat_while_it_is_used(tmp_path: Path) -> No
     who = await OrchTokens(records, clock=clock).principal_for(CHAT_TOKEN)
 
     assert who is not None
-    assert (who.kind, who.name, who.chat) == (PrincipalKind.CHAT, "human:owner", chat.id)
+    assert (who.kind, who.name, who.chat) == (PrincipalKind.CHAT, "user:owner", chat.id)
+
+
+async def test_a_chat_s_token_keeps_the_stored_owner_spelling(tmp_path: Path) -> None:
+    clock = FakeClock(NOW)
+    db = databases(settings(tmp_path), registry(), clock=clock)
+    await db.connect()
+    records = AppRecords(db)
+    chat = await records.save(Chat(owner="human:alice", runner="claude-code"))
+    await ChatTokenRecords(records).issue(chat, CHAT_TOKEN)
+
+    who = await OrchTokens(records, clock=clock).principal_for(CHAT_TOKEN)
+
+    assert who is not None
+    assert who.name == "human:alice"
 
 
 async def test_a_chat_s_token_untouched_for_a_day_is_refused_and_taken_away(

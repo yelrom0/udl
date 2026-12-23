@@ -591,7 +591,7 @@ describe("a chat", () => {
 	it("reads a chat, its permission and its transcript", () => {
 		const chat = chatOf({
 			id: "0b9a1f8e-0000-0000-0000-000000000001",
-			owner: "human:claude",
+			owner: "user:claude",
 			runner: "claude-code",
 			model: "claude-opus-5-5",
 			permission_mode: "manual",

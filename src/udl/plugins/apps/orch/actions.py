@@ -8,7 +8,7 @@ Human actions (28.2): something only a person can do, with a result line — wha
 
 An action is `now`, `after` a task, or `later`. One that waits `after` a task becomes `now` when
 that task merges (`become_now()`, which 28.3 calls on a merge). A person's task (`task_kind`
-`human`) has an action from the moment it is assigned to `human:<name>` (`for_task()`), and
+`human`) has an action from the moment it is assigned to `user:<handle>` (`for_task()`), and
 finishing that action moves the task to `merged`: a person's work is done when they say it is,
 not when a PR merges.
 
@@ -26,6 +26,7 @@ from pydantic import JsonValue
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch.events import ACTION_NEEDED, ActionNeeded
 from udl.plugins.apps.orch.models import (
@@ -45,6 +46,7 @@ from udl.plugins.apps.orch.records import (
     ProjectRecords,
     Task,
     TaskRecords,
+    matching_values,
 )
 
 __all__ = [
@@ -126,11 +128,19 @@ class ActionRecords:
         """The actions of `project` that match what is given, due first (now, after, later),
         then oldest first. `state` is None for every state."""
         where: dict[str, JsonValue] = {"project": project}
-        if assignee is not None:
-            where["assignee"] = assignee
         if task is not None:
             where["task"] = task
-        found = await self._records.list(HumanAction, RecordQuery(where=where))
+        if assignee is None:
+            found = await self._records.list(HumanAction, RecordQuery(where=where))
+        else:
+            found: list[HumanAction] = []
+            values: list[str] = await matching_values(self._records, assignee)
+            for value in values:
+                found.extend(
+                    await self._records.list(
+                        HumanAction, RecordQuery(where={**where, "assignee": value})
+                    )
+                )
         if state is not None:
             found = [action for action in found if action.state == state]
         if when is not None:
@@ -192,6 +202,7 @@ async def plan_action(
         if named is not None and await tasks.task(project, named) is None:
             raise DoesNotExist(f"There is no task called {named!r} in {project!r}")
     if assignee is not None:
+        assignee = names.normalize(assignee)
         _check_person(assignee)
     number = await Counters(actions.records).claim(project, ACTIONS)
     return HumanAction(
@@ -222,16 +233,16 @@ def _check_when(when: ActionWhen, *, after: str | None) -> None:
 
 
 def _check_person(assignee: str) -> None:
-    """Raises NotAllowed when `assignee` is not a person (`human:<name>`)."""
-    if not assignee.startswith("human:"):
+    """Raises NotAllowed when `assignee` is not a person (`user:<handle>`)."""
+    if not names.is_person(assignee):
         raise NotAllowed(
             f"An action is a person's: {assignee!r} is an agent's name",
-            hint="Assign it to human:<name>, or to nobody.",
+            hint=f"Assign it to {names.PREFIX}<handle>, or to nobody.",
         )
-    if not assignee.removeprefix("human:").strip():
+    if not (names.handle(assignee) or "").strip():
         raise NotAllowed(
             f"An action is a person's: {assignee!r} has no name",
-            hint="Assign it to human:<name>, or to nobody.",
+            hint=f"Assign it to {names.PREFIX}<handle>, or to nobody.",
         )
 
 
@@ -345,6 +356,7 @@ async def plan_for_task(actions: ActionRecords, task: Task, *, assignee: str) ->
     own write carries, so a task is never queued without its action (28.2's review).
 
     Raises NotAllowed when `task` is not a person's."""
+    assignee = names.normalize(assignee)
     if task.task_kind != "human":
         raise NotAllowed(
             f"{task.key!r} is not a person's task",
