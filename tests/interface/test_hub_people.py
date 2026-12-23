@@ -1,0 +1,752 @@
+"""
+------------------------
+- test_hub_people.py -
+------------------------
+
+The hub's people operations through the API, CLI and MCP (32.10): who you are, a workspace's
+users and invitations, memberships, sessions and personal tokens.
+"""
+
+# System Imports
+import asyncio
+import json
+import secrets
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, TypedDict
+from unittest.mock import patch
+
+# Package Imports
+import httpx
+import pytest
+from pydantic import SecretStr
+from typer.testing import CliRunner
+
+# Local Imports
+from support.api import BASE_URL
+from support.clock import FakeClock
+from support.engine import registry, settings
+from udl.config import APISettings, AutomationsSettings, Settings, data_dir
+from udl.core.jobs import InstanceLock
+from udl.core.service import UDLService
+from udl.db.records import RecordQuery
+from udl.hub.config import HubSettings
+from udl.hub.records import Workspace
+from udl.hub.services import WorkspaceServices
+from udl.interfaces.api.app import create_app
+from udl.interfaces.cli.app import app as cli_app
+from udl.interfaces.remote import RemoteHub, RemoteService
+from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
+from udl.people.records import Membership, Role, User, UserStatus
+from udl.people.sessions import PersonSessions
+from udl.people.tokens import AccessTokens
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.plugin import Orch
+from udl.plugins.apps.orch.records import Agent as AgentRecord
+from udl.plugins.apps.orch.records import AgentRecords, Chat, ChatTokenRecords
+from udl.plugins.apps.orch.tokens import issue_token
+from udl.plugins.databases.sqlite import SQLitePlugin
+from udl.plugins.registry import APPS, DATABASES, PluginRegistry
+
+MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
+INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"},
+    },
+}
+
+
+def plugins() -> PluginRegistry:
+    found = registry()
+    found.register(DATABASES, SQLitePlugin)
+    return found
+
+
+def hub_config(tmp_path: Path, *, api_key: str | None = "s3cret") -> Settings:
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "public_url": "https://hub.example",
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "sqlite",
+                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+            "max_active_runtimes": 10,
+        }
+    )
+    fields: dict[str, Any] = {
+        "hub": hub,
+        "automations": AutomationsSettings(
+            enabled=False, scripts_dir=tmp_path / "scripts", timezone="UTC"
+        ),
+    }
+    if api_key is not None:
+        fields["api"] = APISettings(api_key=SecretStr(api_key))
+    return settings(tmp_path, **fields)
+
+
+class Hub:
+    def __init__(self, tmp_path: Path, *, api_key: str | None = "s3cret") -> None:
+        self.tmp_path = tmp_path
+        self.clock = FakeClock()
+        self.registry = plugins()
+        self.settings = hub_config(tmp_path, api_key=api_key)
+        self.calls = 0
+        self.app: Any = None
+
+    def make_service(self, config: Settings) -> UDLService:
+        self.calls += 1
+        return UDLService(
+            config,
+            registry=self.registry,
+            clock=self.clock,
+            lock=InstanceLock(self.tmp_path / f"lock-{self.calls}"),
+            progress_interval=0,
+        )
+
+    async def services(self) -> WorkspaceServices:
+        found = WorkspaceServices(
+            self.settings,
+            registry=self.registry,
+            clock=self.clock,
+            make_service=self.make_service,
+        )
+        await found.hub.connect()
+        return found
+
+    async def seed(self) -> None:
+        found = await self.services()
+        for name in ("default", "a"):
+            await found.hub.upsert_record(Workspace(name=name))
+        alice = await found.hub.upsert_record(
+            User(
+                handle="alice",
+                email="alice@example.com",
+                status=UserStatus.ACTIVE,
+            )
+        )
+        await found.hub.upsert_record(Membership(user="alice", workspace="a", role=Role.ADMIN))
+        await found.hub.upsert_record(Membership(user="bob", workspace="a", role=Role.MEMBER))
+        bob = await found.hub.upsert_record(
+            User(handle="bob", email="bob@example.com", status=UserStatus.ACTIVE)
+        )
+        assert bob.handle == "bob"
+        tokens = AccessTokens(found.hub, clock=self.clock)
+        self.alice_token = (
+            await tokens.issue("alice", "cli", scopes=["admin"], workspaces=["a"])
+        ).token
+        self.bob_read_token = (
+            await tokens.issue("bob", "reader", scopes=["read"], workspaces=["a"])
+        ).token
+        assert alice.handle == "alice"
+        await found.close_all()
+        await found.hub.close()
+
+    @asynccontextmanager
+    async def client(self) -> AsyncGenerator[httpx.AsyncClient]:
+        made = create_app(self.settings, make_service=self.make_service)
+        self.app = made
+        transport = httpx.ASGITransport(app=made)
+        async with (
+            made.router.lifespan_context(made),
+            httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
+        ):
+            if self.settings.api.api_key is not None:
+                client.headers["X-API-Key"] = self.settings.api.api_key.get_secret_value()
+            yield client
+
+
+@pytest.fixture
+async def hub(tmp_path: Path) -> Hub:
+    found = Hub(tmp_path)
+    await found.seed()
+    return found
+
+
+def write_config(tmp_path: Path) -> Path:
+    config = tmp_path / "config.toml"
+    config.write_text(
+        "[hub]\n"
+        "enabled = true\n"
+        'public_url = "https://hub.example"\n'
+        f'workspace_db = "sqlite:///{tmp_path / "workspaces" / "{workspace}.db"}"\n'
+        "[[hub.db]]\n"
+        'name = "hub"\n'
+        'plugin = "sqlite"\n'
+        f'url = "sqlite:///{tmp_path / "hub.db"}"\n'
+        "primary = true\n"
+    )
+    return config
+
+
+async def test_the_api_serves_me_users_invites_and_tokens(hub: Hub) -> None:
+    async with hub.client() as client:
+        me = await client.get("/hub/me")
+        assert me.status_code == 200, me.text
+        assert me.json()["kind"] == "owner"
+
+        users = await client.get("/hub/users", params={"workspace": "a"})
+        assert users.status_code == 200, users.text
+        assert [one["handle"] for one in users.json()["users"]] == ["alice", "bob"]
+
+        invited = await client.post(
+            "/hub/invites",
+            json={"workspace": "a", "email": "new@example.com", "role": "member"},
+        )
+        assert invited.status_code == 201, invited.text
+        assert invited.json()["link"].startswith("https://hub.example/ui/invite#")
+        invite_id = invited.json()["id"]
+
+        listed = await client.get("/hub/invites", params={"workspace": "a"})
+        assert listed.status_code == 200, listed.text
+        assert [one["email"] for one in listed.json()["invites"]] == ["new@example.com"]
+
+        revoked = await client.delete(f"/hub/invites/{invite_id}", params={"workspace": "a"})
+        assert revoked.status_code == 200, revoked.text
+        assert revoked.json()["revoked"] is True
+
+        tokens = await client.get("/hub/tokens", params={"user": "alice"})
+        assert tokens.status_code == 200, tokens.text
+        assert [one["name"] for one in tokens.json()["tokens"]] == ["cli"]
+
+        created = await client.post(
+            "/hub/tokens",
+            json={"name": "laptop", "scopes": ["read"], "user": "alice"},
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["token"].startswith("udl_pat_")
+        token_id = created.json()["access_token"]["id"]
+        removed = await client.delete(f"/hub/tokens/{token_id}")
+        assert removed.status_code == 200, removed.text
+
+
+async def test_a_workspace_admin_token_reaches_their_workspace_but_not_another(
+    hub: Hub,
+) -> None:
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        admin = {
+            "Authorization": f"Bearer {hub.alice_token}",
+            "X-UDL-Workspace": "a",
+        }
+        me = await client.get("/hub/me", headers=admin)
+        assert me.status_code == 200, me.text
+        assert me.json()["name"] == "alice"
+        assert me.json()["role"] == "admin"
+
+        users = await client.get("/hub/users", params={"workspace": "a"}, headers=admin)
+        assert users.status_code == 200, users.text
+
+        invited = await client.post(
+            "/hub/invites",
+            headers=admin,
+            json={"workspace": "a", "email": "other@example.com"},
+        )
+        assert invited.status_code == 201, invited.text
+
+        # (A read token cannot invite, and a member token cannot either.)
+        reader = {
+            "Authorization": f"Bearer {hub.bob_read_token}",
+            "X-UDL-Workspace": "a",
+        }
+        refused = await client.post(
+            "/hub/invites",
+            headers=reader,
+            json={"workspace": "a", "email": "nope@example.com"},
+        )
+        assert refused.status_code == 403, refused.text
+
+
+async def test_the_mcp_server_lists_and_calls_the_people_tools(hub: Hub) -> None:
+    async with hub.client() as client:
+        started = await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+        assert started.status_code == 200, started.text
+        session = {"mcp-session-id": started.headers.get("mcp-session-id", "")}
+        await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            headers={**MCP_HEADERS, **session},
+        )
+        listed = await client.post(
+            "/mcp",
+            headers={**MCP_HEADERS, **session},
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+        assert listed.status_code == 200, listed.text
+        assert "get_me" in listed.text
+        assert "invite_user" not in listed.text
+        assert "create_token" not in listed.text
+        called = await client.post(
+            "/mcp",
+            headers={**MCP_HEADERS, **session},
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "get_me", "arguments": {}},
+            },
+        )
+        assert called.status_code == 200, called.text
+        assert "owner" in called.text
+
+
+def test_the_cli_me_users_and_tokens_commands_work_on_a_hub(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+    result = runner.invoke(cli_app, ["--config", str(config), "me", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["kind"] == "owner"
+
+    # (The command's own --workspace, then the group's -W, then default.)
+    listed = runner.invoke(
+        cli_app, ["--config", str(config), "users", "--workspace", "a", "--json"]
+    )
+    assert listed.exit_code == 0, listed.output
+    assert [one["handle"] for one in json.loads(listed.output)["users"]] == ["alice", "bob"]
+    from_group = runner.invoke(cli_app, ["--config", str(config), "-W", "a", "users", "--json"])
+    assert from_group.exit_code == 0, from_group.output
+    assert [one["handle"] for one in json.loads(from_group.output)["users"]] == ["alice", "bob"]
+    default = runner.invoke(cli_app, ["--config", str(config), "users", "--json"])
+    assert default.exit_code == 0, default.output
+    assert json.loads(default.output)["users"] == []
+
+    everyone = runner.invoke(cli_app, ["--config", str(config), "users", "--all", "--json"])
+    assert everyone.exit_code == 0, everyone.output
+    assert [one["handle"] for one in json.loads(everyone.output)["users"]] == ["alice", "bob"]
+    both = runner.invoke(cli_app, ["--config", str(config), "users", "--all", "-W", "a", "--json"])
+    assert both.exit_code == 2, both.output
+
+    tokens = runner.invoke(
+        cli_app,
+        ["--config", str(config), "tokens", "--user", "alice", "--json"],
+    )
+    assert tokens.exit_code == 0, tokens.output
+    assert [one["name"] for one in json.loads(tokens.output)["tokens"]] == ["cli"]
+
+
+class _RemoteTo:
+    """An open_remote that talks to `seeded`'s hub as `token` over in-process HTTP."""
+
+    def __init__(self, seeded: Hub, token: str, name: str, workspace: str | None) -> None:
+        self.seeded = seeded
+        self.token = token
+        self.name = name
+        self.workspace = workspace
+        self.made: Any = None
+        self.lifespan: Any = None
+        self.remote: RemoteService | None = None
+
+    async def __aenter__(self) -> RemoteService:
+        made = create_app(self.seeded.settings, make_service=self.seeded.make_service)
+        self.made = made
+        self.lifespan = made.router.lifespan_context(made)
+        await self.lifespan.__aenter__()
+        try:
+            service = made.state.service
+            remote = RemoteService(
+                RemoteHub(name=self.name, url=BASE_URL),
+                SecretStr(self.token),
+                workspace=self.workspace,
+                transport=httpx.ASGITransport(app=made),
+                operations=service.operations,
+                integrations=service.integrations,
+                clock=self.seeded.clock,
+            )
+            await remote.__aenter__()
+        except BaseException:
+            await self.lifespan.__aexit__(None, None, None)
+            raise
+        self.remote = remote
+        return remote
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        if self.remote is not None:
+            await self.remote.__aexit__(exc_type, exc, tb)
+        if self.lifespan is not None:
+            # (No exception into the app's lifespan: an error from the CLI's work is the
+            # command's, not the hub app's to wrap in a TaskGroup.)
+            await self.lifespan.__aexit__(None, None, None)
+
+
+def remote_as(seeded: Hub, token: str):
+    def opened(
+        settings: Settings,
+        make_service: object,
+        name: str,
+        workspace: str | None = None,
+    ) -> _RemoteTo:
+        return _RemoteTo(seeded, token, name, workspace)
+
+    return opened
+
+
+def test_a_member_lists_their_workspace_through_a_hub_but_not_the_whole_hub(
+    tmp_path: Path,
+) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+    with patch("udl.interfaces.remote.open_remote", remote_as(seeded, seeded.bob_read_token)):
+        listed = runner.invoke(
+            cli_app,
+            ["--config", str(config), "-W", "a", "--hub", "hub", "users", "--json"],
+        )
+        assert listed.exit_code == 0, listed.output
+        assert [one["handle"] for one in json.loads(listed.output)["users"]] == ["alice", "bob"]
+        assert json.loads(listed.output)["users"][0]["email"] is None
+
+        refused = runner.invoke(
+            cli_app,
+            ["--config", str(config), "-W", "a", "--hub", "hub", "users", "--all", "--json"],
+        )
+        assert refused.exit_code == 1, refused.output
+        assert "hub.admin" in refused.output
+
+
+def test_the_cli_hub_admin_command_needs_its_flag(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    asyncio.run(Hub(tmp_path).seed())
+    missing = runner.invoke(cli_app, ["--config", str(config), "users", "hub-admin", "alice"])
+    assert missing.exit_code == 2, missing.output
+    changed = runner.invoke(
+        cli_app,
+        ["--config", str(config), "users", "hub-admin", "alice", "--hub-admin", "--json"],
+    )
+    assert changed.exit_code == 0, changed.output
+    assert json.loads(changed.output)["hub_admin"] is True
+
+
+def test_the_cli_says_me_is_not_a_hub_on_standalone(tmp_path: Path) -> None:
+    config = tmp_path / "standalone.toml"
+    config.write_text("")
+    result = CliRunner().invoke(cli_app, ["--config", str(config), "me"])
+    assert result.exit_code == 2
+    assert "isn't a hub" in result.output
+
+
+MATRIX_UUID = "00000000-0000-4000-8000-000000000001"
+
+
+class MatrixKwargs(TypedDict, total=False):
+    json: dict[str, object]
+    params: dict[str, str]
+
+
+def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
+    """A valid (method, path, kwargs) for one hub operation, for `caller`."""
+    if name == "list_workspaces":
+        return "GET", "/hub/workspaces", {}
+    if name == "get_hub_status":
+        return "GET", "/hub/status", {}
+    if name == "get_workspace":
+        return "GET", "/hub/workspaces/no-such-ws", {}
+    if name == "create_workspace":
+        return "POST", "/hub/workspaces", {"json": {"name": f"tmp-{caller.replace('_', '-')}"}}
+    if name == "suspend_workspace":
+        return "POST", "/hub/workspaces/no-such-ws/suspend", {}
+    if name == "resume_workspace":
+        return "POST", "/hub/workspaces/no-such-ws/resume", {}
+    if name == "delete_workspace":
+        return (
+            "DELETE",
+            "/hub/workspaces/no-such-ws",
+            {"params": {"confirm": "no-such-ws"}},
+        )
+    if name == "export_workspace":
+        return (
+            "POST",
+            "/hub/workspaces/no-such-ws/export",
+            {"json": {"file": str(data_dir() / "exports" / "no-such.sqlite")}},
+        )
+    if name == "import_workspace":
+        return (
+            "POST",
+            "/hub/workspaces/import",
+            {
+                "json": {
+                    "file": str(data_dir() / "exports" / "no-such.sqlite"),
+                    "name": "imported",
+                }
+            },
+        )
+    if name == "get_me":
+        return "GET", "/hub/me", {}
+    if name == "list_users":
+        return "GET", "/hub/users", {"params": {"workspace": "a"}}
+    if name == "get_user":
+        return "GET", "/hub/users/nobody", {}
+    if name == "invite_user":
+        return (
+            "POST",
+            "/hub/invites",
+            {
+                "json": {
+                    "workspace": "a",
+                    "email": f"invite-{caller}@example.com",
+                    "role": "member",
+                }
+            },
+        )
+    if name == "list_invites":
+        return "GET", "/hub/invites", {"params": {"workspace": "a"}}
+    if name == "revoke_invite":
+        return (
+            "DELETE",
+            f"/hub/invites/{MATRIX_UUID}",
+            {"params": {"workspace": "a"}},
+        )
+    if name == "set_membership":
+        return (
+            "PUT",
+            "/hub/members/nobody",
+            {"json": {"workspace": "a", "role": "member"}},
+        )
+    if name == "remove_member":
+        return "DELETE", "/hub/members/nobody", {"params": {"workspace": "a"}}
+    if name == "disable_user":
+        return "POST", "/hub/users/nobody/disable", {}
+    if name == "enable_user":
+        return "POST", "/hub/users/nobody/enable", {}
+    if name == "set_hub_admin":
+        return (
+            "PUT",
+            "/hub/users/nobody/hub-admin",
+            {"json": {"hub_admin": True}},
+        )
+    if name == "list_my_sessions":
+        return "GET", "/hub/sessions", {}
+    if name == "revoke_session":
+        return "DELETE", f"/hub/sessions/{MATRIX_UUID}", {}
+    if name == "list_tokens":
+        return "GET", "/hub/tokens", {}
+    if name == "create_token":
+        body: dict[str, object] = {"name": "matrix", "scopes": ["read"]}
+        if caller == "owner":
+            body["user"] = "bob"
+        return "POST", "/hub/tokens", {"json": body}
+    if name == "revoke_token":
+        return "DELETE", f"/hub/tokens/{MATRIX_UUID}", {}
+    raise AssertionError(f"no matrix request for {name}")
+
+
+HUB_ONLY = {
+    "list_workspaces",
+    "get_hub_status",
+    "get_workspace",
+    "create_workspace",
+    "suspend_workspace",
+    "resume_workspace",
+    "delete_workspace",
+    "export_workspace",
+    "import_workspace",
+    "get_user",
+    "disable_user",
+    "enable_user",
+    "set_hub_admin",
+}
+WORKSPACE_ADMIN = {
+    "invite_user",
+    "list_invites",
+    "revoke_invite",
+    "set_membership",
+    "remove_member",
+}
+OWN = {
+    "get_me",
+    "list_my_sessions",
+    "revoke_session",
+    "list_tokens",
+    "create_token",
+    "revoke_token",
+}
+ALL_OPS = HUB_ONLY | WORKSPACE_ADMIN | OWN | {"list_users"}
+
+
+async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
+    from udl.hub.operations import hub_operations
+
+    assert set(hub_operations()) == ALL_OPS
+    hub.registry.register(APPS, Orch)
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        services = hub.app.state.workspace_services
+        db = services.hub
+        await db.upsert_record(Workspace(name="b"))
+
+        async def add(
+            handle: str, role: Role, workspace: str = "a", *, hub_admin: bool = False
+        ) -> User:
+            user = await db.upsert_record(
+                User(
+                    handle=handle,
+                    email=f"{handle}@example.com",
+                    status=UserStatus.ACTIVE,
+                    hub_admin=hub_admin,
+                )
+            )
+            await db.upsert_record(Membership(user=handle, workspace=workspace, role=role))
+            return user
+
+        alice = (await db.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+        bob = (await db.list_records(User, RecordQuery(where={"handle": "bob"})))[0]
+        await db.upsert_record(Membership(user="alice", workspace="b", role=Role.ADMIN))
+        carol = await add("carol", Role.OWNER)
+        erin = await add("erin", Role.MEMBER)
+        frank = await add("frank", Role.GUEST)
+        gina = await add("gina", Role.MEMBER, "b")
+        hank = await add("hank", Role.MEMBER, hub_admin=True)
+
+        sessions = PersonSessions(db, clock=hub.clock)
+        tokens = AccessTokens(db, clock=hub.clock)
+
+        def session_headers(token: str, workspace: str = "a") -> dict[str, str]:
+            return {
+                "Cookie": f"{SESSION_COOKIE}={token}",
+                CSRF_HEADER: CSRF_VALUE,
+                "Origin": BASE_URL,
+                "X-UDL-Workspace": workspace,
+            }
+
+        hank_session = session_headers(await sessions.sign_in(hank))
+        carol_session = session_headers(await sessions.sign_in(carol))
+        alice_session = session_headers(await sessions.sign_in(alice))
+        erin_session = session_headers(await sessions.sign_in(erin))
+        frank_session = session_headers(await sessions.sign_in(frank))
+        gina_session = session_headers(await sessions.sign_in(gina), "b")
+        alice_read = (
+            await tokens.issue("alice", "matrix-read", scopes=["read"], workspaces=["a"])
+        ).token
+        alice_write = (
+            await tokens.issue("alice", "matrix-write", scopes=["write"], workspaces=["a"])
+        ).token
+        alice_admin = (
+            await tokens.issue("alice", "matrix-admin", scopes=["admin"], workspaces=["a"])
+        ).token
+        hank_admin = (
+            await tokens.issue("hank", "matrix-admin", scopes=["admin"], workspaces=["a"])
+        ).token
+
+        ws = await services.get("default")
+        records = AppRecords(ws.db)
+        await AgentRecords(records).save_agent(
+            AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
+        )
+        agent_token = await issue_token(ws, "fake-a")
+        chat = await records.save(
+            Chat.model_validate({"owner": "human:alice", "runner": "fake", "title": "A chat"})
+        )
+        chat_token = f"udl_chat_{secrets.token_urlsafe(24)}"
+        await ChatTokenRecords(records).issue(chat, chat_token)
+
+        callers: dict[str, tuple[dict[str, str], set[str]]] = {
+            "owner": (
+                {"X-API-Key": "s3cret"},
+                ALL_OPS,
+            ),
+            "hub_admin": (hank_session, ALL_OPS),
+            "workspace_owner": (carol_session, WORKSPACE_ADMIN | OWN | {"list_users"}),
+            "workspace_admin": (alice_session, WORKSPACE_ADMIN | OWN | {"list_users"}),
+            "member": (erin_session, OWN | {"list_users"}),
+            "guest": (frank_session, OWN),
+            "other_workspace": (gina_session, OWN),
+            "token_read": (
+                {"Authorization": f"Bearer {alice_read}", "X-UDL-Workspace": "a"},
+                {"get_me", "list_users", "list_invites"},
+            ),
+            "token_write": (
+                {"Authorization": f"Bearer {alice_write}", "X-UDL-Workspace": "a"},
+                {"get_me", "list_users", "list_invites"},
+            ),
+            "token_admin": (
+                {"Authorization": f"Bearer {alice_admin}", "X-UDL-Workspace": "a"},
+                WORKSPACE_ADMIN | {"get_me", "list_users"},
+            ),
+            "hub_admin_token": (
+                {"Authorization": f"Bearer {hank_admin}", "X-UDL-Workspace": "a"},
+                WORKSPACE_ADMIN | {"get_me", "list_users"},
+            ),
+            "agent": ({"Authorization": f"Bearer {agent_token}"}, {"get_me"}),
+            "chat": ({"Authorization": f"Bearer {chat_token}"}, {"get_me"}),
+        }
+        for caller, (headers, allowed) in callers.items():
+            for name in sorted(ALL_OPS):
+                method, path, kwargs = matrix_request(name, caller)
+                response = await client.request(method, path, headers=headers, **kwargs)
+                if name in allowed:
+                    assert response.status_code not in (401, 403, 422), (
+                        caller,
+                        name,
+                        response.status_code,
+                        response.text,
+                    )
+                else:
+                    assert response.status_code == 403, (
+                        caller,
+                        name,
+                        response.status_code,
+                        response.text,
+                    )
+
+        # Point 1: a token limited to `a` cannot make a hub admin, even in its workspace.
+        refused_hub_admin = await client.post(
+            "/hub/invites",
+            headers={"Authorization": f"Bearer {hank_admin}", "X-UDL-Workspace": "a"},
+            json={
+                "workspace": "a",
+                "email": "new-admin@example.com",
+                "role": "member",
+                "hub_admin": True,
+            },
+        )
+        assert refused_hub_admin.status_code == 403, refused_hub_admin.text
+        # (Point 2: a workspace-limited token may only call get_me among the account
+        # operations; it may revoke itself, not another token of its user.)
+        self_token = await tokens.issue("alice", "self", scopes=["write"], workspaces=["a"])
+        other_token = await tokens.issue("alice", "other", scopes=["write"], workspaces=["a"])
+        self_headers = {
+            "Authorization": f"Bearer {self_token.token}",
+            "X-UDL-Workspace": "a",
+        }
+        for path in ("/hub/me",):
+            assert (await client.get(path, headers=self_headers)).status_code == 200
+        for path in ("/hub/sessions", "/hub/tokens"):
+            assert (await client.get(path, headers=self_headers)).status_code == 403
+        refused_other = await client.delete(
+            f"/hub/tokens/{other_token.access_token.id}", headers=self_headers
+        )
+        assert refused_other.status_code == 403, refused_other.text
+        revoked_self = await client.delete(
+            f"/hub/tokens/{self_token.access_token.id}", headers=self_headers
+        )
+        assert revoked_self.status_code == 200, revoked_self.text
+        # Point 1: a token limited to `a` cannot act on `b`, nor on hub operations.
+        refused_b = await client.post(
+            "/hub/invites",
+            headers={"Authorization": f"Bearer {alice_admin}", "X-UDL-Workspace": "a"},
+            json={"workspace": "b", "email": "b-invite@example.com"},
+        )
+        assert refused_b.status_code == 403, refused_b.text
+        refused_hub = await client.put(
+            "/hub/users/bob/hub-admin",
+            headers={"Authorization": f"Bearer {hank_admin}", "X-UDL-Workspace": "a"},
+            json={"hub_admin": True},
+        )
+        assert refused_hub.status_code == 403, refused_hub.text
+        bob_now = await db.get_record(User, bob.id)
+        assert bob_now is not None
+        assert bob_now.hub_admin is False
