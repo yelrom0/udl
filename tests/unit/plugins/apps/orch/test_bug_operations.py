@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
+from support.databases import CONNECTIONS, PLUGINS, connection_for
+from support.engine import registry, settings
 from udl.core.service import UDLService
-from udl.errors import NotAllowed
+from udl.errors import NotAllowed, UDLError
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import Bug, BugReports, Bugs, Principal, ReportedBug
 from udl.plugins.apps.orch.plugin import Orch
@@ -106,7 +109,7 @@ async def test_merge_and_move_report(service: UDLService) -> None:
     two = await service.call("orch_report_bug", {"title": "two", "fingerprint": "b"})
     reports = await service.call("orch_bug_reports", {"task": one.task})
     report_id = str(reports.reports[0].id)
-    moved = await service.call("orch_move_report", {"report": report_id, "to": two.task})
+    moved = await service.call("orch_move_report", {"report": report_id, "into": two.task})
     assert moved.task == two.task
     moved_new = await service.call("orch_move_report", {"report": report_id})
     assert moved_new.new is True
@@ -114,3 +117,258 @@ async def test_merge_and_move_report(service: UDLService) -> None:
     await service.call("orch_merge_bugs", {"source": two.task, "into": moved_new.task})
     assert (await service.call("orch_bug_reports", {"task": two.task})).reports == []
     assert len((await service.call("orch_bug_reports", {"task": moved_new.task})).reports) >= 1
+
+
+# ---------------------------------------------------------------------------------------------
+# 46.1 review: the faults the first version had, pinned across the databases
+# ---------------------------------------------------------------------------------------------
+
+
+async def _seed_bug_project(service: UDLService) -> None:
+    from udl.plugins.apps.orch.records import Project, ProjectRecords
+
+    await ProjectRecords(AppRecords(service.db)).save_project(Project(name="udl", title="udl"))
+
+
+@pytest.fixture(params=sorted(CONNECTIONS))
+async def database_service(request: pytest.FixtureRequest, tmp_path):
+    from udl.plugins.registry import APPS
+
+    connection = connection_for(request, request.param)
+    plugins = registry(databases=[PLUGINS[connection.plugin]])
+    plugins.register(APPS, Orch)
+    async with UDLService(
+        settings(tmp_path, connections=[connection]), registry=plugins
+    ) as running:
+        await _seed_bug_project(running)
+        yield running
+
+
+async def _finish(service: UDLService, key: str) -> None:
+    tasks = TaskRecords(AppRecords(service.db))
+    task = await tasks.task("udl", key)
+    assert task is not None
+    await tasks.move(task, "done", by=Principal(kind="human", name="user:owner"))
+
+
+async def test_same_external_id_twice_on_every_database(database_service: UDLService) -> None:
+    first = await database_service.call(
+        "orch_report_bug",
+        {"title": "one", "source": "email", "external_id": "mail-1", "fingerprint": "fp-x"},
+    )
+    again = await database_service.call(
+        "orch_report_bug",
+        {"title": "two", "source": "email", "external_id": "mail-1", "fingerprint": "fp-y"},
+    )
+    assert again.task == first.task
+    assert again.new is False
+    assert again.reports == 1
+    reports = await database_service.call("orch_bug_reports", {"task": first.task})
+    assert len(reports.reports) == 1
+
+
+async def test_two_reports_at_once_with_one_fingerprint_make_one_bug(
+    database_service: UDLService,
+) -> None:
+    import asyncio
+
+    for number in range(20):
+        fingerprint = f"race-new-{number}"
+        one, two = await asyncio.gather(
+            database_service.call(
+                "orch_report_bug",
+                {"title": "race", "fingerprint": fingerprint, "external_id": f"a-{number}"},
+            ),
+            database_service.call(
+                "orch_report_bug",
+                {"title": "race", "fingerprint": fingerprint, "external_id": f"b-{number}"},
+            ),
+        )
+        assert one.task == two.task
+        assert one.new != two.new
+        reports = await database_service.call("orch_bug_reports", {"task": one.task})
+        assert len(reports.reports) == 2
+        await _finish(database_service, one.task)
+        three, four = await asyncio.gather(
+            database_service.call(
+                "orch_report_bug",
+                {"title": "race", "fingerprint": fingerprint, "external_id": f"c-{number}"},
+            ),
+            database_service.call(
+                "orch_report_bug",
+                {"title": "race", "fingerprint": fingerprint, "external_id": f"d-{number}"},
+            ),
+        )
+        assert three.task == four.task
+        assert three.task != one.task
+        assert three.new != four.new
+        reports = await database_service.call("orch_bug_reports", {"task": three.task})
+        assert len(reports.reports) == 2
+
+
+async def test_deleted_bug_can_be_reported_again(service: UDLService) -> None:
+    from udl.plugins.apps.orch.records import BugFingerprint, BugRecords, BugReport
+
+    first = await service.call("orch_report_bug", {"title": "gone", "fingerprint": "gone-fp"})
+    tasks = TaskRecords(AppRecords(service.db))
+    bug_records = BugRecords(AppRecords(service.db))
+    assert await bug_records.reports("udl", first.task)
+    assert await bug_records.fingerprint("udl", "gone-fp") is not None
+    assert await tasks.delete_task("udl", first.task)
+    records = AppRecords(service.db)
+    assert await records.list(BugReport, None) == []
+    assert await records.list(BugFingerprint, None) == []
+    again = await service.call("orch_report_bug", {"title": "gone", "fingerprint": "gone-fp"})
+    assert again.new is True
+    assert again.task != first.task
+    assert len((await service.call("orch_bug_reports", {"task": again.task})).reports) == 1
+
+
+async def test_deleting_a_feature_deletes_its_bugs_reports_and_fingerprints(
+    service: UDLService,
+) -> None:
+    from udl.plugins.apps.orch.records import BugFingerprint, BugReport, FeatureRecords
+
+    first = await service.call("orch_report_bug", {"title": "gone", "fingerprint": "gone-fp"})
+    tasks = TaskRecords(AppRecords(service.db))
+    task = await tasks.task("udl", first.task)
+    assert task is not None
+    assert await FeatureRecords(AppRecords(service.db)).delete_feature("udl", task.feature)
+    records = AppRecords(service.db)
+    assert await records.list(BugReport, None) == []
+    assert await records.list(BugFingerprint, None) == []
+
+
+async def test_marker_never_appears_in_events_logs_notes_or_errors(
+    service: UDLService, caplog: pytest.LogCaptureFixture
+) -> None:
+    import json
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    marker = "MARKER-bug-7f3a9c"
+    found = await service.call(
+        "orch_report_bug",
+        {
+            "title": "bug with private text",
+            "summary": "it failed",
+            "reporter": marker,
+            "excerpt": f"excerpt {marker}",
+            "fields": {"note": marker},
+            "fingerprint": "marker-fp",
+        },
+    )
+    assert marker not in caplog.text
+    events = await service.call("list_events", {"type": "orch.bug.*", "limit": 50})
+    assert marker not in json.dumps(events.model_dump(mode="json"), default=str)
+    task_info = await service.call("orch_get_task", {"key": found.task})
+    for note in task_info.notes:
+        assert marker not in note.text
+    with pytest.raises((ValidationError, UDLError)) as invalid:
+        await service.call(
+            "orch_report_bug",
+            {"title": "bad", "summary": marker + "x" * 201},
+        )
+    assert marker not in str(invalid.value)
+    assert marker not in repr(invalid.value)
+    with pytest.raises((ValidationError, UDLError)) as too_big:
+        await service.call(
+            "orch_report_bug",
+            {"title": "bad", "fields": {"note": marker + "x" * (16 * 1024)}},
+        )
+    assert marker not in str(too_big.value)
+    assert marker not in repr(too_big.value)
+
+
+async def test_a_person_s_priority_stays_after_many_reports(service: UDLService) -> None:
+    first = await service.call("orch_report_bug", {"title": "b", "fingerprint": "f"})
+    await service.call("orch_set_task", {"key": first.task, "priority": "low"})
+    for number in range(12):
+        await service.call(
+            "orch_report_bug",
+            {"title": "b", "fingerprint": "f", "external_id": f"m-{number}"},
+        )
+    task = await TaskRecords(AppRecords(service.db)).task("udl", first.task)
+    assert task is not None
+    assert task.priority == "low"
+    assert task.priority_by == "person"
+
+
+async def test_raising_priority_keeps_an_intermediate_edit(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch.records import Task
+
+    first = await service.call("orch_report_bug", {"title": "b", "fingerprint": "f"})
+    await service.call("orch_report_bug", {"title": "b", "fingerprint": "f"})
+    original_swap = AppRecords.swap
+    edits = 0
+
+    async def swap(self, old, new):
+        nonlocal edits
+        if edits == 0 and isinstance(old, Task):
+            edits += 1
+            current = await self.get(Task, old.id)
+            assert current is not None
+            await self.save(
+                current.model_copy(update={"state": "in_progress", "title": "edited meanwhile"})
+            )
+        return await original_swap(self, old, new)
+
+    monkeypatch.setattr(AppRecords, "swap", swap)
+    await service.call("orch_report_bug", {"title": "b", "fingerprint": "f"})
+    task = await TaskRecords(AppRecords(service.db)).task("udl", first.task)
+    assert task is not None
+    assert task.priority == "high"
+    assert task.state == "in_progress"
+    assert task.title == "edited meanwhile"
+
+
+async def test_a_held_bug_is_not_suggested_and_a_person_clears_its_hold(
+    service: UDLService,
+) -> None:
+    from udl.clock import SystemClock
+    from udl.people.principals import Principal as PeoplePrincipal
+    from udl.people.principals import PrincipalKind, current_principal
+    from udl.plugins.apps.orch.models import SetTaskRequest, Suggestions
+    from udl.plugins.apps.orch.settings import OrchSettings
+
+    found = await service.call(
+        "orch_report_bug", {"title": "held", "start": "held", "fingerprint": "held-fp"}
+    )
+    tasks = TaskRecords(AppRecords(service.db))
+    task = await tasks.task("udl", found.task)
+    assert task is not None
+    await tasks.save_task(task.model_copy(update={"assignee": "deepseek-a"}))
+    suggestions = await service.call("orch_suggest", {"agent": "deepseek-a"})
+    assert isinstance(suggestions, Suggestions)
+    assert found.task not in [one.task for one in suggestions.suggestions]
+    caller = current_principal.set(
+        PeoplePrincipal(kind=PrincipalKind.AGENT, name="deepseek-a", role="start")
+    )
+    app = Orch(OrchSettings(), clock=SystemClock(), records=AppRecords(service.db))
+    try:
+        with pytest.raises(NotAllowed, match="only a person"):
+            await app.set_task(SetTaskRequest(key=found.task, hold=None))
+    finally:
+        current_principal.reset(caller)
+    cleared = await service.call("orch_set_task", {"key": found.task, "hold": None})
+    assert cleared.hold is None
+
+
+async def test_cancelled_bug_is_refused_for_an_explicit_task_and_fingerprint(
+    service: UDLService,
+) -> None:
+    first = await service.call("orch_report_bug", {"title": "c", "fingerprint": "c-fp"})
+    tasks = TaskRecords(AppRecords(service.db))
+    task = await tasks.task("udl", first.task)
+    assert task is not None
+    await tasks.move(task, "cancelled", by=Principal(kind="human", name="user:owner"))
+    with pytest.raises(NotAllowed, match="cancelled"):
+        await service.call(
+            "orch_report_bug", {"title": "c", "fingerprint": "c-fp", "external_id": "new"}
+        )
+    with pytest.raises(NotAllowed, match="cancelled"):
+        await service.call(
+            "orch_report_bug", {"title": "c", "task": first.task, "external_id": "new-2"}
+        )

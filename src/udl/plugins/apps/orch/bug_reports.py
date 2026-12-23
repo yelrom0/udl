@@ -7,6 +7,7 @@ rules of priority are pure (`bugs.py`), and the records are `records.py`'s.
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -40,13 +41,11 @@ from udl.plugins.apps.orch.models import (
     ReportedBug,
     as_shape,
 )
+from udl.plugins.apps.orch.models import Task as TaskShape
 from udl.plugins.apps.orch.records import (
-    CANCELLED,
-    DONE,
-    MERGED,
     BugFingerprint,
-    BugReport,
     BugRecords,
+    BugReport,
     Counters,
     Feature,
     FeatureRecords,
@@ -88,7 +87,7 @@ async def _emit(
     events = records.events
     if events is None:
         return
-    await events.emit(event_type.name, data, key=key)
+    await events.emit(event_type.name, data, dedupe_key=key)
 
 
 async def _merged_into(records: AppRecords, project: str, task: Task) -> str | None:
@@ -113,13 +112,9 @@ async def _require_bug(
             f"{task.key!r} is not a bug",
             hint="Only a task tagged `bug` takes reports.",
         )
-    if task.state == CANCELLED and not allow_cancelled:
+    if task.state == "cancelled" and not allow_cancelled:
         into = await _merged_into(records, project, task)
-        hint = (
-            f"It was merged into {into!r}."
-            if into is not None
-            else "Report a new bug instead."
-        )
+        hint = f"It was merged into {into!r}." if into is not None else "Report a new bug instead."
         raise NotAllowed(f"{task.key!r} is cancelled", hint=hint)
 
 
@@ -147,7 +142,7 @@ async def _bugs_feature(records: AppRecords, project: str, found_project: Projec
     key = found_project.bugs.feature
     features = FeatureRecords(records)
     if await features.feature(project, key) is None:
-        try:
+        with contextlib.suppress(DuplicateKey):
             await features.save_feature(
                 Feature(
                     project=project,
@@ -157,8 +152,6 @@ async def _bugs_feature(records: AppRecords, project: str, found_project: Projec
                     order=999,
                 )
             )
-        except DuplicateKey:
-            pass
     return key
 
 
@@ -214,7 +207,7 @@ async def _raise_priority(
         current = await records.get(Task, task_id)
         if current is None:
             return None
-        if current.state == CANCELLED:
+        if current.state == "cancelled":
             return current
         reports = await bug_records.reports(project, current.key)
         raised = bug_rules.priority_after_report(
@@ -239,12 +232,10 @@ async def _raise_priority(
                         priority=bug_rules.effective_priority(result.priority),
                         previous=bug_rules.effective_priority(current.priority),
                     ),
-                    key=result.id.hex,
+                    key=f"{project}:{result.key}:{result.priority}:{len(reports)}",
                 )
             return result
-    raise DatabaseError(
-        f"Could not raise the priority of {project}'s bug: too many edits at once"
-    )
+    raise DatabaseError(f"Could not raise the priority of {project}'s bug: too many edits at once")
 
 
 async def _add_report(
@@ -255,7 +246,6 @@ async def _add_report(
     rules: BugRules,
     *,
     clock: Clock | None,
-    quiet: bool,
 ) -> ReportedBug:
     bug_records = BugRecords(records)
     now = _now(clock)
@@ -276,21 +266,20 @@ async def _add_report(
     else:
         await records.save(report)
     reports = await bug_records.reports(project, target.key)
-    if not quiet:
-        raised = await _raise_priority(records, project, target.id, rules, now=now, emit=True)
-        if raised is not None:
-            await _emit(
-                records,
-                BUG_REPORTED,
-                BugReported(
-                    project=project,
-                    task=raised.key,
-                    new=False,
-                    reports=len(reports),
-                    priority=bug_rules.effective_priority(raised.priority),
-                ),
-                key=raised.id.hex,
-            )
+    raised = await _raise_priority(records, project, target.id, rules, now=now, emit=True)
+    if raised is not None:
+        await _emit(
+            records,
+            BUG_REPORTED,
+            BugReported(
+                project=project,
+                task=raised.key,
+                new=False,
+                reports=len(reports),
+                priority=bug_rules.effective_priority(raised.priority),
+            ),
+            key=f"{project}:{target.key}:{report.id}",
+        )
     return ReportedBug(task=target.key, new=False, reports=len(reports))
 
 
@@ -303,7 +292,7 @@ async def report(
 ) -> ReportedBug:
     """Report a bug (46.1): attach one report to an open bug, or make one (with a link and a
     note when the bug it was last seen on is finished), raising its priority by the reports in
-    the window. A cancelled bug a fingerprint points at takes the report quietly."""
+    the window. A task or fingerprint that points at a cancelled bug is refused."""
     found_project = await ProjectRecords(records).require(project)
     rules = found_project.bugs
     tasks = TaskRecords(records)
@@ -317,37 +306,33 @@ async def report(
             return existing
         previous: Task | None = None
         target: Task | None = None
-        quiet = False
+        current_fp = (
+            await bug_records.fingerprint(project, request.fingerprint)
+            if request.fingerprint
+            else None
+        )
         if request.task is not None:
             given = await tasks.task(project, request.task)
             if given is None:
                 raise DoesNotExist(f"There is no task {request.task!r} in {project!r}")
             await _require_bug(records, project, given)
-            if given.state in (DONE, MERGED):
+            if given.state in ("done", "merged"):
                 previous = given
             else:
                 target = given
-        elif request.fingerprint:
-            current = await bug_records.fingerprint(project, request.fingerprint)
-            if current is not None:
-                pointed = await tasks.task(project, current.task)
-                if pointed is not None:
-                    if pointed.state == CANCELLED:
-                        target = pointed
-                        quiet = True
-                    elif pointed.state in (DONE, MERGED):
-                        previous = pointed
-                    else:
-                        target = pointed
+        elif request.fingerprint and current_fp is not None:
+            pointed = await tasks.task(project, current_fp.task)
+            if pointed is not None:
+                await _require_bug(records, project, pointed)
+                if pointed.state in ("done", "merged"):
+                    previous = pointed
+                else:
+                    target = pointed
         try:
             if target is not None:
-                return await _add_report(
-                    records, project, target, request, rules, clock=clock, quiet=quiet
-                )
+                return await _add_report(records, project, target, request, rules, clock=clock)
             feature = await _bugs_feature(records, project, found_project)
-            if previous is not None and request.title:
-                title = request.title
-            elif previous is not None:
+            if previous is not None:
                 title = previous.title
             else:
                 title = request.title or (
@@ -367,10 +352,9 @@ async def report(
                 hold=hold,
             )
             report = _bug_report(project, key, request, received=received)
-            batch: list[object] = [new_task, report]
+            batch: list[object] = []
             if request.fingerprint:
-                current = await bug_records.fingerprint(project, request.fingerprint)
-                round_no = (current.round + 1) if current is not None else 1
+                round_no = (current_fp.round + 1) if current_fp is not None else 1
                 batch.append(
                     BugFingerprint(
                         project=project,
@@ -379,6 +363,7 @@ async def report(
                         round=round_no,
                     )
                 )
+            batch.extend([new_task, report])
             if previous is not None:
                 links = LinkRecords(records)
                 url = f"udl:task/{project}/{previous.key}"
@@ -415,7 +400,7 @@ async def report(
                     reports=1,
                     priority=bug_rules.effective_priority(new_task.priority),
                 ),
-                key=new_task.id.hex,
+                key=f"{project}:{key}:{report.id}",
             )
             return ReportedBug(task=key, new=True, reports=1)
         except DuplicateKey:
@@ -425,11 +410,13 @@ async def report(
     )
 
 
-async def bugs(records: AppRecords, *, project: str, request: ListBugsRequest) -> Bugs:
+async def bugs(
+    records: AppRecords, *, project: str, request: ListBugsRequest, clock: Clock | None = None
+) -> Bugs:
     found_project = await ProjectRecords(records).require(project)
     rules = found_project.bugs
     all_tasks = await TaskRecords(records).tasks(project)
-    now = _now(None)
+    now = _now(clock)
     bug_records = BugRecords(records)
     all_reports = await bug_records.all(project)
     by_task: dict[str, list[BugReport]] = {}
@@ -449,14 +436,16 @@ async def bugs(records: AppRecords, *, project: str, request: ListBugsRequest) -
         if request.text and request.text.lower() not in (task.title + "\n" + task.spec).lower():
             continue
         reports = by_task.get(task.key, [])
-        shape = as_shape(Task, task)
+        shape = as_shape(TaskShape, task)
         found.append(
-            Bug(
-                **{name: getattr(shape, name) for name in Task.model_fields},
-                reports=len(reports),
-                reports_in_window=bug_rules.reports_in_window(reports, now=now, rules=rules),
-                first_seen=reports[0].received_at if reports else None,
-                last_seen=reports[-1].received_at if reports else None,
+            Bug.model_validate(
+                {
+                    **shape.model_dump(exclude={"points"}),
+                    "reports": len(reports),
+                    "reports_in_window": bug_rules.reports_in_window(reports, now=now, rules=rules),
+                    "first_seen": reports[0].received_at if reports else None,
+                    "last_seen": reports[-1].received_at if reports else None,
+                }
             )
         )
 
@@ -482,9 +471,7 @@ async def bugs(records: AppRecords, *, project: str, request: ListBugsRequest) -
     return Bugs(project=project, bugs=found)
 
 
-async def reports(
-    records: AppRecords, *, project: str, request: BugReportsRequest
-) -> BugReports:
+async def reports(records: AppRecords, *, project: str, request: BugReportsRequest) -> BugReports:
     tasks = TaskRecords(records)
     task = await tasks.task(project, request.task)
     if task is None:
@@ -517,6 +504,7 @@ async def merge(
     project: str,
     request: MergeBugsRequest,
     by: Principal,
+    clock: Clock | None = None,
 ) -> MergedBugs:
     tasks = TaskRecords(records)
     source = await tasks.task(project, request.source)
@@ -532,14 +520,14 @@ async def merge(
         )
     await _require_bug(records, project, source, allow_cancelled=True)
     await _require_bug(records, project, into)
-    if into.state in (DONE, MERGED):
+    if into.state in ("done", "merged"):
         raise NotAllowed(
             f"{into.key!r} is finished ({into.state})",
             hint="Merge into a bug that is still open.",
         )
     found_project = await ProjectRecords(records).require(project)
     rules = found_project.bugs
-    now = _now(None)
+    now = _now(clock)
     bug_records = BugRecords(records)
     source_reports = await bug_records.reports(project, source.key)
     into_reports = await bug_records.reports(project, into.key)
@@ -550,8 +538,8 @@ async def merge(
     )
     moved_fps = [one.model_copy(update={"task": into.key}) for one in fingerprints]
     moved_source: Task | None = None
-    if source.state != CANCELLED:
-        moved_source = move_task(source, CANCELLED, by=by)
+    if source.state != "cancelled":
+        moved_source = move_task(source, "cancelled", by=by)
     combined = [*into_reports, *source_reports]
     raised = bug_rules.priority_after_report(
         into.priority,
@@ -589,7 +577,7 @@ async def merge(
                 priority=bug_rules.effective_priority(raised),
                 previous=bug_rules.effective_priority(into.priority),
             ),
-            key=into.id.hex,
+            key=f"{project}:{into.key}:{raised}:{len(combined)}",
         )
     return MergedBugs(
         project=project,
@@ -605,6 +593,7 @@ async def move_report(
     project: str,
     request: MoveReportRequest,
     by: Principal,
+    clock: Clock | None = None,
 ) -> ReportedBug:
     bug_records = BugRecords(records)
     tasks = TaskRecords(records)
@@ -629,7 +618,7 @@ async def move_report(
         if target is None:
             raise DoesNotExist(f"There is no task {request.into!r} in {project!r}")
         await _require_bug(records, project, target)
-        if target.state in (DONE, MERGED):
+        if target.state in ("done", "merged"):
             raise NotAllowed(
                 f"{target.key!r} is finished ({target.state})",
                 hint="Move a report into a bug that is still open.",
@@ -641,7 +630,7 @@ async def move_report(
             )
         await records.save(found.model_copy(update={"task": target.key}))
         await _raise_priority(
-            records, project, target.id, found_project.bugs, now=_now(None), emit=True
+            records, project, target.id, found_project.bugs, now=_now(clock), emit=True
         )
         return ReportedBug(
             task=target.key,
@@ -663,7 +652,7 @@ async def move_report(
     moved = found.model_copy(update={"task": key})
     await records.save_all([new_task, moved])
     raised = await _raise_priority(
-        records, project, new_task.id, found_project.bugs, now=_now(None), emit=True
+        records, project, new_task.id, found_project.bugs, now=_now(clock), emit=True
     )
     if raised is not None:
         await _emit(
@@ -676,6 +665,6 @@ async def move_report(
                 reports=1,
                 priority=bug_rules.effective_priority(raised.priority),
             ),
-            key=new_task.id.hex,
+            key=f"{project}:{key}:{moved.id}",
         )
     return ReportedBug(task=key, new=True, reports=1)

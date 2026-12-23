@@ -427,11 +427,11 @@ class BugReport(Record):
 
 
 class BugFingerprint(Record):
-    """The bug a fault's fingerprint currently points at (46.1): one per project and
-    fingerprint, so two reports of the same fault arriving at once make one bug."""
+    """Where a fault's fingerprint points (46.1): the highest round per project and fingerprint
+    is the bug it points at, so two reports of the same fault arriving at once make one bug."""
 
     kind = "orch_bug_fingerprint"
-    indexed = ("project", "fingerprint", "task")
+    indexed = ("project", "fingerprint", "task", "round")
     unique = (("project", "fingerprint", "round"),)
 
     project: Name
