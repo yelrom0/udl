@@ -5,8 +5,7 @@
 
 People's web sign-in and account routes (32.4): password + TOTP (or a recovery code) sign-in,
 invitation acceptance, the account's password, second factor, sessions, personal tokens and
-passkeys. They are hub-only Starlette routes (the sign-in routes cannot need the API key), and
-a signed-in person who is not a hub admin may reach only these (closed by default).
+passkeys. They are hub-only Starlette routes (the sign-in routes cannot need the API key).
 """
 
 # System Imports
