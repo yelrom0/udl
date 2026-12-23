@@ -1,9 +1,11 @@
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetGeneratedLoads, loadGeneratedOnce } from "../generated/load";
+import type { GeneratedOperation, GeneratedPlugin, GeneratedUI } from "../generated/spec";
 import { forgetPluginsList } from "../plugins/list";
 import { onNavigate, routerNavigation } from "../plugins/navigation";
-import { registerPlugins, shellRegistry } from "../plugins/shell";
+import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/shell";
 import { BASE } from "../router";
 import { safeNext } from "../routes/login";
 import { routeTree } from "../routeTree.gen";
@@ -35,6 +37,7 @@ function pathOf(input: RequestInfo | URL): string {
 interface Call {
 	readonly method: string;
 	readonly path: string;
+	readonly query: URLSearchParams;
 	readonly body: unknown;
 }
 
@@ -45,6 +48,10 @@ function serve(handler: (call: Call) => Response | Promise<Response>): Call[] {
 		vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const method = (init?.method ?? "GET").toUpperCase();
 			const path = pathOf(input);
+			const query = new URL(
+				typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+				"http://localhost",
+			).searchParams;
 			let body: unknown = null;
 			if (typeof init?.body === "string") {
 				try {
@@ -53,7 +60,7 @@ function serve(handler: (call: Call) => Response | Promise<Response>): Call[] {
 					body = init.body;
 				}
 			}
-			const call = { method, path, body };
+			const call = { method, path, query, body };
 			calls.push(call);
 			return handler(call);
 		}),
@@ -110,6 +117,7 @@ function account(overrides: Partial<Account> = {}): Account {
 			"people",
 			"orch",
 		],
+		manages: [],
 		...overrides,
 	};
 }
@@ -151,6 +159,7 @@ beforeEach(() => {
 	setGenerated(null, null);
 	plugins.setState({ counts: {}, loaded: true, manifests: [], problems: [], errors: [] });
 	forgetPluginsList();
+	forgetGeneratedLoads();
 	shellRegistry.nav.length = 0;
 });
 
@@ -2039,6 +2048,691 @@ describe("the account page", () => {
 	});
 });
 
+describe("the hub's generated pages (32.10)", () => {
+	const HINTS = {
+		read_only: true,
+		destructive: false,
+		idempotent: true,
+		open_world: false,
+		admin: false,
+		mcp: true,
+	};
+
+	function op(
+		name: string,
+		title: string,
+		view: "list" | "form" = "form",
+		extra: Partial<GeneratedOperation> = {},
+	): GeneratedOperation {
+		return {
+			name,
+			title,
+			summary: "",
+			description: "",
+			hints: HINTS,
+			ui: { group: null, order: 0, view, icon: null, hidden: false, confirm_field: null },
+			method: null,
+			path: null,
+			request_schema: {},
+			response_schema: {},
+			...extra,
+		};
+	}
+
+	function page(
+		name: string,
+		title: string,
+		area: string | null,
+		needs: "read" | "admin" | undefined,
+		operations: readonly GeneratedOperation[],
+	): GeneratedPlugin {
+		return {
+			name,
+			kind: "udl.integrations",
+			title,
+			summary: "",
+			has_ui_plugin: false,
+			operations: [...operations],
+			settings: null,
+			accounts: null,
+			event_types: [],
+			area,
+			...(needs === undefined ? {} : { needs }),
+		};
+	}
+
+	function hubUI(): GeneratedUI {
+		return {
+			plugins: [
+				page("hub-members", "Members", "people", "read", [
+					op("list_users", "List users", "list", {
+						method: "GET",
+						path: "/hub/users",
+						request_schema: {
+							type: "object",
+							properties: {
+								workspace: {
+									anyOf: [{ type: "string" }, { type: "null" }],
+									title: "Workspace",
+									"x-udl-ui": {
+										widget: "workspace",
+										label: "Workspace",
+										placeholder: "default",
+										help: "Leave empty for every user on the hub (hub admins only).",
+									},
+								},
+							},
+						},
+						response_schema: {
+							type: "object",
+							properties: {
+								users: {
+									type: "array",
+									items: {
+										type: "object",
+										properties: {
+											handle: { type: "string", title: "Handle" },
+											display_name: { type: "string", title: "Name" },
+										},
+									},
+								},
+							},
+						},
+					}),
+					op("set_membership", "Set membership"),
+					op("remove_member", "Remove member"),
+				]),
+				page("hub-invitations", "Invitations", "people", "admin", [
+					op("invite_user", "Invite a person"),
+					op("list_invites", "List invitations", "list"),
+					op("revoke_invite", "Revoke an invitation"),
+				]),
+				page("hub-tokens", "Tokens", null, "read", [
+					op("list_tokens", "List tokens", "list", {
+						method: "GET",
+						path: "/hub/tokens",
+						response_schema: {
+							type: "object",
+							properties: {
+								tokens: {
+									type: "array",
+									items: {
+										type: "object",
+										properties: { id: { type: "string" }, name: { type: "string" } },
+									},
+								},
+							},
+						},
+					}),
+					op("create_token", "Create a token", "form", {
+						method: "POST",
+						path: "/hub/tokens",
+						request_schema: {
+							type: "object",
+							properties: {
+								name: { type: "string", title: "Name", "x-udl-ui": { label: "Name" } },
+								workspaces: {
+									anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }],
+									title: "Workspaces",
+									"x-udl-ui": {
+										widget: "workspaces",
+										label: "Workspaces",
+										help: "Leave empty for all your workspaces.",
+									},
+								},
+							},
+						},
+						response_schema: {
+							type: "object",
+							properties: {
+								token: { type: "string", title: "Token" },
+								access_token: {
+									type: "object",
+									properties: { id: { type: "string" }, name: { type: "string" } },
+								},
+							},
+						},
+					}),
+					op("revoke_token", "Revoke a token"),
+					op("list_my_sessions", "List sessions", "list"),
+					op("revoke_session", "End a session"),
+					op("list_oauth_grants", "List OAuth grants", "list"),
+					op("revoke_oauth_grant", "Revoke an OAuth grant"),
+				]),
+				page("hub-admin", "Hub", "hub", "admin", [
+					op("get_user", "Get a user"),
+					op("disable_user", "Disable a user"),
+					op("enable_user", "Enable a user"),
+					op("set_hub_admin", "Make a hub admin"),
+					op("list_oauth_clients", "List OAuth programs", "list"),
+					op("set_oauth_client", "Approve or refuse a program"),
+					op("delete_oauth_client", "Delete a program"),
+				]),
+			],
+		};
+	}
+
+	function installHubUI(): void {
+		const ui = hubUI();
+		setGenerated(ui, null);
+		registerGenerated(ui);
+	}
+
+	function hubAccount(overrides: Partial<Account> = {}) {
+		return serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account(overrides));
+			}
+			return answer(200, EMPTY);
+		});
+	}
+
+	it("waits for the generated pages before landing a person on one after signing in", async () => {
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let signedIn = false;
+		const ui = hubUI();
+		const calls = serve(async (call) => {
+			if (call.path === "/ui/generated.json") {
+				await gate;
+				return answer(200, ui);
+			}
+			if (call.path === "/ui/plugins.json") {
+				return answer(200, { plugins: [], problems: [] });
+			}
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["people"], manages: [] }));
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		void loadGeneratedOnce();
+		const router = draw("/ui/login");
+
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		await waitFor(() =>
+			expect(calls.some((call) => call.path === "/ui/generated.json")).toBe(true),
+		);
+		expect(router.state.location.pathname).not.toMatch(/\/p\/hub-members\/?$/);
+		release();
+		await waitFor(() => expect(router.state.location.pathname).toMatch(/\/p\/hub-members\/?$/));
+		expect(await screen.findByRole("heading", { name: "Members" })).toBeTruthy();
+	});
+
+	it("lands a person on Account when the generated pages cannot be read", async () => {
+		let signedIn = false;
+		serve((call) => {
+			if (call.path === "/ui/generated.json") {
+				return answer(500, { message: "down" });
+			}
+			if (call.path === "/ui/plugins.json") {
+				return answer(200, { plugins: [], problems: [] });
+			}
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["people"], manages: [] }));
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		void loadGeneratedOnce();
+		const router = draw("/ui/login");
+
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		await waitFor(() => expect(router.state.location.pathname.endsWith("/account")).toBe(true));
+	});
+
+	it("gives a guest the open tokens page and Account, and refuses the members page", async () => {
+		installHubUI();
+		hubAccount({ reads: [], manages: [] });
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Tokens" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+		expect(screen.queryByRole("link", { name: "Members" })).toBeNull();
+		expect(screen.queryByRole("link", { name: "Invitations" })).toBeNull();
+		expect(screen.queryByRole("link", { name: "Hub" })).toBeNull();
+	});
+
+	it("opens the tokens page for a guest, since it reads no area of its own", async () => {
+		installHubUI();
+		hubAccount({ reads: [], manages: [] });
+		draw("/ui/p/hub-tokens/");
+		expect(await screen.findByRole("heading", { name: "Tokens" })).toBeTruthy();
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
+	});
+
+	it("shows a member Members and Tokens, and refuses Invitations and the Hub page", async () => {
+		installHubUI();
+		hubAccount({ reads: ["people"], manages: [] });
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByRole("heading", { name: "Members" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Tokens" })).toBeTruthy();
+		expect(screen.queryByRole("link", { name: "Invitations" })).toBeNull();
+		expect(screen.queryByRole("link", { name: "Hub" })).toBeNull();
+		cleanup();
+		draw("/ui/p/hub-invitations/");
+		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
+		cleanup();
+		draw("/ui/p/hub-admin/");
+		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
+	});
+
+	it("shows an admin Invitations too, through manages, but not the Hub page", async () => {
+		installHubUI();
+		hubAccount({ reads: ["people", "hub"], manages: ["people"] });
+		draw("/ui/p/hub-invitations/");
+		expect(await screen.findByRole("heading", { name: "Invitations" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Members" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Tokens" })).toBeTruthy();
+		expect(screen.queryByRole("link", { name: "Hub" })).toBeNull();
+		cleanup();
+		draw("/ui/p/hub-admin/");
+		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
+	});
+
+	it("shows a workspace owner the same pages as an admin", async () => {
+		installHubUI();
+		hubAccount({
+			user: { ...account().user, default_workspace: "default" },
+			memberships: [{ workspace: "default", role: "owner" }],
+			reads: ["downloads", "people", "orch"],
+			manages: ["downloads", "people", "orch"],
+		});
+		draw("/ui/p/hub-invitations/");
+		expect(await screen.findByRole("heading", { name: "Invitations" })).toBeTruthy();
+		expect(screen.queryByRole("link", { name: "Hub" })).toBeNull();
+	});
+
+	it("shows a hub admin all four pages, the Hub page included", async () => {
+		installHubUI();
+		hubAccount({
+			user: { ...account().user, hub_admin: true },
+			reads: ["people", "hub"],
+			manages: ["people", "hub"],
+		});
+		draw("/ui/p/hub-admin/");
+		expect(await screen.findByRole("heading", { name: "Hub" })).toBeTruthy();
+		for (const name of ["Members", "Invitations", "Tokens", "Hub", "Account"]) {
+			expect(screen.getByRole("link", { name })).toBeTruthy();
+		}
+	});
+
+	it("shows the API key's owner every page", async () => {
+		installHubUI();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account") {
+				return answer(401, { message: "no" });
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		usePeople.setState({ available: true, viewer: "key", hubAdmin: false });
+		draw("/ui/p/hub-invitations/");
+		expect(await screen.findByRole("heading", { name: "Invitations" })).toBeTruthy();
+		for (const name of ["Members", "Invitations", "Tokens", "Hub"]) {
+			expect(screen.getByRole("link", { name })).toBeTruthy();
+		}
+	});
+
+	it("lands a person who only manages people on the invitations page", async () => {
+		installHubUI();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: [], manages: ["people"] }));
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		const router = draw("/ui/login");
+		await waitFor(() => expect(router.state.location.pathname).toMatch(/\/p\/hub-invitations\/?$/));
+		expect(await screen.findByRole("heading", { name: "Invitations" })).toBeTruthy();
+	});
+
+	it("shows a new token once in the result and keeps it out of the list, the store and the address", async () => {
+		installHubUI();
+		const secret = "udl_pat_supersecret123";
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ reads: ["people"] }));
+			}
+			if (call.path === "/hub/tokens" && call.method === "POST") {
+				return answer(201, {
+					token: secret,
+					access_token: { id: "t1", name: "laptop-cli" },
+				});
+			}
+			if (call.path === "/hub/tokens" && call.method === "GET") {
+				return answer(200, {
+					tokens: [{ id: "t1", name: "laptop-cli", prefix: "udl_pat_12345678" }],
+				});
+			}
+			return answer(200, {});
+		});
+		draw("/ui/p/hub-tokens/");
+		expect(await screen.findByText("laptop-cli")).toBeTruthy();
+		const name = await screen.findByLabelText("Name");
+		fireEvent.change(name, { target: { value: "laptop-cli" } });
+		const card = name.closest("article");
+		expect(card).not.toBeNull();
+		fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Run" }));
+		expect(await screen.findByText(new RegExp(secret))).toBeTruthy();
+		expect(calls.some((call) => call.path === "/hub/tokens" && call.method === "POST")).toBe(true);
+		expect(JSON.stringify(localStorage)).not.toContain(secret);
+		expect(window.location.href).not.toContain(secret);
+		cleanup();
+		draw("/ui/p/hub-tokens/");
+		expect(await screen.findByText("laptop-cli")).toBeTruthy();
+		expect(screen.queryByText(new RegExp(secret))).toBeNull();
+	});
+
+	it("shows a member their own workspace's people without a refusal", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: [] }));
+			}
+			if (call.path === "/hub/users" && call.method === "GET") {
+				expect(call.query.get("workspace")).toBe("default");
+				return answer(200, { users: [{ handle: "bob", display_name: "Bob" }] });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("Bob")).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
+		expect(screen.getByLabelText("Workspace")).toHaveProperty("tagName", "SELECT");
+		expect(
+			calls.some((call) => call.path === "/hub/users" && call.query.get("workspace") === "default"),
+		).toBe(true);
+	});
+
+	it("lets a person with two workspaces switch the workspace the list shows", async () => {
+		installHubUI();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						user: { ...account().user, default_workspace: "alpha" },
+						memberships: [
+							{ workspace: "alpha", role: "member" },
+							{ workspace: "beta", role: "member" },
+						],
+						reads: ["people"],
+						manages: [],
+					}),
+				);
+			}
+			if (call.path === "/hub/users" && call.method === "GET") {
+				const workspace = call.query.get("workspace");
+				return answer(200, {
+					users: [
+						workspace === "beta"
+							? { handle: "carol", display_name: "Carol" }
+							: { handle: "bob", display_name: "Bob" },
+					],
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("Bob")).toBeTruthy();
+		const workspace = screen.getByLabelText("Workspace") as HTMLSelectElement;
+		expect(workspace.value).toBe("alpha");
+		expect([...workspace.options].map((option) => option.value)).toEqual(["alpha", "beta"]);
+		fireEvent.change(workspace, { target: { value: "beta" } });
+		fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+		expect(await screen.findByText("Carol")).toBeTruthy();
+		expect(screen.queryByText("Bob")).toBeNull();
+	});
+
+	it("asks for the first membership when the default workspace is no longer one of them", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						user: { ...account().user, default_workspace: "a" },
+						memberships: [{ workspace: "b", role: "member" }],
+						reads: ["people"],
+						manages: [],
+					}),
+				);
+			}
+			if (call.path === "/hub/users" && call.method === "GET") {
+				expect(call.query.get("workspace")).toBe("b");
+				return answer(200, { users: [{ handle: "bob", display_name: "Bob" }] });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("Bob")).toBeTruthy();
+		const workspace = screen.getByLabelText("Workspace") as HTMLSelectElement;
+		expect(workspace.value).toBe("b");
+		expect([...workspace.options].map((option) => option.value)).toEqual(["b"]);
+		expect(
+			calls.some((call) => call.path === "/hub/users" && call.query.get("workspace") === "b"),
+		).toBe(true);
+	});
+
+	it("lets a hub admin empty the workspace field for the whole hub", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						user: { ...account().user, hub_admin: true },
+						reads: ["people", "hub"],
+						manages: ["people", "hub"],
+					}),
+				);
+			}
+			if (call.path === "/hub/users" && call.method === "GET") {
+				const workspace = call.query.get("workspace");
+				return answer(200, {
+					users:
+						workspace === null
+							? [{ handle: "everyone", display_name: "Everyone" }]
+							: [{ handle: "bob", display_name: "Bob" }],
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("Bob")).toBeTruthy();
+		const workspace = screen.getByLabelText("Workspace") as HTMLInputElement;
+		expect(workspace.tagName).toBe("INPUT");
+		expect(workspace.value).toBe("default");
+		fireEvent.change(workspace, { target: { value: "" } });
+		fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+		expect(await screen.findByText("Everyone")).toBeTruthy();
+		const last = calls.filter((call) => call.path === "/hub/users").at(-1);
+		expect(last?.query.has("workspace")).toBe(false);
+	});
+
+	it("gives the API key a text workspace field starting at default that can be emptied", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account") {
+				return answer(401, { message: "no" });
+			}
+			if (call.path === "/hub/users" && call.method === "GET") {
+				return answer(200, { users: [{ handle: "all", display_name: "All" }] });
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		usePeople.setState({ available: true, viewer: "key", hubAdmin: false });
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("All")).toBeTruthy();
+		const workspace = screen.getByLabelText("Workspace") as HTMLInputElement;
+		expect(workspace.value).toBe("default");
+		expect(
+			calls.some((call) => call.path === "/hub/users" && call.query.get("workspace") === "default"),
+		).toBe(true);
+		fireEvent.change(workspace, { target: { value: "" } });
+		fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+		await waitFor(() => expect(calls.filter((call) => call.path === "/hub/users")).toHaveLength(2));
+		expect(
+			calls
+				.filter((call) => call.path === "/hub/users")
+				.at(-1)
+				?.query.has("workspace"),
+		).toBe(false);
+	});
+
+	it("makes a token from the generated page with one workspace ticked and sends it", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						user: { ...account().user, default_workspace: "alpha" },
+						memberships: [
+							{ workspace: "alpha", role: "member" },
+							{ workspace: "beta", role: "member" },
+						],
+						reads: [],
+						manages: [],
+					}),
+				);
+			}
+			if (call.path === "/hub/tokens" && call.method === "POST") {
+				return answer(201, {
+					token: "udl_pat_secret",
+					access_token: { id: "t1", name: "laptop-cli" },
+				});
+			}
+			if (call.path === "/hub/tokens" && call.method === "GET") {
+				return answer(200, { tokens: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-tokens/");
+		const name = await screen.findByLabelText("Name");
+		fireEvent.change(name, { target: { value: "laptop-cli" } });
+		const card = name.closest("article") as HTMLElement;
+		fireEvent.click(within(card).getByRole("checkbox", { name: "beta" }));
+		fireEvent.click(within(card).getByRole("button", { name: "Run" }));
+		await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
+		expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+			name: "laptop-cli",
+			workspaces: ["beta"],
+		});
+	});
+
+	it("makes a token from the generated page with no workspace ticked and leaves the field out", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						user: { ...account().user, default_workspace: "alpha" },
+						memberships: [
+							{ workspace: "alpha", role: "member" },
+							{ workspace: "beta", role: "member" },
+						],
+						reads: [],
+						manages: [],
+					}),
+				);
+			}
+			if (call.path === "/hub/tokens" && call.method === "POST") {
+				return answer(201, {
+					token: "udl_pat_secret",
+					access_token: { id: "t1", name: "laptop-cli" },
+				});
+			}
+			if (call.path === "/hub/tokens" && call.method === "GET") {
+				return answer(200, { tokens: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-tokens/");
+		const name = await screen.findByLabelText("Name");
+		fireEvent.change(name, { target: { value: "laptop-cli" } });
+		const card = name.closest("article") as HTMLElement;
+		fireEvent.click(within(card).getByRole("button", { name: "Run" }));
+		await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
+		const body = calls.find((call) => call.method === "POST")?.body as Record<string, unknown>;
+		expect(body).toEqual({ name: "laptop-cli" });
+		expect("workspaces" in body).toBe(false);
+	});
+});
 function fakeAssign() {
 	const assign = vi.fn();
 	vi.spyOn(window, "location", "get").mockReturnValue({

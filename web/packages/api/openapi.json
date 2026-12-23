@@ -3103,14 +3103,24 @@
               }
             ],
             "description": "When it stops working (default: 90 days).",
-            "title": "Expires At"
+            "title": "Expires At",
+            "x-udl-ui": {
+              "help": "When it stops working (default: 90 days).",
+              "label": "Expires",
+              "widget": "datetime"
+            }
           },
           "name": {
             "description": "A name for the token.",
             "maxLength": 100,
             "minLength": 1,
             "title": "Name",
-            "type": "string"
+            "type": "string",
+            "x-udl-ui": {
+              "help": "A name for the token.",
+              "label": "Name",
+              "placeholder": "e.g. laptop-cli"
+            }
           },
           "scopes": {
             "description": "What it may do.",
@@ -3118,7 +3128,11 @@
               "$ref": "#/components/schemas/TokenScope"
             },
             "title": "Scopes",
-            "type": "array"
+            "type": "array",
+            "x-udl-ui": {
+              "label": "Scopes",
+              "widget": "multiselect"
+            }
           },
           "user": {
             "anyOf": [
@@ -3129,7 +3143,12 @@
                 "type": "null"
               }
             ],
-            "description": "Another user (a hub admin only; default: yourself)."
+            "description": "Another user (a hub admin only; default: yourself).",
+            "x-udl-ui": {
+              "advanced": true,
+              "help": "Another user (hub admins only; leave empty for yourself).",
+              "label": "User"
+            }
           },
           "workspaces": {
             "anyOf": [
@@ -3144,7 +3163,12 @@
               }
             ],
             "description": "The workspaces it may be used in (None: all of its user's).",
-            "title": "Workspaces"
+            "title": "Workspaces",
+            "x-udl-ui": {
+              "help": "Leave empty for all your workspaces.",
+              "label": "Workspaces",
+              "widget": "workspaces"
+            }
           }
         },
         "required": [
@@ -7533,22 +7557,42 @@
             "maxLength": 320,
             "minLength": 1,
             "title": "Email",
-            "type": "string"
+            "type": "string",
+            "x-udl-ui": {
+              "label": "Email address",
+              "placeholder": "name@example.com"
+            }
           },
           "hub_admin": {
             "default": false,
             "description": "Whether they become a hub admin.",
             "title": "Hub Admin",
-            "type": "boolean"
+            "type": "boolean",
+            "x-udl-ui": {
+              "advanced": true,
+              "help": "Give them admin rights over the whole hub.",
+              "label": "Hub admin",
+              "widget": "switch"
+            }
           },
           "role": {
             "$ref": "#/components/schemas/Role",
             "default": "member",
-            "description": "Their role in the workspace."
+            "description": "Their role in the workspace.",
+            "x-udl-ui": {
+              "label": "Role",
+              "widget": "select"
+            }
           },
           "workspace": {
             "$ref": "#/components/schemas/WorkspaceName",
-            "description": "The workspace to invite them to."
+            "description": "The workspace to invite them to.",
+            "x-udl-ui": {
+              "help": "The workspace they are invited to join.",
+              "label": "Workspace",
+              "placeholder": "default",
+              "widget": "workspace"
+            }
           }
         },
         "required": [
@@ -9419,6 +9463,230 @@
         ],
         "title": "NoteKind",
         "type": "string"
+      },
+      "OAuthClientDeleted": {
+        "additionalProperties": false,
+        "description": "Whether an OAuth client was deleted.",
+        "properties": {
+          "deleted": {
+            "description": "True when the client existed and was deleted.",
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "OAuthClientDeleted",
+        "type": "object"
+      },
+      "OAuthClientList": {
+        "additionalProperties": false,
+        "description": "Every OAuth client on the hub.",
+        "properties": {
+          "clients": {
+            "description": "The clients, by id.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthClientSummary"
+            },
+            "title": "Clients",
+            "type": "array"
+          }
+        },
+        "required": [
+          "clients"
+        ],
+        "title": "OAuthClientList",
+        "type": "object"
+      },
+      "OAuthClientSource": {
+        "description": "Where an OAuth client's metadata came from.",
+        "enum": [
+          "document",
+          "registered"
+        ],
+        "title": "OAuthClientSource",
+        "type": "string"
+      },
+      "OAuthClientSummary": {
+        "additionalProperties": false,
+        "description": "One OAuth client on the hub.",
+        "properties": {
+          "approved": {
+            "description": "Whether an admin has allowed it.",
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "client_id": {
+            "description": "The client's id.",
+            "title": "Client Id",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "When udl first saw it.",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it was last used.",
+            "title": "Last Used At"
+          },
+          "name": {
+            "default": "",
+            "description": "The client's name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "redirect_uris": {
+            "description": "Its redirect addresses.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Redirect Uris",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/OAuthClientSource",
+            "description": "Where its metadata came from."
+          }
+        },
+        "required": [
+          "client_id",
+          "redirect_uris",
+          "source",
+          "approved",
+          "created_at"
+        ],
+        "title": "OAuthClientSummary",
+        "type": "object"
+      },
+      "OAuthGrantList": {
+        "additionalProperties": false,
+        "description": "The caller's OAuth grants.",
+        "properties": {
+          "grants": {
+            "description": "The grants, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthGrantSummary"
+            },
+            "title": "Grants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "grants"
+        ],
+        "title": "OAuthGrantList",
+        "type": "object"
+      },
+      "OAuthGrantRevoked": {
+        "additionalProperties": false,
+        "description": "Whether an OAuth grant was revoked.",
+        "properties": {
+          "revoked": {
+            "description": "True when the grant existed and was revoked.",
+            "title": "Revoked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "title": "OAuthGrantRevoked",
+        "type": "object"
+      },
+      "OAuthGrantSummary": {
+        "additionalProperties": false,
+        "description": "One OAuth grant (never its token hashes).",
+        "properties": {
+          "access_expires_at": {
+            "description": "When the access token expires.",
+            "format": "date-time",
+            "title": "Access Expires At",
+            "type": "string"
+          },
+          "client_id": {
+            "description": "The OAuth client's id.",
+            "title": "Client Id",
+            "type": "string"
+          },
+          "client_name": {
+            "default": "",
+            "description": "The client's name.",
+            "title": "Client Name",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "When it was granted.",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "description": "The grant's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it was last used.",
+            "title": "Last Used At"
+          },
+          "refresh_expires_at": {
+            "description": "When the refresh token expires.",
+            "format": "date-time",
+            "title": "Refresh Expires At",
+            "type": "string"
+          },
+          "resource": {
+            "description": "The MCP address the grant is for.",
+            "title": "Resource",
+            "type": "string"
+          },
+          "scopes": {
+            "description": "What the program may do.",
+            "items": {
+              "$ref": "#/components/schemas/TokenScope"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace the grant is for."
+          }
+        },
+        "required": [
+          "id",
+          "client_id",
+          "workspace",
+          "scopes",
+          "resource",
+          "created_at",
+          "access_expires_at",
+          "refresh_expires_at"
+        ],
+        "title": "OAuthGrantSummary",
+        "type": "object"
       },
       "OAuthRegistration": {
         "description": "How a stranger may register an OAuth client on this hub.",
@@ -14547,7 +14815,11 @@
           "hub_admin": {
             "description": "Whether they are a hub admin.",
             "title": "Hub Admin",
-            "type": "boolean"
+            "type": "boolean",
+            "x-udl-ui": {
+              "label": "Hub admin",
+              "widget": "switch"
+            }
           }
         },
         "required": [
@@ -14561,11 +14833,20 @@
         "properties": {
           "role": {
             "$ref": "#/components/schemas/Role",
-            "description": "The role to give them."
+            "description": "The role to give them.",
+            "x-udl-ui": {
+              "label": "Role",
+              "widget": "select"
+            }
           },
           "workspace": {
             "$ref": "#/components/schemas/WorkspaceName",
-            "description": "The workspace."
+            "description": "The workspace.",
+            "x-udl-ui": {
+              "label": "Workspace",
+              "placeholder": "default",
+              "widget": "workspace"
+            }
           }
         },
         "required": [
@@ -14573,6 +14854,38 @@
           "role"
         ],
         "title": "SetMembershipRequestBody",
+        "type": "object"
+      },
+      "SetOAuthClientRequest": {
+        "additionalProperties": false,
+        "description": "Approve or refuse an OAuth client.",
+        "properties": {
+          "approved": {
+            "description": "True to allow the program; False refuses it and deletes its grants.",
+            "title": "Approved",
+            "type": "boolean",
+            "x-udl-ui": {
+              "help": "Allow the program; turning it off refuses it and deletes its grants.",
+              "label": "Approved",
+              "widget": "switch"
+            }
+          },
+          "client_id": {
+            "description": "The client's id.",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Client Id",
+            "type": "string",
+            "x-udl-ui": {
+              "label": "Client ID"
+            }
+          }
+        },
+        "required": [
+          "client_id",
+          "approved"
+        ],
+        "title": "SetOAuthClientRequest",
         "type": "object"
       },
       "SetProjectRequest": {
@@ -22840,7 +23153,13 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/WorkspaceName",
-              "description": "The workspace to list invitations of."
+              "description": "The workspace to list invitations of.",
+              "x-udl-ui": {
+                "help": "The workspace whose invitations to list.",
+                "label": "Workspace",
+                "placeholder": "default",
+                "widget": "workspace"
+              }
             }
           }
         ],
@@ -23046,7 +23365,12 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/WorkspaceName",
-              "description": "The workspace the invitation is for."
+              "description": "The workspace the invitation is for.",
+              "x-udl-ui": {
+                "label": "Workspace",
+                "placeholder": "default",
+                "widget": "workspace"
+              }
             }
           }
         ],
@@ -23232,7 +23556,12 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/WorkspaceName",
-              "description": "The workspace."
+              "description": "The workspace.",
+              "x-udl-ui": {
+                "label": "Workspace",
+                "placeholder": "default",
+                "widget": "workspace"
+              }
             }
           }
         ],
@@ -23421,6 +23750,459 @@
           }
         ],
         "summary": "Give a user a role",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/oauth/clients": {
+      "delete": {
+        "description": "Delete an OAuth client and every grant it has (hub.admin only).",
+        "operationId": "delete_oauth_client",
+        "parameters": [
+          {
+            "description": "The client's id.",
+            "in": "query",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "description": "The client's id.",
+              "maxLength": 2048,
+              "minLength": 1,
+              "title": "Client Id",
+              "type": "string",
+              "x-udl-ui": {
+                "label": "Client ID"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete an OAuth client",
+        "tags": [
+          "hub"
+        ]
+      },
+      "get": {
+        "description": "Every OAuth client on the hub, by id (hub.admin only).",
+        "operationId": "list_oauth_clients",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List the hub's OAuth clients",
+        "tags": [
+          "hub"
+        ]
+      },
+      "patch": {
+        "description": "Allow an OAuth program that waits for an admin, or take that back and delete its grants (hub.admin only).",
+        "operationId": "set_oauth_client",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOAuthClientRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Approve or refuse an OAuth client",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/oauth/grants": {
+      "get": {
+        "description": "The OAuth programs you have allowed, newest first.",
+        "operationId": "list_oauth_grants",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthGrantList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List your OAuth grants",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/oauth/grants/{grant_id}": {
+      "delete": {
+        "description": "Revoke one of your OAuth grants so its tokens stop working.",
+        "operationId": "revoke_oauth_grant",
+        "parameters": [
+          {
+            "description": "The grant's id.",
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "description": "The grant's id.",
+              "format": "uuid",
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthGrantRevoked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Revoke an OAuth grant",
         "tags": [
           "hub"
         ]
@@ -23701,7 +24483,12 @@
                 }
               ],
               "description": "Another user (a hub admin only; default: yourself).",
-              "title": "User"
+              "title": "User",
+              "x-udl-ui": {
+                "advanced": true,
+                "help": "Another user (hub admins only; leave empty for yourself).",
+                "label": "User"
+              }
             }
           }
         ],
@@ -23915,7 +24702,11 @@
                 }
               ],
               "description": "The user it belongs to (a hub admin only).",
-              "title": "User"
+              "title": "User",
+              "x-udl-ui": {
+                "advanced": true,
+                "label": "User"
+              }
             }
           }
         ],
@@ -24022,7 +24813,13 @@
                 }
               ],
               "description": "The workspace to list members of (None: every hub user).",
-              "title": "Workspace"
+              "title": "Workspace",
+              "x-udl-ui": {
+                "help": "Leave empty for every user on the hub (hub admins only).",
+                "label": "Workspace",
+                "placeholder": "default",
+                "widget": "workspace"
+              }
             }
           }
         ],

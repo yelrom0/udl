@@ -344,6 +344,8 @@ export interface FieldWidgetProps {
 	readonly field: FieldSpec;
 	readonly value: JsonValue | undefined;
 	readonly onChange: (value: JsonValue) => void;
+	/** The field was cleared: take it out of the value, rather than send it as null. */
+	readonly onClear: () => void;
 	readonly disabled: boolean;
 	readonly invalid: boolean;
 }
