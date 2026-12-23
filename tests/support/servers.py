@@ -71,7 +71,7 @@ class Server:
 
 
 POSTGRES: Final = Server(
-    image="postgres:18-alpine",
+    image="postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5",
     port=5432,
     url=lambda address: f"postgresql://udl:udl@{address}/postgres",
     env={"POSTGRES_USER": "udl", "POSTGRES_PASSWORD": "udl"},
@@ -81,7 +81,7 @@ POSTGRES: Final = Server(
     options=("--tmpfs", "/var/lib/postgresql:rw,size=1g"),
 )
 MONGODB: Final = Server(
-    image="mongo:8",
+    image="mongo:8@sha256:34be06c7f5c32c92e765027e9a06b6dd7765906e724a809e3e988155695bf236",
     port=27017,
     url=lambda address: f"mongodb://{address}",
     # Each collection and index is a file MongoDB keeps open, and every test makes a database of
