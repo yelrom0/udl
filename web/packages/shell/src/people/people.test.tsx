@@ -2358,7 +2358,7 @@ describe("allowing a program to connect", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
 		expect(await screen.findByRole("alert")).toHaveProperty(
 			"textContent",
-			"This authorization request is no longer valid",
+			"This authorization request is no longer valid (Start the sign-in again from the program.)",
 		);
 		expect(screen.queryByRole("button")).toBeNull();
 	});
@@ -2631,7 +2631,10 @@ describe("the device sign-in page", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
 		const alert = await screen.findByRole("alert");
 		const field = screen.getByLabelText("Code") as HTMLInputElement;
-		expect(alert).toHaveProperty("textContent", "This device code is not valid or has expired");
+		expect(alert).toHaveProperty(
+			"textContent",
+			"This device code is not valid or has expired (Run `udl login` again for a new code.)",
+		);
 		expect(field.value).toBe("");
 		expect(alert.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
