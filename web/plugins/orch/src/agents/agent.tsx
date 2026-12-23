@@ -126,6 +126,9 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 								{switchedNote(info.current_model, agent.model, info.outages)}
 							</span>
 						)}
+						{agent.fallbacks.length > 0 && (
+							<span className="text-xs opacity-70">{`Fallbacks: ${agent.fallbacks.join(", ")}`}</span>
+						)}
 						<span className="text-xs opacity-60">{`reports to ${whereOf(agents, agent.name)}`}</span>
 					</div>
 					<div className="flex flex-wrap gap-2">

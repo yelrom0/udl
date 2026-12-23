@@ -34,6 +34,7 @@ from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginFailed
 from udl.hosts.shell import HostShell
 from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
+from udl.people.records import ProjectRole
 from udl.plugins.apps.base import AppContext, AppEvents, AppRecords
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch.agents import Agent as AgentShape
@@ -51,6 +52,7 @@ from udl.plugins.apps.orch.records import (
     FeatureRecords,
     ModelOutageRecords,
     Project,
+    ProjectMember,
     ProjectRecords,
     QuestionRecords,
     SessionEvent,
@@ -903,6 +905,82 @@ async def test_a_person_clears_an_outage_to_try_the_first_model_again(
     finally:
         current_principal.reset(token)
     assert await outages.outage(AGENT, "one") is not None
+
+
+async def test_clearing_an_outage_wakes_a_session_waiting_for_its_model(
+    service: UDLService,
+) -> None:
+    clock = FakeClock()
+    until = clock.now() + timedelta(hours=2)
+    SCRIPT["one"] = [limit_turn(until)]
+    SCRIPT["two"] = [limit_turn(until)]
+
+    await run_ticks(service, clock, ticks=6)
+    sessions = await sessions_of(service)
+    assert [one.model for one in sessions] == ["one", "two"]
+    assert sessions[1].state is SessionState.LIMITED
+    assert sessions[1].limited_until is not None
+    assert len(PROMPTS) == 2
+
+    cleared = cast(
+        AgentInfo, await service.call("orch_clear_outage", {"name": AGENT, "model": "two"})
+    )
+    assert all(one.model != "two" for one in cleared.outages)
+    SCRIPT["two"] = [done_turn("woke")]
+    await run_ticks(service, clock, ticks=4, step=timedelta(seconds=31))
+
+    assert len(PROMPTS) >= 3
+    assert PROMPTS[-1][0] == "two"
+
+
+async def test_clearing_a_model_the_agent_does_not_have_is_refused(service: UDLService) -> None:
+    with pytest.raises(ConfigError, match="not one of"):
+        await service.call("orch_clear_outage", {"name": AGENT, "model": "nope"})
+
+
+async def test_a_model_ask_appears_only_in_projects_the_agent_has_a_task_in(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    await ProjectRecords(records).save_project(Project(name="other", title="Other"))
+    now = datetime.now(UTC)
+    until = now + timedelta(hours=8)
+    outages = ModelOutageRecords(records)
+    await outages.record(AGENT, "one", until=until, why="out", since=now)
+    await outages.record(AGENT, "two", until=until, why="out", since=now)
+
+    in_udl = cast(Inbox, await service.call("orch_inbox", {"project": "udl"}))
+    assert any(one.agent == AGENT for one in in_udl.actions)
+    in_other = cast(Inbox, await service.call("orch_inbox", {"project": "other"}))
+    assert all(one.agent != AGENT for one in in_other.actions)
+
+
+async def test_a_model_ask_for_an_agent_with_no_tasks_appears_in_its_owners_projects(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    await ProjectRecords(records).save_project(Project(name="other", title="Other"))
+    await AgentRecords(records).save_agent(
+        Agent(
+            name="idle",
+            title="Idle",
+            runner="fake",
+            host="local",
+            model="one",
+            owner="alice",
+            brief="Idle.",
+        )
+    )
+    await records.save(ProjectMember(project="other", user="alice", role=ProjectRole.CONTRIBUTOR))
+    now = datetime.now(UTC)
+    await ModelOutageRecords(records).record(
+        "idle", "one", until=now + timedelta(hours=8), why="out", since=now
+    )
+
+    in_other = cast(Inbox, await service.call("orch_inbox", {"project": "other"}))
+    assert any(one.agent == "idle" for one in in_other.actions)
+    in_udl = cast(Inbox, await service.call("orch_inbox", {"project": "udl"}))
+    assert all(one.agent != "idle" for one in in_udl.actions)
 
 
 async def test_inbox_says_when_every_model_is_out_and_asks_for_another_model_late(

@@ -2167,7 +2167,25 @@ class Orch(AppPlugin[OrchSettings]):
         found = await self._require_agent(request.name)
         await self._may_control_agent(found)
         model = request.model or found.model
-        await stored.ModelOutageRecords(self.records).clear(found.name, model)
+        if request.model and request.model not in [found.model, *found.fallbacks]:
+            raise ConfigError(
+                f"{request.model!r} is not one of {found.name}'s models",
+                hint="Clear a model the agent runs or one of its fallbacks.",
+            )
+        outages = stored.ModelOutageRecords(self.records)
+        cleared = await outages.clear(found.name, model)
+        if cleared:
+            sessions = stored.SessionRecords(self.records)
+            for session in await sessions.sessions(found.name):
+                if (
+                    session.state is SessionState.LIMITED
+                    and (session.model or found.model) == model
+                ):
+                    await sessions.save_session(
+                        session.model_copy(
+                            update={"state": SessionState.IDLE, "limited_until": None}
+                        )
+                    )
         await self._agent_changed(found.name)
         return await self._agent_info(found)
 
@@ -3623,10 +3641,28 @@ class Orch(AppPlugin[OrchSettings]):
         now = self.clock.now()
         actions = list(to_do.actions)
         owners = {one.name: one.owner for one in await stored.AgentRecords(self.records).agents()}
+        agent_projects: dict[str, set[str]] = {}
+        for task in await self.records.list(stored.Task, RecordQuery()):
+            if task.assignee:
+                agent_projects.setdefault(task.assignee, set()).add(task.project)
+        member_projects: dict[str, set[str]] = {}
+        for member in await self.records.list(stored.ProjectMember, RecordQuery()):
+            member_projects.setdefault(member.user, set()).add(member.project)
+
+        def asks_here(agent: str, owner: str | None) -> bool:
+            worked = agent_projects.get(agent)
+            if worked:
+                return project in worked
+            if owner is None or owner == "owner":
+                return True
+            handle = names.handle(owner) or owner
+            return project in member_projects.get(handle, set())
+
         for line in agents:
             if (
                 line.models_out_until is not None
                 and line.models_out_until - now > MODEL_OUT_ASK_AFTER
+                and asks_here(line.name, owners.get(line.name))
             ):
                 actions.append(
                     _model_action(project, line, line.models_out_until, owners.get(line.name))

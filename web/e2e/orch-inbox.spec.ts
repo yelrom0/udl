@@ -79,6 +79,7 @@ test("the inbox says when every model is out and draws a model ask without a tas
 						when: "now",
 						after: null,
 						task: null,
+						agent: "deepseek-a",
 						assignee: "user:daniel",
 					},
 				],
@@ -108,7 +109,10 @@ test("the inbox says when every model is out and draws a model ask without a tas
 	await expect(strip).toContainText(`All models out until ${new Date(until).toLocaleString()}`);
 	const actions = page.getByRole("region", { name: "To action" });
 	await expect(actions).toContainText("Choose another model for deepseek-a");
-	await expect(actions.getByRole("link", { name: /Choose another model/ })).toHaveCount(0);
+	await expect(actions.getByRole("link", { name: /Choose another model/ })).toHaveAttribute(
+		"href",
+		"/ui/p/orch/agents/deepseek-a",
+	);
 });
 
 test("the inbox answers a blocking question in one click, and it leaves (29.3)", async ({

@@ -58,6 +58,10 @@ function Column({
 		return sum + (size === null ? 0 : POINTS[size]);
 	}, 0);
 	const currentModel = agent.current_model || agent.model;
+	const note =
+		agent.current_model !== agent.model
+			? switchedNote(agent.current_model, agent.model, agent.outages)
+			: "";
 	const hours = hoursOf(points, progress, currentModel);
 	return (
 		<section
@@ -82,12 +86,12 @@ function Column({
 				<span className="font-medium text-sm">{agent.name}</span>
 				<span className="text-xs opacity-60">{agent.status}</span>
 			</div>
-			<p className="flex flex-wrap gap-1 text-xs opacity-70">
-				<span>{currentModel}</span>
-				{agent.current_model !== agent.model && (
-					<span>{switchedNote(agent.current_model, agent.model, agent.outages)}</span>
-				)}
-			</p>
+			{(currentModel !== "" || note !== "") && (
+				<p className="flex flex-wrap gap-1 text-xs opacity-70">
+					{currentModel !== "" && <span>{currentModel}</span>}
+					{note !== "" && <span>{note}</span>}
+				</p>
+			)}
 			<p className="text-xs opacity-70">
 				{hours === null ? `${points} points` : `${points} points · ${hours} h`}
 			</p>

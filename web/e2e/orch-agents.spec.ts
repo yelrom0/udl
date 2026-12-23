@@ -254,7 +254,9 @@ test("an agent's fallback models are edited on its page and kept in order (44.2)
 	await page.getByRole("button", { name: "Edit" }).click();
 	const form = page.getByRole("form", { name: `Edit ${agent}` });
 	await form.getByLabel("Fallback models").selectOption("sonnet");
+	await form.getByRole("button", { name: "Add fallback" }).click();
 	await form.getByLabel("Fallback models").selectOption("haiku");
+	await form.getByRole("button", { name: "Add fallback" }).click();
 	await form.getByRole("button", { name: "Save" }).click();
 	await expect(form).toHaveCount(0, { timeout: 15_000 });
 
@@ -281,6 +283,7 @@ test("an agent's page says its current model, what it switched from, and clears 
 	page,
 }, testInfo) => {
 	const { agent } = await seed(page, testInfo.project.name);
+	await call(page, "set_agent", { name: agent, model: "one" });
 	const until = "2026-12-24T08:00:00Z";
 	let switched = false;
 	let cleared = false;

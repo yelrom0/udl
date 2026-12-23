@@ -716,6 +716,25 @@ describe("an agent's page: the rest of what a person may do (29.6)", () => {
 		expect(screen.getByText("instead of one")).toBeTruthy();
 	});
 
+	it("shows its fallback models on its page", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_get_agent") {
+				const base = ANSWERS.orch_get_agent as Record<string, unknown>;
+				return {
+					...base,
+					agent: { ...(base.agent as Record<string, unknown>), fallbacks: ["two", "three"] },
+				} as never;
+			}
+			return ANSWERS[name] as never;
+		});
+		render(
+			<AgentPage ctx={fake.ctx} params={{ name: "deepseek-a" }} path="agents/$name" search={{}} />,
+		);
+		await read();
+
+		expect(screen.getByText("Fallbacks: two, three")).toBeTruthy();
+	});
+
 	it("says nothing to it when the box is empty", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 		render(

@@ -674,7 +674,7 @@ function actionOf(value: JsonValue): Action {
 	};
 }
 
-/** An agent's line, as the inbox's strip sends it. */
+/** One model an agent cannot use now, as the inbox's strip sends it. */
 function modelOutageOf(value: JsonValue): ModelOutage {
 	const one = asObject(value);
 	return {
@@ -685,6 +685,7 @@ function modelOutageOf(value: JsonValue): ModelOutage {
 	};
 }
 
+/** An agent's line, as the inbox's strip sends it. */
 function agentLineOf(value: JsonValue): AgentLine {
 	const one = asObject(value);
 	return {

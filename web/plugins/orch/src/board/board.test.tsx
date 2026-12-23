@@ -272,6 +272,40 @@ describe("the board (29.4)", () => {
 		expect(within(column).getByText("instead of m-1")).toBeTruthy();
 	});
 
+	it("draws no empty model row when an agent has no model and no session", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_agents") {
+				return {
+					items: [
+						{
+							agent: {
+								name: "deepseek-a",
+								title: "deepseek-a",
+								role: "implementer",
+								model: "",
+							},
+							status: "idle",
+							current_model: "",
+							switched_from: "",
+							outages: [],
+							queue: [],
+							reports: [],
+						},
+					],
+				};
+			}
+			return ANSWERS[name] as never;
+		});
+		render(<BoardPage ctx={fake.ctx} params={{}} path="board" search={{}} />);
+		await read();
+
+		const column = screen.getByRole("region", { name: "deepseek-a" });
+		const empty = [...column.querySelectorAll("p")].filter(
+			(one) => (one.textContent ?? "").trim() === "",
+		);
+		expect(empty).toEqual([]);
+	});
+
 	it("draws what is suggested, with its reasons and the agent it suits", async () => {
 		drawn();
 		await read();
