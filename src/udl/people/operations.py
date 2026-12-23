@@ -52,6 +52,7 @@ class ListUsersRequest(_Frozen):
         default=None,
         description="The workspace to list members of (None: every hub user).",
         json_schema_extra=ui_field(
+            widget="workspace",
             label="Workspace",
             placeholder="default",
             help="Leave empty for every user on the hub (hub admins only).",
@@ -98,6 +99,7 @@ class InviteUserRequest(_Frozen):
     workspace: WorkspaceName = Field(
         description="The workspace to invite them to.",
         json_schema_extra=ui_field(
+            widget="workspace",
             label="Workspace",
             placeholder="default",
             help="The workspace they are invited to join.",
@@ -144,6 +146,7 @@ class ListInvitesRequest(_Frozen):
     workspace: WorkspaceName = Field(
         description="The workspace to list invitations of.",
         json_schema_extra=ui_field(
+            widget="workspace",
             label="Workspace",
             placeholder="default",
             help="The workspace whose invitations to list.",
@@ -175,7 +178,7 @@ class RevokeInviteRequest(_Frozen):
 
     workspace: WorkspaceName = Field(
         description="The workspace the invitation is for.",
-        json_schema_extra=ui_field(label="Workspace", placeholder="default"),
+        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
     )
     invite_id: UUID = Field(
         description="The invitation's id.",
@@ -194,7 +197,7 @@ class SetMembershipRequest(_Frozen):
 
     workspace: WorkspaceName = Field(
         description="The workspace.",
-        json_schema_extra=ui_field(label="Workspace", placeholder="default"),
+        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
     )
     user: UserHandle = Field(
         description="The user's handle.",
@@ -211,7 +214,7 @@ class RemoveMemberRequest(_Frozen):
 
     workspace: WorkspaceName = Field(
         description="The workspace.",
-        json_schema_extra=ui_field(label="Workspace", placeholder="default"),
+        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
     )
     user: UserHandle = Field(
         description="The user's handle.",

@@ -18,6 +18,10 @@ interface PeopleStore {
 	reads: readonly string[];
 	/** The areas whose `<area>.admin` permission this person has (32.10), from `/auth/account`. */
 	manages: readonly string[];
+	/** The workspaces this person is a member of, from `/auth/account` (32.10). */
+	memberships: readonly string[];
+	/** The workspace this person starts in, from `/auth/account` (32.10). */
+	defaultWorkspace: string | null;
 	loadMethods: () => Promise<boolean>;
 	identify: () => Promise<Viewer>;
 	resetViewer: () => void;
@@ -32,6 +36,8 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 	hubAdmin: false,
 	reads: [],
 	manages: [],
+	memberships: [],
+	defaultWorkspace: null,
 
 	loadMethods: async () => {
 		const known = get().available;
@@ -64,7 +70,15 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			return "unknown";
 		}
 		if (!available) {
-			set({ viewer: "key", hubAdmin: false, reads: [], manages: [], identifyError: null });
+			set({
+				viewer: "key",
+				hubAdmin: false,
+				reads: [],
+				manages: [],
+				memberships: [],
+				defaultWorkspace: null,
+				identifyError: null,
+			});
 			return "key";
 		}
 		try {
@@ -74,12 +88,22 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 				hubAdmin: account.user.hub_admin,
 				reads: account.reads,
 				manages: account.manages,
+				memberships: account.memberships.map((membership) => membership.workspace),
+				defaultWorkspace: account.user.default_workspace,
 				identifyError: null,
 			});
 			return "person";
 		} catch (error) {
 			if (error instanceof peopleApi.PeopleError && error.status === 401) {
-				set({ viewer: "key", hubAdmin: false, reads: [], manages: [], identifyError: null });
+				set({
+					viewer: "key",
+					hubAdmin: false,
+					reads: [],
+					manages: [],
+					memberships: [],
+					defaultWorkspace: null,
+					identifyError: null,
+				});
 				return "key";
 			}
 			set({ identifyError: peopleApi.said(error) });
@@ -88,7 +112,15 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 	},
 
 	resetViewer: () => {
-		set({ viewer: "unknown", hubAdmin: false, reads: [], manages: [], identifyError: null });
+		set({
+			viewer: "unknown",
+			hubAdmin: false,
+			reads: [],
+			manages: [],
+			memberships: [],
+			defaultWorkspace: null,
+			identifyError: null,
+		});
 	},
 
 	resetPeople: () => {
@@ -100,6 +132,8 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			hubAdmin: false,
 			reads: [],
 			manages: [],
+			memberships: [],
+			defaultWorkspace: null,
 		});
 	},
 }));

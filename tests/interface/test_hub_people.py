@@ -872,6 +872,16 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
         props = invite["request_schema"]["properties"]
         assert props["email"]["x-udl-ui"]["label"] == "Email address"
         assert props["workspace"]["x-udl-ui"]["placeholder"] == "default"
+        assert props["workspace"]["x-udl-ui"]["widget"] == "workspace"
+        for page in (members, invitations):
+            for op in page["operations"]:
+                if op["request_schema"] is None:
+                    continue
+                properties = op["request_schema"]["properties"]
+                if "workspace" not in properties:
+                    continue
+                workspace = properties["workspace"]
+                assert workspace["x-udl-ui"]["widget"] == "workspace", op["name"]
         assert props["role"]["x-udl-ui"]["widget"] == "select"
         assert props["hub_admin"]["x-udl-ui"]["widget"] == "switch"
         assert props["hub_admin"]["x-udl-ui"]["advanced"] is True

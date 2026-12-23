@@ -443,7 +443,7 @@ test("an admin invites a person and makes a token from the hub's generated pages
 		has: page.getByRole("heading", { name: "Invite somebody" }),
 	});
 	const invitee = `${unique("new")}@example.com`;
-	await inviteCard.getByLabel("Workspace").fill("default");
+	await inviteCard.getByLabel("Workspace").selectOption("default");
 	await inviteCard.getByLabel("Email address").fill(invitee);
 	await inviteCard.getByLabel("Role").selectOption("member");
 	await inviteCard.getByRole("button", { name: "Run" }).click();
@@ -455,7 +455,7 @@ test("an admin invites a person and makes a token from the hub's generated pages
 	const inviteList = page.locator("article").filter({
 		has: page.getByRole("heading", { name: "List a workspace's invitations" }),
 	});
-	await inviteList.getByLabel("Workspace").fill("default");
+	await inviteList.getByLabel("Workspace").selectOption("default");
 	await inviteList.getByRole("button", { name: "Run" }).click();
 	await expect(inviteList.getByText(invitee)).toBeVisible();
 	await page.reload();
@@ -463,7 +463,7 @@ test("an admin invites a person and makes a token from the hub's generated pages
 	const inviteListAgain = page.locator("article").filter({
 		has: page.getByRole("heading", { name: "List a workspace's invitations" }),
 	});
-	await inviteListAgain.getByLabel("Workspace").fill("default");
+	await inviteListAgain.getByLabel("Workspace").selectOption("default");
 	await inviteListAgain.getByRole("button", { name: "Run" }).click();
 	await expect(inviteListAgain).toContainText(invitee);
 
@@ -493,6 +493,22 @@ test("an admin invites a person and makes a token from the hub's generated pages
 	).toContainText("e2e-laptop");
 	expect(page.url()).not.toContain(tokenSecret);
 	expect(page.url()).not.toContain(inviteSecret);
+});
+
+test("a member opens Members and sees their workspace's people without a refusal", async ({
+	page,
+}) => {
+	const handle = unique("miles");
+	await acceptPasswordInvite(page, handle, "correct horse battery", "Miles");
+	await page.getByRole("link", { name: "Members", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
+	await expect(page.getByText("Your role doesn't include this page.")).toHaveCount(0);
+	const list = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List a workspace's users" }),
+	});
+	await expect(list.getByText(handle, { exact: true })).toBeVisible();
+	await expect(list.getByLabel("Workspace")).toHaveValue("default");
+	await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 async function seedProject(

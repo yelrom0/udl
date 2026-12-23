@@ -34,6 +34,7 @@ function pathOf(input: RequestInfo | URL): string {
 interface Call {
 	readonly method: string;
 	readonly path: string;
+	readonly query: URLSearchParams;
 	readonly body: unknown;
 }
 
@@ -44,6 +45,10 @@ function serve(handler: (call: Call) => Response | Promise<Response>): Call[] {
 		vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const method = (init?.method ?? "GET").toUpperCase();
 			const path = pathOf(input);
+			const query = new URL(
+				typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+				"http://localhost",
+			).searchParams;
 			let body: unknown = null;
 			if (typeof init?.body === "string") {
 				try {
@@ -52,7 +57,7 @@ function serve(handler: (call: Call) => Response | Promise<Response>): Call[] {
 					body = init.body;
 				}
 			}
-			const call = { method, path, body };
+			const call = { method, path, query, body };
 			calls.push(call);
 			return handler(call);
 		}),
@@ -2088,7 +2093,40 @@ describe("the hub's generated pages (32.10)", () => {
 		return {
 			plugins: [
 				page("hub-members", "Members", "people", "read", [
-					op("list_users", "List users", "list"),
+					op("list_users", "List users", "list", {
+						method: "GET",
+						path: "/hub/users",
+						request_schema: {
+							type: "object",
+							properties: {
+								workspace: {
+									anyOf: [{ type: "string" }, { type: "null" }],
+									title: "Workspace",
+									"x-udl-ui": {
+										widget: "workspace",
+										label: "Workspace",
+										placeholder: "default",
+										help: "Leave empty for every user on the hub (hub admins only).",
+									},
+								},
+							},
+						},
+						response_schema: {
+							type: "object",
+							properties: {
+								users: {
+									type: "array",
+									items: {
+										type: "object",
+										properties: {
+											handle: { type: "string", title: "Handle" },
+											display_name: { type: "string", title: "Name" },
+										},
+									},
+								},
+							},
+						},
+					}),
 					op("set_membership", "Set membership"),
 					op("remove_member", "Remove member"),
 				]),
@@ -2322,5 +2360,146 @@ describe("the hub's generated pages (32.10)", () => {
 		draw("/ui/p/hub-tokens/");
 		expect(await screen.findByText("laptop-cli")).toBeTruthy();
 		expect(screen.queryByText(new RegExp(secret))).toBeNull();
+	});
+
+	it("shows a member their own workspace's people without a refusal", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: [] }));
+			}
+			if (call.path === "/hub/users" && call.method === "GET") {
+				expect(call.query.get("workspace")).toBe("default");
+				return answer(200, { users: [{ handle: "bob", display_name: "Bob" }] });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("Bob")).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByText("Your role doesn't include this page.")).toBeNull();
+		expect(screen.getByLabelText("Workspace")).toHaveProperty("tagName", "SELECT");
+		expect(
+			calls.some((call) => call.path === "/hub/users" && call.query.get("workspace") === "default"),
+		).toBe(true);
+	});
+
+	it("lets a person with two workspaces switch the workspace the list shows", async () => {
+		installHubUI();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						user: { ...account().user, default_workspace: "alpha" },
+						memberships: [
+							{ workspace: "alpha", role: "member" },
+							{ workspace: "beta", role: "member" },
+						],
+						reads: ["people"],
+						manages: [],
+					}),
+				);
+			}
+			if (call.path === "/hub/users" && call.method === "GET") {
+				const workspace = call.query.get("workspace");
+				return answer(200, {
+					users: [
+						workspace === "beta"
+							? { handle: "carol", display_name: "Carol" }
+							: { handle: "bob", display_name: "Bob" },
+					],
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("Bob")).toBeTruthy();
+		const workspace = screen.getByLabelText("Workspace") as HTMLSelectElement;
+		expect(workspace.value).toBe("alpha");
+		expect([...workspace.options].map((option) => option.value)).toEqual(["alpha", "beta"]);
+		fireEvent.change(workspace, { target: { value: "beta" } });
+		fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+		expect(await screen.findByText("Carol")).toBeTruthy();
+		expect(screen.queryByText("Bob")).toBeNull();
+	});
+
+	it("lets a hub admin empty the workspace field for the whole hub", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						user: { ...account().user, hub_admin: true },
+						reads: ["people", "hub"],
+						manages: ["people", "hub"],
+					}),
+				);
+			}
+			if (call.path === "/hub/users" && call.method === "GET") {
+				const workspace = call.query.get("workspace");
+				return answer(200, {
+					users:
+						workspace === null
+							? [{ handle: "everyone", display_name: "Everyone" }]
+							: [{ handle: "bob", display_name: "Bob" }],
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("Bob")).toBeTruthy();
+		const workspace = screen.getByLabelText("Workspace") as HTMLInputElement;
+		expect(workspace.tagName).toBe("INPUT");
+		expect(workspace.value).toBe("default");
+		fireEvent.change(workspace, { target: { value: "" } });
+		fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+		expect(await screen.findByText("Everyone")).toBeTruthy();
+		const last = calls.filter((call) => call.path === "/hub/users").at(-1);
+		expect(last?.query.has("workspace")).toBe(false);
+	});
+
+	it("gives the API key a text workspace field starting at default that can be emptied", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(401, { message: "no" });
+			}
+			if (call.path === "/hub/users" && call.method === "GET") {
+				return answer(200, { users: [{ handle: "all", display_name: "All" }] });
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		usePeople.setState({ available: true, viewer: "key", hubAdmin: false });
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("All")).toBeTruthy();
+		const workspace = screen.getByLabelText("Workspace") as HTMLInputElement;
+		expect(workspace.value).toBe("default");
+		expect(
+			calls.some((call) => call.path === "/hub/users" && call.query.get("workspace") === "default"),
+		).toBe(true);
+		fireEvent.change(workspace, { target: { value: "" } });
+		fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+		await waitFor(() => expect(calls.filter((call) => call.path === "/hub/users")).toHaveLength(2));
+		expect(
+			calls
+				.filter((call) => call.path === "/hub/users")
+				.at(-1)
+				?.query.has("workspace"),
+		).toBe(false);
 	});
 });
