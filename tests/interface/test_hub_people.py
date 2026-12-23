@@ -641,6 +641,7 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
             await tokens.issue("hank", "matrix-admin", scopes=["admin"], workspaces=["a"])
         ).token
 
+        await db.upsert_record(Membership(user="alice", workspace="default", role=Role.MEMBER))
         ws = await services.get("default")
         records = AppRecords(ws.db)
         await AgentRecords(records).save_agent(
@@ -648,7 +649,7 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
         )
         agent_token = await issue_token(ws, "fake-a")
         chat = await records.save(
-            Chat.model_validate({"owner": "human:alice", "runner": "fake", "title": "A chat"})
+            Chat.model_validate({"owner": "user:alice", "runner": "fake", "title": "A chat"})
         )
         chat_token = f"udl_chat_{secrets.token_urlsafe(24)}"
         await ChatTokenRecords(records).issue(chat, chat_token)
