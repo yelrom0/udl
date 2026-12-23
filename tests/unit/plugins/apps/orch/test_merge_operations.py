@@ -1406,3 +1406,20 @@ async def test_an_agent_s_own_ready_leaves_the_worktree_its_session_is_in(
     assert (await the_task(working)).state == MERGED
     assert await asyncio.to_thread(path.exists)
     assert any("it goes when the session ends" in one for one in await notes_of(working))
+
+
+async def test_an_auto_merging_reviewer_is_named_not_written_as_reviewer(
+    service: UDLService,
+) -> None:
+    await set_project(service, auto_merge=True, merger="claude")
+    caller = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="claude", role="reviewer")
+    )
+    try:
+        await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+    finally:
+        current_principal.reset(caller)
+    task = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert task is not None
+    notes = await NoteRecords(AppRecords(service.db)).for_owner(OwnerKind.TASK, task.id)
+    assert any("Merged by claude (auto merge)." in one.text for one in notes)

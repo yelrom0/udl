@@ -370,6 +370,17 @@ def _by(who: principals.Principal | None) -> Principal:
     return Principal(kind="human", name=f"human:{_name_of(who)}")
 
 
+def _by_name(who: principals.Principal | None) -> str:
+    """Who a merge is by: an agent keeps its own name, and a person goes through `_by` (the
+    owner is `human:owner`), as udl itself is `udl`."""
+    if who is None:
+        return "udl"
+    person = _behind(who)
+    if person is not None and person.is_agent:
+        return person.name
+    return _by(who).name
+
+
 def _listed(keys: Sequence[str]) -> str:
     """The keys as a person reads a list: one, `a and b`, or `a, b and c`."""
     if len(keys) == 1:
@@ -1415,18 +1426,10 @@ class Orch(AppPlugin[OrchSettings]):
         return await self.chats.answer(await self._chat(request.chat), request)
 
     async def _chat(self, chat: UUID) -> stored.Chat:
-        """The chat called `chat`, if the caller may touch it (its own token touches its own,
-        and nobody else's; udl's owner touches any)."""
-        found = await stored.ChatRecords(self.records).by_id(chat)
-        if found is None:
-            raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.")
-        who = _caller()
-        if who is not None and who.is_chat and who.chat != found.id:
-            raise NotAllowed(
-                "That is not your chat",
-                hint="A chat's token reaches that one chat.",
-            )
-        return found
+        """The chat called `chat`, if the caller may touch it: the person it belongs to, that
+        chat's own token, udl's owner or a hub admin. Everybody else gets the same answer as for
+        a chat that is not there."""
+        return await chat_for(self.records, chat, _caller())
 
     # -- the agents and their sessions (27.9) ---------------------------------------------------
 
@@ -3502,7 +3505,7 @@ class Orch(AppPlugin[OrchSettings]):
             task=task,
             pull=pull,
             confirm=expected,
-            by=_by(who).name if who is not None else "udl",
+            by=_by_name(who),
             # (An auto merge is a review — the merger approved this head — so a project with
             # nothing after its base sees it done, as a person's merge does.)
             reviewed=auto or who is None or not who.is_agent,
@@ -4205,6 +4208,30 @@ def _name_of(who: Caller | None) -> str:
     if person is None or person.is_owner:
         return "owner"
     return person.name
+
+
+async def chat_for(
+    records: AppRecords, chat: UUID, who: principals.Principal | None
+) -> stored.Chat:
+    """The chat called `chat`, if `who` may touch it: the person it belongs to (`human:<name>`,
+    with `_behind`), that chat's own token, udl's owner or a hub admin. Everybody else gets the
+    same DoesNotExist as for a chat that is not there."""
+    found = await stored.ChatRecords(records).by_id(chat)
+    if found is None:
+        raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.")
+    if who is None or who.is_owner or who.is_hub_admin:
+        return found
+    if who.is_chat and who.chat == found.id:
+        return found
+    person = _behind(who)
+    if (
+        person is not None
+        and not person.is_agent
+        and not person.is_chat
+        and f"human:{_name_of(who)}" == found.owner
+    ):
+        return found
+    raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.")
 
 
 def _principal() -> Principal | None:

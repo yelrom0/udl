@@ -21,28 +21,74 @@ from uuid import UUID
 
 # Package Imports
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 # Local Imports
 from udl.automations.bus import BusNotice, NoticeKind
 from udl.automations.models import EventInfo, RunInfo
 from udl.core.contracts import PermissionService
+from udl.errors import DoesNotExist
 from udl.interfaces.api.deps import ServiceDep
 from udl.interfaces.streams import guarded_stream, stream_permission
 
 router = APIRouter(tags=["events"])
 
 
-async def _session_stream_resource(request: Request, service: PermissionService) -> str:
+def _uuid_path(request: Request, name: str) -> UUID:
+    """The UUID path parameter `name`, or the usual 422 for text that is not one."""
+    raw = request.path_params[name]
+    try:
+        return UUID(str(raw))
+    except ValueError:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "uuid_parsing",
+                    "loc": ("path", name),
+                    "msg": "Input should be a valid UUID",
+                    "input": raw,
+                }
+            ]
+        ) from None
+
+
+async def session_stream_resource(request: Request, service: PermissionService) -> str:
     """The project of the session a stream names, or the workspace when it has none."""
+    from udl.people.grants import require_permission_anywhere
     from udl.people.policy import WORKSPACE
     from udl.plugins.apps.base import AppRecords
     from udl.plugins.apps.orch.records import AgentSession
 
-    session = await AppRecords(service.db).get(AgentSession, request.path_params["session"])
-    if session is not None and session.project:
+    session_id = _uuid_path(request, "session")
+    await require_permission_anywhere(service, "sessions.read")
+    session = await AppRecords(service.db).get(AgentSession, session_id)
+    if session is None:
+        raise DoesNotExist(
+            f"There is no session {session_id}",
+            hint="An agent's current session is in its `orch_get_agent` answer.",
+        )
+    if session.project:
         return f"project:{session.project}"
     return WORKSPACE
+
+
+async def chat_stream_resource(request: Request, service: PermissionService) -> str:
+    """The workspace, once the chat a stream names is the caller's to see."""
+    from udl.people.grants import require_permission
+    from udl.people.policy import WORKSPACE
+    from udl.people.principals import current_principal
+    from udl.plugins.apps.base import AppRecords
+    from udl.plugins.apps.orch.plugin import chat_for
+
+    chat_id = _uuid_path(request, "chat")
+    await require_permission(service, "orch.read", WORKSPACE)
+    await chat_for(AppRecords(service.db), chat_id, current_principal.get())
+    return WORKSPACE
+
+
+_session_stream_resource = session_stream_resource
+_chat_stream_resource = chat_stream_resource
 
 
 @router.get(
@@ -86,7 +132,7 @@ async def events_stream(
     "only: a client that reconnects reloads the transcript (`orch_get_session`) rather than "
     "resuming.",
     dependencies=[
-        Depends(stream_permission("sessions.read", resource_for=_session_stream_resource))
+        Depends(stream_permission("sessions.read", resource_for=session_stream_resource))
     ],
 )
 async def orch_session_stream(
@@ -104,7 +150,7 @@ async def orch_session_stream(
         service,
         "sessions.read",
         notices(),
-        resource_for=_session_stream_resource,
+        resource_for=session_stream_resource,
     ):
         yield sent
 
@@ -118,7 +164,7 @@ async def orch_session_stream(
     "each `orch.chat.*` event it published — that it started, each thing its harness said, what "
     "it asked to do, and that it answered, failed or ended. Live only: a client that reconnects "
     "reloads the chat (`orch_chat_get`) rather than resuming.",
-    dependencies=[Depends(stream_permission("orch.read"))],
+    dependencies=[Depends(stream_permission("orch.read", resource_for=chat_stream_resource))],
 )
 async def orch_chat_stream(
     request: Request, service: ServiceDep, chat: UUID
@@ -130,7 +176,9 @@ async def orch_chat_stream(
                     continue
                 yield _sent(notice)
 
-    async for sent in guarded_stream(request, service, "orch.read", notices()):
+    async for sent in guarded_stream(
+        request, service, "orch.read", notices(), resource_for=chat_stream_resource
+    ):
         yield sent
 
 

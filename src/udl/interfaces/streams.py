@@ -11,7 +11,7 @@ stream stops.
 # System Imports
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 
 # Package Imports
 from fastapi import Request
@@ -32,17 +32,33 @@ STREAM_RECHECK_SECONDS = 60.0
 type ResourceFor = Callable[[Request, PermissionService], Awaitable[str]]
 
 
+async def _authenticate_stream(request: Request) -> None:
+    """Who is asking for the stream, set in `current_principal` (or refused)."""
+    from udl.interfaces.web.sessions import authenticate, tokens_for_request
+
+    await authenticate(request.app.state.settings, request, tokens=tokens_for_request(request))
+
+
 async def check_stream_permission(
     request: Request, service: PermissionService, permission: str, resource: str = WORKSPACE
 ) -> None:
     """Refuse the stream unless the request's caller has `permission` on `resource`."""
-    from udl.interfaces.web.sessions import authenticate, tokens_for_request
-
-    principal = await authenticate(
-        request.app.state.settings, request, tokens=tokens_for_request(request)
-    )
-    request.state.stream_principal = principal
+    await _authenticate_stream(request)
     await require_permission(service, permission, resource)
+
+
+async def _check_stream(
+    request: Request,
+    service: PermissionService,
+    permission: str,
+    *,
+    resource: str = WORKSPACE,
+    resource_for: ResourceFor | None = None,
+) -> None:
+    """Authenticate the stream's caller, pick its resource, and ask for the permission."""
+    await _authenticate_stream(request)
+    chosen = resource if resource_for is None else await resource_for(request, service)
+    await require_permission(service, permission, chosen)
 
 
 def stream_permission(
@@ -54,8 +70,9 @@ def stream_permission(
     """A FastAPI dependency that checks `permission` before a stream answers its headers."""
 
     async def dependency(request: Request, service: ServiceDep) -> None:
-        chosen = resource if resource_for is None else await resource_for(request, service)
-        await check_stream_permission(request, service, permission, chosen)
+        await _check_stream(
+            request, service, permission, resource=resource, resource_for=resource_for
+        )
 
     return dependency
 
@@ -68,7 +85,7 @@ async def guarded_stream[T](
     *,
     resource: str = WORKSPACE,
     resource_for: ResourceFor | None = None,
-) -> AsyncIterator[T]:
+) -> AsyncGenerator[T]:
     """Yield from `source`, re-asking the stream's permission at least once a minute."""
     iterator = source
 
@@ -88,10 +105,9 @@ async def guarded_stream[T](
             )
             if wait_task in done:
                 try:
-                    chosen = (
-                        resource if resource_for is None else await resource_for(request, service)
+                    await _check_stream(
+                        request, service, permission, resource=resource, resource_for=resource_for
                     )
-                    await check_stream_permission(request, service, permission, chosen)
                 except UDLError:
                     return
                 deadline = loop.time() + STREAM_RECHECK_SECONDS

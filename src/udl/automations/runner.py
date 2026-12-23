@@ -410,6 +410,8 @@ class ActionRunner:
             return None
         subscription = await self.service.db.get_record(Subscription, run.subscription_id)
         if subscription is None:
+            if self.service.hub_db is None:
+                return None
             raise ActionFailed(
                 "The subscription this run was for is gone, so who it runs for is unknown"
             )

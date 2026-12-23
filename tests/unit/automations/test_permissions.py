@@ -522,3 +522,35 @@ async def test_an_automation_s_move_and_question_name_the_person_behind_it(
     changes = await AppRecords(service.db).list(StateChange, RecordQuery(where={"task": task.id}))
     assert changes[-1].by == "human:alice"
     assert question.asked_by == "human:alice"
+
+
+async def test_an_old_run_without_a_subscription_is_the_owner_without_a_hub(
+    tmp_path: Path,
+) -> None:
+    """(No hub: there are no people, so a run whose subscription is gone is still the owner.)"""
+    registry = orch_registry()
+    registry.register(ACTIONS, WhoAction)
+    registry.register(ACTIONS, OperationAction)
+    async with UDLService(settings(tmp_path), registry=registry, workspace="acme") as service:
+        await save_action(service, None, {"name": "who", "plugin": "who", "options": {}})
+        await save_subscription(
+            service,
+            None,
+            {"name": "on-hello", "events": ["custom.hello"], "actions": ["who"]},
+        )
+        published = await service.bus.publish(NewEvent(type="custom.hello", data={}))
+        assert published is not None
+        await service.bus.dispatch(published)
+        run = (await service.db.list_records(ActionRun, RecordQuery()))[0]
+        subscription = await stored_subscription(service, "on-hello")
+        await service.db.delete_record(Subscription, subscription.id)
+        await service.runner.run_due()
+        await service.runner.idle()
+        stored = await service.db.get_record(ActionRun, run.id)
+        assert stored is not None
+        assert stored.status is RunStatus.SUCCEEDED
+        assert stored.output == {
+            "kind": "owner",
+            "on_behalf_of": None,
+            "on_behalf_of_kind": None,
+        }

@@ -57,13 +57,16 @@ from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import Agent as AgentRecord
 from udl.plugins.apps.orch.records import (
     AgentRecords,
+    AgentSession,
     AgentTokenRecords,
     Chat,
     ChatTokenRecords,
+    SessionRecords,
 )
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
+from udl.plugins.runners.base import SessionRef
 
 KEY = "s3cret"
 ORIGIN = "http://localhost:8765"
@@ -834,3 +837,61 @@ async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> N
         ctx = SimpleNamespace(request_context=SimpleNamespace(request=request))
         with pytest.raises(RuntimeError, match="workspace lookup broke"):
             await _as_caller(ctx, app.state.service)  # type: ignore[arg-type]
+
+
+def _allow_all_people(path: str) -> bool:
+    return True
+
+
+async def test_every_route_is_public_own_account_or_refused_to_a_guest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        monkeypatch.setattr(sessions_module, "person_allowed", _allow_all_people)
+        await add_user(hub, "guest", hub_admin=False, role=Role.GUEST)
+        token = await token_for(hub, "guest", scopes=("read", "write", "admin"))
+        headers = {"Authorization": f"Bearer {token}"}
+        own = ("/auth/account", "/auth/passkeys/register", "/auth/invite", "/session")
+        for method, path, _op_id in http_routes(app):
+            if path in ("/mcp", "/w/{workspace}/mcp", "/_whoami"):
+                continue
+            if path == "/" or path.startswith("/ui/") or path.startswith(own):
+                continue
+            if method in ("GET", "HEAD"):
+                anonymous = await call_route(client, method, path, {})
+                if anonymous.status_code in {200, 201, 202, 204}:
+                    continue  # (a public page or file)
+            answer = await call_route(client, method, path, headers)
+            assert answer.status_code in {403, 422}, (
+                method,
+                path,
+                answer.status_code,
+                answer.text,
+            )
+
+
+async def test_the_four_streams_refuse_a_caller_without_the_permission_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        monkeypatch.setattr(sessions_module, "person_allowed", _allow_all_people)
+        await add_user(hub, "guest", hub_admin=False, role=Role.GUEST)
+        token = await token_for(hub, "guest", scopes=("read",))
+        headers = {"Authorization": f"Bearer {token}"}
+        service = app.state.service
+        session = await SessionRecords(AppRecords(service.db)).save_session(
+            AgentSession(
+                agent="boss",
+                project="udl",
+                ref=SessionRef(runner="fake", id="one", cwd="/work/udl", host="local"),
+            )
+        )
+        chat = await AppRecords(service.db).save(Chat(owner="human:admin", runner="fake"))
+        for path in (
+            "/events/stream",
+            "/downloads/00000000-0000-0000-0000-000000000001/events",
+            f"/orch/sessions/{session.id}/stream",
+            f"/orch/chats/{chat.id}/stream",
+        ):
+            answer = await asyncio.wait_for(client.get(path, headers=headers), timeout=5)
+            assert answer.status_code == 403, (path, answer.status_code, answer.text)

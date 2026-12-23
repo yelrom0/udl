@@ -28,6 +28,7 @@ __all__ = [
     "allowed_anywhere",
     "needs_permission_check",
     "require_permission",
+    "require_permission_anywhere",
     "statements_for",
 ]
 
@@ -144,6 +145,27 @@ async def require_permission(service: PermissionService, permission: str, resour
         registry=service.registry,
     )
     if not evaluate(statements, permission, resource).allowed:
+        raise NotAllowed(
+            f"{permission} is needed here",
+            hint="Ask a workspace owner or admin for access.",
+        )
+
+
+async def require_permission_anywhere(service: PermissionService, permission: str) -> None:
+    """Refuse the current caller unless it holds `permission` on the workspace or a project."""
+    from udl.errors import NotAllowed
+
+    who = current_principal.get()
+    if who is None or not needs_permission_check(who):
+        return
+    statements = await statements_for(
+        who,
+        service.workspace,
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
+    if not allowed_anywhere(statements, permission):
         raise NotAllowed(
             f"{permission} is needed here",
             hint="Ask a workspace owner or admin for access.",
