@@ -183,29 +183,6 @@ class RemoteHubOperations:
     async def call(self, name: str, request: Any) -> Any:
         return await self.remote.call(name, request)
 
-    async def check_token(self) -> None:
-        """Ask the hub who the token is before serving anything: a revoked or expired token
-        fails here with the `udl login` hint, not on the first tool call. A valid token whose
-        role is refused the read operation is still a valid token; its calls get that answer."""
-        try:
-            await self.call("get_status", {})
-        except Unauthorized as refused:
-            # (A token may be valid but not for the workspace asked for. Check it against the
-            # default workspace too: a revoked or expired token fails both ways, while a valid
-            # token for another workspace reaches its own call's refusal.)
-            if self.workspace is None:
-                raise
-            saved = self.workspace
-            self.workspace = None
-            try:
-                await self.call("get_status", {})
-            except Unauthorized:
-                raise refused from None
-            finally:
-                self.workspace = saved
-        except NotAllowed:
-            pass
-
     def __getattr__(self, name: str) -> Callable[..., Awaitable[Any]]:
         from udl.hub.operations import hub_operations
 
