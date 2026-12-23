@@ -25,10 +25,11 @@ def test_knows_a_persons_name_in_both_spellings() -> None:
     assert not names.is_person(None)
 
 
-def test_gives_the_handle_of_a_persons_name() -> None:
+def test_gives_the_handle_of_a_persons_name_only() -> None:
     assert names.handle("user:alice") == "alice"
     assert names.handle("human:alice") == "alice"
-    assert names.handle("deepseek-a") == "deepseek-a"
+    assert names.handle("deepseek-a") is None
+    assert names.handle("") is None
 
 
 def test_normalizes_old_input_to_the_new_spelling() -> None:

@@ -37,7 +37,15 @@ from typing import Final, Literal, Self
 from uuid import UUID
 
 # Package Imports
-from pydantic import AwareDatetime, Field, JsonValue, NonNegativeInt, PositiveInt, model_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    JsonValue,
+    NonNegativeInt,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 
 from udl.clock import Clock
 
@@ -54,6 +62,7 @@ from udl.errors import (
 )
 from udl.people.records import ProjectRole, UserHandle
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import (
     AgentRole,
     AnAgentEvent,
@@ -666,6 +675,11 @@ class Agent(Record):
     kind = "orch_agent"
     indexed = ("name", "role", "manager")
     unique = (("name",),)
+
+    @field_validator("name")
+    @classmethod
+    def _not_a_person(cls, value: str) -> str:
+        return names.agent_name(value)
 
     name: Name
     title: Title

@@ -162,6 +162,14 @@ def test_a_name_that_cannot_name_one_is_refused(name: str) -> None:
         agent(name=name)
 
 
+@pytest.mark.parametrize("name", ["user:alice", "human:alice"])
+def test_an_agent_cannot_be_called_like_a_person(name: str) -> None:
+    with pytest.raises(ValidationError):
+        agent(name=name)
+    with pytest.raises(ValidationError):
+        AgentRecord(name=name, title="Fake A", runner="fake")
+
+
 def test_its_runner_options_are_json() -> None:
     with pytest.raises(ValidationError):
         agent(runner_options={"when": object()})

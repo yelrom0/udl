@@ -14,6 +14,7 @@ from typing import Final
 __all__ = [
     "LEGACY_PREFIX",
     "PREFIX",
+    "agent_name",
     "handle",
     "is_person",
     "legacy_handle",
@@ -37,12 +38,22 @@ def is_person(name: str | None) -> bool:
     return name.startswith(PREFIX) or name.startswith(LEGACY_PREFIX)
 
 
-def handle(name: str) -> str:
-    """The handle of a person's name, or `name` unchanged when it is not one."""
+def handle(name: str) -> str | None:
+    """The handle of a person's name, or None when `name` is not one."""
     if name.startswith(PREFIX):
         return name[len(PREFIX) :]
     if name.startswith(LEGACY_PREFIX):
         return name[len(LEGACY_PREFIX) :]
+    return None
+
+
+def agent_name(name: str) -> str:
+    """`name` unchanged when it can name an agent; refuses a person's spelling."""
+    if is_person(name):
+        raise ValueError(
+            f"An agent cannot be called {name!r}: names starting with {PREFIX!r} or "
+            f"{LEGACY_PREFIX!r} are people's"
+        )
     return name
 
 
