@@ -14746,6 +14746,30 @@
         "title": "SetMembershipRequestBody",
         "type": "object"
       },
+      "SetOAuthClientRequest": {
+        "additionalProperties": false,
+        "description": "Approve or refuse an OAuth client.",
+        "properties": {
+          "approved": {
+            "description": "True to allow the program; False refuses it and deletes its grants.",
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "client_id": {
+            "description": "The client's id.",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Client Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id",
+          "approved"
+        ],
+        "title": "SetOAuthClientRequest",
+        "type": "object"
+      },
       "SetProjectRequest": {
         "additionalProperties": false,
         "description": "Creating or editing a project, by its name: what is not given is kept.\n\nA new project needs a title; the rest it has by default.",
@@ -23769,6 +23793,101 @@
           }
         ],
         "summary": "List the hub's OAuth clients",
+        "tags": [
+          "hub"
+        ]
+      },
+      "patch": {
+        "description": "Allow an OAuth program that waits for an admin, or take that back and delete its grants (hub.admin only).",
+        "operationId": "set_oauth_client",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOAuthClientRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Approve or refuse an OAuth client",
         "tags": [
           "hub"
         ]

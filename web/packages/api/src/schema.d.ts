@@ -988,7 +988,11 @@ export interface paths {
         delete: operations["delete_oauth_client"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Approve or refuse an OAuth client
+         * @description Allow an OAuth program that waits for an admin, or take that back and delete its grants (hub.admin only).
+         */
+        patch: operations["set_oauth_client"];
         trace?: never;
     };
     "/hub/oauth/grants": {
@@ -12155,6 +12159,22 @@ export interface components {
             workspace: components["schemas"]["WorkspaceName"];
         };
         /**
+         * SetOAuthClientRequest
+         * @description Approve or refuse an OAuth client.
+         */
+        SetOAuthClientRequest: {
+            /**
+             * Approved
+             * @description True to allow the program; False refuses it and deletes its grants.
+             */
+            approved: boolean;
+            /**
+             * Client Id
+             * @description The client's id.
+             */
+            client_id: string;
+        };
+        /**
          * SetProjectRequest
          * @description Creating or editing a project, by its name: what is not given is kept.
          *
@@ -17939,6 +17959,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OAuthClientDeleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_oauth_client: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetOAuthClientRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientSummary"];
                 };
             };
             /** @description Bad Request */

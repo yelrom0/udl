@@ -222,6 +222,7 @@ owner	set_ai_provider	ai.admin	workspace	True
 owner	set_host	hosts.admin	workspace	True
 owner	set_hub_admin	hub.admin	hub	False
 owner	set_membership	people.admin	workspace	True
+owner	set_oauth_client	people.admin	hub	False
 owner	set_onepassword_token	settings.admin	workspace	True
 owner	set_plugin_settings	settings.admin	workspace	True
 owner	set_schedule	automations.admin	workspace	True
@@ -458,6 +459,7 @@ admin	set_ai_provider	ai.admin	workspace	True
 admin	set_host	hosts.admin	workspace	True
 admin	set_hub_admin	hub.admin	hub	False
 admin	set_membership	people.admin	workspace	True
+admin	set_oauth_client	people.admin	hub	False
 admin	set_onepassword_token	settings.admin	workspace	True
 admin	set_plugin_settings	settings.admin	workspace	True
 admin	set_schedule	automations.admin	workspace	True
@@ -694,6 +696,7 @@ member	set_ai_provider	ai.admin	workspace	False
 member	set_host	hosts.admin	workspace	False
 member	set_hub_admin	hub.admin	hub	False
 member	set_membership	people.admin	workspace	False
+member	set_oauth_client	people.admin	hub	False
 member	set_onepassword_token	settings.admin	workspace	False
 member	set_plugin_settings	settings.admin	workspace	False
 member	set_schedule	automations.admin	workspace	False
@@ -930,6 +933,7 @@ guest	set_ai_provider	ai.admin	workspace	False
 guest	set_host	hosts.admin	workspace	False
 guest	set_hub_admin	hub.admin	hub	False
 guest	set_membership	people.admin	workspace	False
+guest	set_oauth_client	people.admin	hub	False
 guest	set_onepassword_token	settings.admin	workspace	False
 guest	set_plugin_settings	settings.admin	workspace	False
 guest	set_schedule	automations.admin	workspace	False
@@ -1166,6 +1170,7 @@ guest (project demo)	set_ai_provider	ai.admin	workspace	False
 guest (project demo)	set_host	hosts.admin	workspace	False
 guest (project demo)	set_hub_admin	hub.admin	hub	False
 guest (project demo)	set_membership	people.admin	workspace	False
+guest (project demo)	set_oauth_client	people.admin	hub	False
 guest (project demo)	set_onepassword_token	settings.admin	workspace	False
 guest (project demo)	set_plugin_settings	settings.admin	workspace	False
 guest (project demo)	set_schedule	automations.admin	workspace	False
@@ -1402,6 +1407,7 @@ maintainer (project demo)	set_ai_provider	ai.admin	workspace	False
 maintainer (project demo)	set_host	hosts.admin	workspace	False
 maintainer (project demo)	set_hub_admin	hub.admin	hub	False
 maintainer (project demo)	set_membership	people.admin	workspace	False
+maintainer (project demo)	set_oauth_client	people.admin	hub	False
 maintainer (project demo)	set_onepassword_token	settings.admin	workspace	False
 maintainer (project demo)	set_plugin_settings	settings.admin	workspace	False
 maintainer (project demo)	set_schedule	automations.admin	workspace	False
@@ -1638,6 +1644,7 @@ contributor (project demo)	set_ai_provider	ai.admin	workspace	False
 contributor (project demo)	set_host	hosts.admin	workspace	False
 contributor (project demo)	set_hub_admin	hub.admin	hub	False
 contributor (project demo)	set_membership	people.admin	workspace	False
+contributor (project demo)	set_oauth_client	people.admin	hub	False
 contributor (project demo)	set_onepassword_token	settings.admin	workspace	False
 contributor (project demo)	set_plugin_settings	settings.admin	workspace	False
 contributor (project demo)	set_schedule	automations.admin	workspace	False
@@ -1874,6 +1881,7 @@ viewer (project demo)	set_ai_provider	ai.admin	workspace	False
 viewer (project demo)	set_host	hosts.admin	workspace	False
 viewer (project demo)	set_hub_admin	hub.admin	hub	False
 viewer (project demo)	set_membership	people.admin	workspace	False
+viewer (project demo)	set_oauth_client	people.admin	hub	False
 viewer (project demo)	set_onepassword_token	settings.admin	workspace	False
 viewer (project demo)	set_plugin_settings	settings.admin	workspace	False
 viewer (project demo)	set_schedule	automations.admin	workspace	False

@@ -1182,6 +1182,74 @@ async def test_admin_approval_holds_for_a_registered_client(tmp_path: Path) -> N
         assert call.status_code == 401
 
 
+async def test_an_admin_approves_a_waiting_program_and_the_person_can_go_on(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, registration="admin_approval") as (client, _clock, app):
+        hub = _hub(app)
+        alice = await _add_user(hub, "alice", role=Role.MEMBER, hub_admin=False)
+        root = await _add_user(hub, "root")
+        client_id = await _register(client, name="Waiting app")
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client, client_id=client_id, verifier=verifier, challenge=challenge
+        )
+        assert start.status_code == 302
+        request_id = start.headers["location"].split("#", 1)[1]
+        waiting = await _approve(client, app, alice, request_id=request_id)
+        assert waiting.status_code == 400
+        assert "An admin must allow this program first" in waiting.text
+        alice_headers = {
+            **_page_headers(await _cookie_for(app, alice)),
+            "X-UDL-Workspace": "acme",
+        }
+        refused = await client.patch(
+            "/hub/oauth/clients",
+            json={"client_id": client_id, "approved": True},
+            headers=alice_headers,
+        )
+        assert refused.status_code == 403, refused.text
+        root_headers = {
+            **_page_headers(await _cookie_for(app, root)),
+            "X-UDL-Workspace": "acme",
+        }
+        approved = await client.patch(
+            "/hub/oauth/clients",
+            json={"client_id": client_id, "approved": True},
+            headers=root_headers,
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["approved"] is True
+        allowed = await _approve(client, app, alice, request_id=request_id)
+        assert allowed.status_code == 200, allowed.text
+        redirect = str(allowed.json()["redirect_to"])
+        code = parse_qs(urlsplit(redirect).query)["code"][0]
+        exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        assert (
+            await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        ).status_code == 200
+        refused_again = await client.patch(
+            "/hub/oauth/clients",
+            json={"client_id": client_id, "approved": False},
+            headers=root_headers,
+        )
+        assert refused_again.status_code == 200, refused_again.text
+        assert refused_again.json()["approved"] is False
+        assert await hub.list_records(OAuthGrant, RecordQuery()) == []
+        assert (
+            await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        ).status_code == 401
+        missing = await client.patch(
+            "/hub/oauth/clients",
+            json={"client_id": "udl_oc_nope", "approved": True},
+            headers=root_headers,
+        )
+        assert missing.status_code == 404, missing.text
+
+
 async def test_declining_an_unapproved_client_redirects_with_access_denied(
     tmp_path: Path,
 ) -> None:

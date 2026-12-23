@@ -38,7 +38,14 @@ from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
 from udl.interfaces.remote import RemoteHub, RemoteService
 from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
-from udl.people.records import Membership, Role, User, UserStatus
+from udl.people.records import (
+    Membership,
+    OAuthClient,
+    OAuthClientSource,
+    Role,
+    User,
+    UserStatus,
+)
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
 from udl.plugins.apps.base import AppRecords
@@ -337,6 +344,41 @@ def test_the_cli_me_users_and_tokens_commands_work_on_a_hub(tmp_path: Path) -> N
     assert [one["name"] for one in json.loads(tokens.output)["tokens"]] == ["cli"]
 
 
+def test_the_cli_oauth_approve_and_refuse_commands(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+
+    async def add_client() -> None:
+        found = await seeded.services()
+        await found.hub.upsert_record(
+            OAuthClient(
+                client_id="https://app.example/c",
+                name="App",
+                redirect_uris=["http://localhost:12345/callback"],
+                source=OAuthClientSource.REGISTERED,
+                approved=False,
+            )
+        )
+        await found.close_all()
+        await found.hub.close()
+
+    asyncio.run(add_client())
+    approved = runner.invoke(
+        cli_app,
+        ["--config", str(config), "oauth", "approve", "https://app.example/c", "--json"],
+    )
+    assert approved.exit_code == 0, approved.output
+    assert json.loads(approved.output)["approved"] is True
+    refused = runner.invoke(
+        cli_app,
+        ["--config", str(config), "oauth", "refuse", "https://app.example/c", "--json"],
+    )
+    assert refused.exit_code == 0, refused.output
+    assert json.loads(refused.output)["approved"] is False
+
+
 class _RemoteTo:
     """An open_remote that talks to `seeded`'s hub as `token` over in-process HTTP."""
 
@@ -549,6 +591,12 @@ def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
         return "GET", "/hub/oauth/clients", {}
     if name == "delete_oauth_client":
         return "DELETE", "/hub/oauth/clients", {"params": {"client_id": "https://app.example/c"}}
+    if name == "set_oauth_client":
+        return (
+            "PATCH",
+            "/hub/oauth/clients",
+            {"json": {"client_id": "https://app.example/c", "approved": True}},
+        )
     raise AssertionError(f"no matrix request for {name}")
 
 
@@ -568,6 +616,7 @@ HUB_ONLY = {
     "set_hub_admin",
     "list_oauth_clients",
     "delete_oauth_client",
+    "set_oauth_client",
 }
 WORKSPACE_ADMIN = {
     "invite_user",

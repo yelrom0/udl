@@ -406,3 +406,29 @@ def delete_oauth_client(
 
 
 mark(delete_oauth_client, "delete_oauth_client")
+
+
+@oauth.command("approve")
+def approve_oauth_client(
+    ctx: typer.Context,
+    client_id: str,
+    as_json: JsonOption = False,
+) -> None:
+    """Approve an OAuth client that waits for an admin (hub admins)."""
+    _call(ctx, "set_oauth_client", {"client_id": client_id, "approved": True}, as_json)
+
+
+mark(approve_oauth_client, "set_oauth_client")
+
+
+@oauth.command("refuse")
+def refuse_oauth_client(
+    ctx: typer.Context,
+    client_id: str,
+    as_json: JsonOption = False,
+) -> None:
+    """Refuse an OAuth client and delete its grants (hub admins)."""
+    _call(ctx, "set_oauth_client", {"client_id": client_id, "approved": False}, as_json)
+
+
+mark(refuse_oauth_client, "set_oauth_client")

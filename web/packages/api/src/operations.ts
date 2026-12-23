@@ -184,6 +184,7 @@ export const operations = {
 	set_host: { method: "put", path: "/hosts" },
 	set_hub_admin: { method: "put", path: "/hub/users/{user}/hub-admin" },
 	set_membership: { method: "put", path: "/hub/members/{user}" },
+	set_oauth_client: { method: "patch", path: "/hub/oauth/clients" },
 	set_onepassword_token: { method: "put", path: "/secrets/onepassword" },
 	set_plugin_settings: { method: "put", path: "/plugins/{name}/settings" },
 	set_schedule: { method: "put", path: "/schedules/{name}" },

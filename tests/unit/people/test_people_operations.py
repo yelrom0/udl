@@ -56,6 +56,7 @@ from udl.people.operations import (
     MemberRemoved,
     OAuthClientDeleted,
     OAuthClientList,
+    OAuthClientSummary,
     OAuthGrantList,
     OAuthGrantRevoked,
     RemoveMemberRequest,
@@ -67,6 +68,7 @@ from udl.people.operations import (
     SessionRevoked,
     SetHubAdminRequest,
     SetMembershipRequest,
+    SetOAuthClientRequest,
     TokenIssued,
     TokenList,
     TokenRevoked,
@@ -1010,5 +1012,56 @@ async def test_only_a_hub_admin_lists_and_deletes_oauth_clients(hub: Hub) -> Non
             hub,
             "delete_oauth_client",
             DeleteOAuthClientRequest(client_id=client.client_id),
+            root_who,
+        )
+
+
+async def test_only_a_hub_admin_approves_or_refuses_an_oauth_client(hub: Hub) -> None:
+    alice = await add_user(hub, "alice", Role.ADMIN)
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    client = await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=False,
+        )
+    )
+    await hub.db.upsert_record(_oauth_grant(alice, client.client_id))
+    alice_who = user_who("alice", "a", user_id=alice.id)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "set_oauth_client",
+            SetOAuthClientRequest(client_id=client.client_id, approved=True),
+            alice_who,
+        )
+    approved = await call(
+        hub,
+        "set_oauth_client",
+        SetOAuthClientRequest(client_id=client.client_id, approved=True),
+        root_who,
+    )
+    assert isinstance(approved, OAuthClientSummary)
+    assert approved.approved is True
+    refused = await call(
+        hub,
+        "set_oauth_client",
+        SetOAuthClientRequest(client_id=client.client_id, approved=False),
+        root_who,
+    )
+    assert isinstance(refused, OAuthClientSummary)
+    assert refused.approved is False
+    assert (
+        await hub.db.list_records(OAuthGrant, RecordQuery(where={"client_id": client.client_id}))
+        == []
+    )
+    with pytest.raises(DoesNotExist):
+        await call(
+            hub,
+            "set_oauth_client",
+            SetOAuthClientRequest(client_id="udl_oc_nope", approved=True),
             root_who,
         )

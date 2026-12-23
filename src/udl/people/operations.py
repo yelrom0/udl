@@ -354,3 +354,12 @@ class OAuthClientDeleted(_Frozen):
     """Whether an OAuth client was deleted."""
 
     deleted: bool = Field(description="True when the client existed and was deleted.")
+
+
+class SetOAuthClientRequest(_Frozen):
+    """Approve or refuse an OAuth client."""
+
+    client_id: str = Field(min_length=1, max_length=2048, description="The client's id.")
+    approved: bool = Field(
+        description="True to allow the program; False refuses it and deletes its grants."
+    )

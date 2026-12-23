@@ -93,6 +93,7 @@ from udl.people.operations import (
     SessionSummary,
     SetHubAdminRequest,
     SetMembershipRequest,
+    SetOAuthClientRequest,
     TokenIssued,
     TokenList,
     TokenRevoked,
@@ -882,6 +883,40 @@ class HubOperations:
         ):
             await self.hub.delete_record(OAuthGrant, grant.id)
         return OAuthClientDeleted(deleted=await self.hub.delete_record(OAuthClient, found[0].id))
+
+    async def set_oauth_client(self, request: SetOAuthClientRequest) -> OAuthClientSummary:
+        found = await self.hub.list_records(
+            OAuthClient, RecordQuery(where={"client_id": request.client_id}, limit=1)
+        )
+        if not found:
+            raise DoesNotExist(
+                "No such OAuth client",
+                hint="List the clients with `udl oauth clients` (or GET /hub/oauth/clients).",
+            )
+        client = found[0]
+        for _ in range(5):
+            updated = client.model_copy(update={"approved": request.approved})
+            if await self.services.hub.swap_record(client, updated):
+                client = updated
+                break
+            fresh = await self.hub.get_record(OAuthClient, client.id)
+            if fresh is None:
+                raise DoesNotExist(
+                    "No such OAuth client",
+                    hint="List the clients with `udl oauth clients` (or GET /hub/oauth/clients).",
+                )
+            client = fresh
+        else:
+            raise AlreadyExists(
+                "The OAuth client was changed by another request at the same time",
+                hint="Try the command again.",
+            )
+        if not request.approved:
+            for grant in await self.hub.list_records(
+                OAuthGrant, RecordQuery(where={"client_id": request.client_id})
+            ):
+                await self.hub.delete_record(OAuthGrant, grant.id)
+        return self._oauth_client_summary(client)
 
     async def list_workspaces(self, request: ListWorkspacesRequest) -> WorkspaceList:
         found = await self.hub.list_records(Workspace, RecordQuery())
@@ -1785,6 +1820,21 @@ def _make_hub_operations() -> dict[str, Operation]:
             method=HubOperations.delete_oauth_client,
             api=APISpec("DELETE", "/hub/oauth/clients", status=200),
             hints=OperationHints(destructive=True, admin=True),
+            hub_rule="hub",
+        ),
+        Operation(
+            name="set_oauth_client",
+            title="Approve or refuse an OAuth client",
+            request=SetOAuthClientRequest,
+            response=OAuthClientSummary,
+            summary="Approve or refuse an OAuth client",
+            description=(
+                "Allow an OAuth program that waits for an admin, or take that back and delete "
+                "its grants (hub.admin only)."
+            ),
+            method=HubOperations.set_oauth_client,
+            api=APISpec("PATCH", "/hub/oauth/clients", status=200),
+            hints=OperationHints(destructive=True, admin=True, idempotent=True),
             hub_rule="hub",
         ),
     ]
