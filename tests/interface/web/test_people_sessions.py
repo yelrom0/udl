@@ -623,6 +623,37 @@ async def test_create_token_refuses_a_workspace_the_person_is_not_a_member_of(
     assert allowed.status_code == 201, allowed.text
 
 
+async def test_setting_up_a_second_factor_twice_before_confirming_replaces_the_first(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        alice = (await hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+        existing = await hub.list_records(TotpCredential, RecordQuery(where={"user_id": alice.id}))
+        assert len(existing) == 1
+        await hub.delete_record(TotpCredential, existing[0].id)
+
+        first = await client.post("/auth/account/totp/setup", json={}, headers=headers)
+        assert first.status_code == 200, first.text
+        first_secret = first.json()["secret"]
+        first_ref = (
+            await hub.list_records(TotpCredential, RecordQuery(where={"user_id": alice.id}))
+        )[0].secret
+        second = await client.post("/auth/account/totp/setup", json={}, headers=headers)
+        assert second.status_code == 200, second.text
+        second_secret = second.json()["secret"]
+        records = await hub.list_records(TotpCredential, RecordQuery(where={"user_id": alice.id}))
+
+    assert len(records) == 1
+    assert records[0].secret != first_ref
+    assert records[0].confirmed is False
+    assert await harness.secrets.get(first_ref) is None
+    assert await harness.secrets.get(records[0].secret) is not None
+    assert first_secret != second_secret
+
+
 async def test_a_second_factor_can_be_set_up_confirmed_and_replaced(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
         answer = await sign_in(client, clock)
@@ -976,14 +1007,14 @@ async def test_password_invitation_options_store_no_secret_and_accept_stores_it(
 
         await clock.advance(timedelta(seconds=30))
         code = totp(secret, at=clock.now())
-        original_upsert = hub.upsert_record
+        original_batch = hub.upsert_records
 
-        async def failing_membership(record: Record) -> Record:
-            if isinstance(record, Membership):
+        async def failing_batch(records: list[Record]) -> list[Record]:
+            if any(isinstance(record, Membership) for record in records):
                 raise RuntimeError("disk full")
-            return await original_upsert(record)
+            return await original_batch(records)
 
-        monkeypatch.setattr(hub, "upsert_record", failing_membership)
+        monkeypatch.setattr(hub, "upsert_records", failing_batch)
         with pytest.raises(RuntimeError, match="disk full"):
             await client.post(
                 "/auth/invite/accept",
@@ -1000,7 +1031,7 @@ async def test_password_invitation_options_store_no_secret_and_accept_stores_it(
         assert unchanged is not None
         assert unchanged.used_by is None
 
-        monkeypatch.setattr(hub, "upsert_record", original_upsert)
+        monkeypatch.setattr(hub, "upsert_records", original_batch)
         accepted = await client.post(
             "/auth/invite/accept",
             json={

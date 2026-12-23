@@ -51,6 +51,7 @@ from udl.interfaces.web.sessions import (
     authenticate,
     browser_label,
     check_write_origin,
+    client_of,
     renew_session_cookie,
     set_person_session_cookie,
     tokens_for_request,
@@ -264,9 +265,6 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         async with argon2_slots:
             return await asyncio.to_thread(verify_password, password, hashed)
 
-    def client_of(request: Request) -> str:
-        return request.client.host if request.client else "unknown"
-
     def require_not_locked(user_key: str, client: str) -> None:
         if lockout.is_locked(user_key, client):
             raise RateLimited(
@@ -395,32 +393,24 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             )
 
     async def create_invited_account(invite: Invite, user: User, extras: list[Record]) -> User:
-        """Claim `invite` and create the user, membership and `extras` together, undoing all
-        of it when one write fails."""
+        """Claim `invite` and create the user, membership and `extras` together, un-claiming
+        the invitation only when the single batch write fails."""
         await check_invite_available(invite, user.handle)
         claimed = invite.model_copy(update={"used_by": user.handle})
         if not await hub.swap_record(invite, claimed):
             raise NotAllowed("This invitation has already been used", hint=BAD_INVITE_HINT)
-        created: list[Record] = []
+        membership = Membership(user=user.handle, workspace=invite.workspace, role=invite.role)
         try:
-            created_user = await hub.upsert_record(user)
-            created.append(created_user)
-            created.append(
-                await hub.upsert_record(
-                    Membership(user=user.handle, workspace=invite.workspace, role=invite.role)
-                )
-            )
-            for extra in extras:
-                created.append(await hub.upsert_record(extra))
+            created = await hub.upsert_records([user, membership, *extras])
         except Exception:
-            for record in reversed(created):
-                with contextlib.suppress(Exception):
-                    await hub.delete_record(type(record), record.id)
             current = await hub.get_record(Invite, invite.id)
             if current is not None and current.used_by == user.handle:
                 with contextlib.suppress(Exception):
                     await hub.swap_record(current, invite)
             raise
+        created_user = created[0]
+        if not isinstance(created_user, User):
+            raise RuntimeError("the created record is not a user")
         return created_user
 
     async def check_totp(
@@ -456,20 +446,13 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             body = SignInBody.model_validate_json(await request.body())
         except ValueError:
             return _bad_body('A sign-in is {"user", "password", "code"}')
-        client = request.client.host if request.client else "unknown"
+        client = client_of(request)
         identifier = body.user.strip().lower()
-        if lockout.is_locked(identifier, client):
-            raise RateLimited(
-                "Too many sign-in attempts: try again later",
-                hint="Wait for the lock to end before trying again.",
-            )
+        require_not_locked(identifier, client)
         user = await lookup_user(identifier)
         lockout_key = user.handle if user is not None else identifier
-        if lockout_key != identifier and lockout.is_locked(lockout_key, client):
-            raise RateLimited(
-                "Too many sign-in attempts: try again later",
-                hint="Wait for the lock to end before trying again.",
-            )
+        if lockout_key != identifier:
+            require_not_locked(lockout_key, client)
         credential = await password_credential(user) if user is not None else None
         stored_hash = credential.hash if credential is not None else _DUMMY_HASH
         checked = await verify_password_off_loop(body.password, stored_hash)
@@ -596,7 +579,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         password_invites.pop(invite.id, None)
         token = await person_sessions().sign_in(
             user,
-            ip=request.client.host if request.client else "unknown",
+            ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
         )
         response = JSONResponse(
@@ -680,7 +663,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         passkey_invites.pop(invite.id, None)
         token = await person_sessions().sign_in(
             user,
-            ip=request.client.host if request.client else "unknown",
+            ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
         )
         response = JSONResponse(
@@ -799,17 +782,33 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             return answer(request, {"secret": secret, "recovery_codes": codes})
         secret, ref = await new_totp_secret(user.id)
         codes = generate_recovery_codes()
+        recovery_hashes = [hash_recovery_code(code) for code in codes]
         if existing is not None:
-            await delete_secret(existing.secret)
-        await hub.upsert_record(
-            TotpCredential(
-                user=user.handle,
-                user_id=user.id,
-                secret=ref,
-                confirmed=False,
-                recovery_hashes=[hash_recovery_code(code) for code in codes],
+            updated = existing.model_copy(
+                update={
+                    "secret": ref,
+                    "confirmed": False,
+                    "last_step": None,
+                    "recovery_hashes": recovery_hashes,
+                }
             )
-        )
+            if not await hub.swap_record(existing, updated):
+                await delete_secret(ref)
+                raise NotAllowed(
+                    "The second factor was changed by another request",
+                    hint="Try setting it up again.",
+                )
+            await delete_secret(existing.secret)
+        else:
+            await hub.upsert_record(
+                TotpCredential(
+                    user=user.handle,
+                    user_id=user.id,
+                    secret=ref,
+                    confirmed=False,
+                    recovery_hashes=recovery_hashes,
+                )
+            )
         return answer(request, {"secret": secret, "recovery_codes": codes})
 
     async def totp_confirm(request: Request) -> Response:
