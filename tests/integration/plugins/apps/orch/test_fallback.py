@@ -15,7 +15,7 @@ import contextlib
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, cast
 
 # Package Imports
 import pytest
@@ -34,10 +34,10 @@ from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.base import AppContext, AppEvents, AppRecords
 from udl.plugins.apps.orch.agents import Agent as AgentShape
-from udl.plugins.apps.orch.agents import AgentRole, SessionState, an_event
+from udl.plugins.apps.orch.agents import AgentInfo, AgentRole, SessionState, an_event
 from udl.plugins.apps.orch.dispatcher import Dispatcher
 from udl.plugins.apps.orch.events import MODEL_SWITCHED
-from udl.plugins.apps.orch.models import QUEUED, Principal
+from udl.plugins.apps.orch.models import QUEUED, Inbox, Principal
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -622,7 +622,7 @@ async def test_get_agent_answers_its_model_and_outages(service: UDLService) -> N
         AGENT, "one", until=until, why="model not found", since=datetime.now(UTC)
     )
 
-    found = await service.call("orch_get_agent", {"name": AGENT})
+    found = cast(AgentInfo, await service.call("orch_get_agent", {"name": AGENT}))
 
     assert found.current_model == "two"
     assert found.switched_from == "one"
@@ -637,11 +637,11 @@ async def test_a_person_clears_an_outage_to_try_the_first_model_again(
     outages = ModelOutageRecords(records)
     await outages.record(AGENT, "one", until=until, why="model not found", since=datetime.now(UTC))
 
-    cleared = await service.call("orch_clear_outage", {"name": AGENT})
+    cleared = cast(AgentInfo, await service.call("orch_clear_outage", {"name": AGENT}))
     assert cleared.outages == []
     assert await outages.outage(AGENT, "one") is None
     # (idempotent: trying again when it is already clear is no error)
-    assert (await service.call("orch_clear_outage", {"name": AGENT})).outages == []
+    assert cast(AgentInfo, await service.call("orch_clear_outage", {"name": AGENT})).outages == []
 
     await outages.record(AGENT, "one", until=until, why="model not found", since=datetime.now(UTC))
     token = current_principal.set(
@@ -663,7 +663,7 @@ async def test_inbox_says_when_every_model_is_out_and_asks_for_another_model_lat
     now = datetime.now(UTC)
     await outages.record(AGENT, "one", until=now + timedelta(hours=2), why="out", since=now)
 
-    soon = await service.call("orch_inbox", {"project": "udl"})
+    soon = cast(Inbox, await service.call("orch_inbox", {"project": "udl"}))
     line = next(one for one in soon.agents if one.name == AGENT)
     assert line.current_model == "one"
     assert line.switched_from == ""
@@ -675,7 +675,7 @@ async def test_inbox_says_when_every_model_is_out_and_asks_for_another_model_lat
     await outages.record(AGENT, "one", until=until, why="out", since=now)
     await outages.record(AGENT, "two", until=until + timedelta(hours=1), why="out", since=now)
 
-    late = await service.call("orch_inbox", {"project": "udl"})
+    late = cast(Inbox, await service.call("orch_inbox", {"project": "udl"}))
     line = next(one for one in late.agents if one.name == AGENT)
     assert line.models_out_until == until
     asked = [one for one in late.actions if "another model" in one.title]
