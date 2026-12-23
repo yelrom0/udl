@@ -15,6 +15,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, TypedDict
+from unittest.mock import patch
 
 # Package Imports
 import httpx
@@ -26,7 +27,7 @@ from typer.testing import CliRunner
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import registry, settings
-from udl.config import APISettings, Settings, data_dir
+from udl.config import APISettings, AutomationsSettings, Settings, data_dir
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
@@ -35,6 +36,7 @@ from udl.hub.records import Workspace
 from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
+from udl.interfaces.remote import RemoteHub, RemoteService
 from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
 from udl.people.records import Membership, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
@@ -83,7 +85,12 @@ def hub_config(tmp_path: Path, *, api_key: str | None = "s3cret") -> Settings:
             "max_active_runtimes": 10,
         }
     )
-    fields: dict[str, Any] = {"hub": hub}
+    fields: dict[str, Any] = {
+        "hub": hub,
+        "automations": AutomationsSettings(
+            enabled=False, scripts_dir=tmp_path / "scripts", timezone="UTC"
+        ),
+    }
     if api_key is not None:
         fields["api"] = APISettings(api_key=SecretStr(api_key))
     return settings(tmp_path, **fields)
@@ -303,11 +310,24 @@ def test_the_cli_me_users_and_tokens_commands_work_on_a_hub(tmp_path: Path) -> N
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["kind"] == "owner"
 
+    # (The command's own --workspace, then the group's -W, then default.)
     listed = runner.invoke(
         cli_app, ["--config", str(config), "users", "--workspace", "a", "--json"]
     )
     assert listed.exit_code == 0, listed.output
     assert [one["handle"] for one in json.loads(listed.output)["users"]] == ["alice", "bob"]
+    from_group = runner.invoke(cli_app, ["--config", str(config), "-W", "a", "users", "--json"])
+    assert from_group.exit_code == 0, from_group.output
+    assert [one["handle"] for one in json.loads(from_group.output)["users"]] == ["alice", "bob"]
+    default = runner.invoke(cli_app, ["--config", str(config), "users", "--json"])
+    assert default.exit_code == 0, default.output
+    assert json.loads(default.output)["users"] == []
+
+    everyone = runner.invoke(cli_app, ["--config", str(config), "users", "--all", "--json"])
+    assert everyone.exit_code == 0, everyone.output
+    assert [one["handle"] for one in json.loads(everyone.output)["users"]] == ["alice", "bob"]
+    both = runner.invoke(cli_app, ["--config", str(config), "users", "--all", "-W", "a", "--json"])
+    assert both.exit_code == 2, both.output
 
     tokens = runner.invoke(
         cli_app,
@@ -315,6 +335,86 @@ def test_the_cli_me_users_and_tokens_commands_work_on_a_hub(tmp_path: Path) -> N
     )
     assert tokens.exit_code == 0, tokens.output
     assert [one["name"] for one in json.loads(tokens.output)["tokens"]] == ["cli"]
+
+
+class _RemoteTo:
+    """An open_remote that talks to `seeded`'s hub as `token` over in-process HTTP."""
+
+    def __init__(self, seeded: Hub, token: str, name: str, workspace: str | None) -> None:
+        self.seeded = seeded
+        self.token = token
+        self.name = name
+        self.workspace = workspace
+        self.made: Any = None
+        self.lifespan: Any = None
+        self.remote: RemoteService | None = None
+
+    async def __aenter__(self) -> RemoteService:
+        made = create_app(self.seeded.settings, make_service=self.seeded.make_service)
+        self.made = made
+        self.lifespan = made.router.lifespan_context(made)
+        await self.lifespan.__aenter__()
+        try:
+            service = made.state.service
+            remote = RemoteService(
+                RemoteHub(name=self.name, url=BASE_URL),
+                SecretStr(self.token),
+                workspace=self.workspace,
+                transport=httpx.ASGITransport(app=made),
+                operations=service.operations,
+                integrations=service.integrations,
+                clock=self.seeded.clock,
+            )
+            await remote.__aenter__()
+        except BaseException:
+            await self.lifespan.__aexit__(None, None, None)
+            raise
+        self.remote = remote
+        return remote
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        if self.remote is not None:
+            await self.remote.__aexit__(exc_type, exc, tb)
+        if self.lifespan is not None:
+            # (No exception into the app's lifespan: an error from the CLI's work is the
+            # command's, not the hub app's to wrap in a TaskGroup.)
+            await self.lifespan.__aexit__(None, None, None)
+
+
+def remote_as(seeded: Hub, token: str):
+    def opened(
+        settings: Settings,
+        make_service: object,
+        name: str,
+        workspace: str | None = None,
+    ) -> _RemoteTo:
+        return _RemoteTo(seeded, token, name, workspace)
+
+    return opened
+
+
+def test_a_member_lists_their_workspace_through_a_hub_but_not_the_whole_hub(
+    tmp_path: Path,
+) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+    with patch("udl.interfaces.remote.open_remote", remote_as(seeded, seeded.bob_read_token)):
+        listed = runner.invoke(
+            cli_app,
+            ["--config", str(config), "-W", "a", "--hub", "hub", "users", "--json"],
+        )
+        assert listed.exit_code == 0, listed.output
+        assert [one["handle"] for one in json.loads(listed.output)["users"]] == ["alice", "bob"]
+        assert json.loads(listed.output)["users"][0]["email"] is None
+
+        refused = runner.invoke(
+            cli_app,
+            ["--config", str(config), "-W", "a", "--hub", "hub", "users", "--all", "--json"],
+        )
+        assert refused.exit_code == 1, refused.output
+        assert "hub.admin" in refused.output
 
 
 def test_the_cli_hub_admin_command_needs_its_flag(tmp_path: Path) -> None:

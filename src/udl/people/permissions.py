@@ -338,6 +338,12 @@ def role_table_lines(registry: OperationRegistry) -> list[str]:
             else:
                 resources = ["workspace"]
             for resource in resources:
-                allowed = evaluate(statements, permission, resource).allowed
+                # (An `own` operation is allowed by the hub's `own` rule for every role: it is
+                # about the caller's own account, whatever the role's statements say.)
+                allowed = (
+                    True
+                    if op.hub_rule == "own"
+                    else evaluate(statements, permission, resource).allowed
+                )
                 lines.append(f"{role}\t{name}\t{permission}\t{resource}\t{allowed}")
     return lines

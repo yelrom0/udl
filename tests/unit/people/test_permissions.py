@@ -302,10 +302,26 @@ def test_the_table_includes_the_hub_operations_on_the_hub_resource(
     assert all(line.split("\t")[4] == "False" for line in hub_lines)
 
 
+def test_own_operations_are_allowed_for_every_role_in_the_table(
+    registry: OperationRegistry,
+) -> None:
+    own_names = {name for name, op in hub_operations().items() if op.hub_rule == "own"}
+    lines = role_table_lines(registry)
+    roles = {line.split("\t")[0] for line in lines}
+    own_lines = [line.split("\t") for line in lines if line.split("\t")[1] in own_names]
+
+    assert own_names
+    assert {(parts[0], parts[1]) for parts in own_lines} == {
+        (role, name) for role in roles for name in own_names
+    }
+    assert all(parts[3] == "own" for parts in own_lines)
+    assert all(parts[4] == "True" for parts in own_lines)
+
+
 def test_the_table_puts_workspace_people_operations_on_the_workspace(
     registry: OperationRegistry,
 ) -> None:
-    names = {"list_users", "get_user", "invite_user", "set_membership", "remove_member"}
+    names = {"list_users", "invite_user", "set_membership", "remove_member"}
     lines = [
         line.split("\t") for line in role_table_lines(registry) if line.split("\t")[1] in names
     ]

@@ -4,7 +4,7 @@ owner	cancel_run	automations.admin	workspace	True
 owner	check_account	accounts.read	workspace	True
 owner	check_host	hosts.read	workspace	True
 owner	connect_account	accounts.admin	workspace	True
-owner	create_token	people.write	own	False
+owner	create_token	people.write	own	True
 owner	create_workspace	hub.admin	hub	False
 owner	delete_action	automations.admin	workspace	True
 owner	delete_ai_provider	ai.admin	workspace	True
@@ -31,7 +31,7 @@ owner	get_event	events.read	workspace	True
 owner	get_fetch	downloads.read	workspace	True
 owner	get_fetched_page	downloads.read	workspace	True
 owner	get_hub_status	hub.admin	hub	False
-owner	get_me	people.read	own	False
+owner	get_me	people.read	own	True
 owner	get_plugin_settings	settings.read	workspace	True
 owner	get_run	automations.read	workspace	True
 owner	get_schedule	automations.read	workspace	True
@@ -65,14 +65,14 @@ owner	list_events	events.read	workspace	True
 owner	list_fetches	downloads.read	workspace	True
 owner	list_hosts	hosts.read	workspace	True
 owner	list_invites	people.admin	workspace	True
-owner	list_my_sessions	people.read	own	False
+owner	list_my_sessions	people.read	own	True
 owner	list_plugins	settings.read	workspace	True
 owner	list_runs	automations.read	workspace	True
 owner	list_schedules	automations.read	workspace	True
 owner	list_scripts	automations.read	workspace	True
 owner	list_sites	downloads.read	workspace	True
 owner	list_subscriptions	automations.read	workspace	True
-owner	list_tokens	people.read	own	False
+owner	list_tokens	people.read	own	True
 owner	list_users	people.read	workspace	True
 owner	list_workspaces	hub.admin	hub	False
 owner	orch_add_link	orch.write	project:demo	True
@@ -208,8 +208,8 @@ owner	replay_event	events.admin	workspace	True
 owner	resume_workspace	hub.admin	hub	False
 owner	retry_fetch	downloads.write	workspace	True
 owner	revoke_invite	people.admin	workspace	True
-owner	revoke_session	people.write	own	False
-owner	revoke_token	people.write	own	False
+owner	revoke_session	people.write	own	True
+owner	revoke_token	people.write	own	True
 owner	run_action	automations.admin	workspace	True
 owner	run_schedule	automations.admin	workspace	True
 owner	set_account	accounts.admin	workspace	True
@@ -236,7 +236,7 @@ admin	cancel_run	automations.admin	workspace	True
 admin	check_account	accounts.read	workspace	True
 admin	check_host	hosts.read	workspace	True
 admin	connect_account	accounts.admin	workspace	True
-admin	create_token	people.write	own	False
+admin	create_token	people.write	own	True
 admin	create_workspace	hub.admin	hub	False
 admin	delete_action	automations.admin	workspace	True
 admin	delete_ai_provider	ai.admin	workspace	True
@@ -263,7 +263,7 @@ admin	get_event	events.read	workspace	True
 admin	get_fetch	downloads.read	workspace	True
 admin	get_fetched_page	downloads.read	workspace	True
 admin	get_hub_status	hub.admin	hub	False
-admin	get_me	people.read	own	False
+admin	get_me	people.read	own	True
 admin	get_plugin_settings	settings.read	workspace	True
 admin	get_run	automations.read	workspace	True
 admin	get_schedule	automations.read	workspace	True
@@ -297,14 +297,14 @@ admin	list_events	events.read	workspace	True
 admin	list_fetches	downloads.read	workspace	True
 admin	list_hosts	hosts.read	workspace	True
 admin	list_invites	people.admin	workspace	True
-admin	list_my_sessions	people.read	own	False
+admin	list_my_sessions	people.read	own	True
 admin	list_plugins	settings.read	workspace	True
 admin	list_runs	automations.read	workspace	True
 admin	list_schedules	automations.read	workspace	True
 admin	list_scripts	automations.read	workspace	True
 admin	list_sites	downloads.read	workspace	True
 admin	list_subscriptions	automations.read	workspace	True
-admin	list_tokens	people.read	own	False
+admin	list_tokens	people.read	own	True
 admin	list_users	people.read	workspace	True
 admin	list_workspaces	hub.admin	hub	False
 admin	orch_add_link	orch.write	project:demo	True
@@ -440,8 +440,8 @@ admin	replay_event	events.admin	workspace	True
 admin	resume_workspace	hub.admin	hub	False
 admin	retry_fetch	downloads.write	workspace	True
 admin	revoke_invite	people.admin	workspace	True
-admin	revoke_session	people.write	own	False
-admin	revoke_token	people.write	own	False
+admin	revoke_session	people.write	own	True
+admin	revoke_token	people.write	own	True
 admin	run_action	automations.admin	workspace	True
 admin	run_schedule	automations.admin	workspace	True
 admin	set_account	accounts.admin	workspace	True
@@ -468,7 +468,7 @@ member	cancel_run	automations.admin	workspace	False
 member	check_account	accounts.read	workspace	True
 member	check_host	hosts.read	workspace	True
 member	connect_account	accounts.admin	workspace	False
-member	create_token	people.write	own	False
+member	create_token	people.write	own	True
 member	create_workspace	hub.admin	hub	False
 member	delete_action	automations.admin	workspace	False
 member	delete_ai_provider	ai.admin	workspace	False
@@ -495,7 +495,7 @@ member	get_event	events.read	workspace	True
 member	get_fetch	downloads.read	workspace	True
 member	get_fetched_page	downloads.read	workspace	True
 member	get_hub_status	hub.admin	hub	False
-member	get_me	people.read	own	False
+member	get_me	people.read	own	True
 member	get_plugin_settings	settings.read	workspace	True
 member	get_run	automations.read	workspace	True
 member	get_schedule	automations.read	workspace	True
@@ -529,14 +529,14 @@ member	list_events	events.read	workspace	True
 member	list_fetches	downloads.read	workspace	True
 member	list_hosts	hosts.read	workspace	True
 member	list_invites	people.admin	workspace	False
-member	list_my_sessions	people.read	own	False
+member	list_my_sessions	people.read	own	True
 member	list_plugins	settings.read	workspace	True
 member	list_runs	automations.read	workspace	True
 member	list_schedules	automations.read	workspace	True
 member	list_scripts	automations.read	workspace	True
 member	list_sites	downloads.read	workspace	True
 member	list_subscriptions	automations.read	workspace	True
-member	list_tokens	people.read	own	False
+member	list_tokens	people.read	own	True
 member	list_users	people.read	workspace	True
 member	list_workspaces	hub.admin	hub	False
 member	orch_add_link	orch.write	project:demo	True
@@ -672,8 +672,8 @@ member	replay_event	events.admin	workspace	False
 member	resume_workspace	hub.admin	hub	False
 member	retry_fetch	downloads.write	workspace	True
 member	revoke_invite	people.admin	workspace	False
-member	revoke_session	people.write	own	False
-member	revoke_token	people.write	own	False
+member	revoke_session	people.write	own	True
+member	revoke_token	people.write	own	True
 member	run_action	automations.admin	workspace	False
 member	run_schedule	automations.admin	workspace	False
 member	set_account	accounts.admin	workspace	False
@@ -700,7 +700,7 @@ guest	cancel_run	automations.admin	workspace	False
 guest	check_account	accounts.read	workspace	False
 guest	check_host	hosts.read	workspace	False
 guest	connect_account	accounts.admin	workspace	False
-guest	create_token	people.write	own	False
+guest	create_token	people.write	own	True
 guest	create_workspace	hub.admin	hub	False
 guest	delete_action	automations.admin	workspace	False
 guest	delete_ai_provider	ai.admin	workspace	False
@@ -727,7 +727,7 @@ guest	get_event	events.read	workspace	False
 guest	get_fetch	downloads.read	workspace	False
 guest	get_fetched_page	downloads.read	workspace	False
 guest	get_hub_status	hub.admin	hub	False
-guest	get_me	people.read	own	False
+guest	get_me	people.read	own	True
 guest	get_plugin_settings	settings.read	workspace	False
 guest	get_run	automations.read	workspace	False
 guest	get_schedule	automations.read	workspace	False
@@ -761,14 +761,14 @@ guest	list_events	events.read	workspace	False
 guest	list_fetches	downloads.read	workspace	False
 guest	list_hosts	hosts.read	workspace	False
 guest	list_invites	people.admin	workspace	False
-guest	list_my_sessions	people.read	own	False
+guest	list_my_sessions	people.read	own	True
 guest	list_plugins	settings.read	workspace	False
 guest	list_runs	automations.read	workspace	False
 guest	list_schedules	automations.read	workspace	False
 guest	list_scripts	automations.read	workspace	False
 guest	list_sites	downloads.read	workspace	False
 guest	list_subscriptions	automations.read	workspace	False
-guest	list_tokens	people.read	own	False
+guest	list_tokens	people.read	own	True
 guest	list_users	people.read	workspace	False
 guest	list_workspaces	hub.admin	hub	False
 guest	orch_add_link	orch.write	project:demo	False
@@ -904,8 +904,8 @@ guest	replay_event	events.admin	workspace	False
 guest	resume_workspace	hub.admin	hub	False
 guest	retry_fetch	downloads.write	workspace	False
 guest	revoke_invite	people.admin	workspace	False
-guest	revoke_session	people.write	own	False
-guest	revoke_token	people.write	own	False
+guest	revoke_session	people.write	own	True
+guest	revoke_token	people.write	own	True
 guest	run_action	automations.admin	workspace	False
 guest	run_schedule	automations.admin	workspace	False
 guest	set_account	accounts.admin	workspace	False
@@ -932,7 +932,7 @@ guest (project demo)	cancel_run	automations.admin	workspace	False
 guest (project demo)	check_account	accounts.read	workspace	False
 guest (project demo)	check_host	hosts.read	workspace	False
 guest (project demo)	connect_account	accounts.admin	workspace	False
-guest (project demo)	create_token	people.write	own	False
+guest (project demo)	create_token	people.write	own	True
 guest (project demo)	create_workspace	hub.admin	hub	False
 guest (project demo)	delete_action	automations.admin	workspace	False
 guest (project demo)	delete_ai_provider	ai.admin	workspace	False
@@ -959,7 +959,7 @@ guest (project demo)	get_event	events.read	workspace	False
 guest (project demo)	get_fetch	downloads.read	workspace	False
 guest (project demo)	get_fetched_page	downloads.read	workspace	False
 guest (project demo)	get_hub_status	hub.admin	hub	False
-guest (project demo)	get_me	people.read	own	False
+guest (project demo)	get_me	people.read	own	True
 guest (project demo)	get_plugin_settings	settings.read	workspace	False
 guest (project demo)	get_run	automations.read	workspace	False
 guest (project demo)	get_schedule	automations.read	workspace	False
@@ -993,14 +993,14 @@ guest (project demo)	list_events	events.read	workspace	False
 guest (project demo)	list_fetches	downloads.read	workspace	False
 guest (project demo)	list_hosts	hosts.read	workspace	False
 guest (project demo)	list_invites	people.admin	workspace	False
-guest (project demo)	list_my_sessions	people.read	own	False
+guest (project demo)	list_my_sessions	people.read	own	True
 guest (project demo)	list_plugins	settings.read	workspace	False
 guest (project demo)	list_runs	automations.read	workspace	False
 guest (project demo)	list_schedules	automations.read	workspace	False
 guest (project demo)	list_scripts	automations.read	workspace	False
 guest (project demo)	list_sites	downloads.read	workspace	False
 guest (project demo)	list_subscriptions	automations.read	workspace	False
-guest (project demo)	list_tokens	people.read	own	False
+guest (project demo)	list_tokens	people.read	own	True
 guest (project demo)	list_users	people.read	workspace	False
 guest (project demo)	list_workspaces	hub.admin	hub	False
 guest (project demo)	orch_add_link	orch.write	project:demo	False
@@ -1136,8 +1136,8 @@ guest (project demo)	replay_event	events.admin	workspace	False
 guest (project demo)	resume_workspace	hub.admin	hub	False
 guest (project demo)	retry_fetch	downloads.write	workspace	False
 guest (project demo)	revoke_invite	people.admin	workspace	False
-guest (project demo)	revoke_session	people.write	own	False
-guest (project demo)	revoke_token	people.write	own	False
+guest (project demo)	revoke_session	people.write	own	True
+guest (project demo)	revoke_token	people.write	own	True
 guest (project demo)	run_action	automations.admin	workspace	False
 guest (project demo)	run_schedule	automations.admin	workspace	False
 guest (project demo)	set_account	accounts.admin	workspace	False
@@ -1164,7 +1164,7 @@ maintainer (project demo)	cancel_run	automations.admin	workspace	False
 maintainer (project demo)	check_account	accounts.read	workspace	False
 maintainer (project demo)	check_host	hosts.read	workspace	False
 maintainer (project demo)	connect_account	accounts.admin	workspace	False
-maintainer (project demo)	create_token	people.write	own	False
+maintainer (project demo)	create_token	people.write	own	True
 maintainer (project demo)	create_workspace	hub.admin	hub	False
 maintainer (project demo)	delete_action	automations.admin	workspace	False
 maintainer (project demo)	delete_ai_provider	ai.admin	workspace	False
@@ -1191,7 +1191,7 @@ maintainer (project demo)	get_event	events.read	workspace	False
 maintainer (project demo)	get_fetch	downloads.read	workspace	False
 maintainer (project demo)	get_fetched_page	downloads.read	workspace	False
 maintainer (project demo)	get_hub_status	hub.admin	hub	False
-maintainer (project demo)	get_me	people.read	own	False
+maintainer (project demo)	get_me	people.read	own	True
 maintainer (project demo)	get_plugin_settings	settings.read	workspace	False
 maintainer (project demo)	get_run	automations.read	workspace	False
 maintainer (project demo)	get_schedule	automations.read	workspace	False
@@ -1225,14 +1225,14 @@ maintainer (project demo)	list_events	events.read	workspace	False
 maintainer (project demo)	list_fetches	downloads.read	workspace	False
 maintainer (project demo)	list_hosts	hosts.read	workspace	False
 maintainer (project demo)	list_invites	people.admin	workspace	False
-maintainer (project demo)	list_my_sessions	people.read	own	False
+maintainer (project demo)	list_my_sessions	people.read	own	True
 maintainer (project demo)	list_plugins	settings.read	workspace	False
 maintainer (project demo)	list_runs	automations.read	workspace	False
 maintainer (project demo)	list_schedules	automations.read	workspace	False
 maintainer (project demo)	list_scripts	automations.read	workspace	False
 maintainer (project demo)	list_sites	downloads.read	workspace	False
 maintainer (project demo)	list_subscriptions	automations.read	workspace	False
-maintainer (project demo)	list_tokens	people.read	own	False
+maintainer (project demo)	list_tokens	people.read	own	True
 maintainer (project demo)	list_users	people.read	workspace	False
 maintainer (project demo)	list_workspaces	hub.admin	hub	False
 maintainer (project demo)	orch_add_link	orch.write	project:demo	True
@@ -1368,8 +1368,8 @@ maintainer (project demo)	replay_event	events.admin	workspace	False
 maintainer (project demo)	resume_workspace	hub.admin	hub	False
 maintainer (project demo)	retry_fetch	downloads.write	workspace	False
 maintainer (project demo)	revoke_invite	people.admin	workspace	False
-maintainer (project demo)	revoke_session	people.write	own	False
-maintainer (project demo)	revoke_token	people.write	own	False
+maintainer (project demo)	revoke_session	people.write	own	True
+maintainer (project demo)	revoke_token	people.write	own	True
 maintainer (project demo)	run_action	automations.admin	workspace	False
 maintainer (project demo)	run_schedule	automations.admin	workspace	False
 maintainer (project demo)	set_account	accounts.admin	workspace	False
@@ -1396,7 +1396,7 @@ contributor (project demo)	cancel_run	automations.admin	workspace	False
 contributor (project demo)	check_account	accounts.read	workspace	False
 contributor (project demo)	check_host	hosts.read	workspace	False
 contributor (project demo)	connect_account	accounts.admin	workspace	False
-contributor (project demo)	create_token	people.write	own	False
+contributor (project demo)	create_token	people.write	own	True
 contributor (project demo)	create_workspace	hub.admin	hub	False
 contributor (project demo)	delete_action	automations.admin	workspace	False
 contributor (project demo)	delete_ai_provider	ai.admin	workspace	False
@@ -1423,7 +1423,7 @@ contributor (project demo)	get_event	events.read	workspace	False
 contributor (project demo)	get_fetch	downloads.read	workspace	False
 contributor (project demo)	get_fetched_page	downloads.read	workspace	False
 contributor (project demo)	get_hub_status	hub.admin	hub	False
-contributor (project demo)	get_me	people.read	own	False
+contributor (project demo)	get_me	people.read	own	True
 contributor (project demo)	get_plugin_settings	settings.read	workspace	False
 contributor (project demo)	get_run	automations.read	workspace	False
 contributor (project demo)	get_schedule	automations.read	workspace	False
@@ -1457,14 +1457,14 @@ contributor (project demo)	list_events	events.read	workspace	False
 contributor (project demo)	list_fetches	downloads.read	workspace	False
 contributor (project demo)	list_hosts	hosts.read	workspace	False
 contributor (project demo)	list_invites	people.admin	workspace	False
-contributor (project demo)	list_my_sessions	people.read	own	False
+contributor (project demo)	list_my_sessions	people.read	own	True
 contributor (project demo)	list_plugins	settings.read	workspace	False
 contributor (project demo)	list_runs	automations.read	workspace	False
 contributor (project demo)	list_schedules	automations.read	workspace	False
 contributor (project demo)	list_scripts	automations.read	workspace	False
 contributor (project demo)	list_sites	downloads.read	workspace	False
 contributor (project demo)	list_subscriptions	automations.read	workspace	False
-contributor (project demo)	list_tokens	people.read	own	False
+contributor (project demo)	list_tokens	people.read	own	True
 contributor (project demo)	list_users	people.read	workspace	False
 contributor (project demo)	list_workspaces	hub.admin	hub	False
 contributor (project demo)	orch_add_link	orch.write	project:demo	True
@@ -1600,8 +1600,8 @@ contributor (project demo)	replay_event	events.admin	workspace	False
 contributor (project demo)	resume_workspace	hub.admin	hub	False
 contributor (project demo)	retry_fetch	downloads.write	workspace	False
 contributor (project demo)	revoke_invite	people.admin	workspace	False
-contributor (project demo)	revoke_session	people.write	own	False
-contributor (project demo)	revoke_token	people.write	own	False
+contributor (project demo)	revoke_session	people.write	own	True
+contributor (project demo)	revoke_token	people.write	own	True
 contributor (project demo)	run_action	automations.admin	workspace	False
 contributor (project demo)	run_schedule	automations.admin	workspace	False
 contributor (project demo)	set_account	accounts.admin	workspace	False
@@ -1628,7 +1628,7 @@ viewer (project demo)	cancel_run	automations.admin	workspace	False
 viewer (project demo)	check_account	accounts.read	workspace	False
 viewer (project demo)	check_host	hosts.read	workspace	False
 viewer (project demo)	connect_account	accounts.admin	workspace	False
-viewer (project demo)	create_token	people.write	own	False
+viewer (project demo)	create_token	people.write	own	True
 viewer (project demo)	create_workspace	hub.admin	hub	False
 viewer (project demo)	delete_action	automations.admin	workspace	False
 viewer (project demo)	delete_ai_provider	ai.admin	workspace	False
@@ -1655,7 +1655,7 @@ viewer (project demo)	get_event	events.read	workspace	False
 viewer (project demo)	get_fetch	downloads.read	workspace	False
 viewer (project demo)	get_fetched_page	downloads.read	workspace	False
 viewer (project demo)	get_hub_status	hub.admin	hub	False
-viewer (project demo)	get_me	people.read	own	False
+viewer (project demo)	get_me	people.read	own	True
 viewer (project demo)	get_plugin_settings	settings.read	workspace	False
 viewer (project demo)	get_run	automations.read	workspace	False
 viewer (project demo)	get_schedule	automations.read	workspace	False
@@ -1689,14 +1689,14 @@ viewer (project demo)	list_events	events.read	workspace	False
 viewer (project demo)	list_fetches	downloads.read	workspace	False
 viewer (project demo)	list_hosts	hosts.read	workspace	False
 viewer (project demo)	list_invites	people.admin	workspace	False
-viewer (project demo)	list_my_sessions	people.read	own	False
+viewer (project demo)	list_my_sessions	people.read	own	True
 viewer (project demo)	list_plugins	settings.read	workspace	False
 viewer (project demo)	list_runs	automations.read	workspace	False
 viewer (project demo)	list_schedules	automations.read	workspace	False
 viewer (project demo)	list_scripts	automations.read	workspace	False
 viewer (project demo)	list_sites	downloads.read	workspace	False
 viewer (project demo)	list_subscriptions	automations.read	workspace	False
-viewer (project demo)	list_tokens	people.read	own	False
+viewer (project demo)	list_tokens	people.read	own	True
 viewer (project demo)	list_users	people.read	workspace	False
 viewer (project demo)	list_workspaces	hub.admin	hub	False
 viewer (project demo)	orch_add_link	orch.write	project:demo	False
@@ -1832,8 +1832,8 @@ viewer (project demo)	replay_event	events.admin	workspace	False
 viewer (project demo)	resume_workspace	hub.admin	hub	False
 viewer (project demo)	retry_fetch	downloads.write	workspace	False
 viewer (project demo)	revoke_invite	people.admin	workspace	False
-viewer (project demo)	revoke_session	people.write	own	False
-viewer (project demo)	revoke_token	people.write	own	False
+viewer (project demo)	revoke_session	people.write	own	True
+viewer (project demo)	revoke_token	people.write	own	True
 viewer (project demo)	run_action	automations.admin	workspace	False
 viewer (project demo)	run_schedule	automations.admin	workspace	False
 viewer (project demo)	set_account	accounts.admin	workspace	False

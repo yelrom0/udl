@@ -17,7 +17,15 @@ import typer
 # Local Imports
 from udl.hub.operations import HubOperations, hub_operations
 from udl.interfaces.cli import render
-from udl.interfaces.cli.common import JsonOption, Runtime, mark, parse, run_hub, show
+from udl.interfaces.cli.common import (
+    JsonOption,
+    Runtime,
+    mark,
+    parse,
+    run_hub,
+    show,
+    usage_error,
+)
 from udl.people.records import Role
 
 users = typer.Typer(
@@ -78,11 +86,18 @@ mark(me, "get_me")
 def list_users(
     ctx: typer.Context,
     workspace: WorkspaceOption = None,
+    all_workspaces: Annotated[
+        bool,
+        typer.Option("--all", help="List every user on the hub (hub admins only)."),
+    ] = False,
     as_json: JsonOption = False,
 ) -> None:
-    """List a workspace's users, or every user on the hub (hub admins)."""
+    """List a workspace's users, or every user on the hub (--all, hub admins)."""
     if ctx.invoked_subcommand is None:
-        _call(ctx, "list_users", {"workspace": workspace}, as_json)
+        if all_workspaces and workspace is not None:
+            usage_error("--all and --workspace cannot be used together")
+        target = None if all_workspaces else _workspace(ctx, workspace)
+        _call(ctx, "list_users", {"workspace": target}, as_json)
 
 
 mark(list_users, "list_users")
