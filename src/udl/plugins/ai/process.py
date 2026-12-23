@@ -37,6 +37,7 @@ from udl.clock import Clock, pause
 from udl.config import Duration, Settings
 from udl.errors import ConfigError, NotAllowed, ProviderUnavailable
 from udl.plugins.ai.base import AnAI, ProviderOptions
+from udl.process import stop_process, wait_ended
 
 log = logging.getLogger(__name__)
 
@@ -255,13 +256,9 @@ class ProviderProcess:
             self._ending = None
 
     async def _ended(self, process: asyncio.subprocess.Process) -> None:
-        """Wait for the program to end, and kill it if it will not (the grace is its own)."""
-        try:
-            await asyncio.wait_for(process.wait(), timeout=GRACE)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+        """Wait for the program to end, and kill it if it will not (the grace is its own; the
+        caller has already asked it to end)."""
+        await stop_process(process, GRACE, terminate=False)
 
     async def _shutdown(self) -> None:
         """End the program and forget it. (What the idle keeper calls too: it must not call
@@ -304,15 +301,10 @@ class ProviderProcess:
                 # (It has to be the program udl started that answers: one that exited while
                 # something else answers on its port has not started at all. So give it POLL
                 # seconds to die, which costs a start half a second and finds the dead ones.)
-                exiting = asyncio.ensure_future(process.wait())
-                await asyncio.wait({exiting}, timeout=POLL)
-                if not exiting.done():
-                    exiting.cancel()
-                    await asyncio.gather(exiting, return_exceptions=True)
-                    return
-                await asyncio.gather(exiting, return_exceptions=True)
-                await self._drained()
-                raise self._exited(process)
+                if await wait_ended(process, POLL) is not None:
+                    await self._drained()
+                    raise self._exited(process)
+                return
             await self._poll()
         await self._drained()
         raise ProviderUnavailable(
@@ -338,12 +330,7 @@ class ProviderProcess:
         if process is None:
             await asyncio.sleep(0)
             return
-        exiting = asyncio.ensure_future(process.wait())
-        await asyncio.wait({exiting}, timeout=POLL)
-        if not exiting.done():
-            exiting.cancel()
-        await asyncio.gather(exiting, return_exceptions=True)
-        if exiting.done() and not exiting.cancelled():
+        if await wait_ended(process, POLL) is not None:
             await self._drained()
             raise self._exited(process)
 

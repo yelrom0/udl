@@ -70,8 +70,7 @@ from udl.interfaces.web.sessions import (
     add_session_routes,
     authenticate,
     check_write_origin,
-    set_person_session_cookie,
-    set_session_cookie,
+    renew_session_cookie,
 )
 from udl.people.sessions import PersonSessions
 
@@ -151,13 +150,7 @@ async def require_api_key(
         given=key if key is not None else api_key_of(request.headers),
         tokens=_WorkspaceTokens(request.app.state.service, request.app.state.workspace_services),
     )
-    slid = getattr(request.state, "slid_session", None)
-    if slid is not None:
-        store = request.app.state.sessions
-        set_session_cookie(response, slid, request.app.state.settings, store)
-    person_slid = getattr(request.state, "slid_person_session", None)
-    if person_slid is not None:
-        set_person_session_cookie(response, person_slid, request.app.state.settings)
+    renew_session_cookie(request, response, request.app.state.settings)
 
 
 def accounts_callback_url(settings: Settings) -> str:

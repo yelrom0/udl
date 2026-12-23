@@ -135,6 +135,11 @@ def browser_label(user_agent: str | None) -> str:
     return f"{browser} on {system}"[:80]
 
 
+def client_of(request: Request) -> str:
+    """The address a request comes from, as the lockout and rate limits know it."""
+    return request.client.host if request.client else "unknown"
+
+
 class SessionStore:
     """Web sessions and pairing codes, as records on the database (their HMACs, keyed by
     api.api_key, never the token or code itself)."""
@@ -471,7 +476,7 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
 
     async def sign_in(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
-        client = request.client.host if request.client else "unknown"
+        client = client_of(request)
         if not attempts.allowed(client):
             raise RateLimited(
                 "Too many sign-in attempts: try again in a minute",
