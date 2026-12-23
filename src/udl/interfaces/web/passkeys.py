@@ -12,7 +12,6 @@ replacing, and the challenge/credential JSON is WebAuthn's own shape, not udl's 
 """
 
 # System Imports
-from collections.abc import Awaitable, Callable
 from typing import Final
 
 # Package Imports
