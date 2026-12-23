@@ -156,9 +156,15 @@ async def authenticate(
             )
         return found
     expected = settings.api.api_key
-    if expected is not None and (
-        given is None
-        or not hmac.compare_digest(given.encode(), expected.get_secret_value().encode())
+    if expected is None:
+        if settings.hub.enabled:
+            raise Unauthorized(
+                "This hub needs a credential: sign in, or send a token or API key",
+                hint="Sign in at /ui/login, send a personal token or agent token, or the API key.",
+            )
+        return OWNER
+    if given is None or not hmac.compare_digest(
+        given.encode(), expected.get_secret_value().encode()
     ):
         raise Unauthorized(
             f"This udl server needs its API key, in the {API_KEY_HEADER} header",
