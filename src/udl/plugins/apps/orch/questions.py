@@ -30,8 +30,8 @@ from pydantic import BaseModel
 from udl.clock import Clock
 from udl.db.records import Record
 from udl.errors import DoesNotExist, InUse, NotAllowed
+from udl.plugins.apps.orch import names, transitions
 from udl.plugins.apps.orch import queue as queues
-from udl.plugins.apps.orch import transitions
 from udl.plugins.apps.orch.events import (
     QUESTION_ANSWERED,
     QUESTION_ASKED,
@@ -110,6 +110,7 @@ async def ask(
     not there, and NotAllowed when the task is one the table does not let go to `blocked` (a
     `done` one, say) — before anything is written."""
     await ProjectRecords(questions.records).require(project)
+    asked_by = names.normalize(asked_by)
     tasks_of = TaskRecords(questions.records)
     asked_in = await tasks_of.task(project, task)
     if asked_in is None:
@@ -229,7 +230,7 @@ async def answer(
             f"{key!r} is already {found.state.value}",
             hint="A question is answered once; a follow-up is `orch_reply`.",
         )
-    who = (by.who if by is not None else "") or "human"
+    who = names.normalize((by.who if by is not None else "") or "human")
     said = f"{found.key}, answered by {who}: {answer}"
     answered = found.model_copy(
         update={"state": QuestionState.ANSWERED, "answer": answer, "answered_by": who}
@@ -272,7 +273,9 @@ async def reply(
             f"{key!r} is closed",
             hint="Ask again in the task: a closed question is history.",
         )
-    return await questions.say(found, text, author=(by.who if by is not None else "") or "human")
+    return await questions.say(
+        found, text, author=names.normalize((by.who if by is not None else "") or "human")
+    )
 
 
 async def escalate(
@@ -304,7 +307,7 @@ async def escalate(
         raise DoesNotExist(f"There is no agent called {found.to!r} to pass {key!r} up from")
     up = await _up_from(questions, asked_of)
     said = why or f"Passed up to {up}."
-    author = (by.who if by is not None else "") or "udl"
+    author = names.normalize((by.who if by is not None else "") or "udl")
     saved = await questions.records.save_all(
         [
             found.model_copy(update={"to": up, "escalated": True}),

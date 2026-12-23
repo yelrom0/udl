@@ -803,7 +803,7 @@ async def test_a_persons_task_is_not_an_agents_to_plan(service: UDLService) -> N
     person's, whichever feature it is in.)"""
     tasks = TaskRecords(AppRecords(service.db))
     await tasks.save_task(
-        Task(project="udl", feature="F-1", key="F-1.5", title="Dana's", assignee="human:dana")
+        Task(project="udl", feature="F-1", key="F-1.5", title="Dana's", assignee="user:dana")
     )
 
     token = as_boss()
@@ -835,7 +835,7 @@ async def test_a_feature_whose_only_work_is_a_persons_is_not_a_managers_to_plan_
     records = AppRecords(service.db)
     await FeatureRecords(records).save_feature(Feature(project="udl", key="F-2", title="Dana's"))
     await TaskRecords(records).save_task(
-        Task(project="udl", feature="F-2", key="F-2.1", title="Dana's", assignee="human:dana")
+        Task(project="udl", feature="F-2", key="F-2.1", title="Dana's", assignee="user:dana")
     )
 
     token = as_boss()

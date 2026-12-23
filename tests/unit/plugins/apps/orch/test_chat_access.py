@@ -60,7 +60,7 @@ async def hub_service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, DBManag
 
 
 async def make_chat(service: UDLService) -> Chat:
-    return await AppRecords(service.db).save(Chat(owner="human:admin", runner="fake"))
+    return await AppRecords(service.db).save(Chat(owner="user:admin", runner="fake"))
 
 
 async def test_another_member_cannot_read_stop_or_delete_a_persons_chat(
@@ -117,7 +117,7 @@ async def test_a_chat_token_reaches_its_own_chat_and_no_other(
 ) -> None:
     service, _ = hub_service
     chat = await make_chat(service)
-    other = await AppRecords(service.db).save(Chat(owner="human:alice", runner="fake"))
+    other = await AppRecords(service.db).save(Chat(owner="user:alice", runner="fake"))
     token = current_principal.set(Principal(kind=PrincipalKind.CHAT, name="chat", chat=other.id))
     try:
         with pytest.raises(NotAllowed, match="not one of the operations a chat"):
@@ -158,7 +158,7 @@ async def test_chat_for_finds_a_chats_own_token_and_refuses_another(
 
     service, _ = hub_service
     chat = await make_chat(service)
-    other = await AppRecords(service.db).save(Chat(owner="human:alice", runner="fake"))
+    other = await AppRecords(service.db).save(Chat(owner="user:alice", runner="fake"))
     records = AppRecords(service.db)
     own = Principal(kind=PrincipalKind.CHAT, name="chat", chat=chat.id)
     assert (await chat_for(records, chat.id, own)).id == chat.id
@@ -172,7 +172,7 @@ async def test_a_member_called_owner_does_not_get_the_owners_chat(
     from udl.plugins.apps.orch.plugin import chat_for
 
     service, _ = hub_service
-    chat = await AppRecords(service.db).save(Chat(owner="human:owner", runner="fake"))
+    chat = await AppRecords(service.db).save(Chat(owner="user:owner", runner="fake"))
     who = Principal(kind=PrincipalKind.USER, name="owner")
     with pytest.raises(DoesNotExist, match=r"There is no chat"):
         await chat_for(AppRecords(service.db), chat.id, who)

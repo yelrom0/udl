@@ -151,13 +151,10 @@ class Agent(_Model):
     It reports to the humans unless its `manager` is another agent, and its `projects` are the
     ones it works (empty: all of them)."""
 
-    @field_validator("name")
-    @classmethod
-    def _not_a_person(cls, value: str) -> str:
-        return names.agent_name(value)
-
     name: Name
     """What it is called (unique; e.g. deepseek-b)."""
+    owner: str = ""
+    """The handle of the user who owns it (required on a hub)."""
     title: Title
     """How it is shown (e.g. deepseek-b)."""
     runner: Name
@@ -352,6 +349,8 @@ class SetAgentRequest(_Model):
 
     name: Name
     """The agent's name (unique)."""
+    owner: str | None = None
+    """The handle of the user who owns it (required on a hub)."""
     title: Title | None = None
     """How it is shown."""
     runner: Name | None = None

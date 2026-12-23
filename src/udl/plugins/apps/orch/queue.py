@@ -17,7 +17,7 @@ who must stop working on it (26.5), and the dispatcher stops that agent's sessio
 state change goes through `orch.transitions.move()`, so a task a role may not move is refused
 here too.
 
-A person's task (`task_kind` `human`) is assigned to `human:<name>` and appears in that person's
+A person's task (`task_kind` `human`) is assigned to `user:<handle>` and appears in that person's
 own list, never in an agent's queue (28.2's To action).
 """
 
@@ -30,7 +30,7 @@ from weakref import WeakKeyDictionary
 # Local Imports
 from udl.db.records import Record
 from udl.errors import DoesNotExist, NotAllowed
-from udl.plugins.apps.orch import actions, transitions
+from udl.plugins.apps.orch import actions, names, transitions
 from udl.plugins.apps.orch.models import (
     IN_PROGRESS,
     MOVED,
@@ -50,7 +50,7 @@ from udl.plugins.apps.orch.records import (
     move_note,
 )
 
-__all__ = ["HUMAN", "assign", "next_task", "queue_of", "reorder", "unassign"]
+__all__ = ["assign", "next_task", "queue_of", "reorder", "unassign"]
 
 _locks: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str], asyncio.Lock]] = (
     WeakKeyDictionary()
@@ -59,9 +59,6 @@ _locks: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str], async
 interleave the read of a queue with the write that renumbers it (another udl's can, so a batch is
 all or nothing on the database's side: 27.3a). A loop's locks go when the loop does, so a test's
 loop does not keep a lock a later one would wait on, and a queue is one entry while it is used."""
-
-HUMAN = "human:"
-"""What a person's assignee begins with (`human:<name>`)."""
 
 
 def _lock(project: str, agent: str) -> asyncio.Lock:
@@ -112,6 +109,7 @@ async def assign(
 
     The two queues are written in one write, under both of their locks (27.3a): a queue is never
     seen, or stored, half renumbered."""
+    agent = names.normalize(agent)
     while True:
         task = await _task(tasks, project, key)
         # (Which queues the write touches is read before the locks are taken; a reassign takes
@@ -211,16 +209,16 @@ async def _assign(
 async def _check_agent(tasks: TaskRecords, task: Task, agent: str, *, key: str) -> None:
     """`agent` may take `task`: an agent there is (27.1), or a named person for a person's task.
 
-    Raises NotAllowed for a blank name, for `human:` with no name after it, for a person's task
+    Raises NotAllowed for a blank name, for `user:` with no handle after it, for a person's task
     given to an agent, for a task that is not a person's given to one, and for an agent that is
     not one (a typo would make a queue no dispatcher ever picks up)."""
     if not agent.strip():
         raise NotAllowed(f"{key!r} cannot be assigned to nobody", hint="Name who takes it.")
-    if agent.startswith(HUMAN):
-        if not agent.removeprefix(HUMAN).strip():
+    if names.is_person(agent):
+        if not (names.handle(agent) or "").strip():
             raise NotAllowed(
-                f"{key!r} cannot be assigned to {HUMAN!r}: a person has a name",
-                hint=f"Name the person: {HUMAN}<name>.",
+                f"{key!r} cannot be assigned to {names.PREFIX!r}: a person has a name",
+                hint=f"Name the person: {names.PREFIX}<handle>.",
             )
         if task.task_kind != "human":
             raise NotAllowed(
@@ -233,8 +231,11 @@ async def _check_agent(tasks: TaskRecords, task: Task, agent: str, *, key: str) 
         return
     if task.task_kind == "human":
         raise NotAllowed(
-            f"{key!r} is a person's task: it is assigned to {HUMAN}<name>, not {agent!r}",
-            hint=f"A human task is a person's (28.2's To action); assign it to {HUMAN}<name>.",
+            f"{key!r} is a person's task: it is assigned to {names.PREFIX}<handle>, not {agent!r}",
+            hint=(
+                f"A human task is a person's (28.2's To action); assign it to "
+                f"{names.PREFIX}<handle>."
+            ),
         )
     known = [found.name for found in await AgentRecords(tasks.records).agents()]
     if agent not in known:
@@ -257,6 +258,7 @@ async def reorder(
     Raises NotAllowed when `keys` is not exactly the keys on that queue, each once: a task that
     is not on it is not the reorder's to move, and one it leaves out would be lost. The queue is
     read and written under its lock, in one write (27.3a)."""
+    agent = names.normalize(agent)
     async with _locked((project, agent)):
         return await _reorder(tasks, project=project, agent=agent, keys=keys)
 

@@ -163,7 +163,7 @@ describe("a task's page (29.5)", () => {
 						feature: "29",
 						title: "Held",
 						state: "blocked",
-						assignee: "human:owner",
+						assignee: "user:owner",
 					},
 				};
 			}
@@ -172,8 +172,8 @@ describe("a task's page (29.5)", () => {
 		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
 		await read();
 
-		expect(screen.getByText("human:owner")).toBeTruthy();
-		expect(screen.queryByRole("link", { name: "human:owner" })).toBeNull();
+		expect(screen.getByText("user:owner")).toBeTruthy();
+		expect(screen.queryByRole("link", { name: "user:owner" })).toBeNull();
 	});
 
 	it("links the question it waits on", async () => {

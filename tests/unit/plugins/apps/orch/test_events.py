@@ -208,7 +208,7 @@ async def test_a_question_s_asking_and_its_answer_are_published(service: UDLServ
         project="udl",
         key=asked.key,
         answer="The first one.",
-        by=Principal(kind="human", name="human:claude"),
+        by=Principal(kind="human", name="user:claude"),
     )
 
     asking = await events_of(service, "orch.question.asked")
@@ -220,7 +220,7 @@ async def test_a_question_s_asking_and_its_answer_are_published(service: UDLServ
     answered = await events_of(service, "orch.question.answered")
     assert len(answered) == 1
     assert answered[0].data["question"] == asked.key
-    assert answered[0].data["by"] == "human:claude"
+    assert answered[0].data["by"] == "user:claude"
 
 
 async def test_a_person_s_action_says_it_is_needed(service: UDLService) -> None:
@@ -232,14 +232,14 @@ async def test_a_person_s_action_says_it_is_needed(service: UDLService) -> None:
         title="Send the key",
         text="The one from 1Password.",
         when=ActionWhen.NOW,
-        assignee="human:claude",
+        assignee="user:claude",
     )
 
     published = await events_of(service, "orch.action.needed")
     assert len(published) == 1
     assert published[0].data["action"] == made.key
     assert published[0].data["when"] == "now"
-    assert published[0].data["assignee"] == "human:claude"
+    assert published[0].data["assignee"] == "user:claude"
 
 
 async def test_the_queue_says_a_person_s_task_is_needed(service: UDLService) -> None:
@@ -259,14 +259,14 @@ async def test_the_queue_says_a_person_s_task_is_needed(service: UDLService) -> 
     )
 
     await queues.assign(
-        tasks, "26.3", "human:claude", project="udl", by=Principal(kind="system", role="assign")
+        tasks, "26.3", "user:claude", project="udl", by=Principal(kind="system", role="assign")
     )
 
     published = await events_of(service, "orch.action.needed")
     assert len(published) == 1
     assert published[0].data["project"] == "udl"
     assert published[0].data["task"] == "26.3"
-    assert published[0].data["assignee"] == "human:claude"
+    assert published[0].data["assignee"] == "user:claude"
     assert published[0].data["when"] == "now"
 
 
@@ -302,7 +302,7 @@ async def test_a_blocking_question_s_move_is_published(service: UDLService) -> N
         project="udl",
         key=asked.key,
         answer="The first one.",
-        by=Principal(kind="human", name="human:claude"),
+        by=Principal(kind="human", name="user:claude"),
     )
 
     moved = await events_of(service, "orch.task.changed")

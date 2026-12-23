@@ -19,6 +19,7 @@ from typing import Final
 
 # Local Imports
 from udl.errors import NotAllowed
+from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
@@ -118,7 +119,7 @@ def move(
             f"{task.key!r} cannot move from {task.state!r} to {to!r}: it is already there",
             hint=f"A move is to another state, not the one it is in ({task.state!r}).",
         )
-    who = by.who
+    who = names.normalize(by.who)
     if to == DONE and not (by.is_reviewer or by.is_human):
         raise NotAllowed(
             f"{task.key!r} cannot be marked done by {who}: only a reviewer or a human reviews",

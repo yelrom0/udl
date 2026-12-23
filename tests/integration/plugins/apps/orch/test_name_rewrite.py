@@ -1,0 +1,286 @@
+"""
+------------------------
+- test_name_rewrite.py -
+------------------------
+
+Stored person names in orch are rewritten once when the service starts (32.8): standalone every
+old `human:<handle>` becomes `user:<handle>`; on a hub only a workspace member's name does, the
+rest stay (and open tasks/actions say so, once), and a chat whose old owner matched nobody goes
+to udl's owner. The rewrite is idempotent and interrupted runs finish.
+"""
+
+# System Imports
+from datetime import UTC, datetime
+from pathlib import Path
+
+# Package Imports
+import pytest
+
+# Local Imports
+from support.engine import databases, registry, settings
+from udl.config import DBConnectionConfig
+from udl.db.manager import DBManager
+from udl.errors import DoesNotExist
+from udl.people.principals import Principal, PrincipalKind
+from udl.people.records import Membership, Role, User, UserStatus
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import name_rewrite
+from udl.plugins.apps.orch.models import ActionWhen, NoteKind, OwnerKind
+from udl.plugins.apps.orch.plugin import chat_for
+from udl.plugins.apps.orch.records import (
+    Chat,
+    ChatRecords,
+    ChatToken,
+    HumanAction,
+    Link,
+    Message,
+    Note,
+    Question,
+    StateChange,
+    Task,
+    TaskRecords,
+)
+from udl.plugins.databases.sqlite import SQLitePlugin
+from udl.plugins.registry import DATABASES
+
+
+def _orch_db(tmp_path: Path) -> DBManager:
+    plugins = registry()
+    plugins.register(DATABASES, SQLitePlugin)
+    connection = DBConnectionConfig(
+        name="local",
+        plugin="sqlite",
+        url=f"sqlite:///{tmp_path / 'orch.db'}",
+        primary=True,
+    )
+    return databases(settings(tmp_path, connections=[connection]), plugins)
+
+
+async def _seed(
+    records: AppRecords,
+) -> tuple[Task, HumanAction, Question, Message, Note, StateChange, Link, Chat, ChatToken]:
+    task = await records.save(
+        Task(
+            project="udl",
+            feature="F-1",
+            key="F-1.1",
+            title="Do it",
+            task_kind="human",
+            assignee="human:alice",
+        )
+    )
+    action = await records.save(
+        HumanAction(
+            project="udl",
+            key="A-1",
+            title="Do it",
+            assignee="human:alice",
+            when=ActionWhen.NOW,
+        )
+    )
+    question = await records.save(
+        Question(
+            project="udl",
+            key="Q-1",
+            title="Which?",
+            asked_by="human:alice",
+            answered_by="human:alice",
+        )
+    )
+    message = await records.save(
+        Message(question=question.id, text="human:alice said", author="human:alice")
+    )
+    note = await records.save(
+        Note(
+            owner_kind=OwnerKind.TASK,
+            owner=task.id,
+            note_kind=NoteKind.PROGRESS,
+            text="human:alice did it",
+            author="human:alice",
+        )
+    )
+    change = await records.save(
+        StateChange(
+            task=task.id,
+            from_state="open",
+            to_state="queued",
+            at=datetime.now(UTC),
+            by="human:alice",
+        )
+    )
+    link = await records.save(
+        Link(
+            project="udl",
+            owner_kind=OwnerKind.TASK,
+            owner="F-1.1",
+            link_kind="pull",
+            url="https://github.com/example/repo/pull/1",
+            added_by="human:alice",
+        )
+    )
+    chat = await records.save(Chat(owner="human:alice", runner="claude-code"))
+    token = await records.save(ChatToken(chat=chat.id, owner="human:alice", hash="h"))
+    return task, action, question, message, note, change, link, chat, token
+
+
+async def _close(db: DBManager) -> None:
+    await db.close()
+
+
+@pytest.mark.asyncio
+async def test_standalone_rewrites_every_stored_name_and_is_idempotent(tmp_path: Path) -> None:
+    db = _orch_db(tmp_path)
+    await db.connect()
+    try:
+        records = AppRecords(db)
+        (
+            made_task,
+            made_action,
+            made_question,
+            made_message,
+            made_note,
+            made_change,
+            made_link,
+            made_chat,
+            made_token,
+        ) = await _seed(records)
+        assert await name_rewrite.rewrite(records, hub=None, workspace=None) is True
+        task = await db.get_record(Task, made_task.id)
+        assert task is not None
+        assert task.assignee == "user:alice"
+        action = await db.get_record(HumanAction, made_action.id)
+        assert action is not None
+        assert action.assignee == "user:alice"
+        question = await db.get_record(Question, made_question.id)
+        assert question is not None
+        assert (question.asked_by, question.answered_by) == ("user:alice", "user:alice")
+        message = await db.get_record(Message, made_message.id)
+        assert message is not None
+        assert message.author == "user:alice"
+        note = await db.get_record(Note, made_note.id)
+        assert note is not None
+        assert note.author == "user:alice"
+        assert note.text == "human:alice did it"
+        change = await db.get_record(StateChange, made_change.id)
+        assert change is not None
+        assert change.by == "user:alice"
+        link = await db.get_record(Link, made_link.id)
+        assert link is not None
+        assert link.added_by == "user:alice"
+        chat = await db.get_record(Chat, made_chat.id)
+        assert chat is not None
+        assert chat.owner == "user:alice"
+        token = await db.get_record(ChatToken, made_token.id)
+        assert token is not None
+        assert token.owner == "user:alice"
+
+        assert await name_rewrite.rewrite(records, hub=None, workspace=None) is False
+    finally:
+        await _close(db)
+
+
+@pytest.mark.asyncio
+async def test_an_interrupted_rewrite_finishes_on_the_next_run(tmp_path: Path) -> None:
+    db = _orch_db(tmp_path)
+    await db.connect()
+    try:
+        records = AppRecords(db)
+        task = await records.save(
+            Task(project="udl", feature="F-1", key="F-1.1", title="x", assignee="user:alice")
+        )
+        chat = await records.save(Chat(owner="human:alice", runner="claude-code"))
+        assert await name_rewrite.rewrite(records, hub=None, workspace=None) is True
+        found_task = await db.get_record(Task, task.id)
+        found_chat = await db.get_record(Chat, chat.id)
+        assert found_task is not None
+        assert found_task.assignee == "user:alice"
+        assert found_chat is not None
+        assert found_chat.owner == "user:alice"
+    finally:
+        await _close(db)
+
+
+@pytest.mark.asyncio
+async def test_a_hub_rewrites_only_members_and_leaves_unmatched_names(tmp_path: Path) -> None:
+    db = _orch_db(tmp_path)
+    hub = databases(settings(tmp_path / "hub"), registry())
+    await db.connect()
+    await hub.connect()
+    try:
+        await hub.upsert_record(
+            User(handle="alice", email="alice@example.com", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(Membership(user="alice", workspace="acme", role=Role.MEMBER))
+        records = AppRecords(db)
+        alice_task = await records.save(
+            Task(
+                project="udl",
+                feature="F-1",
+                key="F-1.1",
+                title="Alice's",
+                task_kind="human",
+                assignee="human:alice",
+                state="queued",
+            )
+        )
+        bob_task = await records.save(
+            Task(
+                project="udl",
+                feature="F-1",
+                key="F-1.2",
+                title="Nobody's",
+                task_kind="human",
+                assignee="human:bob",
+                state="queued",
+            )
+        )
+        bob_action = await records.save(
+            HumanAction(
+                project="udl", key="A-1", title="x", assignee="human:bob", when=ActionWhen.NOW
+            )
+        )
+        alice_chat = await records.save(Chat(owner="human:alice", runner="claude-code"))
+        bob_chat = await records.save(Chat(owner="human:bob", runner="claude-code"))
+        bob_token = await records.save(ChatToken(chat=bob_chat.id, owner="human:bob", hash="h"))
+
+        assert await name_rewrite.rewrite(records, hub=hub, workspace="acme") is True
+
+        found = await db.get_record(Task, alice_task.id)
+        assert found is not None
+        assert found.assignee == "user:alice"
+        found = await db.get_record(Task, bob_task.id)
+        assert found is not None
+        assert found.assignee == "human:bob"
+        notes = await records.list(Note)
+        assert any("human:bob" in note.text for note in notes)
+        assert len([n for n in notes if n.owner == bob_task.id]) == 1
+        found_action = await db.get_record(HumanAction, bob_action.id)
+        assert found_action is not None
+        assert found_action.assignee == "human:bob"
+        assert len([n for n in notes if n.owner == bob_action.id]) == 1
+        found_chat = await db.get_record(Chat, alice_chat.id)
+        assert found_chat is not None
+        assert found_chat.owner == "user:alice"
+        found_chat = await db.get_record(Chat, bob_chat.id)
+        assert found_chat is not None
+        assert found_chat.owner == "user:owner"
+        found_token = await db.get_record(ChatToken, bob_token.id)
+        assert found_token is not None
+        assert found_token.owner == "user:owner"
+
+        # (bob takes the handle afterwards: neither the old task nor the old chat becomes his.)
+        await hub.upsert_record(
+            User(handle="bob", email="bob@example.com", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(Membership(user="bob", workspace="acme", role=Role.MEMBER))
+        assert await TaskRecords(records).tasks("udl", assignee="user:bob") == []
+        assert await ChatRecords(records).of("user:bob") == []
+        with pytest.raises(DoesNotExist):
+            await chat_for(
+                records,
+                bob_chat.id,
+                Principal(kind=PrincipalKind.USER, name="bob"),
+            )
+    finally:
+        await _close(db)
+        await _close(hub)
