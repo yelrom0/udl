@@ -84,8 +84,8 @@ function Column({
 			</div>
 			<p className="flex flex-wrap gap-1 text-xs opacity-70">
 				<span>{currentModel}</span>
-				{agent.switched_from !== "" && (
-					<span>{switchedNote(agent.switched_from, agent.outages)}</span>
+				{agent.current_model !== agent.model && (
+					<span>{switchedNote(agent.current_model, agent.model, agent.outages)}</span>
 				)}
 			</p>
 			<p className="text-xs opacity-70">

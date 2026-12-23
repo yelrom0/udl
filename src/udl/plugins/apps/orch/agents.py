@@ -438,7 +438,8 @@ class SetAgentRequest(_Model):
     model: str | None = None
     """The model it runs (empty: its runner's default)."""
     fallbacks: list[str] | None = None
-    """Other models to try, in order, when its own is out of quota or gone (44.1)."""
+    """Other models to try, in order, when its own is out of quota or gone (44.1). To clear the
+    list from the CLI, pass an empty list with `--input '{"fallbacks": []}'`."""
     fallback_after: Duration | None = None
     """How long a limit may be before another model is tried (44.1)."""
     fallback_retry: Duration | None = None

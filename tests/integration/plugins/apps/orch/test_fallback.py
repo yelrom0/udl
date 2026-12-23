@@ -30,7 +30,7 @@ from udl.automations.models import EventList
 from udl.clock import Clock
 from udl.config import APISettings, DBConnectionConfig
 from udl.core.service import UDLService
-from udl.errors import ConfigError, NotAllowed, PluginFailed
+from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginFailed
 from udl.hosts.shell import HostShell
 from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
@@ -933,3 +933,28 @@ async def test_inbox_says_when_every_model_is_out_and_asks_for_another_model_lat
     assert AGENT in asked[0].title
     assert asked[0].when == "now"
     assert until.isoformat() in asked[0].text
+    assert asked[0].agent == AGENT
+    assert asked[0].assignee == "user:owner"
+
+
+async def test_a_model_ask_belongs_to_the_agents_owner_and_says_why_it_cannot_be_finished(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    found = await agents.agent(AGENT)
+    assert found is not None
+    await agents.save_agent(found.model_copy(update={"owner": "alice"}))
+    now = datetime.now(UTC)
+    until = now + timedelta(hours=8)
+    outages = ModelOutageRecords(records)
+    await outages.record(AGENT, "one", until=until, why="out", since=now)
+    await outages.record(AGENT, "two", until=until + timedelta(hours=1), why="out", since=now)
+
+    inbox = cast(Inbox, await service.call("orch_inbox", {"project": "udl"}))
+    [asked] = [one for one in inbox.actions if one.agent == AGENT]
+
+    assert asked.assignee == "user:alice"
+    for name, extra in (("orch_finish_action", {"result": "done"}), ("orch_drop_action", {})):
+        with pytest.raises(DoesNotExist, match="goes away when a model is back"):
+            await service.call(name, {"key": asked.key, **extra})

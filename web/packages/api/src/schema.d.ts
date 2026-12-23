@@ -1529,7 +1529,9 @@ export interface paths {
         /**
          * Try a model again after an outage (44.2): clear its outage, so the next turn or tick
          * @description Try a model again after an outage (44.2): clear its outage, so the next turn or tick
-         *     chooses it as usual. A person's action only (an agent's or chat's token is refused).
+         *     chooses it as usual. A session already working on a fallback stays on it until its task
+         *     ends (44.1's rule); clearing the outage only lets the next choice pick the model again.
+         *     A person's action only (an agent's or chat's token is refused).
          */
         post: operations["orch_clear_outage"];
         delete?: never;
@@ -3784,6 +3786,8 @@ export interface components {
              * @description The task it waits for, while `when` is `after` (it becomes `now` when that one merges).
              */
             after?: string | null;
+            /** @description The agent it is about, when it is about one (44.2's model ask). */
+            agent?: components["schemas"]["Name"] | null;
             /**
              * Assignee
              * @description The person it is for (`user:<handle>`), or None for whoever picks it up.
@@ -11428,7 +11432,8 @@ export interface components {
             fallback_retry?: components["schemas"]["Duration-Input"] | null;
             /**
              * Fallbacks
-             * @description Other models to try, in order, when its own is out of quota or gone (44.1).
+             * @description Other models to try, in order, when its own is out of quota or gone (44.1). To clear the
+             *     list from the CLI, pass an empty list with `--input '{"fallbacks": []}'`.
              */
             fallbacks?: string[] | null;
             /**

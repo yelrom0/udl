@@ -113,7 +113,7 @@ export function FallbackList({ models, primary, value, onChange }: FallbackListP
 									move(at, -1);
 								}}
 								onKeyDown={(event) => {
-									if (event.key === "Enter" || event.key === " " || event.key === "ArrowUp") {
+									if (event.key === "ArrowUp") {
 										event.preventDefault();
 										move(at, -1);
 									}
@@ -130,11 +130,7 @@ export function FallbackList({ models, primary, value, onChange }: FallbackListP
 									move(at, 1);
 								}}
 								onKeyDown={(event) => {
-									if (
-										event.key === "Enter" ||
-										event.key === " " ||
-										event.key === "ArrowDown"
-									) {
+									if (event.key === "ArrowDown") {
 										event.preventDefault();
 										move(at, 1);
 									}
@@ -166,10 +162,6 @@ export function FallbackList({ models, primary, value, onChange }: FallbackListP
 						disabled={available.length === 0}
 						onChange={(event) => {
 							setChosen(event.target.value);
-							const next = addedFallback(value, event.target.value, primary);
-							if (next !== value) {
-								onChange(next);
-							}
 						}}
 						value={chosen}
 					>

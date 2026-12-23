@@ -121,9 +121,9 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						<span className="text-xs opacity-70">
 							{[agent.runner, currentModel, agent.host].filter((one) => one !== "").join(" · ")}
 						</span>
-						{info.switched_from !== "" && (
+						{info.current_model !== agent.model && (
 							<span className="text-xs opacity-70">
-								{switchedNote(info.switched_from, info.outages)}
+								{switchedNote(info.current_model, agent.model, info.outages)}
 							</span>
 						)}
 						<span className="text-xs opacity-60">{`reports to ${whereOf(agents, agent.name)}`}</span>
@@ -213,12 +213,15 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 										}}
 										type="button"
 									>
-										{outage.model === agent.model || outage.model === info.switched_from
+										{outage.model === agent.model
 											? "Try the first choice again"
 											: `Try ${outage.model} again`}
 									</button>
 								</div>
 							))}
+							<p className="opacity-70">
+								A session already on a fallback stays on it until its task ends.
+							</p>
 						</div>
 					)}
 					{editing && (

@@ -169,6 +169,9 @@ async def test_the_mcp_tool_is_there(harness: Harness, name: str) -> None:
 def test_the_cli_sets_and_shows_an_agent_s_fallback_models(with_a_project: Harness) -> None:
     """(44.2: `udl orch agents set --fallback A --fallback B` keeps the order, and show reads
     the model it is on, what it switched from and its outages.)"""
+    help_result = CLI(with_a_project)("orch", "agents", "set", "--help")
+    assert help_result.exit_code == 0, help_result.output
+    assert "empty list" in help_result.output.lower()
 
     async def seed(db: DBManager) -> object:
         until = datetime.now(UTC) + timedelta(hours=2)
@@ -213,6 +216,32 @@ def test_the_cli_sets_and_shows_an_agent_s_fallback_models(with_a_project: Harne
     assert answer["current_model"] == "one"
     assert answer["switched_from"] == ""
     assert [one["model"] for one in answer["outages"]] == ["one"]
+
+
+def test_the_cli_inbox_shows_a_model_ask_for_the_agents_owner(with_a_project: Harness) -> None:
+    """(44.2: `udl orch inbox` shows the model ask too, linked to the agent, for its owner.)"""
+
+    async def seed(db: DBManager) -> object:
+        now = datetime.now(UTC)
+        until = now + timedelta(hours=8)
+        await db.upsert_record(Agent(name="boss", title="Boss", runner="fake", model="one"))
+        await db.upsert_record(
+            ModelOutage(agent="boss", model="one", until=until, why="out", since=now)
+        )
+        return None
+
+    with_a_project.seed(seed)
+    result = CLI(with_a_project)("orch", "inbox", "--json")
+
+    assert result.exit_code == 0, result.output
+    found = json.loads(result.stdout)
+    asked = [one for one in found["actions"] if one["agent"] == "boss"]
+    assert len(asked) == 1
+    assert asked[0]["assignee"] == "user:owner"
+    assert asked[0]["title"] == "Choose another model for boss"
+    plain = CLI(with_a_project)("orch", "inbox")
+    assert plain.exit_code == 0, plain.output
+    assert "Choose another model for boss" in plain.stdout
 
 
 def test_the_cli_clears_an_outage(with_a_project: Harness) -> None:

@@ -631,6 +631,7 @@ describe("an agent's page: the rest of what a person may do (29.6)", () => {
 				const base = ANSWERS.orch_get_agent as Record<string, unknown>;
 				return {
 					...base,
+					agent: { ...(base.agent as Record<string, unknown>), model: "one" },
 					current_model: "two",
 					switched_from: "one",
 					outages: cleared
@@ -653,6 +654,9 @@ describe("an agent's page: the rest of what a person may do (29.6)", () => {
 		expect(screen.getByText("one")).toBeTruthy();
 		expect(screen.getByText(`back ${new Date(until).toLocaleString()}`)).toBeTruthy();
 		expect(screen.getByText("model not found")).toBeTruthy();
+		expect(
+			screen.getByText("A session already on a fallback stays on it until its task ends."),
+		).toBeTruthy();
 
 		fireEvent.click(screen.getByRole("button", { name: "Try the first choice again" }));
 		await settle();
@@ -662,6 +666,54 @@ describe("an agent's page: the rest of what a person may do (29.6)", () => {
 			model: "one",
 		});
 		expect(screen.queryByText("Models out")).toBeNull();
+	});
+
+	it("names the agent's first choice after several switches, not the last one", async () => {
+		const until = "2026-12-24T08:00:00Z";
+		const fake = fakeCtx((name) => {
+			if (name === "orch_get_agent") {
+				const base = ANSWERS.orch_get_agent as Record<string, unknown>;
+				return {
+					...base,
+					agent: { ...(base.agent as Record<string, unknown>), model: "one" },
+					current_model: "three",
+					switched_from: "two",
+					outages: [{ model: "one", until, why: "out", since: "2026-12-24T01:00:00Z" }],
+				} as never;
+			}
+			return ANSWERS[name] as never;
+		});
+		render(
+			<AgentPage ctx={fake.ctx} params={{ name: "deepseek-a" }} path="agents/$name" search={{}} />,
+		);
+		await read();
+
+		expect(
+			screen.getByText(`instead of one until ${new Date(until).toLocaleString()}`),
+		).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Try the first choice again" })).toBeTruthy();
+	});
+
+	it("says instead of the first choice when the session began on a fallback", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_get_agent") {
+				const base = ANSWERS.orch_get_agent as Record<string, unknown>;
+				return {
+					...base,
+					agent: { ...(base.agent as Record<string, unknown>), model: "one" },
+					current_model: "two",
+					switched_from: "",
+					outages: [],
+				} as never;
+			}
+			return ANSWERS[name] as never;
+		});
+		render(
+			<AgentPage ctx={fake.ctx} params={{ name: "deepseek-a" }} path="agents/$name" search={{}} />,
+		);
+		await read();
+
+		expect(screen.getByText("instead of one")).toBeTruthy();
 	});
 
 	it("says nothing to it when the box is empty", async () => {

@@ -108,6 +108,7 @@ export interface Action {
 	readonly when: string;
 	readonly after: string | null;
 	readonly task: string | null;
+	readonly agent: string | null;
 	readonly assignee: string;
 }
 
@@ -481,14 +482,19 @@ export interface ModelOutage {
 
 /** What to say when an agent is on another model (44.2): `instead of <first choice> until
  * <time>`, with the time it comes back when the first choice is still out. */
-export function switchedNote(switchedFrom: string, outages: readonly ModelOutage[]): string {
-	if (switchedFrom === "") {
+export function switchedNote(
+	current: string,
+	primary: string,
+	outages: readonly ModelOutage[],
+): string {
+	if (current === "" || current === primary) {
 		return "";
 	}
-	const outage = outages.find((one) => one.model === switchedFrom);
+	const first = primary === "" ? "its first choice" : primary;
+	const outage = outages.find((one) => one.model === primary);
 	return outage === undefined
-		? `instead of ${switchedFrom}`
-		: `instead of ${switchedFrom} until ${new Date(outage.until).toLocaleString()}`;
+		? `instead of ${first}`
+		: `instead of ${first} until ${new Date(outage.until).toLocaleString()}`;
 }
 
 /** An agent, with what its page draws: its status, its session, its queue and its reports. */
@@ -663,6 +669,7 @@ function actionOf(value: JsonValue): Action {
 		when: asText(one.when),
 		after: typeof one.after === "string" ? one.after : null,
 		task: typeof one.task === "string" ? one.task : null,
+		agent: typeof one.agent === "string" ? one.agent : null,
 		assignee: asText(one.assignee),
 	};
 }

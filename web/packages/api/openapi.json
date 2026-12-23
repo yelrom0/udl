@@ -564,6 +564,17 @@
             "description": "The task it waits for, while `when` is `after` (it becomes `now` when that one merges).",
             "title": "After"
           },
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent it is about, when it is about one (44.2's model ask)."
+          },
           "assignee": {
             "anyOf": [
               {
@@ -13970,7 +13981,7 @@
                 "type": "null"
               }
             ],
-            "description": "Other models to try, in order, when its own is out of quota or gone (44.1).",
+            "description": "Other models to try, in order, when its own is out of quota or gone (44.1). To clear the\nlist from the CLI, pass an empty list with `--input '{\"fallbacks\": []}'`.",
             "title": "Fallbacks"
           },
           "host": {
@@ -25238,7 +25249,7 @@
     },
     "/plugins/orch/clear_outage": {
       "post": {
-        "description": "Try a model again after an outage (44.2): clear its outage, so the next turn or tick\nchooses it as usual. A person's action only (an agent's or chat's token is refused).",
+        "description": "Try a model again after an outage (44.2): clear its outage, so the next turn or tick\nchooses it as usual. A session already working on a fallback stays on it until its task\nends (44.1's rule); clearing the outage only lets the next choice pick the model again.\nA person's action only (an agent's or chat's token is refused).",
         "operationId": "orch_clear_outage",
         "requestBody": {
           "content": {

@@ -372,16 +372,43 @@ describe("the agents' page (29.6)", () => {
 			within(form.getByRole("list", { name: "Fallbacks in order" }))
 				.getAllByRole("listitem")
 				.map((one) => one.getAttribute("aria-label")),
+		).toEqual(["two", "three"]);
+		fireEvent.click(form.getByRole("button", { name: "Add fallback" }));
+		expect(
+			within(form.getByRole("list", { name: "Fallbacks in order" }))
+				.getAllByRole("listitem")
+				.map((one) => one.getAttribute("aria-label")),
 		).toEqual(["two", "three", "four"]);
 
-		// (Moved by keyboard on its up button, as a person tabbing through does.)
-		fireEvent.keyDown(form.getByRole("button", { name: "Move four up" }), { key: "Enter" });
+		fireEvent.click(form.getByRole("button", { name: "Move four up" }));
 		fireEvent.click(form.getByRole("button", { name: "Save" }));
 		await settle();
 
 		expect(fake.calls.find((one) => one.name === "orch_set_agent")?.request).toMatchObject({
 			name: "deepseek-a",
 			fallbacks: ["two", "four", "three"],
+		});
+	});
+
+	it("clears the model and fallbacks when the runner changes", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+
+		fireEvent.click(
+			within(screen.getByLabelText("deepseek-a")).getByRole("button", { name: "Edit" }),
+		);
+		await settle();
+		const form = within(screen.getByRole("form", { name: "Edit deepseek-a" }));
+		fireEvent.change(form.getByLabelText("Runner"), { target: { value: "codex" } });
+		fireEvent.click(form.getByRole("button", { name: "Save" }));
+		await settle();
+
+		expect(fake.calls.find((one) => one.name === "orch_set_agent")?.request).toMatchObject({
+			name: "deepseek-a",
+			runner: "codex",
+			model: "",
+			fallbacks: [],
 		});
 	});
 

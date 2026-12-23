@@ -161,6 +161,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 							onChange={(event) => {
 								setRunner(event.target.value);
 								setModel("");
+								setFallbacks([]);
 							}}
 							placeholder="claude-code"
 							value={runner}
@@ -173,6 +174,7 @@ export function AgentEditor({ ctx, agent, onDone }: AgentEditorProps) {
 							onChange={(event) => {
 								setRunner(event.target.value);
 								setModel("");
+								setFallbacks([]);
 							}}
 							value={runner}
 						>

@@ -505,6 +505,7 @@ describe("the inbox (29.3)", () => {
 						when: "now",
 						after: null,
 						task: null,
+						agent: "deepseek-a",
 						assignee: "user:daniel",
 					},
 				],
@@ -516,8 +517,8 @@ describe("the inbox (29.3)", () => {
 			strip.getByText(`All models out until ${new Date(until).toLocaleString()}`),
 		).toBeTruthy();
 		const actions = within(card("To action"));
-		expect(actions.getByText("Choose another model for deepseek-a")).toBeTruthy();
-		expect(actions.queryByRole("link", { name: /Choose another model/ })).toBeNull();
+		const link = actions.getByRole("link", { name: "Choose another model for deepseek-a" });
+		expect(link.getAttribute("href")).toBe("/ui/p/orch/agents/deepseek-a");
 	});
 
 	it("says what reading it failed with", async () => {

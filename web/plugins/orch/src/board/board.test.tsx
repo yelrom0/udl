@@ -204,7 +204,7 @@ describe("the board (29.4)", () => {
 		expect(within(column).getByText("8 points · 12 h")).toBeTruthy();
 	});
 
-	it("says the model an agent is on and what it switched from, with the time it is back", async () => {
+	it("says the model an agent is on and names its first choice, with the time it is back", async () => {
 		const until = "2026-12-24T08:00:00Z";
 		const fake = fakeCtx((name) => {
 			if (name === "orch_list_agents") {
@@ -218,8 +218,8 @@ describe("the board (29.4)", () => {
 								model: "m-1",
 							},
 							status: "working",
-							current_model: "m-2",
-							switched_from: "m-1",
+							current_model: "m-3",
+							switched_from: "m-2",
 							outages: [
 								{ model: "m-1", until, why: "model not found", since: "2026-12-24T01:00:00Z" },
 							],
@@ -235,10 +235,41 @@ describe("the board (29.4)", () => {
 		await read();
 
 		const column = screen.getByRole("region", { name: "deepseek-a" });
-		expect(within(column).getByText("m-2")).toBeTruthy();
+		expect(within(column).getByText("m-3")).toBeTruthy();
 		expect(
 			within(column).getByText(`instead of m-1 until ${new Date(until).toLocaleString()}`),
 		).toBeTruthy();
+	});
+
+	it("says instead of the first choice when the session began on a fallback", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_agents") {
+				return {
+					items: [
+						{
+							agent: {
+								name: "deepseek-a",
+								title: "deepseek-a",
+								role: "implementer",
+								model: "m-1",
+							},
+							status: "working",
+							current_model: "m-2",
+							switched_from: "",
+							outages: [],
+							queue: [],
+							reports: [],
+						},
+					],
+				};
+			}
+			return ANSWERS[name] as never;
+		});
+		render(<BoardPage ctx={fake.ctx} params={{}} path="board" search={{}} />);
+		await read();
+
+		const column = screen.getByRole("region", { name: "deepseek-a" });
+		expect(within(column).getByText("instead of m-1")).toBeTruthy();
 	});
 
 	it("draws what is suggested, with its reasons and the agent it suits", async () => {

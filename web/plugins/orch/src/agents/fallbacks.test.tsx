@@ -22,7 +22,7 @@ function Harness({ initial = ["two", "three"] }: { readonly initial?: readonly s
 }
 
 describe("the fallback models list (44.2)", () => {
-	it("adds a model picked from the runner's models, without repeats or the first choice", () => {
+	it("adds a model only when Add fallback is clicked, not on every select change", () => {
 		render(<Harness />);
 		const picker = screen.getByLabelText("Fallback models") as HTMLSelectElement;
 		expect([...picker.options].map((one) => one.value)).toEqual(["", "four"]);
@@ -30,22 +30,35 @@ describe("the fallback models list (44.2)", () => {
 		expect(screen.queryByRole("option", { name: "Two" })).toBeNull();
 
 		fireEvent.change(picker, { target: { value: "four" } });
+		expect(screen.getByTestId("value").textContent).toBe("two,three");
+		expect(screen.queryByRole("button", { name: "Remove four" })).toBeNull();
 
+		fireEvent.click(screen.getByRole("button", { name: "Add fallback" }));
 		expect(screen.getByTestId("value").textContent).toBe("two,three,four");
 		expect(screen.getByRole("button", { name: "Remove four" })).toBeTruthy();
 		// (Nothing is left to add, and choosing an existing model again changes nothing.)
 		expect((screen.getByLabelText("Fallback models") as HTMLSelectElement).disabled).toBe(true);
+	});
+
+	it("does not add models while moving through the select with the keyboard", () => {
+		render(<Harness />);
+		const picker = screen.getByLabelText("Fallback models") as HTMLSelectElement;
+		fireEvent.keyDown(picker, { key: "ArrowDown" });
+		fireEvent.change(picker, { target: { value: "four" } });
+		expect(screen.getByTestId("value").textContent).toBe("two,three");
 		fireEvent.click(screen.getByRole("button", { name: "Add fallback" }));
 		expect(screen.getByTestId("value").textContent).toBe("two,three,four");
 	});
 
-	it("moves a model by keyboard on its up and down buttons and on the list item", () => {
+	it("moves a model by its up and down buttons and on the list item", () => {
 		render(<Harness />);
 
-		fireEvent.keyDown(screen.getByRole("button", { name: "Move three up" }), { key: "Enter" });
+		fireEvent.keyDown(screen.getByRole("button", { name: "Move three up" }), { key: "ArrowUp" });
 		expect(screen.getByTestId("value").textContent).toBe("three,two");
 
-		fireEvent.keyDown(screen.getByRole("button", { name: "Move three down" }), { key: " " });
+		fireEvent.keyDown(screen.getByRole("button", { name: "Move three down" }), {
+			key: "ArrowDown",
+		});
 		expect(screen.getByTestId("value").textContent).toBe("two,three");
 
 		fireEvent.click(screen.getByRole("button", { name: "Move three up" }));

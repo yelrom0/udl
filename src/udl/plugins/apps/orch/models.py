@@ -828,6 +828,8 @@ class Action(_Model):
     """The task it waits for, while `when` is `after` (it becomes `now` when that one merges)."""
     task: Key | None = None
     """The task it is about, when it is about one (the result is written there)."""
+    agent: Name | None = None
+    """The agent it is about, when it is about one (44.2's model ask)."""
     assignee: str | None = None
     """The person it is for (`user:<handle>`), or None for whoever picks it up."""
     state: ActionState = ActionState.OPEN

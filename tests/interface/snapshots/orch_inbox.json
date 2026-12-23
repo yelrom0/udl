@@ -38,6 +38,7 @@
       "when": "now",
       "after": null,
       "task": "26.4",
+      "agent": null,
       "assignee": null,
       "state": "open",
       "result": null
