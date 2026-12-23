@@ -275,25 +275,28 @@ async def test_cancelling_a_worker_gives_its_children_time_to_end(
 ) -> None:
     pid_file = tmp_path / "child.pid"
     marker = tmp_path / "finished"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import os, pathlib, signal, time\n"
+        "def stop(*_):\n"
+        "    time.sleep(0.2)\n"
+        f"    pathlib.Path({str(marker)!r}).write_text('done')\n"
+        "    raise SystemExit(0)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        f"tmp = pathlib.Path({str(pid_file) + '.tmp'!r})\n"
+        "tmp.write_text(str(os.getpid()))\n"
+        f"os.replace(tmp, {str(pid_file)!r})\n"
+        "time.sleep(60)\n"
+    )
     _fake_worker(
         tmp_path,
-        rf"""
+        f"""
 import subprocess, sys, time
 sys.stdin.buffer.readline()
-code = (
-    "import pathlib, signal, time\n"
-    "def stop(*_):\n"
-    "    time.sleep(0.2)\n"
-    "    pathlib.Path({str(marker)!r}).write_text('done')\n"
-    "    raise SystemExit(0)\n"
-    "signal.signal(signal.SIGTERM, stop)\n"
-    "time.sleep(60)\n"
-)
 child = subprocess.Popen(
-    [sys.executable, "-c", code],
+    [sys.executable, {str(child_script)!r}],
     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
-open({str(pid_file)!r}, "w").write(str(child.pid))
 time.sleep(60)
 """,
     )
@@ -316,20 +319,27 @@ time.sleep(60)
 async def test_a_sigkilled_parents_worker_ends_its_children(tmp_path: Path) -> None:
     pid_file = tmp_path / "child.pid"
     worker_pid_file = tmp_path / "worker.pid"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"tmp = pathlib.Path({str(pid_file) + '.tmp'!r})\n"
+        "tmp.write_text(str(os.getpid()))\n"
+        f"os.replace(tmp, {str(pid_file)!r})\n"
+        "time.sleep(60)\n"
+    )
     _fake_worker(
         tmp_path,
         f"""
-import signal, subprocess, sys, threading, time
+import os, signal, subprocess, sys, threading, time
 from udl.plugins.downloaders import _worker
 signal.signal(signal.SIGTERM, lambda *_: None)
 child = subprocess.Popen(
-    [sys.executable, "-c",
-     "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"],
+    [sys.executable, {str(child_script)!r}],
     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
-open({str(pid_file)!r}, "w").write(str(child.pid))
-open({str(worker_pid_file)!r}, "w").write(str(__import__("os").getpid()))
 threading.Thread(target=_worker._watch_stdin, daemon=True).start()
+open({str(worker_pid_file)!r}, "w").write(str(os.getpid()))
 while True:
     time.sleep(1)
 """,
@@ -446,17 +456,27 @@ async def test_a_workers_children_end_after_a_normal_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pid_file = tmp_path / "child.pid"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"tmp = pathlib.Path({str(pid_file) + '.tmp'!r})\n"
+        "tmp.write_text(str(os.getpid()))\n"
+        f"os.replace(tmp, {str(pid_file)!r})\n"
+        "time.sleep(60)\n"
+    )
     _fake_worker(
         tmp_path,
         f"""
-import json, subprocess, sys
+import json, os, subprocess, sys, time
 sys.stdin.buffer.readline()
-child = subprocess.Popen(
-    [sys.executable, "-c",
-     "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"],
+subprocess.Popen(
+    [sys.executable, {str(child_script)!r}],
     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
-open({str(pid_file)!r}, "w").write(str(child.pid))
+deadline = time.monotonic() + 5
+while not os.path.exists({str(pid_file)!r}) and time.monotonic() < deadline:
+    time.sleep(0.01)
 sys.stdout.write(json.dumps({{"type": "result", "result": {{}}}}) + "\\n")
 sys.stdout.flush()
 """,
@@ -489,6 +509,26 @@ async def _send_to_real_worker(line: bytes) -> tuple[int, str, str]:
     await process.wait()
     process.stdin.close()
     return process.returncode or 0, (first + rest).decode(), err.decode()
+
+
+@pytest.mark.parametrize("args", [(), ("other",)])
+async def test_the_worker_run_refuses_other_modules(args: tuple[str, ...]) -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "udl.plugins.downloaders._worker",
+        "--run",
+        *args,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=worker_env(),
+        start_new_session=True,
+    )
+    out, err = await asyncio.wait_for(process.communicate(), timeout=10)
+    assert process.returncode == 2
+    assert out == b""
+    assert b"only gallery_dl may be run this way" in err
 
 
 async def test_the_worker_refuses_malformed_input() -> None:

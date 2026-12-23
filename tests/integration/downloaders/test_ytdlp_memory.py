@@ -326,4 +326,5 @@ async def test_gallery_dl_command_line_has_no_secret_environment(
     result = await _gallery_dl(GalleryDlMode.SUBPROCESS).probe(
         ProbeContext(url=fixture_site.url("/udltest/env"))
     )
-    assert result.title != "a-secret"
+    assert result.ok
+    assert result.title == "missing"
