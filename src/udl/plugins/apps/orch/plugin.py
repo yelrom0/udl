@@ -50,7 +50,7 @@ from udl.hosts import LOCAL, Host
 from udl.people import principals
 from udl.people.permissions import project_statements
 from udl.people.policy import ANYWHERE, WORKSPACE, Statement, evaluate
-from udl.people.records import Membership, User
+from udl.people.records import Membership, User, UserStatus
 from udl.plugins.ai.base import AIProviderConnection, ProviderHealth
 from udl.plugins.apps.base import (
     AppContext,
@@ -916,7 +916,9 @@ class Orch(AppPlugin[OrchSettings]):
 
         Raises NotAllowed while the server has no `api.api_key`: without one every request is
         the owner's, so a token would limit nothing."""
-        return IssueTokenResponse(agent=request.agent, token=await issue(service, request.agent))
+        found = await self._require_agent(request.agent)
+        await self._may_control_agent(found)
+        return IssueTokenResponse(agent=found.name, token=await issue(service, found.name))
 
     @classmethod
     def event_types(cls) -> Sequence[EventType[Any]]:
@@ -1752,6 +1754,8 @@ class Orch(AppPlugin[OrchSettings]):
         reach itself (what storing one checks)."""
         agents = stored.AgentRecords(self.records)
         found = await agents.agent(request.name)
+        if found is not None:
+            await self._may_control_agent(found)
         given = request.model_dump(exclude={"name", "manager"}, exclude_none=True)
         hub = getattr(self.service, "hub_db", None)
         if request.owner is not None:
@@ -1764,18 +1768,12 @@ class Orch(AppPlugin[OrchSettings]):
                     f"{request.name!r} is a new agent, so it needs a title and a runner",
                     hint="Set both: a runner is what starts its sessions (e.g. claude-code).",
                 )
-            if hub is not None and not request.owner:
-                raise NotAllowed(
-                    f"{request.name!r} is a new agent, so it needs an owner",
-                    hint="Set `owner` to the handle of the user who owns it.",
-                )
+            if request.owner is None:
+                maker = _behind(_caller())
+                if maker is not None and maker.kind is principals.PrincipalKind.USER:
+                    given["owner"] = maker.name
             found = stored.Agent(name=request.name, **given)
         else:
-            if hub is not None and not found.owner and request.owner is None:
-                raise NotAllowed(
-                    f"{request.name!r} needs an owner on a hub",
-                    hint="Set `owner` to the handle of the user who owns it.",
-                )
             found = found.model_copy(update=given)
         if request.manager is not None:
             found = found.model_copy(update={"manager": request.manager or None})
@@ -1786,7 +1784,11 @@ class Orch(AppPlugin[OrchSettings]):
     async def delete_agent(self, request: DeleteAgentRequest) -> Deleted:
         """Delete an agent, its sessions and its tokens (admin). Raises InUse while it manages
         another agent, or while it has a task that is not finished."""
-        deleted = await stored.AgentRecords(self.records).delete_agent(request.name)
+        agents = stored.AgentRecords(self.records)
+        found = await agents.agent(request.name)
+        if found is not None:
+            await self._may_control_agent(found)
+        deleted = await agents.delete_agent(request.name)
         if deleted:
             await self._agent_changed(request.name)
         return Deleted(deleted=deleted)
@@ -1821,6 +1823,9 @@ class Orch(AppPlugin[OrchSettings]):
                 f"There is no session {request.session}",
                 hint="An agent's current session is in its `orch_get_agent` answer.",
             )
+        agent = await stored.AgentRecords(self.records).agent(found.agent)
+        if agent is not None:
+            await self._may_control_agent(agent)
         if found.state is not SessionState.ENDED:
             # (The harness is told to stop it only while it runs.)
             try:
@@ -1922,7 +1927,8 @@ class Orch(AppPlugin[OrchSettings]):
         return as_shape(Agent, saved)
 
     async def _check_owner(self, owner: str) -> None:
-        """Refuse `owner` unless it is a user handle on this hub (or the server's owner)."""
+        """Refuse `owner` unless it is an active member of this workspace on the hub (or the
+        server's owner)."""
         if not owner or names.handle(owner) is not None or owner.startswith(names.LEGACY_PREFIX):
             raise NotAllowed(
                 "An agent's owner is a user's handle, not a person's name",
@@ -1932,36 +1938,63 @@ class Orch(AppPlugin[OrchSettings]):
         if hub is None or owner == "owner":
             return
         users = await hub.list_records(User, RecordQuery(where={"handle": owner}, limit=1))
-        if users:
-            return
-        members = await hub.list_records(Membership, RecordQuery(where={"user": owner}, limit=1))
-        if members:
-            return
-        raise NotAllowed(
-            f"There is no user {owner!r} on this hub",
-            hint="Set `owner` to a user's handle who is on this hub.",
-        )
+        if not users:
+            raise NotAllowed(
+                f"There is no user {owner!r} on this hub",
+                hint="Set `owner` to a user's handle who is on this hub.",
+            )
+        if users[0].status is not UserStatus.ACTIVE:
+            raise NotAllowed(
+                f"{owner!r} is not an active member of this workspace",
+                hint="Set `owner` to an active member of the workspace.",
+            )
+        workspace = getattr(self.service, "workspace", None)
+        if workspace is not None:
+            members = await hub.list_records(
+                Membership,
+                RecordQuery(where={"user": owner, "workspace": workspace}, limit=1),
+            )
+            if not members:
+                raise NotAllowed(
+                    f"{owner!r} is not an active member of this workspace",
+                    hint="Set `owner` to an active member of the workspace.",
+                )
 
     async def _may_control_agent(self, agent: stored.Agent) -> None:
-        """Refuse a person who is not `agent`'s owner (32.8)."""
-        if not agent.owner:
-            return
+        """Whether the caller may use `agent` (32.8): its owner, a hub admin, the server's
+        owner, or an agent over itself or its reports (26.8, 27.8). Refuses anyone else, naming
+        the agent's owner."""
         who = _behind(_caller())
-        if who is None or who.is_owner:
+        if who is None or who.is_owner or who.is_hub_admin:
             return
+        if who.is_agent:
+            if who.name == agent.name or await in_subtree(
+                stored.AgentRecords(self.records), who.name, agent.name
+            ):
+                return
+            raise NotAllowed(
+                f"{agent.name!r} is not in {who.name}'s subtree",
+                hint="A manager acts for its own reports (27.8): an agent outside them is not "
+                "its to move, answer for or review.",
+            )
+        person = who
         if who.kind in (principals.PrincipalKind.AGENT, principals.PrincipalKind.CHAT):
-            if who.on_behalf_of is None:
-                return  # (an agent's role table and subtree are its check)
-            who = _behind(who.on_behalf_of)
-        if (
-            who is not None
-            and who.kind is principals.PrincipalKind.USER
-            and _name_of(who) != agent.owner
+            person = _behind(who.on_behalf_of)
+        if person is not None and (
+            person.is_owner
+            or person.is_hub_admin
+            or (person.kind is principals.PrincipalKind.USER and person.name == agent.owner)
         ):
+            return
+        if agent.owner:
             raise NotAllowed(
                 f"Only {agent.owner!r}, the owner of {agent.name!r}, may do that",
                 hint="Ask the agent's owner to do it, or have a hub admin change its owner.",
             )
+        raise NotAllowed(
+            f"Only the server's owner or a hub admin, or the owner of {agent.name!r}, may do that",
+            hint="Ask a hub admin to do it, or set the agent's owner.",
+        )
 
     async def _require_agent(self, name: str) -> stored.Agent:
         """The agent called `name`, or DoesNotExist."""
@@ -4276,6 +4309,10 @@ class Orch(AppPlugin[OrchSettings]):
         tasks = stored.TaskRecords(self.records)
         project = await self._project(request.project)
         agent = names.normalize(request.agent)
+        if not names.is_person(agent):
+            found_agent = await stored.AgentRecords(self.records).agent(agent)
+            if found_agent is not None:
+                await self._may_control_agent(found_agent)
         await self._in_subtree(agent)
         await queues.reorder(tasks, project=project, agent=agent, keys=request.keys)
         return await self._queue(tasks, project=project, agent=agent)

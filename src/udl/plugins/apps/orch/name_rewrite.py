@@ -19,7 +19,7 @@ from uuid import UUID
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
 from udl.errors import DuplicateKey, PluginError, UDLError
-from udl.people.records import Membership, Role, User, UserStatus
+from udl.people.records import Membership, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import SessionState
@@ -126,18 +126,13 @@ async def is_active_member(hub: DBManager, workspace: str, handle: str) -> bool:
 
 
 async def first_admin_handle(hub: DBManager) -> str | None:
-    """The handle of the hub's first admin (a hub admin user, else the first workspace owner or
-    admin), for the agents that have no owner yet (32.8)."""
+    """The handle of the hub's first active hub admin, for the agents that have no owner yet
+    (32.8). None when there is no active hub admin: such agents stay with the server's owner."""
     users = await hub.list_records(User, RecordQuery())
-    admins = [one for one in users if one.hub_admin]
-    if admins:
-        return sorted(admins, key=lambda one: (one.created_at, one.handle))[0].handle
-    members = await hub.list_records(Membership, RecordQuery())
-    for role in (Role.OWNER, Role.ADMIN):
-        found = [one for one in members if one.role is role]
-        if found:
-            return sorted(found, key=lambda one: (one.created_at, one.user))[0].user
-    return None
+    admins = [one for one in users if one.hub_admin and one.status is UserStatus.ACTIVE]
+    if not admins:
+        return None
+    return sorted(admins, key=lambda one: (one.created_at, one.handle))[0].handle
 
 
 async def _assign_agent_owners(records: AppRecords, hub: DBManager) -> None:
