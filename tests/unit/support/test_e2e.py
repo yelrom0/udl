@@ -468,6 +468,23 @@ def test_the_hub_control_seeds_a_project(tmp_path: Path) -> None:
     assert (tmp_path / "workspaces" / "default.db").is_file()
 
 
+def test_the_hub_control_refuses_a_bad_role(tmp_path: Path) -> None:
+    control = Control(tmp_path)
+    control.hub_root = tmp_path
+
+    with serving(control) as port:
+        refuses(port, "/project", {"role": "superuser"}, 400)
+
+
+def test_a_control_with_no_hub_refuses_a_project() -> None:
+    control = Control()
+
+    with serving(control) as port:
+        refuses(port, "/project", {"name": "alpha"}, 400)
+
+    assert control.hub_root is None
+
+
 def test_the_control_api_says_no_to_what_it_does_not_take() -> None:
     control = Control()
 
