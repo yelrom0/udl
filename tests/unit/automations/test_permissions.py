@@ -45,7 +45,7 @@ from udl.plugins.actions.base import (
 )
 from udl.plugins.actions.operation import OperationAction
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.models import MergePolicy
+from udl.plugins.apps.orch.models import MergePolicy, Question
 from udl.plugins.apps.orch.records import (
     Feature,
     FeatureRecords,
@@ -521,6 +521,7 @@ async def test_an_automation_s_move_and_question_name_the_person_behind_it(
     assert task is not None
     changes = await AppRecords(service.db).list(StateChange, RecordQuery(where={"task": task.id}))
     assert changes[-1].by == "human:alice"
+    assert isinstance(question, Question)
     assert question.asked_by == "human:alice"
 
 
