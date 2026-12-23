@@ -1,0 +1,100 @@
+import { create } from "zustand";
+import * as peopleApi from "./api";
+
+/**
+ * What the shell knows about who is signed in (32.4): whether this udl has people at all (a hub),
+ * and whether the browser is the hub's API key or a person's session. Standalone udl never asks
+ * for a person; a hub's account pages say in plain words what a key cannot do.
+ */
+export type Viewer = "unknown" | "key" | "person";
+
+interface PeopleStore {
+	available: boolean | null;
+	methodsError: string | null;
+	viewer: Viewer;
+	identifyError: string | null;
+	hubAdmin: boolean;
+	loadMethods: () => Promise<boolean>;
+	identify: () => Promise<Viewer>;
+	setPerson: (hubAdmin: boolean) => void;
+	resetViewer: () => void;
+	resetPeople: () => void;
+}
+
+export const usePeople = create<PeopleStore>((set, get) => ({
+	available: null,
+	methodsError: null,
+	viewer: "unknown",
+	identifyError: null,
+	hubAdmin: false,
+
+	loadMethods: async () => {
+		const known = get().available;
+		if (known !== null) {
+			return known;
+		}
+		set({ methodsError: null });
+		try {
+			const people = await peopleApi.getMethods();
+			set({ available: people, methodsError: null });
+			return people;
+		} catch (error) {
+			set({ methodsError: peopleApi.said(error) });
+			return false;
+		}
+	},
+
+	identify: async () => {
+		const current = get().viewer;
+		if (current !== "unknown") {
+			return current;
+		}
+		set({ identifyError: null });
+		if (get().available === null) {
+			await get().loadMethods();
+		}
+		const available = get().available;
+		if (available === null) {
+			set({ identifyError: get().methodsError ?? "udl could not be reached. Try again." });
+			return "unknown";
+		}
+		if (!available) {
+			set({ viewer: "key", hubAdmin: false, identifyError: null });
+			return "key";
+		}
+		try {
+			const account = await peopleApi.getAccount();
+			set({ viewer: "person", hubAdmin: account.user.hub_admin, identifyError: null });
+			return "person";
+		} catch (error) {
+			if (error instanceof peopleApi.PeopleError && error.status === 401) {
+				set({ viewer: "key", hubAdmin: false, identifyError: null });
+				return "key";
+			}
+			set({ identifyError: peopleApi.said(error) });
+			return "unknown";
+		}
+	},
+
+	setPerson: (hubAdmin: boolean) => {
+		set({ viewer: "person", hubAdmin, identifyError: null });
+	},
+
+	resetViewer: () => {
+		set({ viewer: "unknown", hubAdmin: false, identifyError: null });
+	},
+
+	resetPeople: () => {
+		set({
+			available: null,
+			methodsError: null,
+			viewer: "unknown",
+			identifyError: null,
+			hubAdmin: false,
+		});
+	},
+}));
+
+export function resetPeopleForTests(): void {
+	usePeople.getState().resetPeople();
+}

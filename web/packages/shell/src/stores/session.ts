@@ -9,6 +9,7 @@ import type { ErrorInfo } from "@udl/api";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { isSaid, onUnauthorized } from "../api";
+import { usePeople } from "../people/store";
 
 export type SessionState = "unknown" | "signed-in" | "signed-out";
 
@@ -16,7 +17,10 @@ export const session = createStore<{ state: SessionState }>(() => ({ state: "unk
 
 // (A session lives in udl's memory: after a restart or an expiry every request is a 401, and
 // the page goes back to the login page rather than showing an error it cannot fix.)
-onUnauthorized(() => session.setState({ state: "signed-out" }));
+onUnauthorized(() => {
+	usePeople.getState().resetViewer();
+	session.setState({ state: "signed-out" });
+});
 
 /** What udl says about a sign-in that was refused: its error, and the status it came with. */
 export class SignInError extends Error {
@@ -79,6 +83,7 @@ async function postSession(body: Record<string, string>): Promise<void> {
 		const given = await info(answer);
 		throw new SignInError(refusal(given, answer.status), answer.status, given);
 	}
+	usePeople.getState().resetViewer();
 	session.setState({ state: "signed-in" });
 }
 
@@ -88,6 +93,7 @@ export async function signOut(): Promise<void> {
 		method: "DELETE",
 		headers: { "X-UDL-CSRF": "1" },
 	});
+	usePeople.getState().resetViewer();
 	session.setState({ state: "signed-out" });
 }
 
