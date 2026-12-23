@@ -11154,7 +11154,8 @@ export interface components {
             message: string;
             /**
              * Model Gone
-             * @description Whether the failure says the model itself does not exist or is no longer available (44.1).
+             * @description Whether the model can't be used with this account: it doesn't exist, isn't available any
+             *     more, or the account behind it is out of credit (402) (44.1).
              * @default false
              */
             model_gone: boolean;

@@ -12943,7 +12943,7 @@
           },
           "model_gone": {
             "default": false,
-            "description": "Whether the failure says the model itself does not exist or is no longer available (44.1).",
+            "description": "Whether the model can't be used with this account: it doesn't exist, isn't available any\nmore, or the account behind it is out of credit (402) (44.1).",
             "title": "Model Gone",
             "type": "boolean"
           }
