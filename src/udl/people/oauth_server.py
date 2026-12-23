@@ -60,6 +60,7 @@ FETCH_TIMEOUT: Final = 5.0
 REQUEST_CAPACITY: Final = 1024
 PER_ADDRESS_REQUESTS: Final = 20
 CLIENT_SWEEP: Final = timedelta(hours=24)
+SWEEP_INTERVAL: Final = timedelta(hours=1)
 DEVICE_CLIENT: Final = "udl-cli"
 PUBLIC_AUTH_METHOD: Final = "none"
 ALLOWED_SCOPES: Final[tuple[TokenScope, ...]] = ("read", "write")
@@ -441,6 +442,7 @@ class OAuthServer:
         self._documents: dict[str, _CachedDocument] = {}
         self._document_fetch_times: dict[str, list[datetime]] = {}
         self._document_in_flight = 0
+        self._last_sweep: datetime | None = None
         self._registration = settings.hub.oauth.registration
 
     # -- metadata -----------------------------------------------------------------------------
@@ -655,12 +657,12 @@ class OAuthServer:
         a grant still uses them."""
         now = self._now()
         cutoff = now - CLIENT_SWEEP
+        granted: set[str] = set()
         for grant in await self._hub.list_records(OAuthGrant, RecordQuery()):
             if grant.refresh_expires_at <= now:
                 await self._hub.delete_record(OAuthGrant, grant.id)
-        granted = {
-            grant.client_id for grant in await self._hub.list_records(OAuthGrant, RecordQuery())
-        }
+            else:
+                granted.add(grant.client_id)
         removed = 0
         for client in await self._hub.list_records(
             OAuthClient, RecordQuery(where={"source": OAuthClientSource.REGISTERED})
@@ -710,7 +712,10 @@ class OAuthServer:
             raise OAuthError(
                 "invalid_client_metadata", "client_name must be 1 to 80 printable characters"
             )
-        await self.sweep_unused_clients()
+        now = self._now()
+        if self._last_sweep is None or now - self._last_sweep >= SWEEP_INTERVAL:
+            self._last_sweep = now
+            await self.sweep_unused_clients()
         client_id = f"udl_oc_{secrets.token_urlsafe(24)}"
         client = OAuthClient(
             client_id=client_id,

@@ -1440,6 +1440,32 @@ async def test_a_client_with_a_grant_survives_the_sweep_and_expired_grants_are_s
         assert await hub.list_records(OAuthGrant, RecordQuery()) == []
 
 
+async def test_registration_sweeps_at_most_once_an_hour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, clock, app):
+        server: OAuthServer = app.state.oauth_server
+        calls = 0
+        original = server.sweep_unused_clients
+
+        async def counted() -> int:
+            nonlocal calls
+            calls += 1
+            return await original()
+
+        monkeypatch.setattr(server, "sweep_unused_clients", counted)
+        await _register(client, name="one")
+        assert calls == 1
+        await _register(client, name="two")
+        assert calls == 1
+        await clock.advance(timedelta(minutes=59, seconds=59))
+        await _register(client, name="three")
+        assert calls == 1
+        await clock.advance(timedelta(seconds=2))
+        await _register(client, name="four")
+        assert calls == 2
+
+
 async def test_authorize_and_device_start_are_limited_per_address(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, clock, _app):
         client_id = await _register(client)
