@@ -108,6 +108,7 @@ export interface Action {
 	readonly when: string;
 	readonly after: string | null;
 	readonly task: string | null;
+	readonly agent: string | null;
 	readonly assignee: string;
 }
 
@@ -119,6 +120,15 @@ export interface AgentLine {
 	readonly state: string;
 	readonly task: string | null;
 	readonly line: string;
+	/** The model it is on now (44.2). */
+	readonly current_model: string;
+	/** The model it switched from, when its session is on another model (44.2). */
+	readonly switched_from: string;
+	/** The models that are out for it now, earliest back first (44.2). */
+	readonly outages: readonly ModelOutage[];
+	/** When every model it may use is out, the earliest time one is back (44.2); null when at
+	 * least one is usable. */
+	readonly models_out_until: string | null;
 }
 
 /** The inbox: what waits on a person, in one answer (28.4). */
@@ -278,6 +288,9 @@ export interface Agent {
 	readonly role: string;
 	readonly status: string;
 	readonly model: string;
+	readonly current_model: string;
+	readonly switched_from: string;
+	readonly outages: readonly ModelOutage[];
 	readonly queue: readonly QueueEntry[];
 	readonly reports: readonly string[];
 }
@@ -446,6 +459,7 @@ export interface AgentDetail {
 	readonly title: string;
 	readonly runner: string;
 	readonly model: string;
+	readonly fallbacks: readonly string[];
 	readonly host: string;
 	readonly role: string;
 	/** The agent it reports to (null: the humans). */
@@ -458,6 +472,31 @@ export interface AgentDetail {
 	readonly paused: boolean;
 }
 
+/** One model an agent cannot use now (44.1): what is out, and when it may be back. */
+export interface ModelOutage {
+	readonly model: string;
+	readonly until: string;
+	readonly why: string;
+	readonly since: string;
+}
+
+/** What to say when an agent is on another model (44.2): `instead of <first choice> until
+ * <time>`, with the time it comes back when the first choice is still out. */
+export function switchedNote(
+	current: string,
+	primary: string,
+	outages: readonly ModelOutage[],
+): string {
+	if (current === "" || current === primary) {
+		return "";
+	}
+	const first = primary === "" ? "its first choice" : primary;
+	const outage = outages.find((one) => one.model === primary);
+	return outage === undefined
+		? `instead of ${first}`
+		: `instead of ${first} until ${new Date(outage.until).toLocaleString()}`;
+}
+
 /** An agent, with what its page draws: its status, its session, its queue and its reports. */
 export interface AgentInfo {
 	readonly agent: AgentDetail;
@@ -467,6 +506,12 @@ export interface AgentInfo {
 	readonly reports: readonly string[];
 	/** What it has left, in one line (27.14); empty for an agent with nothing to measure. */
 	readonly usage: string;
+	/** The model it is on now: its session's, or its first choice when it has none (44.2). */
+	readonly current_model: string;
+	/** The model it switched from, when its session is on another model (44.2). */
+	readonly switched_from: string;
+	/** The models that are out for it now, earliest back first (44.2). */
+	readonly outages: readonly ModelOutage[];
 }
 
 /** What a provider key has left, as its provider says (27.14's `KeyUsage`): never the key. */
@@ -624,7 +669,19 @@ function actionOf(value: JsonValue): Action {
 		when: asText(one.when),
 		after: typeof one.after === "string" ? one.after : null,
 		task: typeof one.task === "string" ? one.task : null,
+		agent: typeof one.agent === "string" ? one.agent : null,
 		assignee: asText(one.assignee),
+	};
+}
+
+/** One model an agent cannot use now, as the inbox's strip sends it. */
+function modelOutageOf(value: JsonValue): ModelOutage {
+	const one = asObject(value);
+	return {
+		model: asText(one.model),
+		until: asText(one.until),
+		why: asText(one.why),
+		since: asText(one.since),
 	};
 }
 
@@ -638,6 +695,13 @@ function agentLineOf(value: JsonValue): AgentLine {
 		state: asText(one.state),
 		task: typeof one.task === "string" ? one.task : null,
 		line: asText(one.line),
+		current_model: asText(one.current_model),
+		switched_from: asText(one.switched_from),
+		outages: asArray(one.outages).map(modelOutageOf),
+		models_out_until:
+			typeof one.models_out_until === "string" && one.models_out_until !== ""
+				? one.models_out_until
+				: null,
 	};
 }
 
@@ -712,6 +776,9 @@ function agentOf(value: JsonValue): Agent {
 		role: asText(agent.role),
 		status: asText(info.status),
 		model: asText(agent.model),
+		current_model: asText(info.current_model),
+		switched_from: asText(info.switched_from),
+		outages: asArray(info.outages).map(modelOutageOf),
 		queue: asArray(info.queue).map(queueEntryOf),
 		reports: asArray(info.reports).map((one) => asText(one)),
 	};
@@ -951,6 +1018,7 @@ function agentDetailOf(value: JsonValue | undefined): AgentDetail {
 		title: asText(one.title),
 		runner: asText(one.runner),
 		model: asText(one.model),
+		fallbacks: asArray(one.fallbacks).map((fallback) => asText(fallback)),
 		host: asText(one.host),
 		role: asText(one.role),
 		manager: typeof one.manager === "string" && one.manager !== "" ? one.manager : null,
@@ -973,6 +1041,9 @@ export function agentInfoOf(value: JsonValue | undefined): AgentInfo {
 		queue: asArray(info.queue).map(queueEntryOf),
 		reports: asArray(info.reports).map((name) => asText(name)),
 		usage: asText(info.usage),
+		current_model: asText(info.current_model),
+		switched_from: asText(info.switched_from),
+		outages: asArray(info.outages).map(modelOutageOf),
 	};
 }
 

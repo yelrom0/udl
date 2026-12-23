@@ -32,6 +32,7 @@ __all__ = [
     "BUG_REPORTED",
     "HOST_HEALTHY",
     "HOST_UNHEALTHY",
+    "MODEL_SWITCHED",
     "QUESTION_ANSWERED",
     "QUESTION_ASKED",
     "TASK_BLOCKED",
@@ -42,6 +43,7 @@ __all__ = [
     "BugReported",
     "HostHealthy",
     "HostUnhealthy",
+    "ModelSwitched",
     "QuestionAnswered",
     "QuestionAsked",
     "TaskBlocked",
@@ -167,6 +169,23 @@ class AgentIdle(_Model):
     """A project it works (its own, or the first of every one it may work)."""
 
 
+class ModelSwitched(_Model):
+    """An agent moved to another model because the one it was on was out of quota or gone (44.1)."""
+
+    agent: str
+    """The agent."""
+    task: str = ""
+    """The task it was on, when it was on one."""
+    from_: str = Field(alias="from")
+    """The model it was on."""
+    to: str
+    """The model it moved to."""
+    why: str = ""
+    """What the harness said was wrong."""
+    until: str | None = None
+    """When the old model may be used again, when known."""
+
+
 class AgentChanged(_Model):
     """An agent was made, edited, paused, resumed or deleted (29.6): what a tree draws, and what a
     page shows of it, is read again."""
@@ -262,6 +281,22 @@ AGENT_CHANGED: Final = EventType(
     source="orch",
 )
 """What orch publishes when an agent itself changes (29.6): the tree and its page read again."""
+
+MODEL_SWITCHED: Final = EventType(
+    name="orch.agent.model_switched",
+    data=ModelSwitched,
+    summary="An agent moved to another model",
+    example=ModelSwitched(
+        agent="deepseek-b",
+        task="44.1",
+        **{"from": "openrouter/a/free", "to": "openrouter/b/free"},
+        why="out of quota",
+        until="2026-12-23T13:00:00+00:00",
+    ),
+    subject=lambda event: f"{event.agent} switched from {event.from_} to {event.to}",
+    source="orch",
+)
+"""What orch publishes when an agent's model is out and it moves to the next (44.1)."""
 HOST_UNHEALTHY: Final = EventType(
     name="orch.host.unhealthy",
     data=HostUnhealthy,
