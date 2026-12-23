@@ -5,12 +5,14 @@
 
 Make the SQL schema of a SQLite database as a udl commit makes it, with no records in it: the
 fixture tests/fixtures/databases/beb09701.sql (32.13), which a test opens with today's code to
-show that an old database gets the columns a newer udl's kinds have.
+show that an old database gets the columns, indexes and unique constraints a newer udl's kinds
+have.
 
-Run it by hand from the repository root when a kind's indexed fields change:
+A fixture must stay old: run it only to add the schema of another old version (a commit before
+a schema change), never to refresh an existing fixture:
 
-    uv run python tests/fixtures/databases/make_schema.py beb09701 \
-        > tests/fixtures/databases/beb09701.sql
+    uv run python tests/fixtures/databases/make_schema.py <old-commit> \
+        > tests/fixtures/databases/<old-commit>.sql
 """
 
 # System Imports

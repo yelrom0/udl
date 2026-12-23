@@ -13,8 +13,8 @@ Records (udl.db.records) have a table per kind, named after it: the record's id 
 column per indexed field (with an index each, and the kind's unique constraints), and its own
 fields as JSON (`data`). A kind's table is made by migrate() for the kinds udl knows, or the
 first time a record of the kind is used, so a new kind needs no migration. A table that is
-already there gets any indexed column it lacks (and the index and unique constraints of the
-kind) added in the same transaction, filled from the record's `data` (32.13).
+already there gets any indexed column it lacks (filled from the record's `data`), and any index
+or unique constraint of the kind it lacks, added in the same transaction (32.13).
 
 Schema versioning: the schema_version table holds the version of udl's tables in the database.
 migrate() (run by connect()) creates a new database at the current version, and brings one made
@@ -431,40 +431,48 @@ class SQLAlchemyDatabase(DatabasePlugin):
 
     def _make_record_tables(self, conn: Connection, kinds: Iterable[type[Record]]) -> None:
         kinds = list(kinds)
-        present = _table_columns(conn)
+        columns, existing = _inspect_tables(conn, kinds)
         for kind in kinds:
             table = record_table(kind)
-            columns = present.get(table.name)
-            if columns is None:
+            present = columns.get(table.name)
+            if present is None:
                 table.create(conn, checkfirst=True)
             else:
-                self._update_record_table(conn, kind, table, columns)
+                self._update_record_table(
+                    conn, kind, table, present, existing.get(table.name, set())
+                )
         self._record_tables.update(kind.kind for kind in kinds)
 
     def _update_record_table(
-        self, conn: Connection, kind: type[Record], table: Table, present: set[str]
+        self,
+        conn: Connection,
+        kind: type[Record],
+        table: Table,
+        present: set[str],
+        existing: set[str],
     ) -> None:
         """Give a record table that is already there each indexed column it lacks, filled from
-        the records' `data`, then the indexes and unique constraints the kind has."""
+        the records' `data`, and each index and unique constraint the kind has."""
         missing = [name for name in kind.indexed if name not in present]
-        if not missing:
-            return
-        preparer = conn.dialect.identifier_preparer
-        table_sql = preparer.quote(table.name)
-        for name in missing:
-            type_sql = table.c[name].type.compile(dialect=conn.dialect)
-            conn.exec_driver_sql(
-                f"ALTER TABLE {table_sql} ADD COLUMN {preparer.quote(name)} {type_sql}"
+        changes: list[str] = []
+        if missing:
+            preparer = conn.dialect.identifier_preparer
+            table_sql = preparer.quote(table.name)
+            for name in missing:
+                type_sql = table.c[name].type.compile(dialect=conn.dialect)
+                conn.exec_driver_sql(
+                    f"ALTER TABLE {table_sql} ADD COLUMN {preparer.quote(name)} {type_sql}"
+                )
+            self._fill_columns(conn, kind, table, missing)
+            changes.append(f"the new column{'s' if len(missing) != 1 else ''} {', '.join(missing)}")
+        changes.extend(self._add_indexes(conn, kind, table, existing))
+        if changes:
+            log.info(
+                "The %r database's %s table got %s",
+                self.connection.name,
+                table.name,
+                ", ".join(changes),
             )
-        self._fill_columns(conn, kind, table, missing)
-        self._add_indexes(conn, kind, table)
-        log.info(
-            "The %r database's %s table got the new column%s %s",
-            self.connection.name,
-            table.name,
-            "" if len(missing) == 1 else "s",
-            ", ".join(missing),
-        )
 
     def _fill_columns(
         self, conn: Connection, kind: type[Record], table: Table, missing: list[str]
@@ -499,17 +507,12 @@ class SQLAlchemyDatabase(DatabasePlugin):
             if len(rows) < batch:
                 break
 
-    def _add_indexes(self, conn: Connection, kind: type[Record], table: Table) -> None:
-        """Make each index and unique constraint of `kind` that `table` does not have yet."""
-        schema = _current_schema(conn)
-        inspector = sa.inspect(conn)
-        existing = {
-            str(index["name"]) for index in inspector.get_indexes(table.name, schema=schema)
-        }
-        existing.update(
-            str(constraint["name"])
-            for constraint in inspector.get_unique_constraints(table.name, schema=schema)
-        )
+    def _add_indexes(
+        self, conn: Connection, kind: type[Record], table: Table, existing: set[str]
+    ) -> list[str]:
+        """Make each index and unique constraint of `kind` that `table` does not have yet;
+        return a description of each."""
+        added: list[str] = []
         for index in list(table.indexes):
             if index.name is None:
                 continue
@@ -518,6 +521,7 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 continue
             columns = [column.name for column in index.columns]
             _create_index(conn, table, name, columns, unique=index.unique)
+            added.append(f"the index {name}")
         for constraint in list(table.constraints):
             if not isinstance(constraint, UniqueConstraint) or constraint.name is None:
                 continue
@@ -532,6 +536,8 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 raise DatabaseError(
                     f"The {kind.kind} records already have two rows with the same {fields}"
                 ) from e
+            added.append(f"the unique index {name}")
+        return added
 
     async def _records_of(self, kind: type[Record]) -> Table:
         """The table of `kind`, made first if it is not yet (a kind udl did not know when it
@@ -878,15 +884,85 @@ def _current_schema(conn: Connection) -> str | None:
     return conn.dialect.default_schema_name
 
 
-def _table_columns(conn: Connection) -> dict[str, set[str]]:
-    """The columns of every table in `conn`'s own schema, by table name, in one inspection."""
+def _inspect_tables(
+    conn: Connection, kinds: Sequence[type[Record]]
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """The columns and the existing index and constraint names of `kinds`' tables in `conn`'s
+    own schema, each kind of inspection done once (other applications' tables are not looked
+    at)."""
+    names = [record_table(kind).name for kind in kinds]
     schema = _current_schema(conn)
-    found = sa.inspect(conn).get_multi_columns(schema=schema)
-    return {
-        table: {column["name"] for column in columns}
-        for (table_schema, table), columns in found.items()
+    inspector = sa.inspect(conn)
+    columns = {
+        table: {column["name"] for column in found_columns}
+        for (table_schema, table), found_columns in inspector.get_multi_columns(
+            schema=schema, filter_names=names
+        ).items()
         if schema is None or table_schema == schema
     }
+    if conn.dialect.name == "sqlite":
+        return columns, _sqlite_existing(conn, kinds, columns)
+    existing: dict[str, set[str]] = {table: set() for table in columns}
+    for (table_schema, table), indexes in inspector.get_multi_indexes(
+        schema=schema, filter_names=names
+    ).items():
+        if schema is not None and table_schema != schema:
+            continue
+        for index in indexes:
+            if index["name"] is not None:
+                existing.setdefault(table, set()).add(str(index["name"]))
+    for (table_schema, table), constraints in inspector.get_multi_unique_constraints(
+        schema=schema, filter_names=names
+    ).items():
+        if schema is not None and table_schema != schema:
+            continue
+        for constraint in constraints:
+            if constraint["name"] is not None:
+                existing.setdefault(table, set()).add(str(constraint["name"]))
+    return columns, existing
+
+
+def _sqlite_existing(
+    conn: Connection,
+    kinds: Sequence[type[Record]],
+    columns: dict[str, set[str]],
+) -> dict[str, set[str]]:
+    """The existing index and constraint names of `kinds`' tables in SQLite, read from
+    `sqlite_master` in one query (SQLite's SQLAlchemy reflection runs hundreds of PRAGMAs for
+    every table, too slow for every connect)."""
+    names = [record_table(kind).name for kind in kinds]
+    schema = _current_schema(conn)
+    master = Table(
+        "sqlite_master",
+        MetaData(),
+        Column("name", sa.String),
+        Column("tbl_name", sa.String),
+        Column("type", sa.String),
+        Column("sql", sa.String),
+        schema=schema if schema not in (None, "main") else None,
+    )
+    statement = sa.select(master.c.name, master.c.tbl_name, master.c.type, master.c.sql).where(
+        master.c.type.in_(("table", "index")), master.c.tbl_name.in_(names)
+    )
+    existing: dict[str, set[str]] = {table: set() for table in columns}
+    table_sql: dict[str, str] = {}
+    for name, table, kind, sql in conn.execute(statement).all():
+        if table not in existing:
+            continue
+        if kind == "index":
+            existing[table].add(str(name))
+        elif sql is not None:
+            table_sql[table] = str(sql)
+    for kind in kinds:
+        table = record_table(kind)
+        sql = table_sql.get(table.name, "")
+        for constraint in table.constraints:
+            if not isinstance(constraint, UniqueConstraint) or constraint.name is None:
+                continue
+            name = str(constraint.name)
+            if re.search(rf"\b{re.escape(name)}\b", sql):
+                existing[table.name].add(name)
+    return existing
 
 
 def _unique(kind: type[Record]) -> str:

@@ -3,10 +3,10 @@
 - test_added_columns.py -
 ---------------------------
 
-An existing database gets the columns a newer udl's record kinds look them up by (32.13):
-SQLAlchemyDatabase._make_record_tables() adds each missing indexed column to a record table
-that is already there, fills it from the record's own `data`, then adds the indexes and unique
-constraints the kind has (on SQLite and PostgreSQL).
+An existing database gets the columns, indexes and unique constraints a newer udl's record
+kinds look records up by (32.13): SQLAlchemyDatabase._make_record_tables() adds each missing
+indexed column to a record table that is already there, fills it from the record's own `data`,
+and adds each missing index and unique constraint the kind has (on SQLite and PostgreSQL).
 """
 
 # System Imports
@@ -15,6 +15,7 @@ import enum
 import logging
 import re
 import sqlite3
+import warnings
 from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -119,31 +120,46 @@ async def schema_of(db: SQLAlchemyDatabase, table_name: str) -> Schema:
         return await conn.run_sync(inspect_schema, table_name)
 
 
-def without_column(table: Table, name: str) -> Table:
-    """The table as an older udl made it: no column `name`, nor its index or constraint."""
+def old_table(
+    table: Table,
+    *,
+    drop_column: str | None = None,
+    drop_index: str | None = None,
+    drop_unique: str | None = None,
+) -> Table:
+    """The table as an older udl made it: without `drop_column` (and its index or constraint),
+    or without the index `drop_index`, or without the unique constraint `drop_unique`."""
     old = Table(table.name, MetaData())
     for column in table.columns:
-        if column.name != name:
-            old.append_column(
-                Column(
-                    column.name,
-                    column.type,
-                    primary_key=column.primary_key,
-                    nullable=column.nullable,
-                )
+        if column.name == drop_column:
+            continue
+        old.append_column(
+            Column(
+                column.name,
+                column.type,
+                primary_key=column.primary_key,
+                nullable=column.nullable,
             )
+        )
     for index in table.indexes:
         columns = [column.name for column in index.columns]
-        if name not in columns:
-            Index(index.name, *[old.c[column] for column in columns], unique=index.unique)
+        if drop_column in columns or str(index.name) == drop_index:
+            continue
+        Index(index.name, *[old.c[column] for column in columns], unique=index.unique)
     for constraint in table.constraints:
         if isinstance(constraint, UniqueConstraint):
             columns = [column.name for column in constraint.columns]
-            if name not in columns:
-                old.append_constraint(
-                    UniqueConstraint(*[old.c[column] for column in columns], name=constraint.name)
-                )
+            if drop_column in columns or str(constraint.name) == drop_unique:
+                continue
+            old.append_constraint(
+                UniqueConstraint(*[old.c[column] for column in columns], name=constraint.name)
+            )
     return old
+
+
+def without_column(table: Table, name: str) -> Table:
+    """The table as an older udl made it: no column `name`, nor its index or constraint."""
+    return old_table(table, drop_column=name)
 
 
 def column_value(value: Any) -> Any:
@@ -166,6 +182,37 @@ def old_row(kind: type[Record], record: Record, name: str, *, forget: bool) -> d
     return values
 
 
+async def make_old_table(
+    db: SQLAlchemyDatabase,
+    kind: type[Record],
+    records: Sequence[Record],
+    *,
+    drop_column: str | None = None,
+    drop_index: str | None = None,
+    drop_unique: str | None = None,
+    forget: bool = False,
+) -> None:
+    """Replace `kind`'s table in `db` with an older one, holding `records`."""
+
+    def change(conn: Connection) -> None:
+        table = record_table(kind)
+        old = old_table(
+            table,
+            drop_column=drop_column,
+            drop_index=drop_index,
+            drop_unique=drop_unique,
+        )
+        table.drop(conn)
+        old.create(conn)
+        for record in records:
+            conn.execute(
+                old.insert().values(old_row(kind, record, drop_column or "", forget=forget))
+            )
+
+    async with db.engine.begin() as conn:
+        await conn.run_sync(change)
+
+
 async def make_old(
     db: SQLAlchemyDatabase,
     kind: type[Record],
@@ -175,17 +222,7 @@ async def make_old(
     forget: bool = False,
 ) -> None:
     """Replace `kind`'s table in `db` with the old one (no column `name`), holding `records`."""
-
-    def change(conn: Connection) -> None:
-        table = record_table(kind)
-        old = without_column(table, name)
-        table.drop(conn)
-        old.create(conn)
-        for record in records:
-            conn.execute(old.insert().values(old_row(kind, record, name, forget=forget)))
-
-    async with db.engine.begin() as conn:
-        await conn.run_sync(change)
+    await make_old_table(db, kind, records, drop_column=name, forget=forget)
 
 
 def raw_engine(url: str) -> sa.Engine:
@@ -274,6 +311,37 @@ async def test_every_kind_gets_back_each_missing_indexed_column(database: Databa
                 )
 
 
+async def test_every_kind_gets_back_a_missing_index_and_unique_constraint(
+    database: Database,
+) -> None:
+    kinds = record_kinds()
+    async with database.open() as db:
+        fresh = {kind.kind: await schema_of(db, record_table(kind).name) for kind in kinds}
+
+    for kind in kinds:
+        example = kind.example()
+        async with database.open() as db:
+            await db.upsert_record(example)
+        table = record_table(kind)
+        index_name = next(
+            (str(index.name) for index in table.indexes if index.name is not None), None
+        )
+        unique_name = next(
+            (
+                str(constraint.name)
+                for constraint in table.constraints
+                if isinstance(constraint, UniqueConstraint) and constraint.name is not None
+            ),
+            None,
+        )
+        async with database.open() as db:
+            await make_old_table(
+                db, kind, [example], drop_index=index_name, drop_unique=unique_name
+            )
+        async with database.open() as db:
+            assert await schema_of(db, table.name) == fresh[kind.kind], kind.kind
+
+
 # ---------------------------------------------------------------------------------------------
 # A real old database: the schema of a SQLite database made by beb09701 (before 32.8)
 # ---------------------------------------------------------------------------------------------
@@ -290,9 +358,16 @@ async def test_a_real_old_database_is_opened_and_every_kind_stored_and_found(
     path = tmp_path / "old.db"
     load_fixture(path)
     config = DBConnectionConfig(name="local", plugin="sqlite", url=f"sqlite:///{path}")
+    new_path = tmp_path / "new.db"
+    new_config = DBConnectionConfig(name="local", plugin="sqlite", url=f"sqlite:///{new_path}")
+    async with SQLitePlugin(new_config) as new_db:
+        fresh = {
+            kind.kind: await schema_of(new_db, record_table(kind).name) for kind in record_kinds()
+        }
 
     async with SQLitePlugin(config) as db:
         for kind in record_kinds():
+            assert await schema_of(db, record_table(kind).name) == fresh[kind.kind], kind.kind
             example = kind.example()
             assert await db.upsert_record(example) == example
             assert await db.get_record(kind, example.id) == example
@@ -507,6 +582,21 @@ async def test_a_kind_defined_after_connecting_gets_its_missing_column(
             assert await db.list_records(Late, RecordQuery(where={"owner": "alice"})) == [record]
     finally:
         RECORD_KINDS.pop(fresh, None)
+
+
+async def test_another_application_s_table_in_the_same_schema_is_not_inspected(
+    postgres_url: str,
+) -> None:
+    config = DBConnectionConfig(name="local", plugin="postgres", url=postgres_url)
+    async with PostgresPlugin(config) as db, db.engine.begin() as conn:
+        await conn.exec_driver_sql("CREATE TYPE other_app_type AS (a int)")
+        await conn.exec_driver_sql("CREATE TABLE other_app (value other_app_type)")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        async with PostgresPlugin(config) as db:
+            assert await db.list_records(Agent, RecordQuery()) == []
+    assert not [warning for warning in caught if "Did not recognize type" in str(warning.message)]
 
 
 async def test_a_table_of_the_same_name_in_another_schema_is_left_alone(
