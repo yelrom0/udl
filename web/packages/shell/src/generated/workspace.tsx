@@ -29,7 +29,10 @@ export function workspaceStart(
 	memberships: readonly string[],
 ): string {
 	if (viewer === "person" && !hubAdmin) {
-		return defaultWorkspace ?? memberships[0] ?? "";
+		if (defaultWorkspace !== null && memberships.includes(defaultWorkspace)) {
+			return defaultWorkspace;
+		}
+		return memberships[0] ?? "";
 	}
 	return "default";
 }
@@ -73,9 +76,7 @@ export function WorkspaceField(props: FieldWidgetProps) {
 	const invalid = props.invalid ? " input-error" : "";
 	if (viewer === "person" && !hubAdmin) {
 		const start = workspaceStart(viewer, hubAdmin, defaultWorkspace, memberships);
-		const choices =
-			start !== "" && !memberships.includes(start) ? [start, ...memberships] : memberships;
-		const chosen = text !== "" ? text : start;
+		const chosen = memberships.includes(text) ? text : start;
 		return (
 			<select
 				aria-label={props.field.label}
@@ -84,7 +85,7 @@ export function WorkspaceField(props: FieldWidgetProps) {
 				disabled={props.disabled}
 				onChange={(event) => props.onChange(event.target.value)}
 			>
-				{choices.map((workspace) => (
+				{memberships.map((workspace) => (
 					<option key={workspace} value={workspace}>
 						{workspace}
 					</option>

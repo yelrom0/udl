@@ -59,21 +59,22 @@ afterEach(() => {
 });
 
 describe("the workspace widget", () => {
-	it("starts a person at their default workspace, even when it is not in their memberships", () => {
-		expect(workspaceStart("person", false, "other", ["alpha"])).toBe("other");
+	it("starts a person at their default workspace only when they are a member of it", () => {
+		expect(workspaceStart("person", false, "other", ["alpha"])).toBe("alpha");
+		expect(workspaceStart("person", false, "alpha", ["alpha", "beta"])).toBe("alpha");
 		expect(workspaceStart("person", false, null, ["alpha"])).toBe("alpha");
 		expect(workspaceStart("person", false, null, [])).toBe("");
 		expect(workspaceStart("person", true, "alpha", ["alpha"])).toBe("default");
 		expect(workspaceStart("key", false, null, [])).toBe("default");
 	});
 
-	it("draws a select of a person's memberships, starting at their default workspace", () => {
+	it("draws a select of only a person's memberships, starting at their first membership", () => {
 		const changed = vi.fn();
 		render(<WorkspaceField {...props({ value: undefined, onChange: changed, invalid: true })} />);
 		const select = screen.getByLabelText("Workspace") as HTMLSelectElement;
 		expect(select.tagName).toBe("SELECT");
-		expect(select.value).toBe("other");
-		expect([...select.options].map((option) => option.value)).toEqual(["other", "alpha"]);
+		expect(select.value).toBe("alpha");
+		expect([...select.options].map((option) => option.value)).toEqual(["alpha"]);
 		expect(select.className).toContain("select-error");
 		fireEvent.change(select, { target: { value: "alpha" } });
 		expect(changed).toHaveBeenCalledWith("alpha");

@@ -2430,6 +2430,39 @@ describe("the hub's generated pages (32.10)", () => {
 		expect(screen.queryByText("Bob")).toBeNull();
 	});
 
+	it("asks for the first membership when the default workspace is no longer one of them", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						user: { ...account().user, default_workspace: "a" },
+						memberships: [{ workspace: "b", role: "member" }],
+						reads: ["people"],
+						manages: [],
+					}),
+				);
+			}
+			if (call.path === "/hub/users" && call.method === "GET") {
+				expect(call.query.get("workspace")).toBe("b");
+				return answer(200, { users: [{ handle: "bob", display_name: "Bob" }] });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("Bob")).toBeTruthy();
+		const workspace = screen.getByLabelText("Workspace") as HTMLSelectElement;
+		expect(workspace.value).toBe("b");
+		expect([...workspace.options].map((option) => option.value)).toEqual(["b"]);
+		expect(
+			calls.some((call) => call.path === "/hub/users" && call.query.get("workspace") === "b"),
+		).toBe(true);
+	});
+
 	it("lets a hub admin empty the workspace field for the whole hub", async () => {
 		installHubUI();
 		const calls = serve((call) => {
