@@ -18,11 +18,12 @@ from uuid import UUID
 # Package Imports
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
-from udl.errors import DuplicateKey
+from udl.errors import DuplicateKey, PluginError, UDLError
 from udl.people.records import Membership, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import SessionState
+from udl.plugins.apps.orch.chat import chat_secret_ref
 from udl.plugins.apps.orch.models import (
     CANCELLED,
     DONE,
@@ -40,9 +41,11 @@ from udl.plugins.apps.orch.records import (
     NameRewrite,
     Note,
     Question,
+    Review,
     StateChange,
     Task,
 )
+from udl.plugins.secrets.base import SecretStore
 
 log = logging.getLogger(__name__)
 
@@ -53,26 +56,39 @@ CHAT_IDLE: Final = timedelta(hours=24)
 """How long a chat's token keeps working with its chat untouched, by default (27.11)."""
 
 
-async def _end_stale_chats(records: AppRecords, *, now: datetime, idle: timedelta) -> None:
+async def _end_stale_chats(
+    records: AppRecords,
+    *,
+    now: datetime,
+    idle: timedelta,
+    secrets: SecretStore | None = None,
+) -> None:
     """End chats whose token's life has already run out, before the rewrite saves them: saving
     stamps `updated_at`, which is what a chat's token's life is counted from, so a chat that
-    was over would otherwise come alive again (32.8)."""
+    was over would otherwise come alive again (32.8).
+
+    Every chat past its time, ended or not, loses its tokens and its secret: a chat that is
+    already ended but still has a token would otherwise be saved by the rewrite and its token
+    would work for another day."""
     for chat in await records.list(Chat, RecordQuery()):
-        if not chat.owner.startswith(names.LEGACY_PREFIX):
+        if now - chat.updated_at <= idle:
             continue
-        if now - chat.updated_at <= idle or chat.state is SessionState.ENDED:
-            continue
-        ended = chat.model_copy(
-            update={
-                "state": SessionState.ENDED,
-                "last_error": (
-                    f"Untouched for {idle.total_seconds() / 3600:g} hours, so udl ended it."
-                ),
-            }
-        )
-        await records.save(ended)
+        if chat.state is not SessionState.ENDED:
+            await records.save(
+                chat.model_copy(
+                    update={
+                        "state": SessionState.ENDED,
+                        "last_error": (
+                            f"Untouched for {idle.total_seconds() / 3600:g} hours, so udl ended it."
+                        ),
+                    }
+                )
+            )
         for token in await records.list(ChatToken, RecordQuery(where={"chat": chat.id})):
             await records.delete(ChatToken, token.id)
+        if secrets is not None:
+            with contextlib.suppress(UDLError, PluginError):
+                await secrets.delete(chat_secret_ref(chat.id))
 
 
 async def is_rewritten(records: AppRecords) -> bool:
@@ -115,6 +131,7 @@ async def rewrite(
     workspace: str | None,
     idle: timedelta = CHAT_IDLE,
     now: datetime | None = None,
+    secrets: SecretStore | None = None,
 ) -> bool:
     """Rewrite stored old person names to `user:<handle>` once. Returns whether it did the
     rewrite (False when the mark was already there).
@@ -127,7 +144,7 @@ async def rewrite(
     revived."""
     if await is_rewritten(records):
         return False
-    await _end_stale_chats(records, now=now or datetime.now(UTC), idle=idle)
+    await _end_stale_chats(records, now=now or datetime.now(UTC), idle=idle, secrets=secrets)
     resolved: dict[str, str | None] = {}
 
     async def resolve(old: str) -> str | None:
@@ -176,12 +193,13 @@ async def rewrite(
                 current = again
         return changed
 
-    await rewrite_fields(Task, ("assignee",))
+    await rewrite_fields(Task, ("assignee", "updated_by"))
     await rewrite_fields(HumanAction, ("assignee",))
     await rewrite_fields(Question, ("asked_by", "answered_by"))
     await rewrite_fields(Message, ("author",))
     await rewrite_fields(Note, ("author",))
     await rewrite_fields(StateChange, ("by",))
+    await rewrite_fields(Review, ("by",))
     await rewrite_fields(Link, ("added_by",))
     # (Chats whose old owner matched nobody go to udl's owner, not to nobody.)
     await rewrite_fields(Chat, ("owner",), fallback=names.make("owner"))

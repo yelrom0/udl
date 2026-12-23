@@ -15,21 +15,23 @@ from pathlib import Path
 
 # Package Imports
 import pytest
+from pydantic import SecretStr
 
 # Local Imports
 from support.clock import FakeClock
 from support.engine import databases, registry, settings
-from udl.config import DBConnectionConfig
+from udl.config import DBConnectionConfig, SecretsSettings
 from udl.db.manager import DBManager
-from udl.db.records import RecordQuery
+from udl.db.records import RecordQuery, record_kinds
 from udl.errors import DoesNotExist
 from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import Membership, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite
 from udl.plugins.apps.orch.agents import SessionState
+from udl.plugins.apps.orch.chat import chat_secret_ref
 from udl.plugins.apps.orch.models import ActionWhen, NoteKind, OwnerKind
-from udl.plugins.apps.orch.plugin import chat_for
+from udl.plugins.apps.orch.plugin import Orch, chat_for
 from udl.plugins.apps.orch.records import (
     Chat,
     ChatRecords,
@@ -42,12 +44,14 @@ from udl.plugins.apps.orch.records import (
     Project,
     ProjectRecords,
     Question,
+    Review,
     StateChange,
     Task,
     TaskRecords,
 )
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
+from udl.plugins.secrets.memory import MemorySecretStore
 
 
 def _orch_db(tmp_path: Path, *, clock: FakeClock | None = None) -> DBManager:
@@ -186,6 +190,80 @@ async def test_standalone_rewrites_every_stored_name_and_is_idempotent(tmp_path:
 
 
 @pytest.mark.asyncio
+async def test_every_stored_person_name_field_is_rewritten(tmp_path: Path) -> None:
+    """(A new person-name field in an orch record must be rewritten too: the test seeds every
+    one with the old spelling and looks for `human:` in all stored orch data afterwards.)"""
+    db = _orch_db(tmp_path)
+    await db.connect()
+    try:
+        records = AppRecords(db)
+        legacy = "human:alice"
+        task = await records.save(
+            Task(
+                project="udl",
+                feature="F-1",
+                key="F-1.1",
+                title="x",
+                assignee=legacy,
+                updated_by=legacy,
+            )
+        )
+        await records.save(
+            Note(
+                owner_kind=OwnerKind.TASK,
+                owner=task.id,
+                note_kind=NoteKind.PROGRESS,
+                text="x",
+                author=legacy,
+            )
+        )
+        await records.save(
+            Link(
+                project="udl",
+                owner_kind=OwnerKind.TASK,
+                owner="F-1.1",
+                link_kind="pull",
+                url="https://github.com/example/repo/pull/1",
+                added_by=legacy,
+            )
+        )
+        chat = await records.save(Chat(owner=legacy, runner="claude-code"))
+        await records.save(ChatToken(chat=chat.id, owner=legacy, hash="h"))
+        await records.save(
+            HumanAction(project="udl", key="A-1", title="x", assignee=legacy, when=ActionWhen.NOW)
+        )
+        question = await records.save(
+            Question(project="udl", key="Q-1", title="x", asked_by=legacy, answered_by=legacy)
+        )
+        await records.save(Message(question=question.id, text="x", author=legacy))
+        await records.save(
+            StateChange(
+                task=task.id,
+                from_state="open",
+                to_state="queued",
+                at=datetime.now(UTC),
+                by=legacy,
+            )
+        )
+        await records.save(
+            Review(project="udl", task="F-1.1", head="abc", verdict="approve", by=legacy)
+        )
+
+        assert await name_rewrite.rewrite(records, hub=None, workspace=None) is True
+
+        kinds = [kind for kind in record_kinds() if kind.kind.startswith("orch_")]
+        assert kinds
+        assert {kind.kind for kind in Orch.record_kinds()} <= {kind.kind for kind in kinds}
+        for kind in kinds:
+            for one in await db.list_records(kind, RecordQuery()):
+                for field, value in one.model_dump(mode="json").items():
+                    if isinstance(value, str) and "human:" in value:
+                        raise AssertionError(f"{kind.__name__}.{field} still has {value!r}")
+    finally:
+        await _close(db)
+
+
+@pytest.mark.asyncio
 async def test_the_mark_is_not_a_counter_of_a_project_called_udl(tmp_path: Path) -> None:
     db = _orch_db(tmp_path)
     await db.connect()
@@ -233,17 +311,37 @@ async def test_a_chat_that_was_over_before_the_rewrite_is_not_revived(tmp_path: 
         records = AppRecords(db)
         chat = await records.save(Chat(owner="human:alice", runner="claude-code"))
         token = await records.save(ChatToken(chat=chat.id, owner="human:alice", hash="h"))
+        ended = await records.save(
+            Chat(owner="human:alice", runner="claude-code", state=SessionState.ENDED)
+        )
+        ended_token = await records.save(ChatToken(chat=ended.id, owner="human:alice", hash="h2"))
+        secrets = MemorySecretStore(SecretsSettings(store="memory"))
+        for one in (chat, ended):
+            await secrets.set(chat_secret_ref(one.id), SecretStr("token"))
         await clock.advance(timedelta(hours=25))
+        fresh = await records.save(Chat(owner="human:alice", runner="claude-code"))
+        fresh_token = await records.save(ChatToken(chat=fresh.id, owner="human:alice", hash="h3"))
+        await secrets.set(chat_secret_ref(fresh.id), SecretStr("token"))
 
         assert (
-            await name_rewrite.rewrite(records, hub=None, workspace=None, now=clock.now()) is True
+            await name_rewrite.rewrite(
+                records, hub=None, workspace=None, now=clock.now(), secrets=secrets
+            )
+            is True
         )
 
-        found = await db.get_record(Chat, chat.id)
+        for old, old_token in ((chat, token), (ended, ended_token)):
+            found = await db.get_record(Chat, old.id)
+            assert found is not None
+            assert found.state is SessionState.ENDED
+            assert found.owner == "user:alice"
+            assert await db.get_record(ChatToken, old_token.id) is None
+            assert await secrets.get(chat_secret_ref(old.id)) is None
+        found = await db.get_record(Chat, fresh.id)
         assert found is not None
-        assert found.state is SessionState.ENDED
-        assert found.owner == "user:alice"
-        assert await db.get_record(ChatToken, token.id) is None
+        assert found.state is SessionState.STARTING
+        assert await db.get_record(ChatToken, fresh_token.id) is not None
+        assert await secrets.get(chat_secret_ref(fresh.id)) is not None
     finally:
         await _close(db)
 
