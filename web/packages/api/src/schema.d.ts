@@ -7355,6 +7355,8 @@ export interface components {
              * @default 50
              */
             max_active_runtimes: number;
+            /** @description OAuth client registration settings. */
+            oauth?: components["schemas"]["OAuthSettings"];
             /**
              * Public Url
              * @description The URL other machines reach this hub at (devices, OAuth and passkeys).
@@ -8571,6 +8573,30 @@ export interface components {
          * @enum {string}
          */
         NoteKind: "progress" | "decision" | "finding" | "review" | "system";
+        /**
+         * OAuthRegistration
+         * @description How a stranger may register an OAuth client on this hub.
+         * @enum {string}
+         */
+        OAuthRegistration: "open" | "admin_approval" | "closed";
+        /**
+         * OAuthSettings
+         * @description The `[hub.oauth]` table: whether remote MCP authorization is on, and how clients may
+         *     register.
+         */
+        OAuthSettings: {
+            /**
+             * Enabled
+             * @description Whether the hub's remote MCP OAuth authorization server is on (off by default).
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * @description Whether registration is open, needs an admin's approval, or is closed.
+             * @default open
+             */
+            registration: components["schemas"]["OAuthRegistration"];
+        };
         /**
          * OnePasswordSettings
          * @description The [secrets.onepassword] table: whether udl reads secrets from 1Password, which vaults it
