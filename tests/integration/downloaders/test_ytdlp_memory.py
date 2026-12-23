@@ -275,7 +275,8 @@ async def test_gallery_dl_api_hostile_answer_cannot_fill_udls_memory(
             ),
             timeout=60,
         )
-    assert not result.ok and result.error is not None
+    assert not result.ok
+    assert result.error is not None
     assert "ran out of memory" in result.error.message
     assert peak[0] < 100, f"udl's RSS rose by {peak[0]:.0f} MB"
 
@@ -312,7 +313,8 @@ async def test_gallery_dl_too_long_output_is_a_download_error(
             ),
             timeout=60,
         )
-    assert not result.ok and result.error is not None
+    assert not result.ok
+    assert result.error is not None
     assert "longer than" in result.error.message
     assert peak[0] < 100, f"udl's RSS rose by {peak[0]:.0f} MB"
 
