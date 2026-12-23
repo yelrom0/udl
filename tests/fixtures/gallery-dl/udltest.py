@@ -11,6 +11,9 @@ own (its command line from `extractor.module-sources`), so this one is a plain m
 # pyright: basic
 # (gallery-dl is untyped, and this subclasses its Extractor)
 
+# System Imports
+import os
+
 # Package Imports
 from gallery_dl import exception
 from gallery_dl.extractor.common import Extractor, Message
@@ -20,7 +23,7 @@ class UdlTestExtractor(Extractor):
     category = "udltest"
     subcategory = "gallery"
     filename_fmt = "{filename}.{extension}"
-    pattern = r"(http://localhost:\d+)/udltest/(\w+)"
+    pattern = r"(http://(?:localhost|127\.0\.0\.1):\d+)/udltest/(\w+)"
 
     def items(self):
         root, kind = self.groups
@@ -38,4 +41,26 @@ class UdlTestExtractor(Extractor):
             yield Message.Url, "http://localhost:1/x.png", {"filename": "x", "extension": "png"}
         elif kind == "error":  # the site says the gallery is gone
             raise exception.NotFoundError("gallery")
+        elif kind == "hostile":  # a response that never ends, read whole into memory
+            _ = self.request(self.url).content
+        elif kind == "long":  # more output than the worker may send
+            yield (
+                Message.Url,
+                root + "/media/sample.mp4",
+                {
+                    "filename": "v",
+                    "extension": "mp4",
+                    "title": "x" * (17 * 1024 * 1024),
+                },
+            )
+        elif kind == "env":  # what environment the command line saw
+            yield (
+                Message.Url,
+                root + "/media/sample.mp4",
+                {
+                    "filename": "v",
+                    "extension": "mp4",
+                    "title": os.environ.get("UDL_SECRET_TEST", "missing"),
+                },
+            )
         # "empty": nothing
