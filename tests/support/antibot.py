@@ -123,9 +123,9 @@ class AntiBotSite:
         self.retry_after = 1
         """The Retry-After (seconds) /slow-down/ answers with."""
         self.rotate_sessions = False
+        """Whether each /members/ page sets a new session (the one it was sent stops working)."""
         self.slow_cleared_body = 0.0
         """Seconds to wait before sending the cleared page's body (headers at once)."""
-        """Whether each /members/ page sets a new session (the one it was sent stops working)."""
         self.port = 0
         self._lock = threading.Lock()
         self._counts: dict[tuple[str, str, str], int] = {}
@@ -227,6 +227,7 @@ class AntiBotSite:
             self._auto_clearances = _Clearances()
             self._sessions.clear()
         self.flaky, self.slow_down, self.retry_after, self.rotate_sessions = 2, 1, 1, False
+        self.slow_cleared_body = 0.0
 
     # -- the paths -----------------------------------------------------------------------------
 
