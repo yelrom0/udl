@@ -13,7 +13,7 @@ from typing import Annotated
 from uuid import UUID
 
 # Package Imports
-from fastapi import APIRouter, Depends, Path, Query, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 # Local Imports
@@ -28,7 +28,8 @@ from udl.core.models import (
 )
 from udl.db.models import DownloadQuery
 from udl.errors import ErrorInfo
-from udl.interfaces.api.deps import ServiceDep, documented
+from udl.interfaces.api.deps import ServiceDep, call_as, documented
+from udl.interfaces.streams import guarded_stream, stream_permission
 
 router = APIRouter(prefix="/downloads", tags=["downloads"])
 
@@ -58,7 +59,7 @@ async def download(
     request = DownloadRequest.model_validate(
         {**spec.model_dump(), "wait": wait, "timeout": seconds}
     )
-    batch = await service.download(request)
+    batch = await call_as(service, "download", request, DownloadBatch)
     if all(job.status.ended for job in batch.jobs):
         response.status_code = 200
     return batch
@@ -68,17 +69,17 @@ async def download(
 async def list_downloads(
     query: Annotated[DownloadQuery, Query()], service: ServiceDep
 ) -> DownloadList:
-    return await service.list_downloads(query)
+    return await call_as(service, "list_downloads", query, DownloadList)
 
 
 @router.get("/{id}", **documented("get_download", 404))
 async def get_download(job_id: JobId, service: ServiceDep) -> JobInfo:
-    return await service.get_download(JobRequest(id=job_id))
+    return await call_as(service, "get_download", JobRequest(id=job_id), JobInfo)
 
 
 @router.delete("/{id}", **documented("cancel_download", 404))
 async def cancel_download(job_id: JobId, service: ServiceDep) -> DownloadList:
-    return await service.cancel_download(JobRequest(id=job_id))
+    return await call_as(service, "cancel_download", JobRequest(id=job_id), DownloadList)
 
 
 async def _job_events(job_id: JobId, service: ServiceDep) -> AsyncGenerator[JobEvent]:
@@ -95,10 +96,17 @@ async def _job_events(job_id: JobId, service: ServiceDep) -> AsyncGenerator[JobE
     "what has happened so far (the latest progress only), then each event as it happens, "
     "until every download has ended.",
     responses={404: {"model": ErrorInfo}},
+    dependencies=[Depends(stream_permission("downloads.read"))],
 )
 async def download_events(
+    request: Request,
+    service: ServiceDep,
     events: Annotated[AsyncGenerator[JobEvent], Depends(_job_events)],
 ) -> AsyncIterable[ServerSentEvent]:
-    async with aclosing(events):
-        async for event in events:
-            yield ServerSentEvent(data=event, event=event.type)
+    async def source() -> AsyncGenerator[ServerSentEvent]:
+        async with aclosing(events):
+            async for event in events:
+                yield ServerSentEvent(data=event, event=event.type)
+
+    async for sent in guarded_stream(request, service, "downloads.read", source()):
+        yield sent

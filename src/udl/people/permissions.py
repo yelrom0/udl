@@ -89,6 +89,11 @@ NAMED_PERMISSIONS: Final[tuple[PermissionInfo, ...]] = (
         "Add, remove or change a workspace's owners.",
     ),
     _named("hub.admin", "Administer the hub", "Manage the hub's workspaces and settings."),
+    _named(
+        "local.run",
+        "Use this machine",
+        "Run programs and write files on the hub's machine.",
+    ),
 )
 """The permissions named beside the areas' own."""
 
@@ -259,6 +264,7 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
                 "analytics.read",
                 "pages.publish",
                 "sessions.read",
+                "local.run",
             )
         ),
     ),

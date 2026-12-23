@@ -21,6 +21,7 @@ import os
 import string
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -97,6 +98,21 @@ class _Frozen(BaseModel):
 class DownloaderOptions(_Frozen):
     """The base of every downloader's options model ([tools.<name>] in the config, and a
     strategy's `options`). Unknown keys are rejected, so a typo is an error, not ignored."""
+
+
+@dataclass(frozen=True)
+class Raw:
+    """Marks an options field passed to the tool raw (e.g. yt-dlp's `params`), so it can name a
+    program, a file or a folder: on a hub, only owners and admins may set it in a strategy."""
+
+
+def raw_option_fields(model: type[DownloaderOptions]) -> frozenset[str]:
+    """The fields of `model` marked `Raw`."""
+    return frozenset(
+        name
+        for name, field in model.model_fields.items()
+        if any(isinstance(item, Raw) for item in field.metadata)
+    )
 
 
 # ---------------------------------------------------------------------------------------------

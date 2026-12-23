@@ -28,10 +28,12 @@ from udl.people.records import (
     OAuthGrant,
     PasskeyCredential,
     PasswordCredential,
+    ProjectRole,
     Role,
     TotpCredential,
     User,
 )
+from udl.plugins.apps.orch.records import ProjectMember
 from udl.plugins.databases.base import DatabasePlugin
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
@@ -635,6 +637,16 @@ async def test_a_membership_is_unique_on_user_and_workspace(db: DatabasePlugin) 
     with pytest.raises(DuplicateKey):
         await db.upsert_record(Membership(user="alice", workspace="acme", role=Role.MEMBER))
     await db.upsert_record(Membership(user="alice", workspace="other", role=Role.MEMBER))
+
+
+async def test_a_project_member_is_unique_on_project_and_user(db: DatabasePlugin) -> None:
+    await db.upsert_record(ProjectMember(project="udl", user="alice", role=ProjectRole.VIEWER))
+
+    with pytest.raises(DuplicateKey):
+        await db.upsert_record(
+            ProjectMember(project="udl", user="alice", role=ProjectRole.MAINTAINER)
+        )
+    await db.upsert_record(ProjectMember(project="other", user="alice", role=ProjectRole.VIEWER))
 
 
 async def test_an_invite_s_token_hash_is_unique(db: DatabasePlugin) -> None:

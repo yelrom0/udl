@@ -315,6 +315,9 @@ class Action(Record):
     """How many of its runs may run at once."""
     enabled: bool = True
     """Whether it runs (a disabled action's runs are skipped)."""
+    saved_by: UUID | None = None
+    """The hub user who last saved it (None: saved by the server's key, or before there were
+    people: it runs as today)."""
 
     @classmethod
     def example(cls) -> Self:

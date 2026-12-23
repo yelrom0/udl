@@ -19,6 +19,7 @@ import re
 from collections.abc import Callable, Collection, Mapping
 from datetime import timedelta
 from typing import Annotated, Any, Final, Self
+from uuid import UUID
 
 # Package Imports
 from pydantic import (
@@ -113,6 +114,9 @@ class Subscription(Record):
     """At most how often its actions run (e.g. 10 per 1h); the rest are skipped."""
     enabled: bool = True
     """Whether it runs anything."""
+    saved_by: UUID | None = None
+    """The hub user who last saved it (None: saved by the server's key, or before there were
+    people: it runs as today)."""
 
     @classmethod
     def example(cls) -> Self:

@@ -44,8 +44,10 @@ The web UI is at `http://127.0.0.1:8765/ui/` on the machine running the hub (or 
 The hub publishes only `127.0.0.1:8765`; PostgreSQL publishes no port. Put a reverse proxy in
 front to serve other machines.
 
-The default workspace has `local = false`: a hub's workspaces run nothing on the hub's machine.
-Set the same for every workspace you add.
+The default workspace has `local = false`: a hub's workspaces run nothing on the hub's machine;
+set the same for every workspace you add. A workspace with `local = true` lets only its owners
+and admins run programs and write files on the hub's machine: members and guests cannot
+download, probe, fetch or save raw downloader options there.
 
 The config and env files can be kept elsewhere with `UDL_CONFIG`, `UDL_ENV_FILE` and
 `UDL_POSTGRES_ENV_FILE`, for example
