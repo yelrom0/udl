@@ -50,7 +50,6 @@ from udl.hosts import LOCAL, Host
 from udl.people import principals
 from udl.people.permissions import project_statements
 from udl.people.policy import ANYWHERE, WORKSPACE, Statement, evaluate
-from udl.people.records import Membership, User, UserStatus
 from udl.plugins.ai.base import AIProviderConnection, ProviderHealth
 from udl.plugins.apps.base import (
     AppContext,
@@ -2017,28 +2016,18 @@ class Orch(AppPlugin[OrchSettings]):
         hub = self.service.hub_db if self.service is not None else None
         if hub is None:
             return
-        users = await hub.list_records(User, RecordQuery(where={"handle": owner}, limit=1))
-        if not users:
+        workspace = (self.service.workspace if self.service is not None else None) or "default"
+        user, role = await name_rewrite.member_of(hub, workspace, owner)
+        if user is None:
             raise NotAllowed(
                 f"There is no user {owner!r} on this hub",
                 hint="Set `owner` to a user's handle who is on this hub.",
             )
-        if users[0].status is not UserStatus.ACTIVE:
+        if not name_rewrite.may_act(user, role):
             raise NotAllowed(
                 f"{owner!r} is not an active member of this workspace",
                 hint="Set `owner` to an active member of the workspace.",
             )
-        workspace = self.service.workspace if self.service is not None else None
-        if workspace is not None:
-            members = await hub.list_records(
-                Membership,
-                RecordQuery(where={"user": owner, "workspace": workspace}, limit=1),
-            )
-            if not members:
-                raise NotAllowed(
-                    f"{owner!r} is not an active member of this workspace",
-                    hint="Set `owner` to an active member of the workspace.",
-                )
 
     async def _may_control_agent(self, agent: stored.Agent) -> None:
         """Whether the caller may use `agent` (32.8): its owner, a hub admin, the server's

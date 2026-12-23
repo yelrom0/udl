@@ -42,7 +42,7 @@ const WHAT = "What needs you: questions, PRs ready to merge, and things only a p
  * waiting for `orch.question.answered` (28.5) to arrive.
  */
 export const InboxPage: Component<RouteProps> = ({ ctx }) => {
-	const [who, setWho] = useState<"me" | "all" | undefined>(undefined);
+	const [who, setWho] = useState<"me" | "all">("me");
 	const { inbox, error, refresh } = useInbox(ctx, who);
 	const now = useNow();
 	// (29.3's handler, shared with 29.7's page: one place decides what answering does. It is

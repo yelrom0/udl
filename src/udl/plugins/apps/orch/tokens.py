@@ -29,13 +29,13 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 # Local Imports
 from udl.clock import Clock, SystemClock
-from udl.db.records import Name, RecordQuery
+from udl.db.records import Name
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError, Unauthorized
 from udl.interfaces.security import AGENT_PREFIX
 from udl.people.principals import OWNER, Principal, PrincipalKind
-from udl.people.records import Membership, User, UserStatus
+from udl.people.records import UserStatus
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch import names
+from udl.plugins.apps.orch import name_rewrite, names
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.chat import chat_secret_ref
 from udl.plugins.apps.orch.managers import switched_on
@@ -277,13 +277,13 @@ class OrchTokens:
         hub = service.hub_db if service is not None else None
         if hub is None:
             return OWNER
-        users = await hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
-        if not users:
+        workspace = service.workspace if service is not None else None
+        user, role = await name_rewrite.member_of(hub, workspace or "default", handle)
+        if user is None:
             raise Unauthorized(
                 f"{subject} {handle!r} is no longer on this hub",
                 hint="Have a hub admin set the agent's owner to an active member.",
             )
-        user = users[0]
         if user.status is not UserStatus.ACTIVE:
             reason = (
                 "is disabled"
@@ -294,20 +294,11 @@ class OrchTokens:
                 f"{subject} {handle!r} {reason}",
                 hint="Have a hub admin activate the account, or set the agent's owner.",
             )
-        workspace = service.workspace if service is not None else None
-        role: str | None = None
-        if workspace is not None:
-            memberships = await hub.list_records(
-                Membership,
-                RecordQuery(where={"user": handle, "workspace": workspace}, limit=1),
+        if not name_rewrite.may_act(user, role):
+            raise Unauthorized(
+                f"{subject} {handle!r} is not a member of workspace {workspace or 'default'!r}",
+                hint="Have a workspace admin invite them, or set the agent's owner.",
             )
-            if memberships:
-                role = str(memberships[0].role)
-            elif not user.hub_admin:
-                raise Unauthorized(
-                    f"{subject} {handle!r} is not a member of workspace {workspace!r}",
-                    hint="Have a workspace admin invite them, or set the agent's owner.",
-                )
         return Principal(
             kind=PrincipalKind.USER,
             name=user.handle,

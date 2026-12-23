@@ -163,6 +163,32 @@ describe("the inbox (29.3)", () => {
 		expect(doing.textContent).toContain("1 now · 1 after · 1 later");
 	});
 
+	it("starts on Mine and reads who me, and All reads who all", async () => {
+		const fake = fakeCtx(() => inbox());
+		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+		});
+
+		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
+			[{ who: "me" }],
+		);
+		const mine = screen.getByRole("button", { name: "Mine" });
+		const all = screen.getByRole("button", { name: "All" });
+		expect(mine.getAttribute("aria-pressed")).toBe("true");
+		expect(all.getAttribute("aria-pressed")).toBe("false");
+
+		fireEvent.click(all);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_inbox")).toHaveLength(2);
+		});
+		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
+			[{ who: "me" }, { who: "all" }],
+		);
+		expect(mine.getAttribute("aria-pressed")).toBe("false");
+		expect(all.getAttribute("aria-pressed")).toBe("true");
+	});
+
 	it("pins a blocking question on top, with its options as one-click answers", async () => {
 		await drawn();
 

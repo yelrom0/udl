@@ -112,12 +112,40 @@ async def has_membership(hub: DBManager, workspace: str, handle: str) -> bool:
     return bool(found)
 
 
-async def is_active_member(hub: DBManager, workspace: str, handle: str) -> bool:
-    """Whether `handle` is an active member of `workspace` on the hub."""
-    if not await has_membership(hub, workspace, handle):
-        return False
+async def member_of(hub: DBManager, workspace: str, handle: str) -> tuple[User | None, str | None]:
+    """The hub user `handle` and their role in `workspace` (None if they are not a member), or
+    (None, None) when there is no such user."""
     users = await hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
-    return bool(users) and users[0].status is UserStatus.ACTIVE
+    if not users:
+        return None, None
+    user = users[0]
+    memberships = await hub.list_records(
+        Membership, RecordQuery(where={"user": handle, "workspace": workspace}, limit=1)
+    )
+    role = str(memberships[0].role) if memberships else None
+    return user, role
+
+
+def may_act(user: User, role: str | None) -> bool:
+    """Whether an active hub user with `role` in the workspace may act there (a hub admin may
+    act without a membership)."""
+    return user.status is UserStatus.ACTIVE and (role is not None or user.hub_admin)
+
+
+async def active_member(
+    hub: DBManager, workspace: str, handle: str
+) -> tuple[User, str | None] | None:
+    """The active hub user `handle` and their role in `workspace`, or None when they cannot act
+    there."""
+    user, role = await member_of(hub, workspace, handle)
+    if user is None or not may_act(user, role):
+        return None
+    return user, role
+
+
+async def is_active_member(hub: DBManager, workspace: str, handle: str) -> bool:
+    """Whether `handle` may act in `workspace` on the hub (an active member or hub admin)."""
+    return await active_member(hub, workspace, handle) is not None
 
 
 async def first_admin_handle(hub: DBManager) -> str | None:

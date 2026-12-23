@@ -448,6 +448,37 @@ async def test_only_an_active_hub_admin_gets_old_agents(
     assert found.owner is None
 
 
+async def test_a_backfilled_hub_admin_who_is_not_a_member_owns_the_agent(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", role=Role.ADMIN, hub_admin=True)
+    for membership in await hub.list_records(
+        Membership, RecordQuery(where={"user": "alice", "workspace": "acme"})
+    ):
+        await hub.delete_record(Membership, membership.id)
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(Agent(name="old", title="Old", runner="fake"))
+
+    await name_rewrite.rewrite(records, hub=hub, workspace="acme")
+
+    found = await AgentRecords(records).agent("old")
+    assert found is not None
+    assert found.owner == alice.handle
+    made = await service.call(
+        "orch_set_agent",
+        {"name": "doer", "title": "Doer", "runner": "fake", "owner": alice.handle},
+    )
+    assert isinstance(made, AgentShape)
+    assert made.owner == alice.handle
+    await tokens_for(service).issue("old", TOKEN)
+    who = await tokens_for(service).principal_for(TOKEN)
+    assert who is not None
+    assert who.on_behalf_of is not None
+    assert who.on_behalf_of.name == alice.handle
+    assert who.on_behalf_of.hub_admin is True
+
+
 async def test_each_person_has_their_own_inbox(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:

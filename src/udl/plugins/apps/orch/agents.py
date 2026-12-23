@@ -355,8 +355,8 @@ class SetAgentRequest(_Model):
 
     name: Name
     """The agent's name (unique)."""
-    owner: str | None = None
-    """The handle of the user who owns it (required on a hub)."""
+    owner: Name | Literal[""] | None = None
+    """The handle of the user who owns it (`""` or None: the server's owner)."""
     title: Title | None = None
     """How it is shown."""
     runner: Name | None = None
