@@ -1,7 +1,7 @@
 """
---------------
+-----------------
 - test_ports.py -
---------------
+-----------------
 
 `tests/support/ports.py`: a free port for a test server is picked below the kernel's own range
 and kept for this process with a lock file, so no other worker, test run or outgoing connection
@@ -28,9 +28,23 @@ TESTS_DIR = Path(__file__).resolve().parents[2]
 RANGE_FILE = Path("/proc/sys/net/ipv4/ip_local_port_range")
 DEFAULT_RANGE_START = 32768
 BIND_ZERO = re.compile(r"\.bind\(\s*\([^)]*,\s*0\s*\)")
+
+
 # (The sockets that are kept bound for the whole test are the ones this rule allows: a port
 # closed before the server binds it is the race 23.20 removes. The marker is enough to find the
 # allowed line without writing a port-0 bind here for the rule to catch.)
+def _bindable(port: int) -> bool:
+    return True
+
+
+def _never_bindable(port: int) -> bool:
+    return False
+
+
+def _all_but_21000(port: int) -> bool:
+    return port != 21000
+
+
 ALLOWED_BINDS: dict[tuple[str, str], str] = {
     (
         "tests/integration/downloaders/test_ytdlp_memory.py",
@@ -102,6 +116,8 @@ def test_a_port_is_below_the_kernel_range(monkeypatch: pytest.MonkeyPatch, tmp_p
     port = ports.free_port()
 
     assert 20000 <= port < start
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", port))
 
 
 def test_without_the_range_file_it_uses_the_default_range(
@@ -162,10 +178,9 @@ def test_a_port_in_use_is_skipped(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     monkeypatch.setattr(ports, "_LOWEST", 21000)
     monkeypatch.setattr(ports, "_RANGE_FILE", range_file)
     monkeypatch.setattr(ports, "LOCK_DIR", tmp_path / "locks")
-    with socket.socket() as taken:
-        taken.bind(("127.0.0.1", 21000))
+    monkeypatch.setattr(ports, "_can_bind", _all_but_21000)
 
-        port = ports.free_port()
+    port = ports.free_port()
 
     assert port == 21001
 
@@ -178,6 +193,7 @@ def test_the_same_port_is_never_given_twice_in_one_process(
     monkeypatch.setattr(ports, "_LOWEST", 24000)
     monkeypatch.setattr(ports, "_RANGE_FILE", range_file)
     monkeypatch.setattr(ports, "LOCK_DIR", tmp_path / "locks")
+    monkeypatch.setattr(ports, "_can_bind", _bindable)
 
     first = ports.free_port()
     second = ports.free_port()
@@ -198,6 +214,7 @@ def test_a_lock_of_a_process_that_ended_is_free_again(
         "ports._LOWEST = 22000\n"
         "ports._RANGE_FILE = Path(sys.argv[1])\n"
         "ports.LOCK_DIR = Path(sys.argv[2])\n"
+        "ports._can_bind = lambda port: True\n"
         "print(ports.free_port())\n"
     )
     env = {"PYTHONPATH": str(TESTS_DIR), "PATH": "/usr/bin:/bin"}
@@ -214,6 +231,7 @@ def test_a_lock_of_a_process_that_ended_is_free_again(
     monkeypatch.setattr(ports, "_LOWEST", 22000)
     monkeypatch.setattr(ports, "_RANGE_FILE", range_file)
     monkeypatch.setattr(ports, "LOCK_DIR", locks)
+    monkeypatch.setattr(ports, "_can_bind", _bindable)
 
     assert ports.free_port() == child_port
 
@@ -224,11 +242,10 @@ def test_none_left_is_an_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     monkeypatch.setattr(ports, "_LOWEST", 25000)
     monkeypatch.setattr(ports, "_RANGE_FILE", range_file)
     monkeypatch.setattr(ports, "LOCK_DIR", tmp_path / "locks")
-    with socket.socket() as taken:
-        taken.bind(("127.0.0.1", 25000))
+    monkeypatch.setattr(ports, "_can_bind", _never_bindable)
 
-        with pytest.raises(RuntimeError, match="no free port"):
-            ports.free_port()
+    with pytest.raises(RuntimeError, match="no free port"):
+        ports.free_port()
 
 
 def test_no_test_closes_a_port_zero_socket_and_hands_the_port_on() -> None:
