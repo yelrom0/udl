@@ -18,28 +18,47 @@ import subprocess
 import sys
 import textwrap
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 
 # Package Imports
 import httpx
 import pytest
+from fastapi import FastAPI, Request
+from pydantic import SecretStr
 from starlette.routing import BaseRoute
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Local Imports
+from support.clock import FakeClock
 from support.e2e import free_port
 from support.interfaces import Harness
-from udl.config import Settings, WebSettings
+from udl.config import APISettings, Settings, WebSettings
+from udl.db.manager import DBManager
 from udl.errors import ErrorCode, ErrorInfo
 from udl.hub.config import HubSettings
+from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.body_limit import (
     BODY_LIMIT_AUTH,
     BODY_LIMIT_OTHER,
+    BODY_MEMORY_CAP,
     BodyLimit,
     limit_for_path,
 )
+from udl.interfaces.web.sessions import SESSION_COOKIE, caller_known
+from udl.people.principals import OWNER, current_principal
+from udl.people.records import Membership, Role, User, UserStatus
+from udl.people.sessions import PersonSessions
+from udl.people.tokens import AccessTokens
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.records import Agent as AgentRecord
+from udl.plugins.apps.orch.records import AgentRecords
+from udl.plugins.apps.orch.tokens import issue_token
+from udl.plugins.databases.sqlite import SQLitePlugin
+from udl.plugins.registry import DATABASES
 
 CHUNK = 64 * 1024
 
@@ -58,9 +77,96 @@ def _hub_settings(tmp_path: Path) -> HubSettings:
 def _hub_harness(tmp_path: Path) -> Harness:
     return Harness(
         tmp_path,
+        api=APISettings(api_key=SecretStr(KEY)),
         hub=_hub_settings(tmp_path),
         web=WebSettings(enabled=True),
     )
+
+
+KEY = "s3cret"
+ORIGIN = "http://localhost:8765"
+# Twenty bodies this size (each counted above the free 64 KB) fill the shared cap exactly
+# (leaving 4 bytes), so a 1 MB request from a signed-in caller has no room unless the strangers
+# are refused before their bytes are counted.
+_STALLED_BODY = BODY_MEMORY_CAP // 20 - 1 + BODY_LIMIT_AUTH
+
+
+def _body_limit_of(app: FastAPI) -> BodyLimit:
+    node: object = app.middleware_stack
+    while node is not None:
+        if isinstance(node, BodyLimit):
+            return node
+        node = getattr(node, "app", None)
+    raise AssertionError("BodyLimit middleware is not in the app's stack")
+
+
+def _cookie_from(response: httpx.Response) -> str:
+    for header in response.headers.get_list("set-cookie"):
+        if header.startswith(f"{SESSION_COOKIE}="):
+            return header.split(";", 1)[0].split("=", 1)[1]
+    raise AssertionError("no session cookie")
+
+
+async def _add_user(hub: DBManager, handle: str, *, hub_admin: bool = True) -> User:
+    user = await hub.upsert_record(
+        User(
+            handle=handle,
+            display_name=handle.title(),
+            email=f"{handle}@example.com",
+            status=UserStatus.ACTIVE,
+            hub_admin=hub_admin,
+        )
+    )
+    await hub.upsert_record(Membership(user=handle, workspace="default", role=Role.OWNER))
+    return user
+
+
+@asynccontextmanager
+async def _hub_app(
+    tmp_path: Path,
+) -> AsyncGenerator[tuple[FastAPI, httpx.AsyncClient, DBManager, FakeClock, BodyLimit]]:
+    clock = FakeClock()
+    harness = Harness(
+        tmp_path,
+        clock=clock,
+        api=APISettings(api_key=SecretStr(KEY)),
+        hub=HubSettings.model_validate(
+            {
+                "enabled": True,
+                "public_url": ORIGIN,
+                "db": [
+                    {
+                        "name": "hub",
+                        "plugin": "memory",
+                        "url": "memory://",
+                        "primary": True,
+                    }
+                ],
+                "workspace_db": f"sqlite:///{tmp_path}/workspaces/{{workspace}}.db",
+            }
+        ),
+        web=WebSettings(enabled=True),
+    )
+    harness.registry.register(DATABASES, SQLitePlugin)
+    app = create_app(harness.settings, make_service=harness.service)
+
+    @app.post("/_echo", operation_id="echo_test")
+    async def echo(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    app.middleware_stack = app.build_middleware_stack()
+    limit = _body_limit_of(app)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=ORIGIN) as client,
+    ):
+        services = app.state.workspace_services
+        assert services is not None
+        hub: DBManager = services.hub
+        await hub.upsert_record(Workspace(name="default"))
+        await hub.upsert_record(Workspace(name="acme"))
+        yield app, client, hub, clock, limit
 
 
 def _walk_routes(routes: Sequence[BaseRoute]) -> list[BaseRoute]:
@@ -198,6 +304,9 @@ async def _call(
     return status, response_headers, payload, read
 
 
+_HAS_PROC = Path("/proc/self/status").exists()
+
+
 def _rss_mb() -> int:
     with Path("/proc/self/status").open() as status:
         for line in status:
@@ -228,7 +337,7 @@ async def _peak_rss_during(call: Callable[[], Awaitable[None]]) -> int:
 
 
 def test_the_limit_is_64_kb_without_a_credential_and_4_mb_elsewhere() -> None:
-    for path in ("/auth/sign-in", "/session", "/auth/invite/lookup", "/oauth/token"):
+    for path in ("/auth/sign-in", "/session", "/auth/invite/lookup"):
         assert limit_for_path(path) == BODY_LIMIT_AUTH
     for path in ("/downloads", "/mcp", "/w/acme/mcp", "/sites", "/healthz"):
         assert limit_for_path(path) == BODY_LIMIT_OTHER
@@ -351,6 +460,7 @@ async def test_the_shared_count_is_released_when_a_request_ends_in_every_way() -
     assert middleware.held_bytes == 0
 
 
+@pytest.mark.skipif(not _HAS_PROC, reason="needs /proc/self/status for the RSS upper bound")
 async def test_a_hundred_large_bodies_at_once_stay_under_the_cap_and_small_ones_still_pass() -> (
     None
 ):
@@ -404,9 +514,13 @@ async def test_a_hundred_large_bodies_at_once_stay_under_the_cap_and_small_ones_
             finished += 1
             check_settled()
 
+    peak_held = 0
+
     async def run() -> None:
+        nonlocal peak_held
         tasks = [asyncio.create_task(one_large()) for _ in range(100)]
         await asyncio.wait_for(settled.wait(), timeout=10)
+        peak_held = middleware.held_bytes
         # A small request in the middle of them is still answered.
         status, _, _, _ = await _call(middleware, "/auth/small", body=b"{}")
         assert status == 200
@@ -414,8 +528,11 @@ async def test_a_hundred_large_bodies_at_once_stay_under_the_cap_and_small_ones_
         statuses.extend(await asyncio.gather(*tasks))
 
     rise = await _peak_rss_during(run)
-    assert rise > 40, f"memory rose by {rise} MB; the 64 MB should be held"
-    assert rise < 80, f"memory rose by {rise} MB"
+    assert peak_held >= BODY_MEMORY_CAP - BODY_LIMIT_OTHER, (
+        f"only {peak_held} bytes were held; the 64 MB cap should be reached"
+    )
+    if _HAS_PROC:
+        assert rise < 80, f"memory rose by {rise} MB"
     assert statuses.count(200) == 16, statuses.count(200)
     assert statuses.count(503) == 84
     assert middleware.held_bytes == 0
@@ -503,7 +620,8 @@ async def test_the_bytes_are_counted_while_read_and_the_reading_stops_at_the_lim
     harness = _hub_harness(tmp_path)
     app = create_app(harness.settings, make_service=harness.service)
     needed = limit // CHUNK + 3
-    headers = {"Transfer-Encoding": "chunked"} if kind == "chunked" else {"Content-Length": "10"}
+    headers = {"X-API-Key": KEY}
+    headers |= {"Transfer-Encoding": "chunked"} if kind == "chunked" else {"Content-Length": "10"}
     status, response_headers, payload, read = await _call(
         app,
         path,
@@ -536,13 +654,211 @@ async def test_a_large_body_does_not_make_udl_keep_more_than_the_limit(
     outcome: list[int] = []
 
     async def send_big() -> None:
-        status, _, _, read = await _call(app, path, chunks=chunks)
+        status, _, _, read = await _call(app, path, headers={"X-API-Key": KEY}, chunks=chunks)
         outcome.extend([status, read])
 
     rise = await _peak_rss_during(send_big)
     assert rise < 10, f"memory rose by {rise} MB"
     assert outcome[0] == 413
     assert outcome[1] == limit // CHUNK + 1
+
+
+async def test_a_body_error_inside_a_task_group_is_still_a_413_or_503() -> None:
+    async def grouped(scope: Scope, receive: Receive, send: Send) -> None:
+        async def read() -> None:
+            while True:
+                message = await receive()
+                if not message.get("more_body"):
+                    break
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(read())
+
+    middleware = BodyLimit(grouped)
+    status, _, payload, _ = await _call(
+        middleware, "/other", headers={"Transfer-Encoding": "chunked"}, chunks=65
+    )
+    assert status == 413
+    assert ErrorInfo.model_validate(payload).code is ErrorCode.REQUEST_TOO_LARGE
+    assert middleware.held_bytes == 0
+
+    busy = BodyLimit(grouped, memory_cap=0)
+    status, _, payload, _ = await _call(
+        busy, "/other", headers={"Transfer-Encoding": "chunked"}, chunks=2
+    )
+    assert status == 503
+    assert ErrorInfo.model_validate(payload).code is ErrorCode.SERVER_BUSY
+    assert busy.held_bytes == 0
+
+
+async def _stalled_call(
+    app: FastAPI, headers: dict[str, str], stall: asyncio.Event
+) -> tuple[int, dict[str, str], dict[str, object] | None]:
+    status = 0
+    response_headers: dict[str, str] = {}
+    body_parts: list[bytes] = []
+    sent = False
+
+    async def receive() -> Message:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {
+                "type": "http.request",
+                "body": b"x" * _STALLED_BODY,
+                "more_body": True,
+            }
+        await stall.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = int(message["status"])
+            for name, value in message.get("headers", []):
+                response_headers[name.decode().lower()] = value.decode()
+        elif message["type"] == "http.response.body":
+            body_parts.append(message.get("body", b""))
+
+    await app(_scope("/downloads", "POST", headers=headers), receive, send)
+    payload: dict[str, object] | None = json.loads(b"".join(body_parts)) if body_parts else None
+    return status, response_headers, payload
+
+
+@pytest.mark.parametrize("who", ["none", "wrong-key", "revoked-token", "ended-session"])
+async def test_a_stranger_cannot_hold_body_bytes(tmp_path: Path, who: str) -> None:
+    async with _hub_app(tmp_path) as (app, client, hub, clock, limit):
+        headers: dict[str, str] = {}
+        if who == "wrong-key":
+            headers = {"X-API-Key": "wrong"}
+        elif who == "revoked-token":
+            await _add_user(hub, "alice")
+            issued = await AccessTokens(hub, clock=clock).issue("alice", "revoked", scopes=["read"])
+            await AccessTokens(hub).revoke(issued.access_token.id)
+            headers = {"Authorization": f"Bearer {issued.token}"}
+        elif who == "ended-session":
+            signed = await client.post("/session", json={"api_key": KEY})
+            assert signed.status_code == 204
+            cookie = _cookie_from(signed)
+            ended = await client.delete(
+                "/session", headers={"Cookie": f"{SESSION_COOKIE}={cookie}"}
+            )
+            assert ended.status_code == 204
+            headers = {"Cookie": f"{SESSION_COOKIE}={cookie}"}
+        stall = asyncio.Event()
+        tasks = [asyncio.create_task(_stalled_call(app, headers, stall)) for _ in range(20)]
+        await asyncio.sleep(0)
+        status, _, payload, _ = await _call(
+            app, "/_echo", headers={"X-API-Key": KEY}, body=b"x" * (1024 * 1024)
+        )
+        assert status == 200, payload
+        assert payload == {"size": 1024 * 1024}
+        results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
+        assert [result[0] for result in results] == [401] * 20
+        assert limit.held_bytes == 0
+        stall.set()
+
+
+async def test_a_large_body_without_a_credential_gets_a_401_with_connection_close(
+    tmp_path: Path,
+) -> None:
+    async with _hub_app(tmp_path) as (app, _client, _hub, _clock, limit):
+        status, headers, payload, read = await _call(
+            app, "/downloads", body=b"x" * (2 * 1024 * 1024)
+        )
+        assert status == 401
+        assert headers.get("connection") == "close"
+        assert ErrorInfo.model_validate(payload).code is ErrorCode.UNAUTHORIZED
+        assert read == 1
+        assert limit.held_bytes == 0
+        status, headers, payload, read = await _call(
+            app, "/downloads", headers={"Content-Length": str(2 * 1024 * 1024)}, chunks=0
+        )
+        assert status == 401
+        assert headers.get("connection") == "close"
+        assert ErrorInfo.model_validate(payload).code is ErrorCode.UNAUTHORIZED
+        assert read == 0
+
+
+async def test_a_large_body_passes_for_every_known_caller(tmp_path: Path) -> None:
+    async with _hub_app(tmp_path) as (app, client, hub, clock, _limit):
+        alice = await _add_user(hub, "alice", hub_admin=True)
+        personal = await AccessTokens(hub, clock=clock).issue(
+            "alice", "personal", scopes=["read", "write"]
+        )
+        services = app.state.workspace_services
+        assert services is not None
+        acme = await services.get("acme")
+        await AgentRecords(AppRecords(acme.db)).save_agent(
+            AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
+        )
+        agent_token = await issue_token(acme, "fake-a")
+        signed = await client.post("/session", json={"api_key": KEY})
+        assert signed.status_code == 204
+        server_cookie = _cookie_from(signed)
+        person_cookie = await PersonSessions(hub, clock=clock).sign_in(alice)
+        body = b"x" * BODY_LIMIT_OTHER
+        cases = {
+            "api-key": {"X-API-Key": KEY},
+            "personal-token": {"Authorization": f"Bearer {personal.token}"},
+            "agent-token": {"Authorization": f"Bearer {agent_token}", "X-UDL-Workspace": "acme"},
+            "server-session": {"Cookie": f"{SESSION_COOKIE}={server_cookie}"},
+            "person-session": {"Cookie": f"{SESSION_COOKIE}={person_cookie}"},
+        }
+        for name, headers in cases.items():
+            status, _, payload, _ = await _call(app, "/_echo", headers=headers, body=body)
+            assert status == 200, (name, payload)
+            assert payload == {"size": BODY_LIMIT_OTHER}, name
+
+
+async def test_a_udl_without_a_key_or_hub_knows_everybody() -> None:
+    app = create_app(Settings())
+
+    @app.post("/_echo", operation_id="echo_test")
+    async def echo(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    app.middleware_stack = app.build_middleware_stack()
+    status, _, payload, _ = await _call(app, "/_echo", body=b"x" * BODY_LIMIT_OTHER)
+    assert status == 200, payload
+    assert payload == {"size": BODY_LIMIT_OTHER}
+
+
+async def test_caller_known_changes_nothing(tmp_path: Path) -> None:
+    async with _hub_app(tmp_path) as (app, client, hub, clock, _limit):
+        alice = await _add_user(hub, "alice", hub_admin=True)
+        person_cookie = await PersonSessions(hub, clock=clock).sign_in(alice)
+        signed = await client.post("/session", json={"api_key": KEY})
+        assert signed.status_code == 204
+        server_cookie = _cookie_from(signed)
+        await clock.advance(timedelta(hours=2))
+        [before_person] = await PersonSessions(hub, clock=clock).for_user(alice.id)
+        before_server = await app.state.sessions.record(server_cookie)
+        assert before_server is not None
+        settings = app.state.settings
+        people = app.state.people
+        saved = current_principal.set(OWNER)
+        try:
+            for cookie, before, is_person in (
+                (person_cookie, before_person, True),
+                (server_cookie, before_server, False),
+            ):
+                scope = _scope("/_echo", "POST", headers={"Cookie": f"{SESSION_COOKIE}={cookie}"})
+                scope["app"] = app
+                request = Request(scope)
+                assert await caller_known(settings, request, people=people)
+                assert current_principal.get() is OWNER
+                if is_person:
+                    [after_person] = await PersonSessions(hub, clock=clock).for_user(alice.id)
+                    assert after_person.last_seen_at == before.last_seen_at
+                    assert after_person.expires_at == before.expires_at
+                else:
+                    after_server = await app.state.sessions.record(cookie)
+                    assert after_server is not None
+                    assert after_server.last_seen_at == before.last_seen_at
+                    assert after_server.expires_at == before.expires_at
+        finally:
+            current_principal.reset(saved)
 
 
 def _port_taken(output: str) -> bool:

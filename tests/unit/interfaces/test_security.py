@@ -143,10 +143,12 @@ class Book:
         self.token = token
         self.principal = principal
         self.asked: list[str] = []
+        self.touched: list[bool] = []
 
-    async def principal_for(self, token: str) -> Principal | None:
+    async def principal_for(self, token: str, *, touch: bool = True) -> Principal | None:
         """The agent whose token this is (it hashes and looks it up, as orch does)."""
         self.asked.append(token)
+        self.touched.append(touch)
         return self.principal if token == self.token else None
 
 
