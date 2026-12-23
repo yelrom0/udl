@@ -13,6 +13,7 @@ import os
 import re
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,7 @@ from support.e2e import (
     E2E_UI_PLUGINS,
     SELF_STOP,
     Control,
+    create_project,
     environment,
     free_port,
     github,
@@ -381,6 +383,89 @@ def test_a_control_with_no_udl_refuses_a_restart() -> None:
         refuses(port, "/restart", {}, 400)
 
     assert control.restart is None
+
+
+def test_create_project_seeds_a_project_and_a_persons_role(tmp_path: Path) -> None:
+    made = create_project(
+        tmp_path, workspace="default", name="alpha", title="Alpha", user="gina", role="viewer"
+    )
+    create_project(
+        tmp_path,
+        workspace="default",
+        name="alpha",
+        title="Alpha renamed",
+        user="gina",
+        role="guest",
+    )
+
+    db = sqlite3.connect(tmp_path / "workspaces" / "default.db")
+    try:
+        projects = db.execute("select name, data from record_orch_project").fetchall()
+        members = db.execute(
+            "select project, user, data from record_orch_project_member"
+        ).fetchall()
+    finally:
+        db.close()
+
+    assert made == {"workspace": "default", "project": "alpha", "user": "gina", "role": "viewer"}
+    assert [(name, json.loads(data)["title"]) for name, data in projects] == [
+        ("alpha", "Alpha renamed")
+    ]
+    assert [(project, user, json.loads(data)["role"]) for project, user, data in members] == [
+        ("alpha", "gina", "guest")
+    ]
+
+
+def test_create_project_uses_the_node_database_of_the_default_workspace(
+    tmp_path: Path,
+) -> None:
+    from udl.config import DBConnectionConfig, DBSettings
+    from udl.db.manager import DBManager, DBRole
+    from udl.hub.records import Workspace
+    from udl.plugins.registry import PluginRegistry
+
+    connection = DBConnectionConfig(
+        name="hub", plugin="sqlite", url=f"sqlite:///{tmp_path / 'hub.db'}", primary=True
+    )
+    manager = DBManager(
+        DBSettings(connections=[connection]),
+        PluginRegistry.discover(builtin_only=True),
+        role=DBRole.HUB,
+    )
+
+    async def seed() -> None:
+        async with manager:
+            await manager.upsert_record(Workspace(name="default", node_db=True))
+
+    import asyncio
+
+    asyncio.run(seed())
+    create_project(tmp_path, workspace="default", name="alpha", title="Alpha", user="gina")
+
+    db = sqlite3.connect(tmp_path / "udl.db")
+    try:
+        projects = db.execute("select name from record_orch_project").fetchall()
+    finally:
+        db.close()
+    assert projects == [("alpha",)]
+
+
+def test_the_hub_control_seeds_a_project(tmp_path: Path) -> None:
+    control = Control(tmp_path)
+    control.hub_root = tmp_path
+
+    with serving(control) as port:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/project",
+            data=json.dumps({"name": "alpha", "user": "gina", "role": "viewer"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=10) as answer:  # noqa: S310
+            made = json.loads(answer.read())
+
+    assert made["project"] == "alpha"
+    assert (tmp_path / "workspaces" / "default.db").is_file()
 
 
 def test_the_control_api_says_no_to_what_it_does_not_take() -> None:
