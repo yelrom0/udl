@@ -33,7 +33,7 @@ import re
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, ClassVar, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeGuard
 from urllib.parse import parse_qsl, urlsplit
 from uuid import UUID
 
@@ -137,9 +137,14 @@ def _model[M: SQLModel](model_type: type[M], document: Document) -> M:
     return model_type.model_validate({**fields, "id": document["_id"]})
 
 
+def _is_list(value: object) -> TypeGuard[list[object]]:
+    """Whether `value` is a list, its items typed as objects."""
+    return isinstance(value, list)
+
+
 def _field_names(value: object) -> set[str]:
     """The field names in a stored `fields` list (anything else ignored)."""
-    if not isinstance(value, list):
+    if not _is_list(value):
         return set()
     return {item for item in value if isinstance(item, str)}
 
