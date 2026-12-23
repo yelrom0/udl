@@ -100,6 +100,7 @@ def mcp(
 
     async def serve(service: UDLService | RemoteService) -> None:
         if isinstance(service, RemoteService):
+            await service.check_token()
             server = create_server(
                 lambda: service,
                 service.operations,

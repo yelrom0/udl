@@ -11,9 +11,10 @@ its token in the secret store, and `udl --hub` runs the same operations over the
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 # Package Imports
 import httpx
@@ -69,7 +70,9 @@ async def test_saving_and_finding_a_hub_record(tmp_path: Path) -> None:
             harness.db, RemoteHub(name="prod", url="https://hub2.example.com")
         )
         assert replaced.id == saved.id
-        assert (await find_hub(harness.db, "prod")).url == "https://hub2.example.com"
+        replaced_hub = await find_hub(harness.db, "prod")
+        assert replaced_hub is not None
+        assert replaced_hub.url == "https://hub2.example.com"
         assert await delete_hub(harness.db, "prod") is True
         assert await find_hub(harness.db, "prod") is None
         assert await delete_hub(harness.db, "prod") is False
@@ -83,7 +86,7 @@ def _free_port() -> int:
 
 
 @contextmanager
-def served(tmp_path: Path) -> Iterator[str]:
+def served(tmp_path: Path) -> Generator[str]:
     """A real standalone udl, on a loopback port, with an API key (so its key is the token)."""
     remote = Harness(
         tmp_path / "remote",
@@ -147,6 +150,153 @@ def test_login_keeps_the_hub_and_token_then_commands_run_against_it(tmp_path: Pa
         assert after.exit_code == 1
         assert "prod" in after.output
         assert KEY not in after.output
+
+
+def test_login_refuses_plain_http_to_another_host_before_reading_a_token(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    result = cli("login", "http://hub.example.com", "--name", "prod", stdin="secret-token\n")
+    assert result.exit_code == 2
+    assert "loopback" in result.output.lower() or "https" in result.output.lower()
+    assert "secret-token" not in result.output
+
+    async def check() -> None:
+        async with local.db:
+            assert await find_hub(local.db, "prod") is None
+            assert await local.secrets.get(token_ref("prod")) is None
+
+    import asyncio
+
+    asyncio.run(check())
+
+
+def test_login_does_not_follow_a_redirect_to_another_host(tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from fastapi.responses import RedirectResponse
+
+    redirect = FastAPI()
+
+    @redirect.get("/status", operation_id="get_status")
+    async def status() -> RedirectResponse:
+        return RedirectResponse("https://elsewhere.example/status", status_code=307)
+
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    port = _free_port()
+    serving = uvicorn.Server(
+        uvicorn.Config(redirect, host="127.0.0.1", port=port, log_level="warning")
+    )
+    thread = threading.Thread(target=serving.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not serving.started:
+        if time.monotonic() > deadline:
+            raise AssertionError("the redirecting server did not start")
+        time.sleep(0.02)
+    try:
+        result = cli("login", f"http://127.0.0.1:{port}", "--name", "prod", stdin="secret-token\n")
+    finally:
+        serving.should_exit = True
+        thread.join(timeout=10)
+    assert result.exit_code == 1
+    assert "redirect" in result.output.lower()
+    assert "secret-token" not in result.output
+
+    async def check() -> None:
+        async with local.db:
+            assert await find_hub(local.db, "prod") is None
+            assert await local.secrets.get(token_ref("prod")) is None
+
+    import asyncio
+
+    asyncio.run(check())
+
+
+def test_the_cli_config_can_choose_the_hub(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    config = tmp_path / "config.toml"
+    config.write_text('[cli]\nhub = "prod"\n')
+    with served(tmp_path) as url:
+        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+        listed = cli("--config", config, "sites", "list", "--json")
+    assert listed.exit_code == 0, listed.output
+    assert '"sites"' in listed.stdout
+
+
+def test_an_unreachable_hub_is_a_plain_error_with_its_name(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with served(tmp_path) as url:
+        assert cli("login", url, "--name", "prod", stdin=f"{KEY}\n").exit_code == 0
+    result = cli("--hub", "prod", "sites", "list")
+    assert result.exit_code == 1
+    assert "prod" in result.output
+    assert "Traceback" not in result.output
+    assert KEY not in result.output
+
+
+def test_hub_operations_work_through_the_remote_service(tmp_path: Path) -> None:
+    from udl.hub.config import HubSettings
+
+    settings = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "sqlite",
+                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+    hub = Harness(
+        tmp_path / "hub",
+        hub=settings,
+        api=APISettings(api_key=SecretStr(KEY)),
+        databases=(SQLitePlugin,),
+    )
+    from support.engine import registry
+    from udl.hub.manager import hub_manager
+    from udl.hub.records import Workspace
+
+    async def seed() -> None:
+        manager = hub_manager(settings, registry(databases=(SQLitePlugin,)))
+        await manager.connect()
+        try:
+            await manager.upsert_record(Workspace(name="default"))
+        finally:
+            await manager.close()
+
+    import asyncio
+
+    asyncio.run(seed())
+    port = _free_port()
+    app = create_app(hub.settings, make_service=hub.service)
+    serving = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=serving.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not serving.started:
+        if time.monotonic() > deadline:
+            raise AssertionError("the test hub did not start")
+        time.sleep(0.02)
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    try:
+        assert (
+            cli("login", f"http://127.0.0.1:{port}", "--name", "prod", stdin=f"{KEY}\n").exit_code
+            == 0
+        )
+        listed = cli("--hub", "prod", "workspaces", "--json")
+    finally:
+        serving.should_exit = True
+        thread.join(timeout=10)
+    assert listed.exit_code == 0, listed.output
+    assert "default" in listed.stdout
 
 
 def test_a_local_operation_is_not_sent_to_the_hub(tmp_path: Path) -> None:
@@ -247,16 +397,16 @@ async def test_remote_service_calls_operations_over_the_api(keyed: Harness) -> N
                 await remote.call("get_site", {"site": "example.com"})
             with pytest.raises(DoesNotExist):
                 await remote.call("no_such_operation", {})
-            document = await remote._schema()
-            paths = {
+            document = await remote._schema()  # pyright: ignore[reportPrivateUsage]
+            paths: dict[str, dict[str, dict[str, Any]]] = {
                 path: {
                     method: details
                     for method, details in methods.items()
-                    if isinstance(details, dict) and details.get("operationId") != "get_status"
+                    if isinstance(details, dict) and details.get("operationId") != "get_status"  # pyright: ignore[reportUnknownMemberType]
                 }
                 for path, methods in document.paths.items()
             }
-            remote._openapi = document.model_copy(update={"paths": paths})
+            remote._openapi = document.model_copy(update={"paths": paths})  # pyright: ignore[reportPrivateUsage]
             with pytest.raises(UDLError) as caught:
                 await remote.call("get_status", {})
             assert "hub" in str(caught.value)
