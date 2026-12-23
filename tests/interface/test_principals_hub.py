@@ -11,8 +11,10 @@ disagree are refused; and current_principal does not leak from one request to th
 
 # System Imports
 import asyncio
+import inspect
 import re
 import secrets
+from types import SimpleNamespace
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -23,6 +25,7 @@ from typing import Any, Final
 import httpx
 import pytest
 from fastapi import FastAPI, Request
+from starlette.requests import Request as StarletteRequest
 from pydantic import SecretStr
 
 # Local Imports
@@ -38,7 +41,9 @@ from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
-from udl.interfaces.web.sessions import SESSION_COOKIE
+from udl.interfaces.mcp.server import _as_caller
+from udl.interfaces.web import sessions as sessions_module
+from udl.interfaces.web.sessions import SESSION_COOKIE, _token_route_allowed, authenticate
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import AccessToken, Membership, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
@@ -46,7 +51,13 @@ from udl.people.tokens import AccessTokens
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import Agent as AgentRecord
-from udl.plugins.apps.orch.records import AgentRecords, Chat, ChatTokenRecords
+from udl.plugins.apps.orch.records import (
+    AgentRecords,
+    AgentTokenRecords,
+    Chat,
+    ChatTokenRecords,
+    hash_token,
+)
 from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
@@ -425,6 +436,7 @@ async def test_an_agent_token_is_its_own_caller(
             AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
         )
         agent_token = await issue_token(ws, "fake-a")
+        [stored] = await AgentTokenRecords(AppRecords(ws.db)).for_agent("fake-a")
         headers = {"Authorization": f"Bearer {agent_token}"}
         who = await client.get("/_whoami", headers=headers)
         assert who.status_code == 200, who.text
@@ -433,6 +445,7 @@ async def test_an_agent_token_is_its_own_caller(
         assert who.json()["role"] == "implementer"
         assert who.json()["on_behalf_of"] == "owner"
         assert who.json()["via"] == "api"
+        assert who.json()["credential"] == str(stored.id)
         assert (await client.get("/status", headers=headers)).status_code == 200
         assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
         assert (
@@ -691,13 +704,14 @@ async def test_a_chat_token_is_its_own_caller(tmp_path: Path) -> None:
             Chat.model_validate({"owner": "human:alice", "runner": "fake", "title": "A chat"})
         )
         token = f"udl_chat_{secrets.token_urlsafe(24)}"
-        await ChatTokenRecords(records).issue(chat, token)
+        stored = await ChatTokenRecords(records).issue(chat, token)
         headers = {"Authorization": f"Bearer {token}"}
         who = await client.get("/_whoami", headers=headers)
         assert who.status_code == 200, who.text
         assert who.json()["kind"] == "chat"
         assert who.json()["name"] == "human:alice"
         assert who.json()["scopes"] is None
+        assert who.json()["credential"] == str(stored.id)
 
 
 async def test_the_owners_paired_browser_on_a_hub_is_the_owner(tmp_path: Path) -> None:
@@ -719,3 +733,101 @@ async def test_the_owners_paired_browser_on_a_hub_is_the_owner(tmp_path: Path) -
         assert who.json()["kind"] == "owner"
         assert who.json()["workspace"] == "default"
         assert who.json()["scopes"] is None
+
+
+async def test_a_hub_admin_without_a_membership_is_still_a_hub_admin(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        admin = await hub.upsert_record(
+            User(
+                handle="admin",
+                display_name="Admin",
+                email="admin@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=True,
+            )
+        )
+        session_token = await PersonSessions(hub).sign_in(admin)
+        cookie = {"Cookie": f"{SESSION_COOKIE}={session_token}"}
+        assert (await client.get("/hub/workspaces", headers=cookie)).status_code == 200
+        unlimited = await token_for(hub, "admin", scopes=("read", "write", "admin"))
+        assert (
+            await client.get("/hub/workspaces", headers={"Authorization": f"Bearer {unlimited}"})
+        ).status_code == 200
+        other = await token_for(
+            hub, "admin", scopes=("read", "write", "admin"), workspaces=["other"]
+        )
+        assert (
+            await client.get("/hub/workspaces", headers={"Authorization": f"Bearer {other}"})
+        ).status_code == 401
+        member = await hub.upsert_record(
+            User(
+                handle="member",
+                display_name="Member",
+                email="member@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=False,
+            )
+        )
+        assert (
+            await client.get(
+                "/hub/workspaces",
+                headers={"Cookie": f"{SESSION_COOKIE}={await PersonSessions(hub).sign_in(member)}"},
+            )
+        ).status_code == 403
+        member_token = await token_for(hub, "member", scopes=("read", "write", "admin"))
+        assert (
+            await client.get("/hub/workspaces", headers={"Authorization": f"Bearer {member_token}"})
+        ).status_code == 403
+
+
+def test_header_principal_uses_the_shared_authenticate_function() -> None:
+    assert "given" not in inspect.signature(authenticate).parameters
+
+
+async def test_header_principal_delegates_api_keys_to_authenticate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def sentinel(*args: Any, **kwargs: Any) -> Principal:
+        return Principal(kind=PrincipalKind.USER, name="sentinel", workspace="default")
+
+    monkeypatch.setattr(sessions_module, "authenticate_request", sentinel)
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
+        who = await client.get("/_whoami", headers={"X-API-Key": KEY})
+        assert who.status_code == 200, who.text
+        assert who.json()["name"] == "sentinel"
+
+
+def test_token_routes_are_marked_on_mcp_routes_not_matched_by_path_text() -> None:
+    marked = SimpleNamespace(path="/w/x/mcp", operation_id=None, allows_tokens=True)
+    unmarked = SimpleNamespace(path="/w/x/mcp/", operation_id=None)
+    request = SimpleNamespace(scope={"route": marked}, url=SimpleNamespace(path="/w/x/mcp"))
+    assert _token_route_allowed(request)  # type: ignore[arg-type]
+    request = SimpleNamespace(scope={"route": unmarked}, url=SimpleNamespace(path="/w/x/mcp/"))
+    assert not _token_route_allowed(request)  # type: ignore[arg-type]
+
+
+async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
+
+        class Boom:
+            async def get(self, name: str) -> object:
+                raise RuntimeError("workspace lookup broke")
+
+        fake_state = SimpleNamespace(
+            people=None, workspace_services=Boom(), service=app.state.service
+        )
+        fake_app = SimpleNamespace(state=fake_state)
+        request = StarletteRequest(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/mcp",
+                "headers": [(b"authorization", b"Bearer udl_agent_x")],
+                "app": fake_app,
+            }
+        )
+        ctx = SimpleNamespace(request_context=SimpleNamespace(request=request))
+        with pytest.raises(RuntimeError, match="workspace lookup broke"):
+            await _as_caller(ctx, app.state.service)  # type: ignore[arg-type]

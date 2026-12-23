@@ -40,6 +40,7 @@ from udl.errors import ConfigError, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.init import init_hub
 from udl.hub.manager import hub_manager
+from udl.people.records import User, UserStatus
 from udl.hub.records import Workspace
 from udl.interfaces.api import app as app_module
 from udl.interfaces.api import serve
@@ -835,3 +836,54 @@ def test_real_granian_does_not_believe_forwarded_headers_without_trusted_proxies
 
     assert response.status_code == 200, response.text
     assert response.json() == {"client": "127.0.0.1", "scheme": "http"}
+
+
+def _seed_hub_user(
+    tmp_path: Path, settings: Settings, handle: str, *, admin: bool, active: bool
+) -> None:
+    found = registry()
+    found.register(DATABASES, SQLitePlugin)
+
+    async def seed() -> None:
+        async with hub_manager(settings.hub, found) as hub:
+            await hub.upsert_record(
+                User(
+                    handle=handle,
+                    display_name=handle.title(),
+                    email=f"{handle}@example.com",
+                    status=UserStatus.ACTIVE if active else UserStatus.DISABLED,
+                    hub_admin=admin,
+                )
+            )
+
+    asyncio.run(seed())
+
+
+def test_serve_allows_a_public_hub_with_an_active_hub_admin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(serve, "Granian", FakeGranian)
+    settings = Settings(hub=initialized_hub(tmp_path, public_url="https://hub.example.com"))
+    _seed_hub_user(tmp_path, settings, "admin", admin=True, active=True)
+    serve.serve(settings)
+
+
+def test_serve_refuses_a_public_hub_with_only_a_disabled_admin(
+    tmp_path: Path,
+) -> None:
+    settings = Settings(hub=initialized_hub(tmp_path, public_url="https://hub.example.com"))
+    _seed_hub_user(tmp_path, settings, "admin", admin=True, active=False)
+    with pytest.raises(ConfigError, match=r"api\.api_key"):
+        serve.serve(settings)
+
+
+def test_serve_does_not_warn_that_a_hub_lets_anyone_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(serve, "Granian", FakeGranian)
+    settings = Settings(
+        hub=initialized_hub(tmp_path, public_url="http://127.0.0.1:8765"),
+        api=APISettings(host="0.0.0.0"),  # noqa: S104
+    )
+    serve.serve(settings)
+    assert "anyone who can reach it can download with it" not in caplog.text
