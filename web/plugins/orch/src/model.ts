@@ -402,7 +402,7 @@ export interface ChatPermission {
 /** A person's chat with their own harness (27.11), as `orch_chat_get` answers it. */
 export interface Chat {
 	readonly id: string;
-	/** Whose it is (`human:<name>`). */
+	/** Whose it is (`user:<name>`). */
 	readonly owner: string;
 	/** The harness it is in (`claude-code`). */
 	readonly runner: string;

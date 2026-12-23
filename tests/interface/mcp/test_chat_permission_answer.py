@@ -63,7 +63,7 @@ async def a_chat(harness: Harness) -> str:
     async with harness.service() as service:
         chat = await AppRecords(service.db).save(
             Chat(
-                owner="human:owner",
+                owner="user:owner",
                 runner="fake",
                 host="local",
                 directory=str(harness.tmp_path),
@@ -76,7 +76,7 @@ async def a_chat(harness: Harness) -> str:
 
 def as_the_chat(chat: str) -> None:
     """The principal a chat's harness calls with (its own token)."""
-    current_principal.set(Principal(kind=PrincipalKind.CHAT, name="human:owner", chat=UUID(chat)))
+    current_principal.set(Principal(kind=PrincipalKind.CHAT, name="user:owner", chat=UUID(chat)))
 
 
 async def test_an_allow_is_one_text_block_with_the_input(

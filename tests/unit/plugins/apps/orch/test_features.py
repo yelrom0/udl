@@ -233,7 +233,7 @@ async def test_tasks_are_read_by_feature_state_and_assignee(tasks: TaskRecords) 
     await tasks.save_task(Task(project="udl", feature="F-1", key="F-1.2", title="b"))
     await tasks.save_task(Task(project="udl", feature="F-2", key="F-2.1", title="c"))
     # (A task is saved open and then moved: `queued` is a state a move sets, never a save.)
-    mine = Principal(kind="human", name="human:claude")
+    mine = Principal(kind="human", name="user:claude")
     second = await tasks.task("udl", "F-1.2")
     assert second is not None
     await tasks.move(second, "queued", by=mine)
@@ -294,7 +294,7 @@ async def test_a_task_is_saved_open_and_moved_through_the_table(tasks: TaskRecor
         )
 
     saved = await tasks.save_task(Task(project="udl", feature="F-1", key="F-1.1", title="x"))
-    moved = await tasks.move(saved, "queued", by=Principal(kind="human", name="human:claude"))
+    moved = await tasks.move(saved, "queued", by=Principal(kind="human", name="user:claude"))
 
     assert (moved.state, await tasks.task("udl", "F-1.1")) == ("queued", moved)
 
@@ -309,7 +309,7 @@ async def test_a_save_may_not_slip_a_state_past_the_check_by_changing_the_key(
     # (The stored task is found by its id, so re-saving it under another key with `open` is still
     # a state change, and refused.)
     saved = await tasks.save_task(Task(project="udl", feature="F-1", key="F-1.1", title="x"))
-    moved = await tasks.move(saved, "queued", by=Principal(kind="human", name="human:claude"))
+    moved = await tasks.move(saved, "queued", by=Principal(kind="human", name="user:claude"))
 
     with pytest.raises(NotAllowed, match="would be saved in 'open'"):
         await tasks.save_task(moved.model_copy(update={"key": "F-1.9", "state": "open"}))
@@ -341,7 +341,7 @@ async def test_a_feature_is_active_once_a_task_is_past_open(
     records: FeatureRecords, tasks: TaskRecords
 ) -> None:
     saved = await tasks.save_task(Task(project="udl", feature="F-1", key="F-1.1", title="a"))
-    await tasks.move(saved, "queued", by=Principal(kind="human", name="human:claude"))
+    await tasks.move(saved, "queued", by=Principal(kind="human", name="user:claude"))
 
     found = await records.feature("udl", "F-1")
     assert found is not None
@@ -354,7 +354,7 @@ async def test_a_feature_is_done_when_all_its_tasks_are_done_or_cancelled(
     first = await tasks.save_task(Task(project="udl", feature="F-1", key="F-1.1", title="a"))
     second = await tasks.save_task(Task(project="udl", feature="F-1", key="F-1.2", title="b"))
     reviewer = Principal(kind="agent", name="reviewer")
-    person = Principal(kind="human", name="human:claude")
+    person = Principal(kind="human", name="user:claude")
     first = await tasks.move(first, "ready", by=person)
     first = await tasks.move(first, "merged", by=reviewer)
     await tasks.move(first, "done", by=reviewer)
@@ -363,7 +363,7 @@ async def test_a_feature_is_done_when_all_its_tasks_are_done_or_cancelled(
     assert halfway is not None
     assert halfway.status == "active"  # (one done, one still open)
 
-    await tasks.move(second, "cancelled", by=Principal(kind="human", name="human:claude"))
+    await tasks.move(second, "cancelled", by=Principal(kind="human", name="user:claude"))
     found = await records.feature("udl", "F-1")
     assert found is not None
     assert found.status == "done"
@@ -376,7 +376,7 @@ async def test_a_parked_feature_is_left_as_a_person_set_it(
     assert parked is not None
     await records.save_feature(parked.model_copy(update={"status": "parked"}))
     saved = await tasks.save_task(Task(project="udl", feature="F-1", key="F-1.1", title="a"))
-    await tasks.move(saved, "queued", by=Principal(kind="human", name="human:claude"))
+    await tasks.move(saved, "queued", by=Principal(kind="human", name="user:claude"))
 
     found = await records.feature("udl", "F-1")
     assert found is not None

@@ -334,7 +334,7 @@ async def test_a_done_row_says_who_merged_it_and_whether_it_was_auto(
     tasks = TaskRecords(records)
     found = await tasks.task("udl", "F-1.2")
     assert found is not None
-    moved = await tasks.move(found, MERGED, by=Principal(kind="human", name="human:owner"))
+    moved = await tasks.move(found, MERGED, by=Principal(kind="human", name="user:owner"))
     await NoteRecords(records).add(
         Note(
             owner_kind=OwnerKind.TASK,
@@ -355,7 +355,7 @@ async def test_an_auto_merge_says_so_in_the_done_row(service: UDLService) -> Non
     found = await TaskRecords(records).task("udl", "F-1.2")
     assert found is not None
     moved = await TaskRecords(records).move(
-        found, MERGED, by=Principal(kind="human", name="human:owner")
+        found, MERGED, by=Principal(kind="human", name="user:owner")
     )
     await NoteRecords(records).add(
         Note(
@@ -378,7 +378,7 @@ async def test_a_merged_by_name_holds_a_dot(service: UDLService) -> None:
     found = await TaskRecords(records).task("udl", "F-1.2")
     assert found is not None
     moved = await TaskRecords(records).move(
-        found, MERGED, by=Principal(kind="human", name="human:owner")
+        found, MERGED, by=Principal(kind="human", name="user:owner")
     )
     await NoteRecords(records).add(
         Note(
@@ -456,7 +456,7 @@ async def test_what_merged_lately_says_what_followed_it(service: UDLService) -> 
     tasks = TaskRecords(AppRecords(service.db))
     found = await tasks.task("udl", "F-1.1")
     assert found is not None
-    await tasks.move(found, MERGED, by=Principal(kind="human", name="human:owner"))
+    await tasks.move(found, MERGED, by=Principal(kind="human", name="user:owner"))
 
     listed_now = await listed(service)
 
@@ -477,7 +477,7 @@ async def test_what_merged_more_than_fourteen_days_ago_leaves_the_list(
         tasks = TaskRecords(records)
         found = await tasks.task("udl", "F-1.1")
         assert found is not None
-        await tasks.move(found, MERGED, by=Principal(kind="human", name="human:owner"))
+        await tasks.move(found, MERGED, by=Principal(kind="human", name="user:owner"))
 
         fresh = await listed(running)
         await clock.advance(timedelta(days=15))
@@ -841,7 +841,7 @@ async def test_promotion_lists_what_is_merged_and_not_done(service: UDLService) 
     tasks = TaskRecords(AppRecords(service.db))
     found = await tasks.task("udl", "F-1.1")
     assert found is not None
-    await tasks.move(found, MERGED, by=Principal(kind="human", name="human:owner"))
+    await tasks.move(found, MERGED, by=Principal(kind="human", name="user:owner"))
 
     listed_now = await service.call("orch_promotion", PromotionRequest())
 
@@ -854,7 +854,7 @@ async def test_promote_marks_them_done_with_its_note(service: UDLService) -> Non
     tasks = TaskRecords(AppRecords(service.db))
     found = await tasks.task("udl", "F-1.1")
     assert found is not None
-    await tasks.move(found, MERGED, by=Principal(kind="human", name="human:owner"))
+    await tasks.move(found, MERGED, by=Principal(kind="human", name="user:owner"))
 
     promoted = await service.call("orch_promote", PromoteRequest(tasks=["F-1.1"], note="In rc."))
 
@@ -878,7 +878,7 @@ async def test_promote_writes_nothing_when_one_of_them_is_refused(service: UDLSe
     tasks = TaskRecords(AppRecords(service.db))
     found = await tasks.task("udl", "F-1.1")
     assert found is not None
-    await tasks.move(found, MERGED, by=Principal(kind="human", name="human:owner"))
+    await tasks.move(found, MERGED, by=Principal(kind="human", name="user:owner"))
 
     with pytest.raises(DoesNotExist, match=r"F-1\.9"):
         await service.call("orch_promote", PromoteRequest(tasks=["F-1.1", "F-1.9"]))
@@ -893,7 +893,7 @@ async def test_promote_refuses_a_project_with_nothing_after_the_base(service: UD
     tasks = TaskRecords(AppRecords(service.db))
     found = await tasks.task("udl", "F-1.1")
     assert found is not None
-    await tasks.move(found, MERGED, by=Principal(kind="human", name="human:owner"))
+    await tasks.move(found, MERGED, by=Principal(kind="human", name="user:owner"))
 
     with pytest.raises(NotAllowed, match="no branches after its base"):
         await service.call("orch_promote", PromoteRequest(tasks=["F-1.1"]))
@@ -1249,7 +1249,7 @@ async def test_a_done_task_s_worktree_goes_too(working: UDLService) -> None:
     task = await the_task(working)
     assert task.worktree is not None
     path = Path(task.worktree)
-    await tasks.move(task, DONE, by=Principal(kind="human", name="human:owner"))
+    await tasks.move(task, DONE, by=Principal(kind="human", name="user:owner"))
 
     app = await working.apps.get("orch")
     assert isinstance(app, Orch)

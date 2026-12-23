@@ -117,7 +117,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 										{task.assignee}
 									</a>
 								) : (
-									// (A person, `human:<name>`, or an agent udl no longer has: no page to go to.)
+									// (A person, `user:<name>`, or an agent udl no longer has: no page to go to.)
 									<span className="text-sm">{task.assignee}</span>
 								)}
 								{task.blocked_on !== null && (

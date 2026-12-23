@@ -601,13 +601,13 @@ class Repo(_Model):
 class Principal(_Model):
     """Who is acting: a person, an agent, or udl itself.
 
-    A person is `human:<name>`; an agent is one of udl's agents (`ernie-c`), or the reviewer
+    A person is `user:<handle>`; an agent is one of udl's agents (`ernie-c`), or the reviewer
     (`reviewer`), whose merge is a review."""
 
     kind: Literal["human", "agent", "system"]
     """What kind of caller it is."""
     name: str = ""
-    """Who it is: an agent's name, or `human:<name>`; empty for udl itself."""
+    """Who it is: an agent's name, or `user:<handle>`; empty for udl itself."""
     role: Role | None = None
     """What it is doing (the operation it calls: `ready`, `block`, `merge`), or None."""
 
@@ -615,7 +615,7 @@ class Principal(_Model):
     def is_human(self) -> bool:
         """Whether a person is acting (the reviewer's own merge, a human's cancel).
 
-        By its `kind`, not its name: an agent called `human:x` is an agent, and is held to the
+        By its `kind`, not its name: an agent called `user:x` is an agent, and is held to the
         rules the agents are."""
         return self.kind == "human"
 
@@ -626,7 +626,7 @@ class Principal(_Model):
 
     @property
     def who(self) -> str:
-        """How it is written in a note: an agent's name, or `human:<name>`."""
+        """How it is written in a note: an agent's name, or `user:<handle>`."""
         return self.name or "udl"
 
 
@@ -705,7 +705,7 @@ class Link(_Model):
     state: PullState = Field(default_factory=PullState)
     """What is known about it (for a pull: its state, head sha, checks and review)."""
     added_by: Text = ""
-    """Who added it (an agent, `human:<name>`, or `scan`)."""
+    """Who added it (an agent, `user:<handle>`, or `scan`)."""
 
 
 class Task(_Model):
@@ -731,7 +731,7 @@ class Task(_Model):
     repo: str | None = None
     """The repo it is done in (a repo of its project), or None."""
     assignee: str | None = None
-    """An agent's name, or `human:<name>`; None while it is nobody's."""
+    """An agent's name, or `user:<handle>`; None while it is nobody's."""
     position: int | None = None
     """Its place in its assignee's queue."""
     hold: str | None = None
@@ -830,7 +830,7 @@ class Action(_Model):
     task: Key | None = None
     """The task it is about, when it is about one (the result is written there)."""
     assignee: str | None = None
-    """The person it is for (`human:<name>`), or None for whoever picks it up."""
+    """The person it is for (`user:<handle>`), or None for whoever picks it up."""
     state: ActionState = ActionState.OPEN
     """Where it is: open, done or dropped."""
     result: str | None = None
@@ -851,7 +851,7 @@ class SetActionRequest(_Model):
     task: Key | None = None
     """The task it is about, when it is about one."""
     assignee: str | None = None
-    """The person it is for (`human:<name>`)."""
+    """The person it is for (`user:<handle>`)."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
 
@@ -864,7 +864,7 @@ class ListActionsRequest(_Model):
     when: ActionWhen | None = None
     """Only the actions due at this time (None: now, after and later)."""
     assignee: str | None = None
-    """Only the actions of this person (`human:<name>`)."""
+    """Only the actions of this person (`user:<handle>`)."""
     project: Name | None = None
     """The project they are of (None: the only one, while udl has one)."""
 
@@ -933,7 +933,7 @@ class Question(_Model):
     project: Name
     """The project it belongs to."""
     asked_by: str = ""
-    """Who asked it: an agent's name, or `human:<name>`."""
+    """Who asked it: an agent's name, or `user:<handle>`."""
     to: str = "humans"
     """Who it is asked of: an agent's name (its manager), or `humans`."""
     title: Title
@@ -951,7 +951,7 @@ class Question(_Model):
     answer: str | None = None
     """The answer, once there is one."""
     answered_by: str | None = None
-    """Who answered it: an agent's name, or `human:<name>`."""
+    """Who answered it: an agent's name, or `user:<handle>`."""
     outcome: str | None = None
     """What was done about it, when it is closed without an answer."""
     escalated: bool = False
@@ -964,7 +964,7 @@ class Message(_Model):
     text: str
     """What it says, as markdown."""
     author: str = ""
-    """Who said it: an agent's name, `human:<name>`, or `udl`."""
+    """Who said it: an agent's name, `user:<handle>`, or `udl`."""
     at: datetime
     """When it was said."""
 
@@ -1112,7 +1112,7 @@ class QueueEntry(_Model):
     position: int | None = None
     """Its place in its queue (0 is the next one)."""
     assignee: str | None = None
-    """An agent's name, or `human:<name>`; None while it is nobody's."""
+    """An agent's name, or `user:<handle>`; None while it is nobody's."""
     repo: str | None = None
     """The repo it is done in, or None."""
 
@@ -1163,7 +1163,7 @@ class TaskQueue(_Model):
     project: Name
     """The project the tasks are of."""
     agent: str
-    """Whose queue it is: an agent's name, or `human:<name>`."""
+    """Whose queue it is: an agent's name, or `user:<handle>`."""
     tasks: list[QueueEntry] = Field(default_factory=list[QueueEntry])
     """Its tasks, in the order they will be worked (empty: it has nothing to do)."""
 
@@ -1215,7 +1215,7 @@ class MyTaskNote(_Model):
     text: str
     """What it says, as markdown."""
     author: str
-    """Who wrote it: an agent's name, `human:<name>`, or `udl`."""
+    """Who wrote it: an agent's name, `user:<handle>`, or `udl`."""
     at: AwareDatetime
     """When it was written."""
 
@@ -1245,7 +1245,7 @@ class AssignTaskRequest(_Model):
     key: Key
     """The task to assign (`27.3`)."""
     agent: str
-    """Who takes it: an agent's name, or `human:<name>` for a person's task."""
+    """Who takes it: an agent's name, or `user:<handle>` for a person's task."""
     position: int | None = None
     """Where in the queue it goes (None: its end)."""
     project: Name | None = None
@@ -1256,7 +1256,7 @@ class ReorderQueueRequest(_Model):
     """Setting an agent's queue to exactly these keys, in this order."""
 
     agent: str
-    """Whose queue it is: an agent's name, or `human:<name>`."""
+    """Whose queue it is: an agent's name, or `user:<handle>`."""
     keys: list[Key]
     """Its tasks, in the order they will be worked: every one on the queue, each once."""
     project: Name | None = None
@@ -1276,7 +1276,7 @@ class QueueRequest(_Model):
     """Asking what an agent's queue is."""
 
     agent: str
-    """Whose queue it is: an agent's name, or `human:<name>`."""
+    """Whose queue it is: an agent's name, or `user:<handle>`."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
 
@@ -1798,7 +1798,7 @@ class NoteInfo(_Model):
     text: Spec
     """What it says, as markdown."""
     author: Text = "udl"
-    """Who wrote it: an agent, `human:<name>`, or `udl`."""
+    """Who wrote it: an agent, `user:<handle>`, or `udl`."""
     at: AwareDatetime
     """When it was written."""
 
@@ -1997,7 +1997,7 @@ class ListTasksRequest(_Model):
     state: State | None = None
     """Only the tasks in this state."""
     assignee: str | None = None
-    """Only the tasks of this agent (or `human:<name>`)."""
+    """Only the tasks of this agent (or `user:<handle>`)."""
     text: str | None = None
     """Only the tasks whose title or spec holds this text."""
     tag: Tag | None = None

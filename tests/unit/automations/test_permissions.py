@@ -520,9 +520,9 @@ async def test_an_automation_s_move_and_question_name_the_person_behind_it(
     task = await TaskRecords(AppRecords(service.db)).task("udl", "26.1")
     assert task is not None
     changes = await AppRecords(service.db).list(StateChange, RecordQuery(where={"task": task.id}))
-    assert changes[-1].by == "human:alice"
+    assert changes[-1].by == "user:alice"
     assert isinstance(question, Question)
-    assert question.asked_by == "human:alice"
+    assert question.asked_by == "user:alice"
 
 
 async def test_an_old_run_without_a_subscription_is_the_owner_without_a_hub(

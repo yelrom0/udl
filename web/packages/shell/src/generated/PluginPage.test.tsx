@@ -9,7 +9,7 @@
  */
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { components, UdlApi } from "@udl/api";
+import { type components, type UdlApi, UdlError } from "@udl/api";
 import { FakeUdl } from "@udl/api/testing";
 import type { JsonObject } from "@udl/ui-sdk";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -572,6 +572,30 @@ describe("a plugin's generated page", () => {
 		const alert = await screen.findByRole("alert");
 		expect(alert.textContent).toContain("it refused");
 		expect(alert.textContent).toContain("connect an account first");
+	});
+
+	it("shows a 403's own words and hint on a button's call", async () => {
+		const fake = draw(
+			plugin({
+				operations: [
+					operation("probe_url", {
+						ui: { ...UI, view: "action" },
+					}),
+				],
+			}),
+		);
+		fake.handle("probe_url", () => {
+			throw new UdlError(
+				{ code: "not_allowed", message: "You may not do that", hint: "Ask an admin." },
+				403,
+			);
+		});
+
+		fireEvent.click(screen.getByRole("button", { name: "Run" }));
+
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain("You may not do that");
+		expect(alert.textContent).toContain("Ask an admin.");
 	});
 
 	it("changes a setting, and does not draw a secret back", async () => {

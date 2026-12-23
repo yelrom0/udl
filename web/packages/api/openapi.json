@@ -573,7 +573,7 @@
                 "type": "null"
               }
             ],
-            "description": "The person it is for (`human:<name>`), or None for whoever picks it up.",
+            "description": "The person it is for (`user:<handle>`), or None for whoever picks it up.",
             "title": "Assignee"
           },
           "key": {
@@ -1706,7 +1706,7 @@
         "description": "Assigning a task to an agent, at the end of its queue or at a position in it.",
         "properties": {
           "agent": {
-            "description": "Who takes it: an agent's name, or `human:<name>` for a person's task.",
+            "description": "Who takes it: an agent's name, or `user:<handle>` for a person's task.",
             "title": "Agent",
             "type": "string"
           },
@@ -2464,7 +2464,7 @@
             "type": "string"
           },
           "owner": {
-            "description": "Whose it is (`human:<name>`).",
+            "description": "Whose it is (`user:<handle>`).",
             "title": "Owner",
             "type": "string"
           },
@@ -3075,6 +3075,71 @@
           "sites"
         ],
         "title": "CookieList",
+        "type": "object"
+      },
+      "CreateTokenRequest": {
+        "additionalProperties": false,
+        "description": "Issue a new personal access token.",
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it stops working (default: 90 days).",
+            "title": "Expires At"
+          },
+          "name": {
+            "description": "A name for the token.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "scopes": {
+            "description": "What it may do.",
+            "items": {
+              "$ref": "#/components/schemas/TokenScope"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserHandle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Another user (a hub admin only; default: yourself)."
+          },
+          "workspaces": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WorkspaceName"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspaces it may be used in (None: all of its user's).",
+            "title": "Workspaces"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CreateTokenRequest",
         "type": "object"
       },
       "CreateWorkspaceRequest": {
@@ -7370,6 +7435,189 @@
       "Interval-Output": {
         "$ref": "#/components/schemas/Duration-Output"
       },
+      "InviteLink": {
+        "additionalProperties": false,
+        "description": "An invitation, and the link that accepts it.",
+        "properties": {
+          "email": {
+            "description": "The email address invited.",
+            "title": "Email",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "When the invitation stops working.",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "hub_admin": {
+            "default": false,
+            "description": "Whether they become a hub admin.",
+            "title": "Hub Admin",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The invitation's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "link": {
+            "description": "The link to send them: its secret is in the fragment.",
+            "title": "Link",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Their role in the workspace."
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace it invites to."
+          }
+        },
+        "required": [
+          "id",
+          "workspace",
+          "email",
+          "role",
+          "link",
+          "expires_at"
+        ],
+        "title": "InviteLink",
+        "type": "object"
+      },
+      "InviteList": {
+        "additionalProperties": false,
+        "description": "A workspace's invitations.",
+        "properties": {
+          "invites": {
+            "description": "The invitations, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/InviteSummary"
+            },
+            "title": "Invites",
+            "type": "array"
+          }
+        },
+        "required": [
+          "invites"
+        ],
+        "title": "InviteList",
+        "type": "object"
+      },
+      "InviteRevoked": {
+        "additionalProperties": false,
+        "description": "Whether an invitation was revoked.",
+        "properties": {
+          "revoked": {
+            "description": "True when the invitation existed and was revoked.",
+            "title": "Revoked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "title": "InviteRevoked",
+        "type": "object"
+      },
+      "InviteSummary": {
+        "additionalProperties": false,
+        "description": "One invitation to a workspace (never its secret).",
+        "properties": {
+          "created_by": {
+            "$ref": "#/components/schemas/UserHandle",
+            "description": "Who made the invitation."
+          },
+          "email": {
+            "description": "The email address invited.",
+            "title": "Email",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "When the invitation stops working.",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "hub_admin": {
+            "default": false,
+            "description": "Whether they become a hub admin.",
+            "title": "Hub Admin",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The invitation's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Their role in the workspace."
+          },
+          "used_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserHandle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who accepted it, if used."
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace it invites to."
+          }
+        },
+        "required": [
+          "id",
+          "workspace",
+          "email",
+          "role",
+          "created_by",
+          "expires_at"
+        ],
+        "title": "InviteSummary",
+        "type": "object"
+      },
+      "InviteUserRequest": {
+        "additionalProperties": false,
+        "description": "Invite somebody to a workspace.",
+        "properties": {
+          "email": {
+            "description": "Their email address.",
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Email",
+            "type": "string"
+          },
+          "hub_admin": {
+            "default": false,
+            "description": "Whether they become a hub admin.",
+            "title": "Hub Admin",
+            "type": "boolean"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "default": "member",
+            "description": "Their role in the workspace."
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace to invite them to."
+          }
+        },
+        "required": [
+          "workspace",
+          "email"
+        ],
+        "title": "InviteUserRequest",
+        "type": "object"
+      },
       "IssueTokenRequest": {
         "additionalProperties": false,
         "description": "Ask for an agent's token (a new one: the old one stops working at once).",
@@ -7806,7 +8054,7 @@
         "properties": {
           "added_by": {
             "default": "",
-            "description": "Who added it (an agent, `human:<name>`, or `scan`).",
+            "description": "Who added it (an agent, `user:<handle>`, or `scan`).",
             "maxLength": 2000,
             "title": "Added By",
             "type": "string"
@@ -7906,7 +8154,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only the actions of this person (`human:<name>`).",
+            "description": "Only the actions of this person (`user:<handle>`).",
             "title": "Assignee"
           },
           "project": {
@@ -8088,7 +8336,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only the tasks of this agent (or `human:<name>`).",
+            "description": "Only the tasks of this agent (or `user:<handle>`).",
             "title": "Assignee"
           },
           "feature": {
@@ -8348,6 +8596,72 @@
         ],
         "type": "string"
       },
+      "Me": {
+        "additionalProperties": false,
+        "description": "The caller: the server's owner, or a person with their workspace, role and scopes.",
+        "properties": {
+          "hub_admin": {
+            "default": false,
+            "description": "Whether the caller is a hub admin.",
+            "title": "Hub Admin",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PrincipalKind",
+            "description": "What kind of caller: owner or user."
+          },
+          "name": {
+            "description": "The caller's handle, or owner.",
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's role in the workspace.",
+            "title": "Role"
+          },
+          "scopes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A personal token's scopes (None: a session or the owner).",
+            "title": "Scopes"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace, on a hub.",
+            "title": "Workspace"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "title": "Me",
+        "type": "object"
+      },
       "MediaCandidate": {
         "additionalProperties": false,
         "description": "A piece of media a probe found.",
@@ -8419,6 +8733,58 @@
         ],
         "title": "MediaKind",
         "type": "string"
+      },
+      "MemberRemoved": {
+        "additionalProperties": false,
+        "description": "Whether a member was removed.",
+        "properties": {
+          "removed": {
+            "description": "True when they were a member and were removed.",
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "MemberRemoved",
+        "type": "object"
+      },
+      "Membership": {
+        "description": "A user's role in a workspace. A workspace always keeps at least one owner.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserHandle"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName"
+          }
+        },
+        "required": [
+          "user",
+          "workspace",
+          "role"
+        ],
+        "title": "Membership",
+        "type": "object"
       },
       "MergeList": {
         "additionalProperties": false,
@@ -8795,7 +9161,7 @@
           },
           "author": {
             "default": "",
-            "description": "Who said it: an agent's name, `human:<name>`, or `udl`.",
+            "description": "Who said it: an agent's name, `user:<handle>`, or `udl`.",
             "title": "Author",
             "type": "string"
           },
@@ -8914,7 +9280,7 @@
             "type": "string"
           },
           "author": {
-            "description": "Who wrote it: an agent's name, `human:<name>`, or `udl`.",
+            "description": "Who wrote it: an agent's name, `user:<handle>`, or `udl`.",
             "title": "Author",
             "type": "string"
           },
@@ -8942,7 +9308,7 @@
         "description": "Asking what an agent is to work next.",
         "properties": {
           "agent": {
-            "description": "Whose queue it is: an agent's name, or `human:<name>`.",
+            "description": "Whose queue it is: an agent's name, or `user:<handle>`.",
             "title": "Agent",
             "type": "string"
           },
@@ -9078,7 +9444,7 @@
           },
           "author": {
             "default": "udl",
-            "description": "Who wrote it: an agent, `human:<name>`, or `udl`.",
+            "description": "Who wrote it: an agent, `user:<handle>`, or `udl`.",
             "maxLength": 2000,
             "title": "Author",
             "type": "string"
@@ -9692,6 +10058,20 @@
         ],
         "title": "PreviewScheduleRequest",
         "type": "object"
+      },
+      "PrincipalKind": {
+        "description": "What kind of caller udl is answering.",
+        "enum": [
+          "owner",
+          "user",
+          "agent",
+          "chat",
+          "device",
+          "public",
+          "system"
+        ],
+        "title": "PrincipalKind",
+        "type": "string"
       },
       "ProbeReport": {
         "additionalProperties": false,
@@ -10666,12 +11046,12 @@
                 "type": "null"
               }
             ],
-            "description": "Who answered it: an agent's name, or `human:<name>`.",
+            "description": "Who answered it: an agent's name, or `user:<handle>`.",
             "title": "Answered By"
           },
           "asked_by": {
             "default": "",
-            "description": "Who asked it: an agent's name, or `human:<name>`.",
+            "description": "Who asked it: an agent's name, or `user:<handle>`.",
             "title": "Asked By",
             "type": "string"
           },
@@ -10811,7 +11191,7 @@
                 "type": "null"
               }
             ],
-            "description": "An agent's name, or `human:<name>`; None while it is nobody's.",
+            "description": "An agent's name, or `user:<handle>`; None while it is nobody's.",
             "title": "Assignee"
           },
           "feature": {
@@ -10883,7 +11263,7 @@
         "description": "Asking what an agent's queue is.",
         "properties": {
           "agent": {
-            "description": "Whose queue it is: an agent's name, or `human:<name>`.",
+            "description": "Whose queue it is: an agent's name, or `user:<handle>`.",
             "title": "Agent",
             "type": "string"
           },
@@ -11188,7 +11568,7 @@
         "description": "Setting an agent's queue to exactly these keys, in this order.",
         "properties": {
           "agent": {
-            "description": "Whose queue it is: an agent's name, or `human:<name>`.",
+            "description": "Whose queue it is: an agent's name, or `user:<handle>`.",
             "title": "Agent",
             "type": "string"
           },
@@ -11748,6 +12128,17 @@
         ],
         "title": "Reviewed",
         "type": "object"
+      },
+      "Role": {
+        "description": "What a member of a workspace may do there.",
+        "enum": [
+          "owner",
+          "admin",
+          "member",
+          "guest"
+        ],
+        "title": "Role",
+        "type": "string"
       },
       "RunActionRequestBody": {
         "additionalProperties": false,
@@ -13505,6 +13896,25 @@
         "title": "SessionInfo",
         "type": "object"
       },
+      "SessionList": {
+        "additionalProperties": false,
+        "description": "The caller's browser sessions.",
+        "properties": {
+          "sessions": {
+            "description": "The sessions, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/SessionSummary"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "title": "SessionList",
+        "type": "object"
+      },
       "SessionRef": {
         "additionalProperties": false,
         "description": "A session that is running: the harness's own name for it, and where it runs.",
@@ -13539,6 +13949,22 @@
         "title": "SessionRef",
         "type": "object"
       },
+      "SessionRevoked": {
+        "additionalProperties": false,
+        "description": "Whether a session was ended.",
+        "properties": {
+          "revoked": {
+            "description": "True when the session existed and was ended.",
+            "title": "Revoked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "title": "SessionRevoked",
+        "type": "object"
+      },
       "SessionState": {
         "description": "Where a session is: what its dispatcher last saw of it.",
         "enum": [
@@ -13551,6 +13977,62 @@
         ],
         "title": "SessionState",
         "type": "string"
+      },
+      "SessionSummary": {
+        "additionalProperties": false,
+        "description": "One of a person's browser sessions (never its token).",
+        "properties": {
+          "created_at": {
+            "description": "When it was created.",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "current": {
+            "default": false,
+            "description": "Whether this is the session asking.",
+            "title": "Current",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "description": "When it expires.",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "description": "The session's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "ip": {
+            "default": "",
+            "description": "The address it signed in from.",
+            "title": "Ip",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "description": "When it was last used.",
+            "format": "date-time",
+            "title": "Last Seen At",
+            "type": "string"
+          },
+          "user_agent": {
+            "default": "",
+            "description": "The browser it signed in from.",
+            "title": "User Agent",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "last_seen_at",
+          "expires_at"
+        ],
+        "title": "SessionSummary",
+        "type": "object"
       },
       "SetAIProviderRequest": {
         "additionalProperties": false,
@@ -13703,7 +14185,7 @@
                 "type": "null"
               }
             ],
-            "description": "The person it is for (`human:<name>`).",
+            "description": "The person it is for (`user:<handle>`).",
             "title": "Assignee"
           },
           "project": {
@@ -14131,6 +14613,40 @@
           "host"
         ],
         "title": "SetHostRequest",
+        "type": "object"
+      },
+      "SetHubAdminRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "hub_admin": {
+            "description": "Whether they are a hub admin.",
+            "title": "Hub Admin",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hub_admin"
+        ],
+        "title": "SetHubAdminRequestBody",
+        "type": "object"
+      },
+      "SetMembershipRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "The role to give them."
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace."
+          }
+        },
+        "required": [
+          "workspace",
+          "role"
+        ],
+        "title": "SetMembershipRequestBody",
         "type": "object"
       },
       "SetProjectRequest": {
@@ -16225,7 +16741,7 @@
                 "type": "null"
               }
             ],
-            "description": "An agent's name, or `human:<name>`; None while it is nobody's.",
+            "description": "An agent's name, or `user:<handle>`; None while it is nobody's.",
             "title": "Assignee"
           },
           "blocked_on": {
@@ -16472,7 +16988,7 @@
         "description": "One agent's queue: the tasks it is on, in the order it works them.",
         "properties": {
           "agent": {
-            "description": "Whose queue it is: an agent's name, or `human:<name>`.",
+            "description": "Whose queue it is: an agent's name, or `user:<handle>`.",
             "title": "Agent",
             "type": "string"
           },
@@ -16584,6 +17100,155 @@
           "per"
         ],
         "title": "Throttle",
+        "type": "object"
+      },
+      "TokenIssued": {
+        "additionalProperties": false,
+        "description": "A newly issued personal token: `token` is shown once and never stored.",
+        "properties": {
+          "access_token": {
+            "$ref": "#/components/schemas/TokenSummary",
+            "description": "The stored token's details."
+          },
+          "token": {
+            "description": "The token: copy it now, it is never shown again.",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "access_token"
+        ],
+        "title": "TokenIssued",
+        "type": "object"
+      },
+      "TokenList": {
+        "additionalProperties": false,
+        "description": "A person's personal access tokens.",
+        "properties": {
+          "tokens": {
+            "description": "The tokens, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/TokenSummary"
+            },
+            "title": "Tokens",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tokens"
+        ],
+        "title": "TokenList",
+        "type": "object"
+      },
+      "TokenRevoked": {
+        "additionalProperties": false,
+        "description": "Whether a token was revoked.",
+        "properties": {
+          "revoked": {
+            "description": "True when the token existed and was revoked.",
+            "title": "Revoked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "title": "TokenRevoked",
+        "type": "object"
+      },
+      "TokenScope": {
+        "enum": [
+          "read",
+          "write",
+          "admin"
+        ],
+        "type": "string"
+      },
+      "TokenSummary": {
+        "additionalProperties": false,
+        "description": "A personal access token (never its secret or hash).",
+        "properties": {
+          "created_at": {
+            "description": "When it was issued.",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "When it stops working.",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "description": "The token's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it was last used.",
+            "title": "Last Used At"
+          },
+          "name": {
+            "description": "Its name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "prefix": {
+            "description": "The first characters shown when it was issued.",
+            "title": "Prefix",
+            "type": "string"
+          },
+          "scopes": {
+            "description": "What it may do.",
+            "items": {
+              "$ref": "#/components/schemas/TokenScope"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserHandle",
+            "description": "Who it belongs to."
+          },
+          "workspaces": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WorkspaceName"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspaces it may be used in (None: all of its user's).",
+            "title": "Workspaces"
+          }
+        },
+        "required": [
+          "id",
+          "user",
+          "name",
+          "prefix",
+          "scopes",
+          "created_at",
+          "expires_at"
+        ],
+        "title": "TokenSummary",
         "type": "object"
       },
       "ToolFinished": {
@@ -16921,6 +17586,114 @@
           }
         },
         "title": "UsageRequest",
+        "type": "object"
+      },
+      "UserHandle": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{1,38}$",
+        "type": "string"
+      },
+      "UserList": {
+        "additionalProperties": false,
+        "description": "A workspace's members.",
+        "properties": {
+          "users": {
+            "description": "The users, by handle.",
+            "items": {
+              "$ref": "#/components/schemas/UserSummary"
+            },
+            "title": "Users",
+            "type": "array"
+          }
+        },
+        "required": [
+          "users"
+        ],
+        "title": "UserList",
+        "type": "object"
+      },
+      "UserStatus": {
+        "description": "Where a user's account is: invited, serving, locked by failed sign-ins, or disabled.",
+        "enum": [
+          "invited",
+          "active",
+          "locked",
+          "disabled"
+        ],
+        "title": "UserStatus",
+        "type": "string"
+      },
+      "UserSummary": {
+        "additionalProperties": false,
+        "description": "A person on the hub, and their role in the workspace asked about.",
+        "properties": {
+          "display_name": {
+            "default": "",
+            "description": "The user's display name.",
+            "title": "Display Name",
+            "type": "string"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The user's email address (only to people.admin).",
+            "title": "Email"
+          },
+          "handle": {
+            "$ref": "#/components/schemas/UserHandle",
+            "description": "The user's handle."
+          },
+          "hub_admin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the user is a hub admin (only to people.admin).",
+            "title": "Hub Admin"
+          },
+          "id": {
+            "description": "The user's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Their role in the workspace, if a member."
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the account is (only to people.admin)."
+          }
+        },
+        "required": [
+          "id",
+          "handle"
+        ],
+        "title": "UserSummary",
         "type": "object"
       },
       "ValidationError": {
@@ -22129,6 +22902,782 @@
         ]
       }
     },
+    "/hub/invites": {
+      "get": {
+        "description": "The invitations made for a workspace, newest first (never their secrets).",
+        "operationId": "list_invites",
+        "parameters": [
+          {
+            "description": "The workspace to list invitations of.",
+            "in": "query",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceName",
+              "description": "The workspace to list invitations of."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List a workspace's invitations",
+        "tags": [
+          "hub"
+        ]
+      },
+      "post": {
+        "description": "Invite an email address to a workspace; answers with the link to send.",
+        "operationId": "invite_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteLink"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Invite somebody",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/invites/{invite_id}": {
+      "delete": {
+        "description": "Revoke an invitation so its link stops working.",
+        "operationId": "revoke_invite",
+        "parameters": [
+          {
+            "description": "The invitation's id.",
+            "in": "path",
+            "name": "invite_id",
+            "required": true,
+            "schema": {
+              "description": "The invitation's id.",
+              "format": "uuid",
+              "title": "Invite Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace the invitation is for.",
+            "in": "query",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceName",
+              "description": "The workspace the invitation is for."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteRevoked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Revoke an invitation",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/me": {
+      "get": {
+        "description": "Who the caller is: the server's owner, or a person with their workspace, role and scopes.",
+        "operationId": "get_me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Show who you are",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/members/{user}": {
+      "delete": {
+        "description": "Remove a user from a workspace and forget their project roles there.",
+        "operationId": "remove_member",
+        "parameters": [
+          {
+            "description": "The user's handle.",
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserHandle",
+              "description": "The user's handle."
+            }
+          },
+          {
+            "description": "The workspace.",
+            "in": "query",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceName",
+              "description": "The workspace."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberRemoved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Remove a workspace member",
+        "tags": [
+          "hub"
+        ]
+      },
+      "put": {
+        "description": "Give a user a role in a workspace, creating or changing their membership.",
+        "operationId": "set_membership",
+        "parameters": [
+          {
+            "description": "The user's handle.",
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserHandle",
+              "description": "The user's handle."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetMembershipRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Membership"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Give a user a role",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/sessions": {
+      "get": {
+        "description": "The caller's own browser sessions, newest first.",
+        "operationId": "list_my_sessions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List your sessions",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/sessions/{session_id}": {
+      "delete": {
+        "description": "End one of the caller's own browser sessions.",
+        "operationId": "revoke_session",
+        "parameters": [
+          {
+            "description": "The session's id.",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "The session's id.",
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionRevoked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "End one of your sessions",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
     "/hub/status": {
       "get": {
         "description": "Each workspace's runtime on this hub, and any hub database error.",
@@ -22201,6 +23750,840 @@
           }
         ],
         "summary": "Show the hub's status",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/tokens": {
+      "get": {
+        "description": "A person's personal access tokens: the caller's own, or another user's for a hub admin.",
+        "operationId": "list_tokens",
+        "parameters": [
+          {
+            "description": "Another user (a hub admin only; default: yourself).",
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/UserHandle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Another user (a hub admin only; default: yourself).",
+              "title": "User"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List personal tokens",
+        "tags": [
+          "hub"
+        ]
+      },
+      "post": {
+        "description": "Issue a personal access token, shown once. Only a browser session or the server's owner may create one.",
+        "operationId": "create_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenIssued"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Create a personal token",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/tokens/{token_id}": {
+      "delete": {
+        "description": "Revoke a personal access token so it stops working at once.",
+        "operationId": "revoke_token",
+        "parameters": [
+          {
+            "description": "The token's id.",
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "description": "The token's id.",
+              "format": "uuid",
+              "title": "Token Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The user it belongs to (a hub admin only).",
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/UserHandle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The user it belongs to (a hub admin only).",
+              "title": "User"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenRevoked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Revoke a personal token",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/users": {
+      "get": {
+        "description": "The users who are members of a workspace, with their roles; without a workspace, every user on the hub (hub.admin only).",
+        "operationId": "list_users",
+        "parameters": [
+          {
+            "description": "The workspace to list members of (None: every hub user).",
+            "in": "query",
+            "name": "workspace",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/WorkspaceName"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace to list members of (None: every hub user).",
+              "title": "Workspace"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List the hub's users, or a workspace's members",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/users/{user}": {
+      "get": {
+        "description": "One user on the hub (hub.admin only).",
+        "operationId": "get_user",
+        "parameters": [
+          {
+            "description": "The user's handle.",
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserHandle",
+              "description": "The user's handle."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Show a user",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/users/{user}/disable": {
+      "post": {
+        "description": "Disable a user's account on the hub.",
+        "operationId": "disable_user",
+        "parameters": [
+          {
+            "description": "The user's handle.",
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserHandle",
+              "description": "The user's handle."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Disable a user",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/users/{user}/enable": {
+      "post": {
+        "description": "Enable a user's account on the hub.",
+        "operationId": "enable_user",
+        "parameters": [
+          {
+            "description": "The user's handle.",
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserHandle",
+              "description": "The user's handle."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Enable a user",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/users/{user}/hub-admin": {
+      "put": {
+        "description": "Make a user a hub admin, or take that away.",
+        "operationId": "set_hub_admin",
+        "parameters": [
+          {
+            "description": "The user's handle.",
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserHandle",
+              "description": "The user's handle."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetHubAdminRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Set whether a user is a hub admin",
         "tags": [
           "hub"
         ]
@@ -24121,7 +26504,7 @@
     },
     "/plugins/orch/assign": {
       "post": {
-        "description": "Assign a task to an agent: it joins that agent's queue (at its end, or at a position).\n\nA task another agent holds leaves that agent's queue, and a system note says who must\nstop. A person's task is assigned to `human:<name>` (28.2's To action), never to an\nagent. The answer is the agent's queue, in the order it will work it.",
+        "description": "Assign a task to an agent: it joins that agent's queue (at its end, or at a position).\n\nA task another agent holds leaves that agent's queue, and a system note says who must\nstop. A person's task is assigned to `user:<handle>` (28.2's To action), never to an\nagent. The answer is the agent's queue, in the order it will work it.",
         "operationId": "orch_assign",
         "requestBody": {
           "content": {
@@ -26352,7 +28735,7 @@
     },
     "/plugins/orch/get_queue": {
       "post": {
-        "description": "What an agent's queue is: its tasks, in the order it will work them.\n\nA person's own list is asked for the same way, by `human:<name>`.",
+        "description": "What an agent's queue is: its tasks, in the order it will work them.\n\nA person's own list is asked for the same way, by `user:<handle>`.",
         "operationId": "orch_get_queue",
         "requestBody": {
           "content": {

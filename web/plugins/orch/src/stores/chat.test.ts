@@ -12,7 +12,7 @@ import { type ChatStore, chatStore } from "./chat";
 function chat(given: JsonObject = {}): JsonObject {
 	return {
 		id: "c-1",
-		owner: "human:claude",
+		owner: "user:claude",
 		runner: "claude-code",
 		model: "claude-opus-5-5",
 		host: "local",
