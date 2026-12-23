@@ -356,7 +356,15 @@ class OrchTokens:
                 log.info("ended the chat %s: untouched since %s", chat.id, chat.updated_at)
                 return None
             log.info("a call with the chat %s's token, for %s", chat.id, chat.owner)
-            handle = names.handle(chat.owner) or "owner"
+            handle = names.handle(chat.owner)
+            if handle is None:
+                hub = getattr(self._service, "hub_db", None) if self._service is not None else None
+                if hub is not None:
+                    raise Unauthorized(
+                        f"the person of chat {chat.id} ({chat.owner!r}) cannot be read",
+                        hint="Sign in again and start a new chat.",
+                    )
+                handle = "owner"
             person = await self._person(handle, subject=f"the person of chat {chat.id}")
             return Principal(
                 kind=PrincipalKind.CHAT,

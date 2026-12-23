@@ -2688,6 +2688,10 @@ export interface paths {
          * @description Create or edit an agent, by its name: what is not given is kept, a new one needs a
          *     title and a runner, and `manager: ""` makes it report to the humans (admin).
          *
+         *     A new agent belongs to whoever makes it (the person behind an agent or a chat caller).
+         *     Only a hub admin or the server's owner may give an agent to somebody else; only the
+         *     server's owner may give it to the server's owner (`owner: ""` is None). When the owner
+         *     changes, the agent's tokens are deleted, since it then acts with the new owner's rights.
          *     A manager must be another agent whose role is manager, and no chain of managers may
          *     reach itself (what storing one checks).
          */
@@ -4017,12 +4021,8 @@ export interface components {
             model: string;
             /** @description What it is called (unique; e.g. deepseek-b). */
             name: components["schemas"]["Name"];
-            /**
-             * Owner
-             * @description The handle of the user who owns it (required on a hub).
-             * @default
-             */
-            owner: string;
+            /** @description The handle of the user who owns it (None: the server's owner). */
+            owner?: components["schemas"]["Name"] | null;
             /**
              * Paused
              * @description Whether a person paused it: nothing is dispatched to it until it is resumed.
@@ -7521,15 +7521,14 @@ export interface components {
          * @description Asking for the inbox: everything that waits on a person (28.4).
          */
         InboxRequest: {
-            /**
-             * For
-             * @description Whose inbox: `me` for the current user's own, or `all` for everything.
-             * @default all
-             * @enum {string}
-             */
-            for: "me" | "all";
             /** @description The project it is of (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+            /**
+             * Who
+             * @description Whose inbox: `me` for the current person's own, `all` for everything. None is `me` for
+             *     a person and `all` for the server's owner and agents.
+             */
+            who?: ("me" | "all") | null;
         };
         /**
          * InstallRunnerRequest

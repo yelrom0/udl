@@ -31,12 +31,14 @@ from udl.people.records import Membership, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite
 from udl.plugins.apps.orch.agents import Agent as AgentShape
-from udl.plugins.apps.orch.agents import SessionState
+from udl.plugins.apps.orch.agents import AgentRole, SessionState
 from udl.plugins.apps.orch.models import Inbox, QuestionState
 from udl.plugins.apps.orch.records import (
     Agent,
     AgentRecords,
     AgentSession,
+    Chat,
+    ChatTokenRecords,
     Feature,
     FeatureRecords,
     HumanAction,
@@ -226,7 +228,7 @@ async def test_a_new_agent_made_by_the_server_owner_has_no_owner(
 
     made = await service.call("orch_set_agent", {"name": "doer", "title": "Doer", "runner": "fake"})
     assert isinstance(made, AgentShape)
-    assert made.owner == ""
+    assert made.owner is None
 
 
 async def test_an_agents_owner_must_be_an_active_member(
@@ -356,7 +358,7 @@ async def test_an_agent_without_an_owner_belongs_to_the_server_owner(
 
     bob = current_principal.set(Principal(kind=PrincipalKind.USER, name="bob"))
     try:
-        with pytest.raises(NotAllowed, match="owner of 'doer'"):
+        with pytest.raises(NotAllowed, match="server's owner"):
             await service.call("orch_pause_agent", {"name": "doer"})
     finally:
         current_principal.reset(bob)
@@ -441,7 +443,7 @@ async def test_only_an_active_hub_admin_gets_old_agents(
 
     found = await AgentRecords(AppRecords(service.db)).agent("doer")
     assert found is not None
-    assert found.owner == ""
+    assert found.owner is None
 
 
 async def test_each_person_has_their_own_inbox(
@@ -461,7 +463,7 @@ async def test_each_person_has_their_own_inbox(
 
     alice = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
     try:
-        mine = await service.call("orch_inbox", {"for": "me"})
+        mine = await service.call("orch_inbox", {"who": "me"})
         assert isinstance(mine, Inbox)
         assert [one.key for one in mine.actions] == ["A-1"]
         assert [one.key for one in mine.questions] == ["Q-1"]
@@ -470,12 +472,249 @@ async def test_each_person_has_their_own_inbox(
 
     bob = current_principal.set(Principal(kind=PrincipalKind.USER, name="bob"))
     try:
-        mine = await service.call("orch_inbox", {"for": "me"})
+        mine = await service.call("orch_inbox", {"who": "me"})
         assert isinstance(mine, Inbox)
         assert [one.key for one in mine.actions] == ["A-2"]
         assert mine.questions == []
-        everything = await service.call("orch_inbox", {"for": "all"})
+        everything = await service.call("orch_inbox", {"who": "all"})
         assert isinstance(everything, Inbox)
         assert [one.key for one in everything.questions] == ["Q-1"]
     finally:
         current_principal.reset(bob)
+
+
+async def test_changing_an_agents_owner_deletes_its_tokens(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.ADMIN)
+    await add_user(hub, "bob", role=Role.MEMBER)
+    await add_user(hub, "root", role=Role.ADMIN, hub_admin=True)
+    await _agent_with_token(service, hub, "doer", "alice")
+
+    root = current_principal.set(Principal(kind=PrincipalKind.USER, name="root", hub_admin=True))
+    try:
+        changed = await service.call("orch_set_agent", {"name": "doer", "owner": "bob"})
+    finally:
+        current_principal.reset(root)
+    assert isinstance(changed, AgentShape)
+    assert changed.owner == "bob"
+    assert await tokens_for(service).principal_for(TOKEN) is None
+
+
+async def test_an_owner_cannot_give_an_agent_away_or_to_the_server_owner(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.ADMIN)
+    await add_user(hub, "bob", role=Role.ADMIN)
+    await add_user(hub, "root", role=Role.ADMIN, hub_admin=True)
+    await AgentRecords(AppRecords(service.db)).save_agent(
+        Agent(name="doer", title="Doer", runner="fake", owner="alice")
+    )
+
+    alice = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
+    try:
+        with pytest.raises(NotAllowed, match="hub admin"):
+            await service.call("orch_set_agent", {"name": "doer", "owner": "bob"})
+    finally:
+        current_principal.reset(alice)
+
+    root = current_principal.set(Principal(kind=PrincipalKind.USER, name="root", hub_admin=True))
+    try:
+        with pytest.raises(NotAllowed, match="server's owner"):
+            await service.call("orch_set_agent", {"name": "doer", "owner": ""})
+    finally:
+        current_principal.reset(root)
+
+
+async def test_an_agent_or_chat_makes_an_agent_for_the_person_behind_it(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.plugins.apps.orch.agents import SetAgentRequest
+
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.ADMIN)
+    app = await service.apps.get("orch")
+    alice_person = Principal(kind=PrincipalKind.USER, name="alice")
+    for caller in (
+        Principal(kind=PrincipalKind.AGENT, name="maker", on_behalf_of=alice_person),
+        Principal(kind=PrincipalKind.CHAT, name="chat", on_behalf_of=alice_person),
+    ):
+        token = current_principal.set(caller)
+        try:
+            made = await app.set_agent(
+                SetAgentRequest(name=f"doer-{caller.kind}", title="Doer", runner="fake")
+            )
+        finally:
+            current_principal.reset(token)
+        assert made.owner == "alice"
+
+
+async def test_a_hub_admin_cannot_make_an_agent_for_the_server_owner(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "root", role=Role.ADMIN, hub_admin=True)
+    root = current_principal.set(Principal(kind=PrincipalKind.USER, name="root", hub_admin=True))
+    try:
+        with pytest.raises(NotAllowed, match="server's owner"):
+            await service.call(
+                "orch_set_agent",
+                {"name": "doer", "title": "Doer", "runner": "fake", "owner": ""},
+            )
+    finally:
+        current_principal.reset(root)
+
+
+async def test_a_person_cannot_make_an_agent_for_somebody_else(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.ADMIN)
+    await add_user(hub, "bob", role=Role.MEMBER)
+    alice = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
+    try:
+        with pytest.raises(NotAllowed, match="hub admin"):
+            await service.call(
+                "orch_set_agent",
+                {"name": "doer", "title": "Doer", "runner": "fake", "owner": "bob"},
+            )
+    finally:
+        current_principal.reset(alice)
+
+
+async def test_the_default_inbox_is_me_for_a_person_and_all_for_an_agent(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.MEMBER)
+    await add_user(hub, "bob", role=Role.MEMBER)
+    records = AppRecords(service.db)
+    await records.save(
+        HumanAction(project="udl", key="A-1", title="Alice's", assignee="user:alice")
+    )
+    await records.save(HumanAction(project="udl", key="A-2", title="Bob's", assignee="user:bob"))
+    await AgentRecords(records).save_agent(
+        Agent(name="watcher", title="Watcher", runner="fake", role=AgentRole.REVIEWER)
+    )
+
+    alice = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
+    try:
+        mine = await service.call("orch_inbox", {})
+        assert isinstance(mine, Inbox)
+        assert [one.key for one in mine.actions] == ["A-1"]
+    finally:
+        current_principal.reset(alice)
+
+    agent = current_principal.set(
+        Principal(kind=PrincipalKind.AGENT, name="watcher", role="reviewer")
+    )
+    try:
+        everything = await service.call("orch_inbox", {})
+        assert isinstance(everything, Inbox)
+        assert [one.key for one in everything.actions] == ["A-1", "A-2"]
+    finally:
+        current_principal.reset(agent)
+
+
+async def test_me_shows_unassigned_actions_only_to_those_who_may_write(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.people.records import ProjectRole
+    from udl.plugins.apps.orch.records import ProjectMember as ProjectMemberRecord
+
+    service, hub = hub_service
+    await add_user(hub, "gina", role=Role.GUEST)
+    await add_user(hub, "carl", role=Role.GUEST)
+    await add_user(hub, "mia", role=Role.MEMBER)
+    records = AppRecords(service.db)
+    await records.save(ProjectMemberRecord(project="udl", user="gina", role=ProjectRole.VIEWER))
+    await records.save(
+        ProjectMemberRecord(project="udl", user="carl", role=ProjectRole.CONTRIBUTOR)
+    )
+    await records.save(ProjectMemberRecord(project="udl", user="mia", role=ProjectRole.MAINTAINER))
+    await records.save(HumanAction(project="udl", key="A-1", title="Nobody's"))
+    await records.save(HumanAction(project="udl", key="A-2", title="Gina's", assignee="user:gina"))
+    await records.save(HumanAction(project="udl", key="A-3", title="Carl's", assignee="user:carl"))
+    await records.save(HumanAction(project="udl", key="A-4", title="Mia's", assignee="user:mia"))
+
+    gina = current_principal.set(Principal(kind=PrincipalKind.USER, name="gina"))
+    try:
+        found = await service.call("orch_inbox", {"who": "me"})
+        assert isinstance(found, Inbox)
+        assert [one.key for one in found.actions] == ["A-2"]
+    finally:
+        current_principal.reset(gina)
+
+    carl = current_principal.set(Principal(kind=PrincipalKind.USER, name="carl"))
+    try:
+        found = await service.call("orch_inbox", {"who": "me"})
+        assert isinstance(found, Inbox)
+        assert [one.key for one in found.actions] == ["A-1", "A-3"]
+    finally:
+        current_principal.reset(carl)
+
+    mia = current_principal.set(Principal(kind=PrincipalKind.USER, name="mia"))
+    try:
+        found = await service.call("orch_inbox", {"who": "me"})
+        assert isinstance(found, Inbox)
+        assert [one.key for one in found.actions] == ["A-1", "A-4"]
+    finally:
+        current_principal.reset(mia)
+
+
+async def test_an_old_name_that_matches_nobody_counts_as_nobody(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "carl", role=Role.MEMBER)
+    records = AppRecords(service.db)
+    await records.save(HumanAction(project="udl", key="A-1", title="Old", assignee="human:bob"))
+    await records.save(HumanAction(project="udl", key="A-2", title="Mine", assignee="user:carl"))
+
+    carl = current_principal.set(Principal(kind=PrincipalKind.USER, name="carl"))
+    try:
+        found = await service.call("orch_inbox", {"who": "me"})
+        assert isinstance(found, Inbox)
+        assert [one.key for one in found.actions] == ["A-1", "A-2"]
+    finally:
+        current_principal.reset(carl)
+
+
+async def test_somebody_without_any_permission_sees_an_empty_inbox(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "nobody", role=Role.GUEST)
+    records = AppRecords(service.db)
+    await records.save(HumanAction(project="udl", key="A-1", title="Nobody's"))
+    await QuestionRecords(records).save_question(
+        Question(project="udl", key="Q-1", title="Which?", to="humans", state=QuestionState.OPEN)
+    )
+
+    from udl.plugins.apps.orch.models import InboxRequest
+
+    app = await service.apps.get("orch")
+    nobody = current_principal.set(Principal(kind=PrincipalKind.USER, name="nobody"))
+    try:
+        found = await app.inbox(InboxRequest(project="udl", who="all"), service=service)
+        assert isinstance(found, Inbox)
+        assert found.actions == []
+        assert found.questions == []
+        assert found.merge.ready == []
+        assert found.agents == []
+    finally:
+        current_principal.reset(nobody)
+
+
+async def test_an_unreadable_chat_name_is_refused_on_a_hub(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, _hub = hub_service
+    records = AppRecords(service.db)
+    chat = await records.save(Chat(owner="not-a-person", runner="fake"))
+    await ChatTokenRecords(records).issue(chat, "chat-token")
+
+    with pytest.raises(Unauthorized, match="cannot be read"):
+        await tokens_for(service).principal_for("chat-token")

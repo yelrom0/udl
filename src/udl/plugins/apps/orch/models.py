@@ -1682,8 +1682,9 @@ class InboxRequest(_Model):
 
     project: Name | None = None
     """The project it is of (None: the only one, while udl has one)."""
-    for_: Literal["me", "all"] = Field(default="all", alias="for")
-    """Whose inbox: `me` for the current user's own, or `all` for everything."""
+    who: Literal["me", "all"] | None = None
+    """Whose inbox: `me` for the current person's own, `all` for everything. None is `me` for
+    a person and `all` for the server's owner and agents."""
 
 
 class Inbox(_Model):

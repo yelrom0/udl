@@ -153,8 +153,14 @@ class Agent(_Model):
 
     name: Name
     """What it is called (unique; e.g. deepseek-b)."""
-    owner: str = ""
-    """The handle of the user who owns it (required on a hub)."""
+    owner: Name | None = None
+    """The handle of the user who owns it (None: the server's owner)."""
+
+    @field_validator("owner", mode="before")
+    @classmethod
+    def _owner_or_none(cls, value: object) -> object:
+        return None if value == "" else value
+
     title: Title
     """How it is shown (e.g. deepseek-b)."""
     runner: Name

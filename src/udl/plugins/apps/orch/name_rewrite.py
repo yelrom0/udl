@@ -141,8 +141,13 @@ async def _assign_agent_owners(records: AppRecords, hub: DBManager) -> None:
     if handle is None:
         return
     for agent in await records.list(Agent, RecordQuery()):
-        if not agent.owner:
-            await records.save(agent.model_copy(update={"owner": handle}))
+        while not agent.owner:
+            if await records.swap(agent, agent.model_copy(update={"owner": handle})):
+                break
+            again = await records.get(Agent, agent.id)
+            if again is None:
+                break
+            agent = again
 
 
 async def rewrite(

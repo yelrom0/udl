@@ -43,6 +43,7 @@ from pydantic import (
     JsonValue,
     NonNegativeInt,
     PositiveInt,
+    field_validator,
     model_validator,
 )
 
@@ -694,10 +695,16 @@ class Agent(Record):
     unique = (("name",),)
 
     name: Name
-    owner: str = ""
-    """The handle of the user who owns it (required on a hub)."""
+    owner: Name | None = None
+    """The handle of the user who owns it (None: the server's owner)."""
     title: Title
     runner: Name
+
+    @field_validator("owner", mode="before")
+    @classmethod
+    def _owner_or_none(cls, value: object) -> object:
+        return None if value == "" else value
+
     runner_options: JsonObject = Field(default_factory=dict)
     model: str = ""
     host: HostName = "local"

@@ -282,6 +282,7 @@ from udl.plugins.apps.orch.settings import OrchSettings
 from udl.plugins.apps.orch.tokens import (
     IssueTokenRequest,
     IssueTokenResponse,
+    secret_ref,
 )
 from udl.plugins.apps.orch.tokens import (
     issue_token as issue,
@@ -1168,7 +1169,7 @@ class Orch(AppPlugin[OrchSettings]):
                 title="What waits on a person",
                 hints=OperationHints(read_only=True, open_world=True),
                 # (How the CLI draws it, and its `--watch`, are the CLI's own: udl.interfaces.cli)
-                cli=CLISpec(path=_INBOX, options={"for_": "--for"}),
+                cli=CLISpec(path=_INBOX, options={"who": "--who"}),
             ),
             cls.operation(
                 "list_projects",
@@ -1750,36 +1751,108 @@ class Orch(AppPlugin[OrchSettings]):
         """Create or edit an agent, by its name: what is not given is kept, a new one needs a
         title and a runner, and `manager: ""` makes it report to the humans (admin).
 
+        A new agent belongs to whoever makes it (the person behind an agent or a chat caller).
+        Only a hub admin or the server's owner may give an agent to somebody else; only the
+        server's owner may give it to the server's owner (`owner: ""` is None). When the owner
+        changes, the agent's tokens are deleted, since it then acts with the new owner's rights.
         A manager must be another agent whose role is manager, and no chain of managers may
         reach itself (what storing one checks)."""
         agents = stored.AgentRecords(self.records)
         found = await agents.agent(request.name)
         if found is not None:
             await self._may_control_agent(found)
-        given = request.model_dump(exclude={"name", "manager"}, exclude_none=True)
-        hub = getattr(self.service, "hub_db", None)
-        if request.owner is not None:
-            if hub is not None:
-                await self._check_owner(request.owner)
-            given["owner"] = request.owner
+        given = request.model_dump(exclude={"name", "manager", "owner"}, exclude_none=True)
+        owner_given = request.owner is not None
+        new_owner: str | None = None
+        if owner_given:
+            new_owner = request.owner or None
+            if new_owner == "owner":
+                new_owner = None
+            if new_owner is not None:
+                await self._check_owner(new_owner)
+        maker = self._maker_handle()
+        owner_changed = False
         if found is None:
             if request.title is None or request.runner is None:
                 raise NotAllowed(
                     f"{request.name!r} is a new agent, so it needs a title and a runner",
                     hint="Set both: a runner is what starts its sessions (e.g. claude-code).",
                 )
-            if request.owner is None:
-                maker = _behind(_caller())
-                if maker is not None and maker.kind is principals.PrincipalKind.USER:
-                    given["owner"] = maker.name
+            if owner_given:
+                if new_owner is None:
+                    self._require_server_owner(
+                        f"Only the server's owner may give {request.name!r} to the server's owner"
+                    )
+                elif not self._caller_is_admin_or_owner() and new_owner != maker:
+                    raise NotAllowed(
+                        f"Only a hub admin or the server's owner may give {request.name!r} "
+                        "to somebody else",
+                        hint="Leave `owner` out to make it yours, or ask a hub admin.",
+                    )
+                given["owner"] = new_owner
+            elif maker is not None:
+                given["owner"] = maker
             found = stored.Agent(name=request.name, **given)
         else:
+            if owner_given and new_owner != found.owner:
+                if new_owner is None:
+                    self._require_server_owner(
+                        f"Only the server's owner may give {found.name!r} to the server's owner"
+                    )
+                elif not self._caller_is_admin_or_owner():
+                    raise NotAllowed(
+                        f"Only a hub admin or the server's owner may change the owner of "
+                        f"{found.name!r}",
+                        hint="The owner of an agent cannot give it away: it acts with its "
+                        "owner's rights.",
+                    )
+                owner_changed = True
+                given["owner"] = new_owner
             found = found.model_copy(update=given)
         if request.manager is not None:
             found = found.model_copy(update={"manager": request.manager or None})
         saved = await agents.save_agent(found)
+        if owner_changed:
+            await agents.tokens.delete_for(saved.name)
+            if self.service is not None:
+                with contextlib.suppress(UDLError, PluginError):
+                    await self.service.secrets.delete(secret_ref(saved.name))
         await self._agent_changed(saved.name)
         return as_shape(Agent, saved)
+
+    def _maker_handle(self) -> str | None:
+        """The handle of the person making a call, through an agent's or chat's token: the
+        person behind the caller, or None for the server's owner."""
+        who = _caller()
+        while (
+            who is not None
+            and who.kind
+            in (
+                principals.PrincipalKind.SYSTEM,
+                principals.PrincipalKind.AGENT,
+                principals.PrincipalKind.CHAT,
+            )
+            and who.on_behalf_of is not None
+        ):
+            who = who.on_behalf_of
+        if who is None or who.is_owner:
+            return None
+        if who.kind is principals.PrincipalKind.USER:
+            return who.name
+        return None
+
+    def _caller_is_admin_or_owner(self) -> bool:
+        """Whether the caller (not an agent or a chat) is a hub admin or the server's owner."""
+        who = _behind(_caller())
+        return who is None or who.is_owner or who.is_hub_admin
+
+    def _require_server_owner(self, message: str) -> None:
+        who = _behind(_caller())
+        if who is not None and not who.is_owner:
+            raise NotAllowed(
+                message,
+                hint="A hub admin may give it to another active member instead.",
+            )
 
     async def delete_agent(self, request: DeleteAgentRequest) -> Deleted:
         """Delete an agent, its sessions and its tokens (admin). Raises InUse while it manages
@@ -1935,7 +2008,7 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="Give the handle (for example `alice`), without `user:` or `human:`.",
             )
         hub = getattr(self.service, "hub_db", None)
-        if hub is None or owner == "owner":
+        if hub is None:
             return
         users = await hub.list_records(User, RecordQuery(where={"handle": owner}, limit=1))
         if not users:
@@ -1992,7 +2065,7 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="Ask the agent's owner to do it, or have a hub admin change its owner.",
             )
         raise NotAllowed(
-            f"Only the server's owner or a hub admin, or the owner of {agent.name!r}, may do that",
+            f"Only the server's owner, who owns {agent.name!r}, or a hub admin may do that",
             hint="Ask a hub admin to do it, or set the agent's owner.",
         )
 
@@ -3427,7 +3500,33 @@ class Orch(AppPlugin[OrchSettings]):
         reads today in human-comms.md. It reads: nothing changes."""
         project = await self._project(request.project)
         visibility = await _visibility_for(self._permission_service())
+        principal = principals.current_principal.get()
+        who = request.who
+        if who is None:
+            who = "all" if principal is None or principal.is_owner or principal.is_agent else "me"
         merge = await self.merge_list(MergeListRequest(project=project), service=service)
+        hub = getattr(service, "hub_db", None)
+        from udl.people.grants import needs_permission_check
+
+        policy_checked = (
+            hub is not None and principal is not None and needs_permission_check(principal)
+        )
+        if policy_checked and not visibility.statements:
+            # (No permissions at all: nothing is visible to this caller.)
+            empty_merge = merge.model_copy(
+                update={"ready": [], "coming": [], "held": [], "done": []}
+            )
+            return Inbox(
+                project=project,
+                merge=empty_merge,
+                auto_merge=merge.auto_merge,
+                merger=merge.merger,
+                questions=[],
+                actions=[],
+                agents=[],
+                hosts=[],
+                updated_at=self.clock.now(),
+            )
         # (Only what is asked of the humans: a question a manager is asked waits on that agent,
         # not on a person. Blocking first, then newest first: what blocks an agent today is what
         # a person reads first, and the rest are the most recent asks. The records carry the
@@ -3442,34 +3541,64 @@ class Orch(AppPlugin[OrchSettings]):
             )
         ]
         to_do = await self.list_actions(ListActionsRequest(project=project))
-        personal_handle: str | None = None
-        if request.for_ == "me":
-            who = principals.current_principal.get()
-            person = _behind(who)
-            if person is not None and person.kind is principals.PrincipalKind.USER:
+        resource = f"project:{escape_glob(project)}"
+
+        def allows(permission: str) -> bool:
+            if not policy_checked:
+                return True
+            if not visibility.statements:
+                return False
+            return (
+                evaluate(visibility.statements, permission, WORKSPACE).allowed
+                or evaluate(visibility.statements, permission, resource).allowed
+            )
+
+        if who == "me":
+            person = _behind(principal)
+            if (
+                person is not None
+                and person.kind in (principals.PrincipalKind.AGENT, principals.PrincipalKind.CHAT)
+                and person.on_behalf_of is not None
+            ):
+                person = _behind(person.on_behalf_of)
+            personal_handle: str | None = None
+            if person is None or person.is_owner:
+                personal_handle = "owner"
+            elif person.kind is principals.PrincipalKind.USER:
                 personal_handle = _name_of(person)
-        if personal_handle is not None:
-            hub = getattr(service, "hub_db", None)
-            resource = f"project:{escape_glob(project)}"
-
-            def allows(permission: str) -> bool:
-                if hub is None or not visibility.statements:
-                    return True
-                return (
-                    evaluate(visibility.statements, permission, WORKSPACE).allowed
-                    or evaluate(visibility.statements, permission, resource).allowed
+            if personal_handle is not None:
+                if not allows("decide.answer"):
+                    questions = []
+                if not allows("decide.merge"):
+                    merge = merge.model_copy(
+                        update={"ready": [], "coming": [], "held": [], "done": []}
+                    )
+                wanted = set(
+                    await name_rewrite.matching_values(self.records, names.make(personal_handle))
                 )
+                may_write = allows("orch.write")
+                workspace = getattr(service, "workspace", None) or "default"
 
-            if not allows("decide.answer"):
-                questions = []
-            if not allows("decide.merge"):
-                merge = merge.model_copy(update={"ready": [], "coming": [], "held": [], "done": []})
-            wanted = set(
-                await name_rewrite.matching_values(self.records, names.make(personal_handle))
-            )
-            to_do = to_do.model_copy(
-                update={"actions": [one for one in to_do.actions if one.assignee in wanted]}
-            )
+                async def assigned_to_somebody(assignee: str | None) -> bool:
+                    if not assignee:
+                        return False
+                    if assignee in wanted:
+                        return True
+                    if names.is_person(assignee):
+                        handle = names.handle(assignee) or ""
+                        if handle == "owner":
+                            return True
+                        if hub is not None:
+                            return await name_rewrite.is_active_member(hub, workspace, handle)
+                    return True
+
+                kept = []
+                for one in to_do.actions:
+                    if one.assignee in wanted or (
+                        may_write and not await assigned_to_somebody(one.assignee)
+                    ):
+                        kept.append(one)
+                to_do = to_do.model_copy(update={"actions": kept})
         agents = await self._agent_lines(self.service, visibility)
         return Inbox(
             project=project,

@@ -1,5 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { useState } from "react";
 import type { Entry } from "../contents";
 import { trail } from "../crumbs";
 import { useInbox } from "../hooks";
@@ -41,7 +42,8 @@ const WHAT = "What needs you: questions, PRs ready to merge, and things only a p
  * waiting for `orch.question.answered` (28.5) to arrive.
  */
 export const InboxPage: Component<RouteProps> = ({ ctx }) => {
-	const { inbox, error, refresh } = useInbox(ctx);
+	const [who, setWho] = useState<"me" | "all" | undefined>(undefined);
+	const { inbox, error, refresh } = useInbox(ctx, who);
 	const now = useNow();
 	// (29.3's handler, shared with 29.7's page: one place decides what answering does. It is
 	// called before the early returns below — a hook is called every draw or none.)
@@ -70,6 +72,24 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 	return (
 		<Page ctx={ctx} crumbs={trail()} title="Inbox">
 			<Said>{WHAT}</Said>
+			<div className="flex gap-1">
+				<button
+					type="button"
+					className="btn btn-xs btn-ghost"
+					aria-pressed={who === "me"}
+					onClick={() => setWho("me")}
+				>
+					Mine
+				</button>
+				<button
+					type="button"
+					className="btn btn-xs btn-ghost"
+					aria-pressed={who === "all"}
+					onClick={() => setWho("all")}
+				>
+					All
+				</button>
+			</div>
 			<Contents entries={entriesOf(blocking.length > 0, inbox.agents.length > 0)} page="inbox" />
 			{blocking.length > 0 && (
 				<Section id="questions" page="inbox" title="Questions">
