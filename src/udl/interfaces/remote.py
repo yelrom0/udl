@@ -1,0 +1,498 @@
+"""
+-----------
+- remote.py -
+-----------
+
+The CLI against a hub (32.6): a hub connection's name and address are kept in udl's own
+database (RemoteHub), and its personal access token in the secret store. RemoteService runs the
+same operations over the hub's API as UDLService runs them locally, so every generated CLI
+command works against a hub (`udl --hub <name> ...`).
+"""
+
+# System Imports
+import ipaddress
+import json
+import re
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
+from typing import Any, Final
+from urllib.parse import quote, urlsplit
+
+# Package Imports
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, ValidationError
+
+# Local Imports
+from udl.core.operations import Operation, OperationRegistry, operations
+from udl.db.manager import DBManager
+from udl.db.records import Name, Record, RecordQuery, RecordScope
+from udl.errors import (
+    ConfigError,
+    DoesNotExist,
+    ErrorInfo,
+    NotAllowed,
+    UDLError,
+    Unauthorized,
+    error_from_info,
+)
+from udl.plugins.secrets.base import SecretRef
+
+# A hub's URL: https anywhere, http only to loopback (a local development hub).
+_LOCAL_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1"})
+
+# What a hand-written route calls a request field when its path parameter has another name.
+_PATH_FIELD_ALIASES: Final[Mapping[str, str]] = {"key": "site"}
+
+_LIST_OF_OBJECTS: Final = TypeAdapter(list[object])
+
+
+class RemoteHub(Record):
+    """A hub udl logs in to (32.6): its name and address. Its token is in the secret store."""
+
+    kind = "remote_hub"
+    indexed = ("name",)
+    unique = (("name",),)
+    scope = RecordScope.CONFIG
+
+    name: Name
+    url: str
+
+    @classmethod
+    def example(cls) -> RemoteHub:
+        return cls(name="hub", url="https://hub.example.com")
+
+
+def _is_local(host: str) -> bool:
+    if host in _LOCAL_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_hub_url(url: str) -> str:
+    """The hub's URL, normalised (no trailing slash). Raises ConfigError when it is not https
+    (or http to this machine's loopback)."""
+    text = url.strip()
+    parsed = urlsplit(text)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        raise ConfigError(
+            f"{url!r} is not a hub URL",
+            hint="Give the hub's address, e.g. https://hub.example.com or http://127.0.0.1:8765.",
+        )
+    if scheme == "http" and not _is_local(parsed.hostname):
+        raise ConfigError(
+            "A hub reached over http must be on this machine's loopback",
+            hint="Use https:// for a hub on another machine, or http://127.0.0.1:<port> locally.",
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise ConfigError(
+            "A hub URL cannot carry a username or password",
+            hint="Give the hub's address alone; the token is kept in the secret store.",
+        )
+    if parsed.query or parsed.fragment:
+        raise ConfigError(
+            "A hub URL cannot have a query or fragment",
+            hint="Give the hub's address alone, e.g. https://hub.example.com.",
+        )
+    return text.rstrip("/")
+
+
+def token_ref(name: str) -> SecretRef:
+    """Where a hub's token is kept in the secret store."""
+    return SecretRef.of("hubs", name, "token")
+
+
+async def find_hub(db: DBManager, name: str) -> RemoteHub | None:
+    """The hub connection called `name`, if one is stored."""
+    found = await db.list_records(RemoteHub, RecordQuery(where={"name": name}, limit=1))
+    return found[0] if found else None
+
+
+async def list_hubs(db: DBManager) -> list[RemoteHub]:
+    """Every hub connection stored, by name."""
+    return sorted(await db.list_records(RemoteHub, RecordQuery()), key=lambda hub: hub.name)
+
+
+async def save_hub(db: DBManager, hub: RemoteHub) -> RemoteHub:
+    """Store `hub`, replacing a connection with the same name (keeping its id)."""
+    existing = await find_hub(db, hub.name)
+    if existing is not None:
+        hub = hub.model_copy(update={"id": existing.id})
+    return await db.upsert_record(hub)
+
+
+async def delete_hub(db: DBManager, name: str) -> bool:
+    """Forget the hub connection called `name`. Returns whether there was one."""
+    existing = await find_hub(db, name)
+    if existing is None:
+        return False
+    return await db.delete_record(RemoteHub, existing.id)
+
+
+def default_hub_name(url: str) -> str:
+    """A name for a hub when `udl login` is not given one: its host."""
+    host = urlsplit(url).hostname or "hub"
+    cleaned = "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in host)
+    cleaned = cleaned.lstrip("._-") or "hub"
+    return cleaned[:100]
+
+
+def _error_from_response(response: httpx.Response, hub_name: str) -> UDLError:
+    """The UDLError a hub's error answer means, or a plain one naming the hub."""
+    try:
+        info = ErrorInfo.model_validate_json(response.text)
+    except ValidationError:
+        detail = response.text[:500]
+        return UDLError(
+            f"Hub {hub_name!r} refused the request ({response.status_code}): {detail}",
+            hint="Check that the hub and udl are the same version, and that the token is valid.",
+        )
+    return error_from_info(info)
+
+
+class _Parameter(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str | None = None
+    in_: str | None = Field(default=None, alias="in")
+
+
+class _PathOperation(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    operation_id: str | None = Field(default=None, alias="operationId")
+    parameters: list[_Parameter] = []
+    request_body: object | None = Field(default=None, alias="requestBody")
+
+
+class _OpenAPI(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    paths: dict[str, dict[str, object]] = {}
+
+
+class RemoteHubOperations:
+    """The hub's workspace operations over a RemoteService, as run_hub expects."""
+
+    def __init__(self, remote: RemoteService) -> None:
+        self.remote = remote
+
+    async def call(self, name: str, request: Any) -> Any:
+        return await self.remote.call(name, request)
+
+    def __getattr__(self, name: str) -> Callable[..., Awaitable[Any]]:
+        from udl.hub.operations import hub_operations
+
+        if name not in hub_operations():
+            raise AttributeError(name)
+
+        async def method(request: Any = None) -> Any:
+            return await self.remote.call(name, {} if request is None else request)
+
+        return method
+
+
+class RemoteService:
+    """The same `call(operation, request)` as UDLService, over a hub's API with its stored
+    token. It talks only to the hub's stored address, never follows a redirect, and reports an
+    error the hub answers with as the same UDLError the local service raises."""
+
+    def __init__(
+        self,
+        hub: RemoteHub,
+        token: SecretStr | str,
+        *,
+        workspace: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        client: httpx.AsyncClient | None = None,
+        operations: OperationRegistry | None = None,
+    ) -> None:
+        self.hub = hub
+        self.name = hub.name
+        self.url = validate_hub_url(hub.url)
+        self.token = token if isinstance(token, SecretStr) else SecretStr(token)
+        self.workspace = workspace
+        self._operations = operations
+        self._client = client
+        self._owns_client = client is None
+        self._transport = transport
+        self._openapi: _OpenAPI | None = None
+
+    def _make_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                transport=self._transport,
+                follow_redirects=False,
+                timeout=httpx.Timeout(30.0),
+            )
+        return self._client
+
+    async def __aenter__(self) -> RemoteService:
+        self._make_client()
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        await self.close()
+
+    async def close(self) -> None:
+        if self._owns_client and self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {self.token.get_secret_value()}"}
+        if self.workspace is not None:
+            headers["X-UDL-Workspace"] = self.workspace
+        return headers
+
+    def _request_headers(self, *, auth: bool) -> dict[str, str]:
+        if auth:
+            return self._headers()
+        return {} if self.workspace is None else {"X-UDL-Workspace": self.workspace}
+
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str | list[str]] | None = None,
+        json_body: Any = None,
+        auth: bool = True,
+    ) -> httpx.Response:
+        client = self._make_client()
+        url = f"{self.url}{path}"
+        try:
+            response = await client.request(
+                method,
+                url,
+                params=params,
+                json=json_body,
+                headers=self._request_headers(auth=auth),
+                follow_redirects=False,
+            )
+        except httpx.HTTPError as e:
+            raise UDLError(
+                f"Could not reach hub {self.name!r} at {self.url}: {e}",
+                hint="Check that the hub is running and that the address is right.",
+            ) from e
+        if 300 <= response.status_code < 400:
+            location = response.headers.get("location", "another address")
+            raise UDLError(
+                f"Hub {self.name!r} redirected the request to {location}; udl does not follow "
+                "redirects with a token",
+                hint="Log in to the hub's real address (https://... or a loopback address).",
+            )
+        return response
+
+    async def _schema(self) -> _OpenAPI:
+        if self._openapi is not None:
+            return self._openapi
+        response = await self._send("GET", "/openapi.json", auth=False)
+        if response.status_code in (401, 403):
+            response = await self._send("GET", "/openapi.json")
+        if response.status_code != 200:
+            raise UDLError(
+                f"Hub {self.name!r} did not answer its API description "
+                f"({response.status_code}); is it a udl hub?",
+                hint="Check the hub's address and version.",
+            )
+        try:
+            document = _OpenAPI.model_validate_json(response.text)
+        except ValidationError as e:
+            raise UDLError(
+                f"Hub {self.name!r} did not answer a readable API description",
+                hint="Check the hub's address and version.",
+            ) from e
+        self._openapi = document
+        return document
+
+    def _local_registry(self) -> OperationRegistry:
+        if self._operations is None:
+            self._operations = OperationRegistry(operations().values())
+        return self._operations
+
+    def _operation(self, name: str) -> Operation:
+        registry = self._local_registry()
+        if name in registry:
+            return registry.get(name)
+        from udl.hub.operations import hub_operations
+
+        hub_ops = hub_operations()
+        if name in hub_ops:
+            return hub_ops[name]
+        raise DoesNotExist(f"No operation called {name!r}")
+
+    @property
+    def operations(self) -> OperationRegistry:
+        """The operations this udl's interfaces offer (for MCP and generated commands)."""
+        return self._local_registry()
+
+    @property
+    def hub_operations(self) -> RemoteHubOperations:
+        return RemoteHubOperations(self)
+
+    async def _route(self, name: str) -> tuple[str, str, _PathOperation]:
+        document = await self._schema()
+        for path, methods in document.paths.items():
+            for method, details in methods.items():
+                if not isinstance(details, dict):
+                    continue
+                try:
+                    operation = _PathOperation.model_validate(details)
+                except ValidationError:
+                    continue
+                if operation.operation_id == name:
+                    return path, method.upper(), operation
+        raise UDLError(
+            f"Hub {self.name!r} does not have the {name!r} operation",
+            hint="Upgrade the hub or udl so both have the same operations.",
+        )
+
+    async def call(self, name: str, request: Any) -> Any:
+        """Run `name` on the hub with `request`, as UDLService.call does."""
+        op = self._operation(name)
+        if op.hints.local:
+            raise NotAllowed(
+                f"The {name!r} operation is local: it needs the machine running udl, "
+                f"so it is not sent to hub {self.name!r}",
+                hint="Run it on the machine that runs udl, without --hub.",
+            )
+        if isinstance(request, Mapping):
+            request_model = op.request.model_validate(request)
+        elif isinstance(request, op.request):
+            request_model = request
+        elif hasattr(request, "model_dump"):
+            dumped: object = request.model_dump(mode="json")
+            request_model = op.request.model_validate(dumped)
+        else:
+            raise TypeError(
+                f"The {name} operation takes a {op.request.__name__}, "
+                f"not a {type(request).__name__}"
+            )
+        # Validate through the local request model first, as UDLService does.
+        data: dict[str, object] = request_model.model_dump(mode="json", by_alias=True)
+        path, method, details = await self._route(name)
+        in_path = re.findall(r"{(\w+)}", path)
+        path_names = [
+            p.name for p in details.parameters if p.in_ == "path" and p.name is not None
+        ] or in_path
+        query_names = [
+            p.name for p in details.parameters if p.in_ == "query" and p.name is not None
+        ]
+        consumed: set[str] = set()
+        rendered = path
+        for param in in_path:
+            field = param if param in data else _PATH_FIELD_ALIASES.get(param)
+            if field is None or field not in data:
+                candidates = [
+                    field_name
+                    for field_name in data
+                    if field_name not in consumed
+                    and field_name not in query_names
+                    and field_name not in path_names
+                ]
+                if len(candidates) == 1:
+                    field = candidates[0]
+            if field is None or field not in data or data[field] is None:
+                raise UDLError(
+                    f"Hub {self.name!r} needs {param!r} for {name!r}, and it was not given"
+                )
+            consumed.add(field)
+            rendered = rendered.replace("{" + param + "}", quote(str(data[field]), safe=""))
+        params: dict[str, str | list[str]] = {}
+        for param in query_names:
+            if param not in data or data[param] is None:
+                continue
+            consumed.add(param)
+            value = data[param]
+            if isinstance(value, list):
+                params[param] = [
+                    _query_text(item) for item in _LIST_OF_OBJECTS.validate_python(value)
+                ]
+            else:
+                params[param] = _query_text(value)
+        body: dict[str, object] | None = None
+        if details.request_body is not None:
+            body = {key: value for key, value in data.items() if key not in consumed}
+        response = await self._send(
+            method,
+            rendered,
+            params=params or None,
+            json_body=body,
+        )
+        if response.status_code >= 400:
+            error = _error_from_response(response, self.name)
+            if isinstance(error, Unauthorized):
+                raise Unauthorized(
+                    error.message,
+                    hint=(f"Run `udl login {self.url} --name {self.name}` to store a valid token."),
+                )
+            raise error
+        try:
+            return op.response.model_validate_json(response.text)
+        except ValidationError as e:
+            raise UDLError(
+                f"Hub {self.name!r} answered {name!r} with something udl did not expect: {e}",
+                hint="Check that the hub and udl are the same version.",
+            ) from e
+
+    def __getattr__(self, name: str) -> Callable[..., Awaitable[Any]]:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        alias = {"probe": "probe_url"}.get(name, name)
+        try:
+            self._operation(alias)
+        except DoesNotExist:
+            raise AttributeError(name) from None
+
+        async def method(*args: Any, **kwargs: Any) -> Any:
+            kwargs.pop("on_event", None)
+            request = kwargs.pop("request", args[0] if args else None)
+            if request is None:
+                request = {}
+            return await self.call(alias, request)
+
+        return method
+
+
+@asynccontextmanager
+async def open_remote(
+    settings: Any,
+    make_service: Callable[[Any], Any],
+    name: str,
+    workspace: str | None = None,
+) -> AsyncGenerator[RemoteService]:
+    """Open the logged-in hub called `name`: its record and token from this udl's database and
+    secret store, then a RemoteService ready to call its operations."""
+    local = make_service(settings)
+    await local.db.connect()
+    try:
+        hub = await find_hub(local.db, name)
+        if hub is None:
+            raise DoesNotExist(
+                f"No hub named {name!r} is logged in",
+                hint=f"Run `udl login <hub-url> --name {name}` to log in.",
+            )
+        token = await local.secrets.get(token_ref(name))
+        if token is None:
+            raise DoesNotExist(
+                f"The token for hub {name!r} is not in the secret store",
+                hint=f"Run `udl login {hub.url} --name {name}` to store it again.",
+            )
+        local_operations = local.operations
+    finally:
+        await local.db.close()
+    remote = RemoteService(hub, token, workspace=workspace, operations=local_operations)
+    async with remote:
+        yield remote
+
+
+def _query_text(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return str(value)

@@ -449,6 +449,13 @@ class BrowserSettings(_Frozen):
     profile_dir: ExpandedPath = Field(default_factory=browser_profile_dir)
 
 
+class CLISettings(_Frozen):
+    """The [cli] table: what the command line does by default."""
+
+    hub: str | None = None
+    """The hub `udl` talks to (by default, the local udl; see `udl login`)."""
+
+
 # The config file Settings() reads; Settings.load() sets it.
 _config_file: ContextVar[Path | None] = ContextVar("udl_config_file", default=None)
 # Whether the settings being built are the defaults only, with no UDL_* variable read.
@@ -492,6 +499,7 @@ class Settings(BaseSettings):
     hub: "HubSettings" = Field(default_factory=_default_hub_settings)  # noqa: UP037
     api: APISettings = Field(default_factory=APISettings)
     browser: BrowserSettings = Field(default_factory=BrowserSettings)
+    cli: CLISettings = Field(default_factory=CLISettings)
     secrets: SecretsSettings = Field(default_factory=SecretsSettings)
     automations: AutomationsSettings = Field(default_factory=AutomationsSettings)
     ai: AISettings = Field(default_factory=AISettings)
