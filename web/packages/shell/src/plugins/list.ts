@@ -91,3 +91,17 @@ export async function loadPlugins(
 		registerPlugins([]);
 	}
 }
+
+/** The one plugin-list request the page starts (in `main.tsx`), shared with `landing()` so a
+ * signed-in person waits for the same answer instead of asking udl a second time. */
+let loading: Promise<void> | null = null;
+
+export function loadPluginsOnce(): Promise<void> {
+	loading ??= loadPlugins();
+	return loading;
+}
+
+/** Forget the shared request (tests, which serve a different list in each case). */
+export function forgetPluginsList(): void {
+	loading = null;
+}

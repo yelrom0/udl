@@ -13,6 +13,8 @@
 import { createFileRoute, useParams } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { Placeholder } from "../../../components/Placeholder";
+import { mayReadPlugin } from "../../../people/nav";
+import { usePeople } from "../../../people/store";
 import type { Importer } from "../../../plugins/load";
 import { panelKey } from "../../../plugins/panels";
 import type { Registry } from "../../../plugins/registry";
@@ -54,6 +56,10 @@ export function PanelWindowView({
 	// (The manifests, so this window draws again once udl's list has answered.)
 	const manifests = usePlugins();
 	const loaded = usePluginsLoaded();
+	const viewer = usePeople((people) => people.viewer);
+	const hubAdmin = usePeople((people) => people.hubAdmin);
+	const reads = usePeople((people) => people.reads);
+	const isPerson = viewer === "person";
 	const [panel] = registry.point("panels").at(key);
 
 	// (The window's own title, so the task switcher says what it is.)
@@ -63,16 +69,23 @@ export function PanelWindowView({
 		}
 	}, [panel?.title]);
 
-	if (panel === undefined) {
+	if (panel === undefined && !loaded) {
 		// (Before the list has answered, this window does not yet know whether the plugin exists:
 		// a reload, a direct link, and the window `popOut` opens all start here.)
-		if (!loaded) {
-			return (
-				<main className="flex h-screen items-center justify-center">
-					<output className="loading loading-spinner" aria-label="Loading the panel" />
-				</main>
-			);
-		}
+		return (
+			<main className="flex h-screen items-center justify-center">
+				<output className="loading loading-spinner" aria-label="Loading the panel" />
+			</main>
+		);
+	}
+	if (!mayReadPlugin(plugin, manifests, reads, hubAdmin, isPerson)) {
+		return (
+			<main className="flex h-screen items-center justify-center p-4">
+				<p>Your role doesn't include this page.</p>
+			</main>
+		);
+	}
+	if (panel === undefined) {
 		const known = manifests.find((manifest) => manifest.name === plugin);
 		return (
 			<main className="flex h-screen flex-col p-4">
