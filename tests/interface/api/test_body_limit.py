@@ -315,7 +315,10 @@ def _rss_mb() -> int:
     raise AssertionError("VmRSS is missing")
 
 
-async def _peak_rss_during(call: Callable[[], Awaitable[None]]) -> int:
+async def _peak_rss_during(call: Callable[[], Awaitable[None]]) -> int | None:
+    if not _HAS_PROC:
+        await call()
+        return None
     before = _rss_mb()
     peak = before
     stop = asyncio.Event()
@@ -460,7 +463,6 @@ async def test_the_shared_count_is_released_when_a_request_ends_in_every_way() -
     assert middleware.held_bytes == 0
 
 
-@pytest.mark.skipif(not _HAS_PROC, reason="needs /proc/self/status for the RSS upper bound")
 async def test_a_hundred_large_bodies_at_once_stay_under_the_cap_and_small_ones_still_pass() -> (
     None
 ):
@@ -531,7 +533,7 @@ async def test_a_hundred_large_bodies_at_once_stay_under_the_cap_and_small_ones_
     assert peak_held >= BODY_MEMORY_CAP - BODY_LIMIT_OTHER, (
         f"only {peak_held} bytes were held; the 64 MB cap should be reached"
     )
-    if _HAS_PROC:
+    if rise is not None:
         assert rise < 80, f"memory rose by {rise} MB"
     assert statuses.count(200) == 16, statuses.count(200)
     assert statuses.count(503) == 84
@@ -658,7 +660,8 @@ async def test_a_large_body_does_not_make_udl_keep_more_than_the_limit(
         outcome.extend([status, read])
 
     rise = await _peak_rss_during(send_big)
-    assert rise < 10, f"memory rose by {rise} MB"
+    if rise is not None:
+        assert rise < 10, f"memory rose by {rise} MB"
     assert outcome[0] == 413
     assert outcome[1] == limit // CHUNK + 1
 
