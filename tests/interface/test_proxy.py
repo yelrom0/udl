@@ -46,6 +46,7 @@ from udl.interfaces.api import serve
 from udl.interfaces.api.app import create_app
 from udl.interfaces.proxy import ForwardedHeaders, client_from_forwarded, parse_networks
 from udl.interfaces.web.sessions import check_write_origin
+from udl.people.records import User, UserStatus
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
 
@@ -98,7 +99,10 @@ async def client_for(
         async with hub_manager(hub_settings, plugins) as hub:
             await hub.upsert_record(Workspace(name="a"))
         settings = settings.model_copy(update={"hub": hub_settings})
-    harness = Harness(tmp_path, api=settings.api, hub=hub_settings, web=settings.web)
+    api = settings.api
+    if hub_settings.enabled and api.api_key is None:
+        api = api.model_copy(update={"api_key": SecretStr("s3cret")})
+    harness = Harness(tmp_path, api=api, hub=hub_settings, web=settings.web)
     harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)
     if whoami:
@@ -116,6 +120,8 @@ async def client_for(
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
     ):
+        if api.api_key is not None:
+            client.headers["X-API-Key"] = api.api_key.get_secret_value()
         yield client
 
 
@@ -830,3 +836,54 @@ def test_real_granian_does_not_believe_forwarded_headers_without_trusted_proxies
 
     assert response.status_code == 200, response.text
     assert response.json() == {"client": "127.0.0.1", "scheme": "http"}
+
+
+def _seed_hub_user(
+    tmp_path: Path, settings: Settings, handle: str, *, admin: bool, active: bool
+) -> None:
+    found = registry()
+    found.register(DATABASES, SQLitePlugin)
+
+    async def seed() -> None:
+        async with hub_manager(settings.hub, found) as hub:
+            await hub.upsert_record(
+                User(
+                    handle=handle,
+                    display_name=handle.title(),
+                    email=f"{handle}@example.com",
+                    status=UserStatus.ACTIVE if active else UserStatus.DISABLED,
+                    hub_admin=admin,
+                )
+            )
+
+    asyncio.run(seed())
+
+
+def test_serve_allows_a_public_hub_with_an_active_hub_admin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(serve, "Granian", FakeGranian)
+    settings = Settings(hub=initialized_hub(tmp_path, public_url="https://hub.example.com"))
+    _seed_hub_user(tmp_path, settings, "admin", admin=True, active=True)
+    serve.serve(settings)
+
+
+def test_serve_refuses_a_public_hub_with_only_a_disabled_admin(
+    tmp_path: Path,
+) -> None:
+    settings = Settings(hub=initialized_hub(tmp_path, public_url="https://hub.example.com"))
+    _seed_hub_user(tmp_path, settings, "admin", admin=True, active=False)
+    with pytest.raises(ConfigError, match=r"api\.api_key"):
+        serve.serve(settings)
+
+
+def test_serve_does_not_warn_that_a_hub_lets_anyone_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(serve, "Granian", FakeGranian)
+    settings = Settings(
+        hub=initialized_hub(tmp_path, public_url="http://127.0.0.1:8765"),
+        api=APISettings(host="0.0.0.0"),  # noqa: S104
+    )
+    serve.serve(settings)
+    assert "anyone who can reach it can download with it" not in caplog.text

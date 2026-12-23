@@ -31,7 +31,8 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from udl.clock import Clock, SystemClock
 from udl.db.records import Name
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError
-from udl.interfaces.security import AGENT_PREFIX, Principal, PrincipalKind
+from udl.interfaces.security import AGENT_PREFIX
+from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.chat import chat_secret_ref
@@ -302,12 +303,23 @@ class OrchTokens:
                 log.info("ended the chat %s: untouched since %s", chat.id, chat.updated_at)
                 return None
             log.info("a call with the chat %s's token, for %s", chat.id, chat.owner)
-            return Principal(kind=PrincipalKind.CHAT, name=kept.owner, chat=kept.chat)
+            return Principal(
+                kind=PrincipalKind.CHAT,
+                name=kept.owner,
+                chat=kept.chat,
+                credential=str(kept.id),
+            )
         agent = await self._agents.agent(found.agent)
         if agent is None:
             return None  # (the agent is gone: its token goes with it)
         await self._tokens.touch(found)
-        return Principal(kind=PrincipalKind.AGENT, name=agent.name, role=str(agent.role))
+        return Principal(
+            kind=PrincipalKind.AGENT,
+            name=agent.name,
+            role=str(agent.role),
+            on_behalf_of=OWNER,
+            credential=str(found.id),
+        )
 
     async def issue(self, agent: str, token: str) -> AgentToken:
         """Keep `token`'s hash for `agent`, replacing any it had (rotating)."""
@@ -317,7 +329,7 @@ class OrchTokens:
 def tokens_for(service: UDLService) -> OrchTokens:
     """The book of the agents on `service`'s database (and of the chats', 27.11: its `chat_idle`
     comes from the app's settings)."""
-    return OrchTokens(AppRecords(service.db), service=service)
+    return OrchTokens(AppRecords(service.db), service=service, clock=service.clock)
 
 
 async def issue_token(service: UDLService, agent: str) -> str:

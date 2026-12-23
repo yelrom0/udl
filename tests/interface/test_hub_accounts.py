@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 # Package Imports
 import httpx
 import pytest
+from pydantic import SecretStr
 
 # Local Imports
 from support.accounts import Fakes
@@ -30,7 +31,7 @@ from support.clock import FakeClock
 from support.engine import registry, settings
 from support.integrations import fake_integration, http_to
 from support.oauth import BASE, FakeAuthorizationServer
-from udl.config import AutomationsSettings, WebSettings
+from udl.config import APISettings, AutomationsSettings, WebSettings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
@@ -67,6 +68,7 @@ def hub_config(
 ) -> Any:
     fields: dict[str, Any] = {
         "hub": hub_settings(tmp_path, public_url=hub_public_url),
+        "api": APISettings(api_key=SecretStr("s3cret")),
         "automations": AutomationsSettings(
             enabled=False, scripts_dir=tmp_path / "scripts", timezone="UTC"
         ),
@@ -134,6 +136,7 @@ class Hub:
             made.router.lifespan_context(made),
             httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
         ):
+            client.headers["X-API-Key"] = "s3cret"
             yield client
 
     async def accounts(self, workspace: str) -> list[Account]:

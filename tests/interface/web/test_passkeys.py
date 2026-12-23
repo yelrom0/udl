@@ -198,6 +198,54 @@ async def test_sign_in_options_and_verify_sign_in_with_a_passkey(tmp_path: Path)
     assert sites.status_code == 200
 
 
+async def test_passkey_sign_in_without_people_sessions_refuses_before_spending_the_challenge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = authenticator()
+
+    def no_person_sessions(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("udl.interfaces.api.app.PersonSessions", no_person_sessions)
+    harness = Harness(
+        tmp_path,
+        api=APISettings(api_key=SecretStr(KEY)),
+        hub=hub_settings(),
+        web=WebSettings(enabled=True),
+    )
+    app = create_app(harness.settings, make_service=harness.service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
+    ):
+        hub = app.state.workspace_services.hub
+        await hub.upsert_record(Workspace(name="default"))
+        await hub.upsert_record(User(handle="alice", status=UserStatus.ACTIVE, hub_admin=True))
+        registered = await register(client, auth)
+        assert registered.status_code == 200, registered.text
+        options = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
+        assert options.status_code == 200, options.text
+        passkeys = app.state.passkeys
+        challenges_before = len(passkeys._sign_in)
+        credential = auth.authenticate(options.json())
+        before = (await hub.list_records(PasskeyCredential, RecordQuery(where={"user": "alice"})))[
+            0
+        ]
+        refused = await client.post(
+            "/auth/passkeys/sign-in/verify",
+            json={"credential": credential},
+        )
+        after = (await hub.list_records(PasskeyCredential, RecordQuery(where={"user": "alice"})))[0]
+        challenges_after = len(passkeys._sign_in)
+
+    assert refused.status_code == 403, refused.text
+    assert "no people sessions" in refused.text.lower()
+    assert challenges_before == 1
+    assert challenges_after == 1
+    assert after.sign_count == before.sign_count
+
+
 async def test_sign_in_without_a_user_offers_any_passkey(tmp_path: Path) -> None:
     auth = authenticator()
     async with hub_client(tmp_path) as (client, _):
