@@ -264,9 +264,9 @@ class OrchTokens:
             self._idle = timedelta(hours=hours)
         return self._idle
 
-    async def principal_for(self, token: str) -> Principal | None:
+    async def principal_for(self, token: str, *, touch: bool = True) -> Principal | None:
         """Who the token belongs to, or None when no token has that hash (it was rotated, or udl
-        never issued it). Using one notes when it was last used.
+        never issued it). Using one notes when it was last used (unless `touch` is False).
 
         A chat's token (27.11) is its own chat and nothing else: it is the person the chat is,
         and the chat it is for."""
@@ -312,7 +312,8 @@ class OrchTokens:
         agent = await self._agents.agent(found.agent)
         if agent is None:
             return None  # (the agent is gone: its token goes with it)
-        await self._tokens.touch(found)
+        if touch:
+            await self._tokens.touch(found)
         return Principal(
             kind=PrincipalKind.AGENT,
             name=agent.name,

@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from types import ModuleType
-from typing import Any, ClassVar, Final
+from typing import Annotated, Any, ClassVar, Final
 
 # Package Imports
 import httpx
@@ -47,6 +47,7 @@ from udl.plugins.downloaders.base import (
     ProbeContext,
     ProbeResult,
     ProgressSink,
+    Raw,
     cookie_header,
     run_blocking,
     template_parts,
@@ -94,7 +95,7 @@ class GalleryDlOptions(DownloaderOptions):
     timeout: PositiveFloat = 30.0
     # gallery-dl config (as in its config.json), applied over what udl sets, e.g.
     # {"extractor": {"twitter": {"videos": false}}}.
-    config: dict[str, JsonValue] = Field(default_factory=dict[str, JsonValue])
+    config: Annotated[dict[str, JsonValue], Raw()] = Field(default_factory=dict[str, JsonValue])
 
 
 def gallerydl_format(template: str) -> tuple[list[str], str]:
