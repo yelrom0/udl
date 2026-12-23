@@ -18,7 +18,9 @@ database, and a newer one is refused. A change to the documents needs SCHEMA_VER
 a step that brings older documents up to date. Independently of the version, when an indexed
 field is new to a kind, older documents that lack it are filled from the model before the unique
 indexes are made (the filled_fields collection remembers which fields have been filled, so the
-look runs once per new field).
+look runs once per new field). A document that an older udl writes after a field was noted as
+filled isn't filled again, as with a new column in the SQL databases; all udls on one database
+should be the same version.
 
 pymongo is imported when it is used, so udl starts (and `udl plugins list` says what is missing)
 without it.
