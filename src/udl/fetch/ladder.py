@@ -298,6 +298,11 @@ class Tab(Protocol):
         """The page as it is now (it may have changed by itself: a check that cleared)."""
         ...
 
+    async def settled(self, *, wait_for: str | None) -> Snapshot:
+        """Wait as `goto` does for the page to have loaded, then look at it; its Snapshot says
+        when `wait_for` never came."""
+        ...
+
 
 class Tabs(Protocol):
     """Where the browser rung gets its tabs: udl's browser on its profile."""
@@ -629,6 +634,12 @@ class Fetcher:
                     cancel.check()
                     await self.clock.sleep(LOOK_EVERY)
                     seen = _read(url, await tab.look(), Via.BROWSER)
+                    if not isinstance(seen, _Check):
+                        seen = _read(
+                            url,
+                            await tab.settled(wait_for=options.wait_for),
+                            Via.BROWSER,
+                        )
                 return seen
         finally:
             self.jar.forget(url.value)  # (what the browser set is what plain requests send next)
