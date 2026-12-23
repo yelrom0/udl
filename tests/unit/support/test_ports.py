@@ -10,6 +10,7 @@ can take it before the server binds it.
 
 # System Imports
 import json
+import os
 import re
 import socket
 import subprocess
@@ -46,8 +47,12 @@ ALLOWED_BINDS: dict[tuple[str, str], str] = {
 }
 
 
+def test_the_lock_folder_is_this_user_s_own() -> None:
+    assert ports.LOCK_DIR.name == f"udl-test-ports-{os.getuid()}"
+
+
 def test_a_port_is_below_the_kernel_range(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(ports, "_LOCK_DIR", tmp_path / "locks")
+    monkeypatch.setattr(ports, "LOCK_DIR", tmp_path / "locks")
     start = DEFAULT_RANGE_START
     if RANGE_FILE.exists():
         start = int(RANGE_FILE.read_text().split()[0])
@@ -60,7 +65,7 @@ def test_a_port_is_below_the_kernel_range(monkeypatch: pytest.MonkeyPatch, tmp_p
 def test_without_the_range_file_it_uses_the_default_range(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(ports, "_LOCK_DIR", tmp_path / "locks")
+    monkeypatch.setattr(ports, "LOCK_DIR", tmp_path / "locks")
     monkeypatch.setattr(ports, "_RANGE_FILE", tmp_path / "no-such-range-file")
 
     port = ports.free_port()
@@ -74,7 +79,7 @@ def test_two_processes_asking_200_times_never_get_the_same_port(tmp_path: Path) 
         "import json, sys\n"
         "from pathlib import Path\n"
         "from support import ports\n"
-        "ports._LOCK_DIR = Path(sys.argv[1])\n"
+        "ports.LOCK_DIR = Path(sys.argv[1])\n"
         "print(json.dumps([ports.free_port() for _ in range(200)]), flush=True)\n"
         "sys.stdin.read()\n"
     )
@@ -114,7 +119,7 @@ def test_a_port_in_use_is_skipped(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     range_file.write_text("21002 21010\n")
     monkeypatch.setattr(ports, "_LOWEST", 21000)
     monkeypatch.setattr(ports, "_RANGE_FILE", range_file)
-    monkeypatch.setattr(ports, "_LOCK_DIR", tmp_path / "locks")
+    monkeypatch.setattr(ports, "LOCK_DIR", tmp_path / "locks")
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 21000))
 
@@ -130,7 +135,7 @@ def test_the_same_port_is_never_given_twice_in_one_process(
     range_file.write_text("24002 24010\n")
     monkeypatch.setattr(ports, "_LOWEST", 24000)
     monkeypatch.setattr(ports, "_RANGE_FILE", range_file)
-    monkeypatch.setattr(ports, "_LOCK_DIR", tmp_path / "locks")
+    monkeypatch.setattr(ports, "LOCK_DIR", tmp_path / "locks")
 
     first = ports.free_port()
     second = ports.free_port()
@@ -150,7 +155,7 @@ def test_a_lock_of_a_process_that_ended_is_free_again(
         "from support import ports\n"
         "ports._LOWEST = 22000\n"
         "ports._RANGE_FILE = Path(sys.argv[1])\n"
-        "ports._LOCK_DIR = Path(sys.argv[2])\n"
+        "ports.LOCK_DIR = Path(sys.argv[2])\n"
         "print(ports.free_port())\n"
     )
     env = {"PYTHONPATH": str(TESTS_DIR), "PATH": "/usr/bin:/bin"}
@@ -166,7 +171,7 @@ def test_a_lock_of_a_process_that_ended_is_free_again(
     child_port = int(finished.stdout.strip())
     monkeypatch.setattr(ports, "_LOWEST", 22000)
     monkeypatch.setattr(ports, "_RANGE_FILE", range_file)
-    monkeypatch.setattr(ports, "_LOCK_DIR", locks)
+    monkeypatch.setattr(ports, "LOCK_DIR", locks)
 
     assert ports.free_port() == child_port
 
@@ -176,7 +181,7 @@ def test_none_left_is_an_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     range_file.write_text("25001 25010\n")
     monkeypatch.setattr(ports, "_LOWEST", 25000)
     monkeypatch.setattr(ports, "_RANGE_FILE", range_file)
-    monkeypatch.setattr(ports, "_LOCK_DIR", tmp_path / "locks")
+    monkeypatch.setattr(ports, "LOCK_DIR", tmp_path / "locks")
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 25000))
 

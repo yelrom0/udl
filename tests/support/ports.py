@@ -20,7 +20,7 @@ from typing import Final
 _LOWEST: Final[int] = 20000
 _DEFAULT_RANGE_START: Final[int] = 32768
 _RANGE_FILE: Final[Path] = Path("/proc/sys/net/ipv4/ip_local_port_range")
-_LOCK_DIR: Final[Path] = Path(tempfile.gettempdir()) / "udl-test-ports"
+LOCK_DIR: Final[Path] = Path(tempfile.gettempdir()) / f"udl-test-ports-{os.getuid()}"
 
 # The open lock files (the flock stays held while the descriptor is open, until this process
 # ends); a port in here is never given again in this process.
@@ -47,7 +47,7 @@ def _can_bind(port: int) -> bool:
 
 def _try_lock(port: int) -> int | None:
     """The open descriptor holding the port's lock, or None if another process holds it."""
-    path = _LOCK_DIR / str(port)
+    path = LOCK_DIR / str(port)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -63,7 +63,7 @@ def free_port() -> int:
     It checks that the port can be bound now and holds a lock file for it (in a folder under the
     temp dir) for as long as this process runs. Raises RuntimeError when none is left."""
     start = _range_start()
-    _LOCK_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    LOCK_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     for port in range(_LOWEST, start):
         if port in _HELD:
             continue
