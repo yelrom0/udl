@@ -2039,7 +2039,36 @@ class UDLService:
             store: str | None = self.secrets.name
         except UDLError:  # (it cannot be used here: list_plugins says why)
             store = None
-        return ConfigInfo(settings=_without_secrets(self.settings), secret_store=store)
+        shown = _without_secrets(self.settings)
+        if self.settings.hub.enabled and not await self._may_admin_hub():
+            from udl.hub.config import HubSettings
+
+            defaults = HubSettings()
+            hub = defaults.model_copy(
+                update={
+                    "enabled": self.settings.hub.enabled,
+                    "public_url": self.settings.hub.public_url,
+                }
+            )
+            shown = shown.model_copy(update={"hub": hub})
+        return ConfigInfo(settings=shown, secret_store=store)
+
+    async def _may_admin_hub(self) -> bool:
+        """Whether the current caller may see and change the hub's own settings (`hub.admin`)."""
+        who = current_principal.get()
+        if who is None:
+            return True
+        from udl.people.grants import statements_for
+        from udl.people.policy import evaluate
+
+        statements = await statements_for(
+            who,
+            self.workspace,
+            hub=self.hub_db,
+            db=self.db,
+            registry=self.registry,
+        )
+        return evaluate(statements, "hub.admin", "hub").allowed
 
 
 async def _suggestions(
