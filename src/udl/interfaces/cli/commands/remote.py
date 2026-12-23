@@ -60,7 +60,7 @@ class _DeviceToken(BaseModel):
     access_token: str = Field(min_length=1)
 
 
-def _effective_port(parts: SplitResult) -> int | None:
+def _default_port(parts: SplitResult) -> int | None:
     if parts.scheme == "https":
         return 443
     if parts.scheme == "http":
@@ -77,7 +77,7 @@ def _same_origin(candidate: str, hub_url: str, hub_name: str, what: str) -> str:
             given.scheme in ("http", "https")
             and given.scheme == base.scheme
             and given.hostname == base.hostname
-            and (given.port or _effective_port(given)) == (base.port or _effective_port(base))
+            and (given.port or _default_port(given)) == (base.port or _default_port(base))
             and given.username is None
             and given.password is None
         )
