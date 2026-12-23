@@ -42,6 +42,7 @@ from udl.plugins.apps.orch.records import (
     AgentSession,
     Feature,
     FeatureRecords,
+    HostIssue,
     Project,
     ProjectMember,
     ProjectRecords,
@@ -218,6 +219,72 @@ async def test_a_guest_s_every_project_list_defaults_to_their_project(
                 await service.call(operation, {**request, "project": "other"})
     finally:
         current_principal.reset(token)
+
+
+async def test_a_guest_s_inbox_shows_only_visible_agents_and_hides_other_tasks(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    user = await add_guest(service, hub)
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    sessions = SessionRecords(records)
+    await agents.save_agent(Agent(name="mine", title="Mine", runner="fake", projects=["udl"]))
+    await agents.save_agent(
+        Agent(name="both", title="Both", runner="fake", projects=["udl", "other"])
+    )
+    await agents.save_agent(Agent(name="theirs", title="Theirs", runner="fake", projects=["other"]))
+    await sessions.save_session(
+        AgentSession(
+            agent="mine",
+            project="other",
+            task="1.1",
+            ref=SessionRef(runner="fake", id="o1", cwd="/", host="local"),
+            state=SessionState.RUNNING,
+        )
+    )
+    await sessions.save_session(
+        AgentSession(
+            agent="both",
+            project="udl",
+            task="26.1",
+            ref=SessionRef(runner="fake", id="u1", cwd="/", host="local"),
+            state=SessionState.RUNNING,
+        )
+    )
+    await records.save(HostIssue(host="jeff", issue="disk", detail="full"))
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        listed = await service.call("orch_list_agents", {})
+        assert isinstance(listed, Agents)
+        listed_names = [one.agent.name for one in listed.items]
+        inbox = await service.call("orch_inbox", {})
+        assert isinstance(inbox, Inbox)
+        assert [one.name for one in inbox.agents] == listed_names == ["both", "mine"]
+        by_name = {one.name: one for one in inbox.agents}
+        assert by_name["mine"].task is None
+        assert "1.1" not in by_name["mine"].line
+        assert by_name["both"].task == "26.1"
+        assert "26.1" in by_name["both"].line
+        assert inbox.hosts == []
+    finally:
+        current_principal.reset(token)
+    owner_token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+    try:
+        owner_inbox = await service.call("orch_inbox", {"project": "udl"})
+        assert isinstance(owner_inbox, Inbox)
+        assert [one.name for one in owner_inbox.agents] == ["both", "mine", "theirs"]
+        assert len(owner_inbox.hosts) == 1
+    finally:
+        current_principal.reset(owner_token)
 
 
 async def test_a_guest_s_agents_list_shows_only_agents_on_their_projects(

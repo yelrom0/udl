@@ -17,7 +17,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Collection, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
@@ -529,16 +529,33 @@ def _says(task: stored.Task, words: list[str]) -> bool:
     return all(word in haystack for word in words)
 
 
-async def _visible_projects_for(
-    service: PermissionService, projects: Sequence[stored.Project]
-) -> list[stored.Project]:
-    """The projects `projects` the caller may read (`orch.read`): a guest sees only their
-    projects, everybody else sees them all."""
+@dataclass(frozen=True)
+class _Visibility:
+    """What the current caller may read in orch: `full` when `orch.read` is held on the workspace,
+    else the caller's statements and the names of the projects they may read."""
+
+    full: bool
+    statements: tuple[Statement, ...]
+    projects: frozenset[str]
+
+    def reads(self, project: str) -> bool:
+        """Whether the caller may read `project` (`orch.read`)."""
+        return (
+            self.full
+            or evaluate(self.statements, "orch.read", f"project:{escape_glob(project)}").allowed
+        )
+
+
+async def _visibility_for(
+    service: PermissionService, projects: Sequence[stored.Project] | None = None
+) -> _Visibility:
+    """The current caller's orch visibility: full workspace read, or the projects they may read.
+    One read for every orch list and inbox, so they all see the same projects and agents."""
     from udl.people.grants import needs_permission_check, statements_for
 
     who = principals.current_principal.get()
     if who is None or not needs_permission_check(who):
-        return list(projects)
+        return _Visibility(True, (), frozenset())
     statements = await statements_for(
         who,
         service.workspace,
@@ -546,11 +563,25 @@ async def _visible_projects_for(
         db=service.db,
         registry=service.registry,
     )
-    return [
-        one
+    if evaluate(statements, "orch.read", WORKSPACE).allowed:
+        return _Visibility(True, statements, frozenset())
+    if projects is None:
+        projects = await stored.ProjectRecords(AppRecords(service.db)).projects()
+    visible = frozenset(
+        one.name
         for one in projects
         if evaluate(statements, "orch.read", f"project:{escape_glob(one.name)}").allowed
-    ]
+    )
+    return _Visibility(False, statements, visible)
+
+
+async def _visible_projects_for(
+    service: PermissionService, projects: Sequence[stored.Project]
+) -> list[stored.Project]:
+    """The projects `projects` the caller may read (`orch.read`): a guest sees only their
+    projects, everybody else sees them all."""
+    visibility = await _visibility_for(service, projects)
+    return [one for one in projects if visibility.reads(one.name)]
 
 
 def _redact_agent_list(
@@ -1522,28 +1553,10 @@ class Orch(AppPlugin[OrchSettings]):
         """Every agent, by name, with what it is doing, its queue and its session (the agents
         that work `project`, or the caller's projects; a guest sees only theirs)."""
         service = self._permission_service()
-        who = principals.current_principal.get()
-        full = True
-        statements: tuple[Statement, ...] = ()
-        if who is not None:
-            from udl.people.grants import needs_permission_check, statements_for
-
-            if needs_permission_check(who):
-                statements = await statements_for(
-                    who,
-                    service.workspace,
-                    hub=service.hub_db,
-                    db=service.db,
-                    registry=service.registry,
-                )
-                full = evaluate(statements, "orch.read", WORKSPACE).allowed
-        visible: set[str] = set()
-        if not full:
-            visible = {
-                one.name
-                for one in await stored.ProjectRecords(self.records).projects()
-                if evaluate(statements, "orch.read", f"project:{escape_glob(one.name)}").allowed
-            }
+        visibility = await _visibility_for(service)
+        full = visibility.full
+        statements = visibility.statements
+        visible = set(visibility.projects)
         found = await stored.AgentRecords(self.records).agents()
         if request.project is not None:
             found = [one for one in found if not one.projects or request.project in one.projects]
@@ -3307,6 +3320,7 @@ class Orch(AppPlugin[OrchSettings]):
         and newest first within them, actions now/after/later), so one call is what a person
         reads today in human-comms.md. It reads: nothing changes."""
         project = await self._project(request.project)
+        visibility = await _visibility_for(self._permission_service())
         merge = await self.merge_list(MergeListRequest(project=project), service=service)
         # (Only what is asked of the humans: a question a manager is asked waits on that agent,
         # not on a person. Blocking first, then newest first: what blocks an agent today is what
@@ -3322,7 +3336,7 @@ class Orch(AppPlugin[OrchSettings]):
             )
         ]
         to_do = await self.list_actions(ListActionsRequest(project=project))
-        agents = await self._agent_lines(self.service)
+        agents = await self._agent_lines(self.service, visibility)
         return Inbox(
             project=project,
             merge=merge,
@@ -3331,7 +3345,7 @@ class Orch(AppPlugin[OrchSettings]):
             questions=questions,
             actions=list(to_do.actions),
             agents=agents,
-            hosts=await self._host_lines(),
+            hosts=await self._host_lines() if visibility.full else [],
             updated_at=self.clock.now(),
         )
 
@@ -3402,10 +3416,14 @@ class Orch(AppPlugin[OrchSettings]):
             for host, kinds in sorted(by_host.items())
         ]
 
-    async def _agent_lines(self, service: UDLService | None = None) -> list[AgentLine]:
-        """What every agent is doing, by name: its role, its state from its session, the task it
-        is on (27.1's records and 27.7's sessions, derived — never stored), and what it has left
-        (27.15, the same line `orch_usage` gives)."""
+    async def _agent_lines(
+        self, service: UDLService | None, visibility: _Visibility
+    ) -> list[AgentLine]:
+        """What every visible agent is doing, by name: its role, its state from its session, the
+        task it is on (27.1's records and 27.7's sessions, derived — never stored), and what it
+        has left (27.15, the same line `orch_usage` gives). A caller without workspace `orch.read`
+        sees only the agents `list_agents` gives them, and no task on a project they may not
+        read."""
         agents = stored.AgentRecords(self.records)
         sessions = stored.SessionRecords(self.records)
         stored_agents = await agents.agents()
@@ -3426,8 +3444,17 @@ class Orch(AppPlugin[OrchSettings]):
         }
         lines: list[AgentLine] = []
         for stored_agent in stored_agents:
+            if (
+                not visibility.full
+                and stored_agent.projects
+                and not (visibility.projects & set(stored_agent.projects))
+            ):
+                continue
             current = await sessions.current(stored_agent.name)
             agent = as_shape(agents_shape.Agent, stored_agent)
+            task = current.task or None if current is not None else None
+            if task is not None and current is not None and not visibility.reads(current.project):
+                task = None
             line = AgentLine(
                 name=agent.name,
                 title=agent.title,
@@ -3437,7 +3464,7 @@ class Orch(AppPlugin[OrchSettings]):
                     offline=stored_agent.offline,
                     now=self.clock.now(),
                 ),
-                task=current.task or None if current is not None else None,
+                task=task,
                 since=current.updated_at if current is not None else None,
                 usage=(
                     ""
