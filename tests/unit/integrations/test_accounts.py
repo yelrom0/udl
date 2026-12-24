@@ -1037,7 +1037,7 @@ async def test_a_gone_account_is_not_found_listed_or_got(
     await service.db.delete_record(Account, account.id)  # (as another udl removes it)
     original = service.db.list_records
 
-    async def stale_list[K: Record](kind: type[K], query: RecordQuery) -> list[K]:
+    async def stale_list(kind: type[Record], query: RecordQuery) -> list[Record]:
         if kind is Account:
             return [account]  # (the list read before the other udl removed it)
         return await original(kind, query)
