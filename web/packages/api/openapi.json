@@ -1923,6 +1923,39 @@
         "pattern": "^[A-Za-z_:][\\w:.-]*$",
         "type": "string"
       },
+      "AuditSettings": {
+        "additionalProperties": false,
+        "description": "The [audit] table: what the audit log records and how long it keeps entries.",
+        "properties": {
+          "max_field": {
+            "default": 4096,
+            "exclusiveMinimum": 0.0,
+            "fileOnly": true,
+            "title": "Max Field",
+            "type": "integer"
+          },
+          "reads": {
+            "default": false,
+            "fileOnly": true,
+            "title": "Reads",
+            "type": "boolean"
+          },
+          "retention": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Duration-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "P5Y",
+            "fileOnly": true
+          }
+        },
+        "title": "AuditSettings",
+        "type": "object"
+      },
       "AuthSettings": {
         "additionalProperties": false,
         "description": "The [hub.auth] table: failed sign-in lockout (32.2).",
@@ -3991,6 +4024,7 @@
           "over_cap",
           "database_error",
           "duplicate_key",
+          "conflict",
           "download_error",
           "unsupported_url",
           "extraction_failed",
@@ -15782,6 +15816,9 @@
             },
             "title": "Apps",
             "type": "object"
+          },
+          "audit": {
+            "$ref": "#/components/schemas/AuditSettings"
           },
           "automations": {
             "$ref": "#/components/schemas/AutomationsSettings"

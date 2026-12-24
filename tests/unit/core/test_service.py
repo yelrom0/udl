@@ -1563,3 +1563,65 @@ async def test_the_config_says_when_its_secret_store_cannot_be_used(
     shown = await service.get_config(GetConfigRequest())
 
     assert shown.secret_store is None
+
+
+async def test_a_write_call_writes_an_audit_entry_before_it_returns(make: Make) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditOutcome, DecidedBy
+
+    service = await make()
+    await service.call("download", DownloadRequest(urls=[A]))
+
+    entries = await AuditLog(service.db, "hub").entries()
+    assert [entry.action for entry in entries] == ["download"]
+    assert entries[0].outcome is AuditOutcome.OK
+    assert entries[0].by is DecidedBy.RULE
+    assert entries[0].keep_until is not None
+
+
+async def test_a_refused_call_is_recorded_with_its_code(make: Make) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditOutcome
+
+    service = await make()
+    with pytest.raises(ValidationError):
+        await service.call("download", {"urls": []})
+
+    entries = await AuditLog(service.db, "hub").entries()
+    assert len(entries) == 1
+    assert entries[0].outcome is AuditOutcome.REFUSED
+    assert entries[0].error is ErrorCode.UDL_ERROR
+
+
+async def test_a_read_is_recorded_only_when_asked(make: Make, tmp_path: Path) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make()
+    await service.call("get_config", GetConfigRequest())
+    assert await AuditLog(service.db, "hub").entries() == []
+
+    reading = await make(settings(tmp_path, audit={"reads": True}))
+    await reading.call("get_config", GetConfigRequest())
+    assert [entry.action for entry in await AuditLog(reading.db, "hub").entries()] == ["get_config"]
+
+
+async def test_an_unwritten_entry_refuses_changes_until_the_log_can_be_written(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make()
+    original = AuditLog.append
+
+    async def fail(self: AuditLog, entry: object) -> object:
+        raise DatabaseError("audit storage is down")
+
+    monkeypatch.setattr(AuditLog, "append", fail)
+    await service.call("download", DownloadRequest(urls=[A]))
+
+    with pytest.raises(DatabaseError, match="audit log cannot be written"):
+        await service.call("download", DownloadRequest(urls=[B]))
+    await service.call("get_config", GetConfigRequest())
+
+    monkeypatch.setattr(AuditLog, "append", original)
+    await service.call("download", DownloadRequest(urls=[B]))

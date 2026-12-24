@@ -1800,7 +1800,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             method=HubOperations.export_workspace,
             api=APISpec("POST", "/hub/workspaces/{name}/export", status=200),
             hub_rule="hub",
-            hints=OperationHints(admin=True),
+            hints=OperationHints(admin=True, sensitive=True),
         ),
         Operation(
             name="import_workspace",
@@ -2004,7 +2004,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             ),
             method=HubOperations.list_tokens,
             api=APISpec("GET", "/hub/tokens", status=200),
-            hints=OperationHints(read_only=True, idempotent=True),
+            hints=OperationHints(read_only=True, idempotent=True, sensitive=True),
             hub_rule="own",
         ),
         Operation(

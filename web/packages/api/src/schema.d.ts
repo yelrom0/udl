@@ -4984,6 +4984,24 @@ export interface components {
         };
         AttrName: string;
         /**
+         * AuditSettings
+         * @description The [audit] table: what the audit log records and how long it keeps entries.
+         */
+        AuditSettings: {
+            /**
+             * Max Field
+             * @default 4096
+             */
+            max_field: number;
+            /**
+             * Reads
+             * @default false
+             */
+            reads: boolean;
+            /** @default P5Y */
+            retention: components["schemas"]["Duration-Output"] | null;
+        };
+        /**
          * AuthSettings
          * @description The [hub.auth] table: failed sign-in lockout (32.2).
          */
@@ -6123,7 +6141,7 @@ export interface components {
          * @description A stable, machine-readable code for each error type.
          * @enum {string}
          */
-        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy";
+        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "conflict" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy";
         /**
          * ErrorInfo
          * @description A UDLError as data, for API / MCP responses and --json output.
@@ -12684,6 +12702,7 @@ export interface components {
                     [key: string]: components["schemas"]["JsonValue"];
                 };
             };
+            audit?: components["schemas"]["AuditSettings"];
             automations?: components["schemas"]["AutomationsSettings"];
             browser?: components["schemas"]["BrowserSettings"];
             cli?: components["schemas"]["CLISettings"];

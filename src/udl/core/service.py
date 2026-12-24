@@ -27,6 +27,7 @@ from uuid import UUID
 from pydantic import BaseModel, JsonValue
 
 # Local Imports
+from udl.audit.models import AuditVia
 from udl.automations.apps import AppSupervisor
 from udl.automations.bus import EventBus, NewEvent
 from udl.automations.events import DownloadEventData, EventTypeList, EventTypes
@@ -382,6 +383,8 @@ class UDLService:
         else:
             self._lock = InstanceLock(data_dir() / "udl.lock")
         self._secrets = secrets
+        self._audit_blocked: str | None = None
+        self._audit_pending: object | None = None
         self._plugin_settings = PluginSettingsManager(
             settings, registry, self.db, lambda: self.secrets
         )
@@ -494,32 +497,137 @@ class UDLService:
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
+        if self._audit_blocked is not None and not op.hints.read_only:
+            from udl.audit.log import AuditLog
+            from udl.audit.models import AuditEntry
+
+            pending = self._audit_pending
+            try:
+                if isinstance(pending, AuditEntry):
+                    await AuditLog(self.db, self.workspace or "hub").append(pending)
+                self._audit_blocked = None
+                self._audit_pending = None
+            except Exception as audit_error:
+                raise DatabaseError(
+                    "This workspace's audit log cannot be written, so changes are refused: "
+                    f"{audit_error}",
+                    hint="Fix the audit log's database and try again.",
+                ) from audit_error
         who = principal()
-        if who is not None and self.workspace is not None:
-            if who.workspace is not None and who.workspace != self.workspace:
-                raise NotAllowed(
-                    f"This service is for workspace {self.workspace!r}, not {who.workspace!r}",
-                    hint="Use the service for the workspace you are working in.",
+        outcome_error: BaseException | None = None
+        result: BaseModel | None = None
+        try:
+            if who is not None and self.workspace is not None:
+                if who.workspace is not None and who.workspace != self.workspace:
+                    raise NotAllowed(
+                        f"This service is for workspace {self.workspace!r}, not {who.workspace!r}",
+                        hint="Use the service for the workspace you are working in.",
+                    )
+                if who.workspaces is not None and self.workspace not in who.workspaces:
+                    raise NotAllowed(
+                        f"This principal is not allowed for workspace {self.workspace!r}",
+                        hint="Use a token or session that includes this workspace.",
+                    )
+            await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
+            statements = await _call_statements(self, who)
+            if isinstance(request, Mapping):
+                await _check_permission(self, op, statements, None)
+                request = op.request.model_validate(request)
+            elif not isinstance(request, op.request):
+                raise TypeError(
+                    f"The {name} operation takes a {op.request.__name__}, "
+                    f"not a {type(request).__name__}"
                 )
-            if who.workspaces is not None and self.workspace not in who.workspaces:
-                raise NotAllowed(
-                    f"This principal is not allowed for workspace {self.workspace!r}",
-                    hint="Use a token or session that includes this workspace.",
-                )
-        await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
-        statements = await _call_statements(self, who)
-        if isinstance(request, Mapping):
-            await _check_permission(self, op, statements, None)
-            request = op.request.model_validate(request)
-        elif not isinstance(request, op.request):
-            raise TypeError(
-                f"The {name} operation takes a {op.request.__name__}, "
-                f"not a {type(request).__name__}"
+            await _check_permission(self, op, statements, request)
+            if on_event is not None:
+                result = await op.method(self, request, on_event=on_event)
+            else:
+                result = await op.method(self, request)
+            return result
+        except BaseException as error:
+            outcome_error = error
+            raise
+        finally:
+            await self._audit_call(op, who, request, result, outcome_error)
+
+    async def _audit_call(
+        self,
+        op: Operation,
+        who: Principal | None,
+        request: BaseModel | Mapping[str, Any],
+        result: BaseModel | None,
+        error: BaseException | None,
+    ) -> None:
+        """Write the audit entry for one call, after it has happened. A read is written only
+        when [audit] reads or the operation is sensitive."""
+        if op.hints.read_only and not self.settings.audit.reads and not op.hints.sensitive:
+            return
+        from udl.audit.log import AuditLog
+        from udl.audit.models import (
+            AuditEntry,
+            AuditOrigin,
+            AuditOutcome,
+            AuditTarget,
+        )
+        from udl.audit.who import decided_by
+        from udl.errors import ErrorCode, UDLError
+
+        via = _audit_via(who, current_caller.get())
+        at = self.clock.now()
+        retention = self.settings.audit.retention
+        if error is None:
+            outcome = AuditOutcome.OK
+            code = None
+        elif isinstance(error, UDLError):
+            outcome = (
+                AuditOutcome.REFUSED
+                if error.code
+                in {
+                    ErrorCode.NOT_ALLOWED,
+                    ErrorCode.UNAUTHORIZED,
+                    ErrorCode.DOES_NOT_EXIST,
+                    ErrorCode.CONFLICT,
+                    ErrorCode.NOT_FOUND,
+                    ErrorCode.ALREADY_EXISTS,
+                    ErrorCode.IN_USE,
+                    ErrorCode.INVALID_FILTER,
+                }
+                else AuditOutcome.FAILED
             )
-        await _check_permission(self, op, statements, request)
-        if on_event is not None:
-            return await op.method(self, request, on_event=on_event)
-        return await op.method(self, request)
+            code = error.code
+        elif error.__class__.__name__ == "ValidationError":
+            outcome = AuditOutcome.REFUSED
+            code = ErrorCode.UDL_ERROR
+        else:
+            outcome = AuditOutcome.FAILED
+            code = ErrorCode.UDL_ERROR
+        entry = AuditEntry(
+            log=self.workspace or "hub",
+            at=at,
+            actor=_principal_label(who),
+            on_behalf_of=_on_behalf_of(who),
+            via=via,
+            credential=who.credential if who is not None else None,
+            origin=AuditOrigin(interface=via),
+            action=op.name,
+            target=AuditTarget(kind="operation", key=op.name),
+            outcome=outcome,
+            error=code,
+            by=decided_by(who, via),
+            keep_until=None if retention is None else at + retention,
+        )
+        for attempt in range(2):
+            try:
+                await AuditLog(self.db, self.workspace or "hub").append(entry)
+                self._audit_blocked = None
+                self._audit_pending = None
+                return
+            except Exception as audit_error:  # noqa: BLE001 - (the call result stands)
+                if attempt == 0:
+                    continue
+                log.error("Could not write the audit entry for %s: %s", op.name, audit_error)
+                self._audit_blocked = str(audit_error)
+                self._audit_pending = entry
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""
@@ -937,7 +1045,7 @@ class UDLService:
     @operation(
         "export_chain",
         title="Export a site's tag chains",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, sensitive=True),
     )
     async def export_chain(self, request: SiteRequest) -> ChainFile:
         """Give a site's tag chains as a chain file (YAML), which import_chains (and `udl chain
@@ -2229,6 +2337,31 @@ def principal() -> Principal | None:
     """Who the operation that runs is for (an owner, or an agent with its own token), or None
     for udl's own Python."""
     return current_principal.get()
+
+
+def _principal_label(who: Principal | None) -> str:
+    if who is None:
+        return "system:udl"
+    return f"{who.kind}:{who.name}"
+
+
+def _on_behalf_of(who: Principal | None) -> list[str]:
+    found: list[str] = []
+    seen: Principal | None = who.on_behalf_of if who is not None else None
+    while seen is not None:
+        found.append(f"{seen.kind}:{seen.name}")
+        seen = seen.on_behalf_of
+    return found
+
+
+def _audit_via(who: Principal | None, caller: Caller | None) -> AuditVia:
+    chosen = who.via if who is not None and who.via is not None else caller
+    if chosen is None:
+        return AuditVia.SYSTEM
+    try:
+        return AuditVia(chosen.value)
+    except ValueError:
+        return AuditVia.SYSTEM
 
 
 async def _refuse_caller(

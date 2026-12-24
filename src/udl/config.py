@@ -6,6 +6,8 @@
 Settings (pydantic-settings) and where udl keeps its files (platformdirs user directories)
 """
 
+from __future__ import annotations
+
 # System Imports
 import os
 import re
@@ -115,9 +117,9 @@ type ExpandedPath = Annotated[Path, AfterValidator(expand_path)]
 
 
 # A duration as written in the config: a number and a unit, or several (1h30m).
-_DURATION: Final = re.compile(r"(?:\d+(?:\.\d+)?(?:ms|s|m|h|d))+")
-_DURATION_PART: Final = re.compile(r"(\d+(?:\.\d+)?)(ms|s|m|h|d)")
-_UNITS: Final = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400}
+_DURATION: Final = re.compile(r"(?:\d+(?:\.\d+)?(?:ms|s|m|h|d|y))+")
+_DURATION_PART: Final = re.compile(r"(\d+(?:\.\d+)?)(ms|s|m|h|d|y)")
+_UNITS: Final = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400, "y": 365 * 86400}
 
 
 def parse_duration(value: object) -> object:
@@ -443,6 +445,20 @@ class FetchSettings(_Frozen):
     )
 
 
+from udl.plugins.settings import FileOnly  # noqa: E402
+
+
+class AuditSettings(_Frozen):
+    """The [audit] table: what the audit log records and how long it keeps entries."""
+
+    reads: Annotated[bool, FileOnly()] = False
+    """Record reads as well as changes."""
+    max_field: Annotated[PositiveInt, FileOnly()] = 4096
+    """The longest value kept in an entry's fields."""
+    retention: Annotated[Duration | None, FileOnly()] = timedelta(days=5 * 365)
+    """How long an entry is kept, fixed when it is written; None keeps it for ever."""
+
+
 class BrowserSettings(_Frozen):
     """The [browser] table, used by the browser downloader."""
 
@@ -507,6 +523,7 @@ class Settings(BaseSettings):
     orch: OrchSettings = Field(default_factory=OrchSettings)
     web: WebSettings = Field(default_factory=WebSettings)
     fetch: FetchSettings = Field(default_factory=FetchSettings)
+    audit: AuditSettings = Field(default_factory=AuditSettings)
     # Per-downloader options, e.g. [tools.yt-dlp]; each downloader validates its own (task 2.1).
     tools: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)
     # Per-plugin settings, e.g. [integrations.gmail]: the file's layer of a plugin's settings,
