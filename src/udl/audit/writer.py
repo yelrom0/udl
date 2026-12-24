@@ -4,7 +4,7 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -27,7 +27,7 @@ from udl.audit.models import (
     AuditVia,
     DecidedBy,
 )
-from udl.audit.redact import clean_text, redact
+from udl.audit.redact import clean_text, mask_json, mask_secrets, redact
 from udl.audit.who import decided_by
 from udl.clock import Clock
 from udl.config import AuditSettings
@@ -408,7 +408,7 @@ async def audit_target(
     return AuditTarget(kind="operation", key=op.name)
 
 
-def _origin(who: Principal | None) -> AuditOrigin:
+def _origin(who: Principal | None, secrets: Sequence[str] = ()) -> AuditOrigin:
     data = current_origin.get()
     interface = _audit_via(who, current_caller.get())
     device = (
@@ -416,12 +416,16 @@ def _origin(who: Principal | None) -> AuditOrigin:
         if who is not None and who.kind is PrincipalKind.DEVICE
         else None
     )
+
+    def cleaned(text: str | None) -> str | None:
+        return mask_secrets(clean_text(text), secrets) if text is not None else None
+
     return AuditOrigin(
-        address=clean_text(data.address) if data is not None and data.address else None,
-        user_agent=clean_text(data.user_agent) if data is not None and data.user_agent else None,
-        request_id=clean_text(data.request_id) if data is not None and data.request_id else None,
+        address=cleaned(data.address) if data is not None else None,
+        user_agent=cleaned(data.user_agent) if data is not None else None,
+        request_id=cleaned(data.request_id) if data is not None else None,
         interface=interface,
-        device=clean_text(device) if device is not None else None,
+        device=cleaned(device),
     )
 
 
@@ -646,6 +650,7 @@ async def audit_call(
     workspace: str | None = None,
     key_store: SecretStore | None = None,
     hub_key: str = "",
+    secret_store: SecretStore | None = None,
 ) -> None:
     """Write one entry for a call after it happened; keep its result if the write still fails."""
     if not enabled:
@@ -655,6 +660,17 @@ async def audit_call(
     by = decided_by(who, _audit_via(who, current_caller.get()))
     if op.hints.read_only and not audit.reads and not op.hints.sensitive and by is not DecidedBy.AI:
         return
+    secret_values: list[str] = []
+    if secret_store is not None:
+        try:
+            for ref in await secret_store.list():
+                value = await secret_store.get(ref)
+                if value is not None:
+                    text = value.get_secret_value()
+                    if len(text) >= 4:
+                        secret_values.append(text)
+        except Exception as store_error:  # noqa: BLE001 - redaction still applies without the store
+            log.warning("Could not read the secret store for audit redaction: %s", store_error)
     recorded: dict[str, JsonValue]
     validation = error if isinstance(error, ValidationError) else None
     error_list: list[JsonValue] = []
@@ -676,13 +692,13 @@ async def audit_call(
             error_list.append({"loc": places, "type": str(one["type"])})
         recorded = {"fields": field_names, "errors": error_list}
     elif isinstance(request, BaseModel):
-        recorded = redact(request, max_field=audit.max_field)
+        recorded = redact(request, max_field=audit.max_field, secrets=secret_values)
     elif isinstance(request, Mapping):
         recorded = {}
         for key, value in request.items():
-            name = clean_text(str(key))
+            name = mask_secrets(clean_text(str(key)), secret_values)
             if isinstance(value, str):
-                recorded[name] = clean_text(value)
+                recorded[name] = mask_secrets(clean_text(value), secret_values)
             elif isinstance(value, float):
                 recorded[name] = str(value)
             elif isinstance(value, (int, bool)) or value is None:
@@ -727,13 +743,13 @@ async def audit_call(
         asked_digest = content_digest(asked_raw)
         answered_value: JsonValue
         if error is None and result is not None:
-            answered_value = redact(result, max_field=audit.max_field)
+            answered_value = redact(result, max_field=audit.max_field, secrets=secret_values)
         elif error is None:
             answered_value = None
         elif validation is not None:
             answered_value = {"validation": error_list}
         elif isinstance(error, UDLError):
-            answered_value = error.to_info().model_dump(mode="json")
+            answered_value = mask_json(error.to_info().model_dump(mode="json"), secret_values)
         else:
             answered_value = {"error": type(error).__name__}
         answered_raw = answered_value
@@ -745,7 +761,6 @@ async def audit_call(
         on_behalf_of=_on_behalf_of(who),
         via=via,
         credential=who.credential if who is not None else None,
-        origin=_origin(who),
         action=op.name,
         request=recorded,
         target=await audit_target(op, request, service=service, workspace=workspace),
@@ -754,6 +769,7 @@ async def audit_call(
         by=by,
         asked=asked_digest,
         answered=answered_digest,
+        origin=_origin(who, secret_values),
         correlation=_clean_optional(await _correlation(db, who)),
         keep_until=None if retention is None else at + retention,
     )

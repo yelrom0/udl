@@ -522,7 +522,7 @@ async def test_audit_call_masks_values_kept_in_the_secret_store_in_request_and_a
     from udl.plugins.secrets.base import SecretRef
 
     secret = "stored-secret-value-123"  # noqa: S105 - (a test value)
-    harness = Harness(tmp_path, audit={"enabled": True})
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": True})
     service = harness.service()
     await service.start()
     await service.secrets.set(SecretRef.of("test", "value"), SecretStr(secret))
@@ -543,14 +543,16 @@ async def test_audit_call_masks_values_kept_in_the_secret_store_in_request_and_a
             enabled=True,
             clock=service.clock,
             op=op,
-            who=Principal(kind=PrincipalKind.USER, name="alice"),
+            who=Principal(kind=PrincipalKind.AGENT, name="bot"),
             request=Ask(note=f"asked with {secret}"),
             result=Answer(text=f"answered with {secret}"),
             error=None,
             workspace="default",
             secret_store=service.secrets,
         )
-        entries = await AuditLog(service.db, "hub").entries()
+        entries = [
+            one for one in await AuditLog(service.db, "hub").entries() if one.action == "get_config"
+        ]
         assert len(entries) == 1
         assert entries[0].request["note"] == f"asked with {MASK}"
         assert entries[0].answered

@@ -556,6 +556,7 @@ class UDLService:
             workspace=self.workspace or "default",
             key_store=self.audit_key_store or self.secrets,
             hub_key=await self._audit_hub_key(),
+            secret_store=self.secrets,
         )
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
@@ -691,6 +692,7 @@ class UDLService:
                 workspace=self.workspace or "default",
                 key_store=self.audit_key_store or self.secrets,
                 hub_key=await self._audit_hub_key(),
+                secret_store=self.secrets,
             )
 
     async def _download_ended(self, job: JobInfo) -> None:
