@@ -12,6 +12,13 @@ from pydantic import BaseModel, JsonValue, SecretStr
 from udl.plugins.secrets.base import SecretRef
 
 MASK: Final = "<secret>"
+
+
+def clean_text(text: str) -> str:
+    """`text` with lone surrogates replaced, so it can be stored and hashed as UTF-8."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 _ONE_TIME: Final = frozenset({"token", "link"})
 HEAD: Final = 256
 
@@ -50,6 +57,7 @@ def _value(value: Any, *, max_field: int) -> JsonValue:
     if isinstance(value, Path):
         return _file(value)
     if isinstance(value, str):
+        value = clean_text(value)
         if len(value) > max_field:
             return {
                 "sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
@@ -69,7 +77,9 @@ def _value(value: Any, *, max_field: int) -> JsonValue:
         return [_value(one, max_field=max_field) for one in parts]
     if isinstance(value, dict):
         mapping = cast(dict[object, object], value)
-        return {str(key): _value(one, max_field=max_field) for key, one in mapping.items()}
+        return {
+            clean_text(str(key)): _value(one, max_field=max_field) for key, one in mapping.items()
+        }
     return str(value)
 
 

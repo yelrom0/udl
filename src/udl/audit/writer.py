@@ -24,7 +24,7 @@ from udl.audit.models import (
     AuditVia,
     DecidedBy,
 )
-from udl.audit.redact import redact
+from udl.audit.redact import clean_text, redact
 from udl.audit.who import decided_by
 from udl.clock import Clock
 from udl.config import AuditSettings
@@ -94,6 +94,10 @@ async def _checkpoint(db: DBManager, log_name: str, key_store: SecretStore, cloc
         await write_checkpoint(db, log_name, key, clock)
     except Exception as error:  # noqa: BLE001 - a checkpoint failure does not undo the call
         log.warning("Could not write an audit checkpoint for %s: %s", log_name, error)
+
+
+def _clean_optional(text: str | None) -> str | None:
+    return clean_text(text) if text is not None else None
 
 
 def _principal_label(who: Principal | None) -> str:
@@ -382,11 +386,11 @@ def _origin(who: Principal | None) -> AuditOrigin:
         else None
     )
     return AuditOrigin(
-        address=data.address if data is not None else None,
-        user_agent=data.user_agent if data is not None else None,
-        request_id=data.request_id if data is not None else None,
+        address=clean_text(data.address) if data is not None and data.address else None,
+        user_agent=clean_text(data.user_agent) if data is not None and data.user_agent else None,
+        request_id=clean_text(data.request_id) if data is not None and data.request_id else None,
         interface=interface,
-        device=device,
+        device=clean_text(device) if device is not None else None,
     )
 
 
@@ -439,10 +443,10 @@ async def audit_switch_change(
     entry = AuditEntry(
         log=log_name,
         at=at,
-        actor=_principal_label(who),
-        on_behalf_of=_on_behalf_of(who),
+        actor=clean_text(_principal_label(who)),
+        on_behalf_of=[clean_text(one) for one in _on_behalf_of(who)],
         via=via,
-        credential=who.credential if who is not None else None,
+        credential=clean_text(who.credential) if who is not None and who.credential else None,
         origin=_origin(who),
         action=action,
         request={},
@@ -629,11 +633,13 @@ async def audit_call(
     elif isinstance(request, BaseModel):
         recorded = redact(request, max_field=audit.max_field)
     elif isinstance(request, Mapping):
-        recorded = {
-            str(key): value
-            for key, value in request.items()
-            if isinstance(value, (str, int, float, bool)) or value is None
-        }
+        recorded = {}
+        for key, value in request.items():
+            name = clean_text(str(key))
+            if isinstance(value, str):
+                recorded[name] = clean_text(value)
+            elif isinstance(value, (int, float, bool)) or value is None:
+                recorded[name] = value
     else:
         recorded = {}
     via = _audit_via(who, current_caller.get())
@@ -699,7 +705,7 @@ async def audit_call(
         by=by,
         asked=asked_digest,
         answered=answered_digest,
-        correlation=await _correlation(db, who),
+        correlation=_clean_optional(await _correlation(db, who)),
         keep_until=None if retention is None else at + retention,
     )
     for attempt in range(2):
@@ -711,6 +717,15 @@ async def audit_call(
                 state.blocked = None
             return
         except Exception as audit_error:
+            if (
+                attempt == 0
+                and entry.request
+                and not isinstance(audit_error, (DatabaseError, OSError))
+            ):
+                entry = entry.model_copy(
+                    update={"request": {"left_out": "the request could not be recorded"}}
+                )
+                continue
             if attempt == 0:
                 continue
             log.error(

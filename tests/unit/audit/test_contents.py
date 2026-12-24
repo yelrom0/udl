@@ -283,7 +283,7 @@ async def test_a_lone_surrogate_is_replaced_in_the_request_and_the_origin(tmp_pa
     service = harness.service()
     await service.start()
     try:
-        op = service.operations.get("get_config")
+        op = service.operations.get("connect_account")
         who = Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
         token = current_caller.set(Caller.API)
         origin = current_origin.set(
@@ -330,7 +330,7 @@ async def test_an_entry_that_fails_for_its_content_is_written_once_more_without_
 
     async def append(self: AuditLog, entry: AuditEntry) -> AuditEntry:
         nonlocal calls
-        if entry.action == "get_config":
+        if entry.action == "connect_account":
             calls += 1
             if calls == 1:
                 raise ValueError("this entry cannot be hashed")
@@ -338,7 +338,7 @@ async def test_an_entry_that_fails_for_its_content_is_written_once_more_without_
 
     monkeypatch.setattr(AuditLog, "append", append)
     try:
-        op = service.operations.get("get_config")
+        op = service.operations.get("connect_account")
         who = Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
         token = current_caller.set(Caller.API)
         try:
@@ -361,7 +361,7 @@ async def test_an_entry_that_fails_for_its_content_is_written_once_more_without_
         entries = [
             entry
             for entry in await AuditLog(service.db, "hub").entries()
-            if entry.action == "get_config"
+            if entry.action == "connect_account"
         ]
         assert len(entries) == 1
         assert "note" not in entries[0].request
