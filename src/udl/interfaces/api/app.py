@@ -194,6 +194,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
             workspace_services,
             workspace_runtimes,
             lambda: app.state.oauth_server,
+            lambda: getattr(app.state, "lockout", None),
         )
 
     mcp = create_server(

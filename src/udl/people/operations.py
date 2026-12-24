@@ -9,11 +9,11 @@ them in the people area.
 """
 
 # System Imports
-from typing import Final
+from typing import Final, Self
 from uuid import UUID
 
 # Package Imports
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 # Local Imports
 from udl.core.operations import ui_field
@@ -213,6 +213,59 @@ class SignInResetLink(_Frozen):
     user: UserHandle = Field(description="The user whose sign-in will be reset.")
     link: str = Field(description="The link to send them: its secret is in the fragment.")
     expires_at: AwareDatetime = Field(description="When the link stops working.")
+
+
+class ListSignInLocksRequest(_Frozen):
+    """The sign-in locks held now."""
+
+
+class LockedAccount(_Frozen):
+    """An account whose sign-in is locked now."""
+
+    user: UserHandle = Field(description="The account's handle.")
+    until: AwareDatetime = Field(description="When its lock ends.")
+
+
+class LockedAddress(_Frozen):
+    """A client address whose sign-in is locked now."""
+
+    address: str = Field(description="The address, as the lockout counts it.")
+    until: AwareDatetime = Field(description="When its lock ends.")
+
+
+class SignInLocks(_Frozen):
+    """The accounts and addresses whose sign-in is locked now."""
+
+    accounts: list[LockedAccount] = Field(description="Locked accounts, by handle.")
+    addresses: list[LockedAddress] = Field(description="Locked client addresses.")
+
+
+class ResetSignInLockRequest(_Frozen):
+    """Clear one account's or one address's sign-in failures and lock."""
+
+    user: UserHandle | None = Field(
+        default=None,
+        description="The account to clear.",
+        json_schema_extra=ui_field(label="User", placeholder="alice"),
+    )
+    address: str | None = Field(
+        default=None,
+        description="The client address to clear.",
+        json_schema_extra=ui_field(label="Address", placeholder="203.0.113.1"),
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        if (self.user is None) == (self.address is None):
+            raise ValueError("Name an account or an address, not both.")
+        return self
+
+
+class SignInLockCleared(_Frozen):
+    """Which account or address was cleared."""
+
+    user: UserHandle | None = Field(default=None, description="The account cleared, if one was.")
+    address: str | None = Field(default=None, description="The address cleared, if one was.")
 
 
 class SetMembershipRequest(_Frozen):

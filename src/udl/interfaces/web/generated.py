@@ -207,7 +207,10 @@ _HUB_PAGES: Final[
         "The people in this hub and their workspaces.",
         "people",
         "read",
-        (("Members", ("list_users", "set_membership", "remove_member", "reset_sign_in")),),
+        (
+            ("Members", ("list_users", "set_membership", "remove_member", "reset_sign_in")),
+            ("Sign-in locks", ("list_sign_in_locks", "reset_sign_in_lock")),
+        ),
     ),
     (
         "hub-invitations",

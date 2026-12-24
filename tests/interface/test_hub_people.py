@@ -588,6 +588,10 @@ def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
         )
     if name == "reset_sign_in":
         return "POST", "/hub/users/nobody/reset-sign-in", {"json": {}}
+    if name == "list_sign_in_locks":
+        return "GET", "/hub/sign-in-locks", {}
+    if name == "reset_sign_in_lock":
+        return "POST", "/hub/sign-in-locks/reset", {"json": {"user": "nobody"}}
     if name == "list_my_sessions":
         return "GET", "/hub/sessions", {}
     if name == "revoke_session":
@@ -633,6 +637,8 @@ HUB_ONLY = {
     "enable_user",
     "set_hub_admin",
     "reset_sign_in",
+    "list_sign_in_locks",
+    "reset_sign_in_lock",
     "list_oauth_clients",
     "delete_oauth_client",
     "set_oauth_client",
@@ -833,6 +839,70 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
         assert bob_now.hub_admin is False
 
 
+async def test_an_admin_lists_and_resets_sign_in_locks(hub: Hub) -> None:
+    from udl.people.lockout import Lockout
+
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        admin = {"X-API-Key": "s3cret"}
+        lockout = hub.app.state.lockout
+        assert isinstance(lockout, Lockout)
+        for index in range(10):
+            async with lockout.attempt("bob", f"203.0.113.{index + 1}") as attempt:
+                attempt.failed()
+        for index in range(100):
+            async with lockout.attempt(f"ghost{index}", "198.51.100.7", known=False) as attempt:
+                attempt.failed()
+        listed = await client.get("/hub/sign-in-locks", headers=admin)
+        assert listed.status_code == 200, listed.text
+        answer = listed.json()
+        assert [one["user"] for one in answer["accounts"]] == ["bob"]
+        assert [one["address"] for one in answer["addresses"]] == ["198.51.100.7"]
+        # (A member may not read or reset the locks.)
+        bob = {
+            "Cookie": f"{SESSION_COOKIE}={await hub_session(hub, 'bob')}",
+            CSRF_HEADER: CSRF_VALUE,
+            "Origin": BASE_URL,
+            "X-UDL-Workspace": "a",
+        }
+        refused = await client.get("/hub/sign-in-locks", headers=bob)
+        assert refused.status_code == 403, refused.text
+        refused_reset = await client.post(
+            "/hub/sign-in-locks/reset", headers=bob, json={"user": "bob"}
+        )
+        assert refused_reset.status_code == 403, refused_reset.text
+        # (One of each: neither, or both, is refused.)
+        for body in ({}, {"user": "bob", "address": "198.51.100.7"}):
+            bad = await client.post("/hub/sign-in-locks/reset", headers=admin, json=body)
+            assert bad.status_code == 422, bad.text
+        cleared_user = await client.post(
+            "/hub/sign-in-locks/reset", headers=admin, json={"user": "bob"}
+        )
+        assert cleared_user.status_code == 200, cleared_user.text
+        assert cleared_user.json() == {"user": "bob", "address": None}
+        after_user = (await client.get("/hub/sign-in-locks", headers=admin)).json()
+        assert after_user["accounts"] == []
+        assert [one["address"] for one in after_user["addresses"]] == ["198.51.100.7"]
+        cleared_address = await client.post(
+            "/hub/sign-in-locks/reset",
+            headers=admin,
+            json={"address": "198.51.100.7"},
+        )
+        assert cleared_address.status_code == 200, cleared_address.text
+        assert cleared_address.json() == {"user": None, "address": "198.51.100.7"}
+        after_address = (await client.get("/hub/sign-in-locks", headers=admin)).json()
+        assert after_address["addresses"] == []
+
+
+async def hub_session(hub: Hub, handle: str) -> str:
+    from udl.people.records import User
+    from udl.people.sessions import PersonSessions
+
+    services = hub.app.state.workspace_services
+    found = await services.hub.list_records(User, RecordQuery(where={"handle": handle}))
+    return await PersonSessions(services.hub, clock=hub.clock).sign_in(found[0])
+
+
 async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
     async with hub.client() as client:
         answer = await client.get("/ui/generated.json")
@@ -849,6 +919,8 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
             "set_membership",
             "remove_member",
             "reset_sign_in",
+            "list_sign_in_locks",
+            "reset_sign_in_lock",
         ]
         invitations = plugins["hub-invitations"]
         assert (invitations["title"], invitations["area"], invitations["needs"]) == (

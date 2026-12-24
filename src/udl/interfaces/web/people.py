@@ -310,10 +310,10 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
     if services is None:
         return
     hub: DBManager = services.hub
-    hub_ops = HubOperations(services)
     clock: Clock = app.state.service.clock
     lockout = Lockout(settings.hub.auth, clock)
     app.state.lockout = lockout
+    hub_ops = HubOperations(services, lockout=lambda: lockout)
     password_invites: dict[UUID, _PasswordInvitePending] = {}
     passkey_invites: dict[UUID, _PasskeyInvitePending] = {}
     password_resets: dict[UUID, _PasswordResetPending] = {}
