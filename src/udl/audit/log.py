@@ -119,7 +119,14 @@ class AuditLog:
         if found:
             return found[0]
 
-        made = AuditGenesis(log=self.log, hub_key=self.hub_key)
+        hub_key = self.hub_key
+        if not hub_key:
+            from udl.audit.keys import AuditSigningKeys
+
+            keys = await self.db.list_records(AuditSigningKeys, RecordQuery(limit=1))
+            if keys:
+                hub_key = keys[0].current
+        made = AuditGenesis(log=self.log, hub_key=hub_key)
         try:
             return await self.db.upsert_record(made)
         except Conflict, DuplicateKey:

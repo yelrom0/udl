@@ -38,6 +38,7 @@ class AuditCheckpoint(Record):
     kind = "audit_checkpoint"
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
+    append_only = True
     indexed = ("log", "seq")
     unique = (("log", "seq"),)
 

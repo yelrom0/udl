@@ -152,6 +152,7 @@ from udl.core.tools import Toolbox
 from udl.core.urls import URL
 from udl.db.manager import DBManager
 from udl.db.models import DownloadQuery, JobStatus, Site, SiteQuery, Strategy, StrategySource
+from udl.db.records import RecordQuery
 from udl.db.sync import sync
 from udl.errors import (
     AuthRequired,
@@ -303,6 +304,8 @@ class UDLService:
         workspace_id: str | None = None,
         workspace_lock: bool = True,
         hub_db: DBManager | None = None,
+        audit_key_store: SecretStore | None = None,
+        audit_keys_db: DBManager | None = None,
     ) -> None:
         self.settings = settings
         self.workspace = workspace
@@ -312,6 +315,11 @@ class UDLService:
         audit log."""
         self.hub_db = hub_db
         """The hub's database when this service belongs to a hub's workspace (None standalone)."""
+        self.audit_key_store = audit_key_store
+        """The hub's secret store where the audit signing key is kept (None: this service's)."""
+        self.audit_keys_db = audit_keys_db
+        """The hub's database where the audit signing keys record is kept (None: this one's)."""
+        self._audit_hub_key_text: str | None = None
         self.clock: Clock = clock or SystemClock()
         if registry is None:
             registry = PluginRegistry.discover(settings.plugin_dirs)
@@ -450,8 +458,9 @@ class UDLService:
                 clock=self.clock,
                 audit=self.settings.audit,
                 state=self._audit_state,
+                key_store=self.secrets,
+                keys_db=self.db,
             )
-            await self._ensure_audit_keys()
         try:
             alone = await asyncio.to_thread(self._lock.acquire)
         except OSError as e:
@@ -469,14 +478,19 @@ class UDLService:
             finally:
                 self._lock.share()
 
-    async def _ensure_audit_keys(self) -> None:
-        """Make the node's audit signing key on first start, kept in its secret store."""
-        from udl.audit.keys import ensure_keys
+    async def _audit_hub_key(self) -> str:
+        """The hub's audit signing key text, for a workspace log's genesis."""
+        if self.hub_db is None:
+            return ""
+        if self._audit_hub_key_text is not None:
+            return self._audit_hub_key_text
+        from udl.audit.keys import AuditSigningKeys
 
-        try:
-            await ensure_keys(self.db, self.secrets, self.clock)
-        except Exception as error:  # noqa: BLE001 - a secret store failure must not stop start
-            log.warning("Could not keep the audit signing key: %s", error)
+        keys = await (self.audit_keys_db or self.hub_db).list_records(
+            AuditSigningKeys, RecordQuery(limit=1)
+        )
+        self._audit_hub_key_text = keys[0].current if keys else ""
+        return self._audit_hub_key_text
 
     async def audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status as status
@@ -495,6 +509,8 @@ class UDLService:
             clock=self.clock,
             audit=self.settings.audit,
             enabled=request.enabled,
+            key_store=self.secrets,
+            keys_db=self.db,
         )
         return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
 
@@ -625,7 +641,8 @@ class UDLService:
                 error=outcome_error,
                 service=self,
                 workspace=self.workspace or "default",
-                key_store=self.secrets,
+                key_store=self.audit_key_store or self.secrets,
+                hub_key=await self._audit_hub_key(),
             )
 
     async def _download_ended(self, job: JobInfo) -> None:

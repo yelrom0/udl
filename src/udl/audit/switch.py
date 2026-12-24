@@ -6,6 +6,7 @@ from udl.config import AuditSettings, Settings
 from udl.db.manager import DBManager
 from udl.errors import ConfigError, DatabaseError
 from udl.people.principals import Principal
+from udl.plugins.secrets.base import SecretStore
 
 
 async def audit_status(state: AuditState, settings: Settings) -> tuple[bool, bool | None]:
@@ -24,6 +25,8 @@ async def switch_audit(
     clock: Clock,
     audit: AuditSettings,
     enabled: bool,
+    key_store: SecretStore | None = None,
+    keys_db: DBManager | None = None,
 ) -> bool:
     """Turn the audit log on or off. Returns whether the switch entry was recorded."""
     if audit.enabled is not None:
@@ -51,6 +54,17 @@ async def switch_audit(
             ) from error
         await set_audit_switch(db, True)
         state.last_enabled = True
+        if key_store is not None:
+            import logging
+
+            from udl.audit.keys import ensure_keys
+
+            try:
+                await ensure_keys(keys_db or db, key_store, clock)
+            except Exception as error:  # noqa: BLE001 - a secret store failure must not stop the switch
+                logging.getLogger(__name__).warning(
+                    "Could not keep the audit signing key: %s", error
+                )
         return True
     await set_audit_switch(db, False)
     state.last_enabled = False

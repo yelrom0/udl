@@ -434,6 +434,8 @@ class HubOperations:
             clock=self.services.clock,
             audit=self.settings.audit,
             enabled=request.enabled,
+            key_store=self.services.base_store(),
+            keys_db=self.services.hub,
         )
         return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
 

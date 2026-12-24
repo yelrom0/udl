@@ -3,6 +3,7 @@
 # System Imports
 import base64
 from typing import Self
+from uuid import UUID
 
 # Package Imports
 from cryptography.hazmat.primitives import serialization
@@ -76,5 +77,5 @@ async def ensure_keys(db: DBManager, store: SecretStore, clock: Clock) -> AuditS
         current=text,
         keys=[AuditPublicKey(key=text, since=now)],
     )
-    record = AuditSigningKeys(current=keys.current, keys=keys.keys)
+    record = AuditSigningKeys(id=UUID(int=0), current=keys.current, keys=keys.keys)
     return await db.upsert_record(record)

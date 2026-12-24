@@ -415,7 +415,7 @@ async def test_a_hub_publishes_its_audit_keys_at_well_known(tmp_path: Path) -> N
     from udl.plugins.databases.sqlite import SQLitePlugin
     from udl.plugins.registry import DATABASES
 
-    harness = Harness(tmp_path, api={"api_key": "s3cret"})
+    harness = Harness(tmp_path, api={"api_key": "s3cret"}, audit={"enabled": True})
     harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)
     transport = httpx.ASGITransport(app=app)

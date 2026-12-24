@@ -130,13 +130,15 @@ def _audit_via(who: Principal | None, caller: Caller | None) -> AuditVia:
         return AuditVia.SYSTEM
 
 
-async def _append_shielded(db: DBManager, log_name: str, entry: AuditEntry) -> AuditEntry:
+async def _append_shielded(
+    db: DBManager, log_name: str, entry: AuditEntry, *, hub_key: str = ""
+) -> AuditEntry:
     """Write one entry in a task of its own so a cancelled caller cannot stop it, within a
     time limit; a cancellation that arrives meanwhile is raised once the entry is stored."""
 
     async def write() -> AuditEntry:
         async with asyncio.timeout(AUDIT_WRITE_SECONDS):
-            return await AuditLog(db, log_name).append(entry)
+            return await AuditLog(db, log_name, hub_key=hub_key).append(entry)
 
     task = asyncio.ensure_future(write())
     stored: AuditEntry | None = None
@@ -527,10 +529,19 @@ async def sync_audit_config(
     clock: Clock,
     audit: AuditSettings,
     state: AuditState,
+    key_store: SecretStore | None = None,
+    keys_db: DBManager | None = None,
 ) -> None:
     """Apply the config file's audit switch when it differs from the stored value."""
     if audit.enabled is None:
         return
+    if audit.enabled and key_store is not None:
+        from udl.audit.keys import ensure_keys
+
+        try:
+            await ensure_keys(keys_db or db, key_store, clock)
+        except Exception as error:  # noqa: BLE001 - a secret store failure must not stop start
+            log.warning("Could not keep the audit signing key: %s", error)
     found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
     stored = found[0].enabled if found else False
     if stored == audit.enabled:
@@ -610,6 +621,7 @@ async def audit_call(
     service: PermissionService | None = None,
     workspace: str | None = None,
     key_store: SecretStore | None = None,
+    hub_key: str = "",
 ) -> None:
     """Write one entry for a call after it happened; keep its result if the write still fails."""
     if not enabled:
@@ -727,7 +739,7 @@ async def audit_call(
                 await store_content(db, log_name, asked_raw)
             if answered_raw is not None:
                 await store_content(db, log_name, answered_raw)
-            await _append_shielded(db, log_name, entry)
+            await _append_shielded(db, log_name, entry, hub_key=hub_key)
             if key_store is not None and await _checkpoint_due(db, log_name, clock):
                 await _checkpoint(db, log_name, key_store, clock)
             if not state.pending:
