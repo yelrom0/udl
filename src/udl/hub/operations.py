@@ -55,7 +55,7 @@ from udl.errors import (
     NotAllowed,
 )
 from udl.hub.manager import connections_for
-from udl.hub.records import Workspace, WorkspaceStatus
+from udl.hub.records import Workspace, WorkspaceStatus, workspace_not_found
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.access_changes import notify_access_changed
 from udl.people.leaving import forget_workspace
@@ -442,10 +442,7 @@ class HubOperations:
     async def _workspace(self, name: str) -> Workspace:
         found = await self.hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
         if not found:
-            raise DoesNotExist(
-                f"No workspace called {name!r}",
-                hint="List the workspaces with `udl workspaces` (or GET /hub/workspaces).",
-            )
+            raise workspace_not_found(name)
         return found[0]
 
     def _memberships(self) -> Memberships:

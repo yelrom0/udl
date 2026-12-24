@@ -45,6 +45,7 @@ from udl.core.operations import Caller
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, RateLimited, Unauthorized
+from udl.hub.records import workspace_not_found
 from udl.interfaces.security import (
     API_KEY_HEADER,
     AgentTokens,
@@ -829,6 +830,8 @@ async def _cookie_principal(
                 )
                 if found:
                     role = str(found[0].role)
+                elif not user.hub_admin:
+                    raise workspace_not_found(workspace)
             return Principal(
                 kind=PrincipalKind.USER,
                 name=user.handle,
@@ -928,10 +931,7 @@ async def _header_principal(
             RecordQuery(where={"user": user.handle, "workspace": workspace}, limit=1),
         )
         if not memberships and not user.hub_admin:
-            raise DoesNotExist(
-                f"No workspace called {workspace!r}",
-                hint="List the workspaces with `udl workspaces` (or GET /hub/workspaces).",
-            )
+            raise workspace_not_found(workspace)
         role = str(memberships[0].role) if memberships else None
         return Principal(
             kind=PrincipalKind.USER,

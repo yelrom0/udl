@@ -45,12 +45,10 @@ from udl.config import DBSettings, OnePasswordSettings, SecretsSettings, Setting
 from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
-from udl.errors import ConfigError, DoesNotExist, NotAllowed, UDLError
+from udl.errors import ConfigError, NotAllowed, UDLError
 from udl.hub.manager import connections_for, hub_manager, workspace_manager
-from udl.hub.records import WORKSPACE_NAME_PATTERN, Workspace, WorkspaceStatus
+from udl.hub.records import WORKSPACE_NAME_PATTERN, Workspace, WorkspaceStatus, workspace_not_found
 from udl.hub.secrets import NamespacedStore
-from udl.people.principals import PrincipalKind, current_principal
-from udl.people.records import Membership
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.secrets.base import SecretRef, SecretStore, open_secret_store
@@ -225,10 +223,10 @@ class WorkspaceServices:
 
     async def _workspace(self, name: str) -> Workspace:
         if re.fullmatch(WORKSPACE_NAME_PATTERN, name) is None:
-            raise DoesNotExist(f"No workspace called {name!r}")
+            raise workspace_not_found(name)
         found = await self._hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
         if not found:
-            raise DoesNotExist(f"No workspace called {name!r}")
+            raise workspace_not_found(name)
         return found[0]
 
     async def get(self, name: str) -> UDLService:
@@ -237,17 +235,6 @@ class WorkspaceServices:
         await self._connect()
         async with self._lock_for(name):
             workspace = await self._workspace(name)
-            who = current_principal.get()
-            if who is not None and who.kind is PrincipalKind.USER and not who.is_hub_admin:
-                member = await self._hub.list_records(
-                    Membership,
-                    RecordQuery(where={"user": who.name, "workspace": name}, limit=1),
-                )
-                if not member:
-                    raise DoesNotExist(
-                        f"No workspace called {name!r}",
-                        hint="List the workspaces with `udl workspaces` (or GET /hub/workspaces).",
-                    )
             if workspace.status is WorkspaceStatus.SUSPENDED:
                 raise NotAllowed(
                     f"The workspace {name!r} is suspended",
