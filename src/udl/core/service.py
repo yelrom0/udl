@@ -2197,12 +2197,13 @@ class UDLService:
 
         roles = self.roles()
         bindings = await roles.bindings_for_group(request.name)
-        if bindings and not request.force:
-            named = ", ".join(
-                sorted(f"{binding.role} ({binding.resource})" for binding in bindings)
-            )
+        rules = await roles.rules_for_group(request.name)
+        if (bindings or rules) and not request.force:
+            named: list[str] = [f"{binding.role} ({binding.resource})" for binding in bindings]
+            named.extend(f"rule {rule.id}" for rule in rules)
             raise NotAllowed(
-                f"The group {request.name!r} is named by role bindings: {named}",
+                f"The group {request.name!r} is named by role bindings or access rules: "
+                + ", ".join(sorted(named)),
                 hint="Unbind them, or delete the group with force.",
             )
         workspace = self.workspace or "default"
@@ -2217,6 +2218,9 @@ class UDLService:
         for binding in bindings:
             if await roles.delete_binding(binding):
                 await self._access_changed(binding.subject, "binding removed")
+        for rule in rules:
+            if await roles.delete_access_rule(rule.id) is not None:
+                await self._access_changed(rule.subject, "rule removed")
         return GroupDeleted(deleted=await self.groups().delete(request.name))
 
     @operation(

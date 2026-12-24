@@ -2289,3 +2289,34 @@ async def test_a_removed_member_does_not_get_their_old_bindings_back(hub: Hub) -
         bindings = await client.get("/bindings", params={"subject": "user:bob"}, headers=a)
         assert bindings.status_code == 200, bindings.text
         assert bindings.json()["bindings"] == []
+
+
+async def test_deleting_a_group_with_an_access_rule_refuses_or_forces_the_rule(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (await client.put("/groups/g", json={}, headers=a)).status_code == 200
+        rule = await client.put(
+            "/rules",
+            json={
+                "subject": "group:g",
+                "statement": {
+                    "effect": "deny",
+                    "permissions": ["ai.write"],
+                    "resources": ["workspace"],
+                },
+                "reason": "no",
+            },
+            headers=a,
+        )
+        assert rule.status_code == 200, rule.text
+        refused = await client.delete("/groups/g", headers=a)
+        assert refused.status_code == 403, refused.text
+        assert "rule" in refused.text.lower() or rule.json()["id"] in refused.text
+        forced = await client.delete("/groups/g", params={"force": "true"}, headers=a)
+        assert forced.status_code == 200, forced.text
+        assert forced.json()["deleted"] is True
+        gone = await client.delete(f"/rules/{rule.json()['id']}", headers=a)
+        assert gone.status_code == 200, gone.text
+        assert gone.json()["deleted"] is False
+        # A new group of the same name has none of the old rule.
+        assert (await client.put("/groups/g", json={}, headers=a)).status_code == 200

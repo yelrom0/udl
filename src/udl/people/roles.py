@@ -691,6 +691,13 @@ class Roles:
     async def bindings_for_group(self, group: str) -> list[RoleBinding]:
         return await self.list_bindings(subject=f"group:{group}")
 
+    async def rules_for_group(self, group: str) -> list[AccessRule]:
+        found = await self._db.list_records(
+            AccessRule,
+            RecordQuery(where={"workspace": self._workspace, "subject": f"group:{group}"}),
+        )
+        return sorted(found, key=lambda rule: str(rule.id))
+
     async def delete_binding(self, binding: RoleBinding) -> bool:
         return await self._db.delete_record(RoleBinding, binding.id)
 
