@@ -454,9 +454,9 @@ async def stop_gate_unit(
     job: JobLike,
     cleanup: Sequence[str] | None = None,
     path: str = "",
-) -> None:
+) -> str:
     """Stop a job's own unit (when the same invocation still runs) and run the repo's clean-up."""
-    await _stopped_gate(shell, job, cleanup=cleanup, path=path)
+    return await _stopped_gate(shell, job, cleanup=cleanup, path=path)
 
 
 async def run_gate(
@@ -860,8 +860,8 @@ def over_cap(gate: ProcessResult, limits: ResourceLimits | None) -> ResourceLimi
 async def watch_invocation(
     shell: HostShell, unit: str, on_invocation: Callable[[str], Awaitable[None]]
 ) -> None:
-    """Ask for the unit's InvocationID until it answers, at most five seconds."""
-    for _ in range(50):
+    """Ask for the unit's InvocationID for as long as the run lasts, until it answers."""
+    while True:
         try:
             shown = await shell.run(
                 [

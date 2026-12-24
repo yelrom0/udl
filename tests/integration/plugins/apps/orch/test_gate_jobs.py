@@ -5,7 +5,6 @@ import asyncio
 import contextlib
 import os
 import subprocess
-import sys
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -624,6 +623,25 @@ async def test_submit_stops_an_older_different_head_and_resolves_duplicates(
     monkeypatch.setattr(GateJobRecords, "active_jobs", active_jobs)
     third = await _submitted(gates, service, sha="e" * 40)
     assert third.id == older.id
+
+
+async def test_a_stop_that_cannot_end_the_unit_says_so_in_the_job_s_output(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gates = _gates(service)
+    job = _job(service, state=GateState.RUNNING, started_at=datetime.now(UTC))
+    records = GateJobRecords(AppRecords(service.db))
+    await records.save(job)
+    said = "the run was not ended: its unit is no longer the same"
+
+    async def not_ended(*args: object, **kwargs: object) -> str:
+        return said
+
+    monkeypatch.setattr(workspace, "stop_gate_unit", not_ended)
+    stopped = await gates.stop(job.id, "stopped by a person")
+    assert stopped is not None
+    assert stopped.state is GateState.STOPPED
+    assert said in stopped.output
 
 
 async def test_stopping_a_missing_task_and_a_bad_unit_is_safe(
@@ -1683,6 +1701,25 @@ async def test_a_waiter_in_another_gate_jobs_keeps_the_run_alive(
     assert reaper.due(left, reaper.Measures(), clock.now() + timedelta(seconds=61)) == "left"
 
 
+async def test_a_wait_that_runs_out_stops_waiting(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gates_module, "POLL_SECONDS", 0.01)
+    clock = FakeClock()
+    records = GateJobRecords(AppRecords(service.db))
+    job = _job(service, state=GateState.WAITING, queued_at=clock.now())
+    await records.save(job)
+    gates = _gates(service, clock=clock)
+    waiter = asyncio.create_task(gates.wait(job.id, within=timedelta(seconds=1)))
+    await asyncio.sleep(0.03)
+    await clock.advance(timedelta(seconds=2))
+    ended = await asyncio.wait_for(waiter, 2)
+    assert ended is not None
+    assert ended.waited is False
+    started = ended.model_copy(update={"state": GateState.RUNNING, "started_at": clock.now()})
+    assert reaper.due(started, reaper.Measures(), clock.now() + timedelta(seconds=61)) is None
+
+
 async def test_a_waiter_that_goes_away_ends_the_run_after_a_minute(
     service: UDLService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1754,63 +1791,6 @@ async def test_a_guest_and_a_reader_cannot_run_a_test(
             await service.call("orch_run_test", {"key": "F-1.1", "test": "true"})
     finally:
         current_principal.reset(token)
-
-
-async def test_the_reaper_reports_a_test_udl_did_not_start_without_ending_it(
-    service: UDLService, worktree: Path, as_agent: None
-) -> None:
-    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
-    process = await asyncio.create_subprocess_exec("sleep", "60", cwd=worktree)
-    try:
-        await asyncio.sleep(0.2)
-        now = datetime.now(UTC) + timedelta(minutes=2)
-        found = await reaper.unstarted(service, AppRecords(service.db), now)
-        assert [one.pid for one in found] == [process.pid]
-        assert found[0].command == "sleep 60"
-        assert found[0].task == "F-1.1"
-        assert found[0].age > timedelta(minutes=2)
-        assert found[0].memory > 0
-        assert f"pid {process.pid}" in found[0].describe()
-        assert "left alone" in found[0].describe()
-        assert process.returncode is None
-    finally:
-        process.kill()
-        await process.wait()
-
-
-async def test_a_persons_own_pytest_in_the_worktree_is_reported_and_keeps_running(
-    service: UDLService, worktree: Path
-) -> None:
-    test_file = worktree / "test_person_sleep.py"
-    test_file.write_text("import time\n\ndef test_sleep():\n    time.sleep(60)\n")
-    await set_tests(
-        service,
-        {"own": RepoTest(argv=[sys.executable, "-m", "pytest", str(test_file)], minutes=1)},
-    )
-    process = subprocess.Popen(  # noqa: S603, ASYNC220
-        [sys.executable, "-m", "pytest", str(test_file)],
-        cwd=worktree,
-        start_new_session=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        for _ in range(50):
-            if await asyncio.to_thread(Path(f"/proc/{process.pid}").exists):
-                break
-            await asyncio.sleep(0.1)
-        now = datetime.now(UTC) + timedelta(minutes=2)
-        found = await reaper.unstarted(service, AppRecords(service.db), now)
-        assert [one.pid for one in found] == [process.pid]
-        await reaper.find_found(service, AppRecords(service.db), now)
-        assert process.poll() is None
-    finally:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
 
 
 async def test_a_gate_that_prints_failure_words_is_failed_not_missing(

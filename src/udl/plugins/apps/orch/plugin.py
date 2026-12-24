@@ -2522,6 +2522,8 @@ class Orch(AppPlugin[OrchSettings]):
         repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
         found = await repos.repo(project, request.name)
         given = request.model_dump(exclude={"project", "name"}, exclude_none=True)
+        if request.tests is not None:
+            given["tests"] = dict(request.tests)
         if found is None:
             missing = [name for name in ("github", "account") if name not in given]
             if missing:

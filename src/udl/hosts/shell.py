@@ -1067,22 +1067,6 @@ class SshShell:
             raise ValueError(f"{host.name!r} is not reached over SSH")
         self.host = host
         self.probe = Probe(self, seen)
-        self._groups: dict[str, asyncio.subprocess.Process] = {}
-
-    async def stop_group(self, unit: str) -> bool:
-        """End the process group udl started for `unit`; False when udl has lost its handle."""
-        process = self._groups.pop(unit, None)
-        if process is None or process.returncode is not None:
-            return False
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGTERM)
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(process.wait(), 10)
-            return True
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        await process.wait()
-        return True
 
     def run(
         self,

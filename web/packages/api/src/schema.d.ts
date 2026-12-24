@@ -11102,6 +11102,13 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
+            /**
+             * Tests
+             * @description Named test commands an agent may run (63.7): name → command.
+             */
+            tests?: {
+                [key: string]: components["schemas"]["TestCommand"];
+            };
         };
         RequestURL: string;
         /**
@@ -12929,6 +12936,13 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description Its project's name (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+            /**
+             * Tests
+             * @description Named test commands an agent may run (63.7): name → command.
+             */
+            tests?: {
+                [key: string]: components["schemas"]["TestCommand"];
+            } | null;
         };
         /** SetScheduleRequestBody */
         SetScheduleRequestBody: {
@@ -14113,6 +14127,23 @@ export interface components {
              * @description The tasks themselves.
              */
             tasks?: components["schemas"]["Task"][];
+        };
+        /**
+         * TestCommand
+         * @description A test command a person set on a repo (63.7): an argv, and how long it may run.
+         */
+        TestCommand: {
+            /**
+             * Argv
+             * @description The command, as an argv (never a shell line).
+             */
+            argv?: string[];
+            /**
+             * Minutes
+             * @description How long it may run before the reaper ends it.
+             * @default 10
+             */
+            minutes: number;
         };
         /**
          * TextDelta

@@ -282,12 +282,12 @@ class GateJobs:
                     await self._mark_waited(found, now)
                     last_touch = now
                 if found.state is GateState.WAITING and now >= waiting_deadline:
-                    return found
+                    return await self._mark_unwaited(found)
                 if found.state is GateState.RUNNING:
                     if deadline is None:
                         deadline = (found.started_at or self._clock.now()) + within
                     if self._clock.now() >= deadline:
-                        return found
+                        return await self._mark_unwaited(found)
                 event = self._events_by_job.setdefault(job_id, asyncio.Event())
                 remaining = (
                     waiting_deadline - self._clock.now()
@@ -324,6 +324,23 @@ class GateJobs:
                 return
             current = fresh
 
+    async def _mark_unwaited(self, job: GateJob) -> GateJob:
+        """Write `waited=False` when this call stops waiting because its own time is over."""
+        current = job
+        for _ in range(5):
+            if current.state not in (GateState.WAITING, GateState.RUNNING):
+                return current
+            if not current.waited:
+                return current
+            candidate = current.model_copy(update={"waited": False})
+            if await self._records.swap(current, candidate):
+                return candidate
+            fresh = await self._jobs.job(current.id)
+            if fresh is None:
+                return current
+            current = fresh
+        return current
+
     def _finished(self, job_id: UUID) -> None:
         event = self._events_by_job.get(job_id)
         if event is not None:
@@ -350,26 +367,42 @@ class GateJobs:
             with contextlib.suppress(asyncio.CancelledError):
                 await running
         self._finished(job_id)
-        return stopped
+        fresh = await self._jobs.job(job_id)
+        return fresh if fresh is not None else stopped
 
-    async def _stop_unit_for(self, job: GateJob) -> None:
+    async def _stop_unit_for(self, job: GateJob) -> str:
         """Stop the unit of a running job and run its repo's clean-up (best effort)."""
         if job.started_at is None:
-            return
+            return ""
         try:
             task = await TaskRecords(self._records).task(job.project, job.task)
             if task is None:
-                return
+                return ""
             repo = await self._repo_of(task)
             shell = await self._service.hosts.shell(job.host)
-            await workspace.stop_gate_unit(
+            said = await workspace.stop_gate_unit(
                 shell,
                 job=job,
                 cleanup=repo.gate_cleanup,
                 path=task.worktree or "",
             )
+            if said.strip():
+                await self._note_output(job.id, said)
+            return said
         except Exception:
             log.warning("stopping gate job %s's unit", job.id, exc_info=True)
+            return ""
+
+    async def _note_output(self, job_id: UUID, said: str) -> None:
+        """Add what a stop found to the job's output, once."""
+        for _ in range(5):
+            fresh = await self._jobs.job(job_id)
+            if fresh is None or said in fresh.output:
+                return
+            text = f"{fresh.output}\n{said}" if fresh.output.strip() else said
+            updated = fresh.model_copy(update={"output": self._service.mask_secrets(text)})
+            if await self._records.swap(fresh, updated):
+                return
 
     async def _remember_invocation(self, job_id: UUID, unit: str, invocation: str) -> None:
         """Store the unit's InvocationID on the running job (so only that run can be ended)."""
