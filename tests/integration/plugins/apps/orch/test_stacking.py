@@ -21,7 +21,18 @@ from udl.config import Settings
 from udl.errors import NotAllowed
 from udl.hosts import Host, shell_for
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.models import CANCELLED, MERGED, READY, OwnerKind, Principal, PullState
+from udl.plugins.apps.orch.merge import after_close
+from udl.plugins.apps.orch.models import (
+    BLOCKED,
+    CANCELLED,
+    IN_PROGRESS,
+    MERGED,
+    QUEUED,
+    READY,
+    OwnerKind,
+    Principal,
+    PullState,
+)
 from udl.plugins.apps.orch.records import (
     Feature,
     FeatureRecords,
@@ -225,10 +236,12 @@ async def test_below_cancelled_blocks_the_upper_task(
         CANCELLED,
         by=Principal(kind="human", name="user:test"),
     )
-    saved = await TaskRecords(records).task("udl", upper.key)
-    assert saved is not None
+    blocked = await TaskRecords(records).task("udl", upper.key)
+    assert blocked is not None
+    assert blocked.state == BLOCKED
+    assert blocked.blocked_on is not None and "cancelled" in blocked.blocked_on
     with pytest.raises(NotAllowed, match="cancelled"):
-        await check_push(saved, repo=repo, shell=shell_for(_host(home)), records=records)
+        await check_push(blocked, repo=repo, shell=shell_for(_host(home)), records=records)
 
 
 async def test_a_closed_pull_below_blocks_the_upper_task(
@@ -249,6 +262,27 @@ async def test_a_closed_pull_below_blocks_the_upper_task(
     assert saved is not None
     with pytest.raises(NotAllowed, match="closed"):
         await check_push(saved, repo=repo, shell=shell_for(_host(home)), records=records)
+    blocked = await TaskRecords(records).task("udl", upper.key)
+    assert blocked is not None
+    assert blocked.state == BLOCKED
+    assert blocked.blocked_on is not None and "closed" in blocked.blocked_on
+
+
+async def test_closing_the_below_pull_blocks_the_upper_task(
+    store: tuple[AppRecords, Repo], home: Path
+) -> None:
+    records, repo = store
+    below, _ = await _ready_worktree(records, repo, home, "F-1.1")
+    upper, _ = await _stacked(records, repo, home, below, "F-1.2")
+    human = Principal(kind="human", name="user:test")
+    current = await TaskRecords(records).task("udl", below.key) or below
+    for to in (QUEUED, IN_PROGRESS, READY):
+        current = await TaskRecords(records).move(current, to, by=human)
+    await after_close(records, project="udl", key=below.key, why="closed by hand")
+    saved = await TaskRecords(records).task("udl", upper.key)
+    assert saved is not None
+    assert saved.state == BLOCKED
+    assert saved.blocked_on is not None and "closed" in saved.blocked_on
 
 
 async def test_a_task_above_is_not_ready_to_merge_while_below_is_unmerged() -> None:

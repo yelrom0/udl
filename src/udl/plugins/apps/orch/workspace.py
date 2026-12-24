@@ -417,6 +417,7 @@ async def _rebase_stacked(
     if below is None:
         raise NotAllowed(f"{task.key!r} is stacked on {task.stacked_on!r}, which is not a task")
     if below.state == CANCELLED:
+        await TaskRecords(records).block_stacked_above(below, f"{below.key} was cancelled")
         raise NotAllowed(
             f"{task.key!r} is blocked: {below.key} was cancelled",
             hint="A task stacked on a cancelled one is not rebased by guess.",
@@ -424,6 +425,7 @@ async def _rebase_stacked(
     links = await LinkRecords(records).for_owner(below.project, OwnerKind.TASK, below.key)
     pull = next((link for link in links if link.link_kind == "pull"), None)
     if pull is not None and pull.state.state == "closed":
+        await TaskRecords(records).block_stacked_above(below, f"the pull of {below.key} was closed")
         raise NotAllowed(
             f"{task.key!r} is blocked: the pull of {below.key} was closed",
             hint="A task stacked on a closed pull is not rebased by guess.",

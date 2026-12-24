@@ -85,6 +85,8 @@ from udl.plugins.apps.orch.models import (
     CANCELLED,
     DONE,
     IN_PROGRESS,
+    MERGED,
+    MOVED,
     OPEN,
     QUEUED,
     ActionState,
@@ -1721,7 +1723,35 @@ class TaskRecords:
 
         moved = move(task, to, by=by, note=note)
         saved = await self.save_moved(task, moved, by=by)
-        return next((one for one in saved if one.id == moved.id), moved)
+        result = next((one for one in saved if one.id == moved.id), moved)
+        if result.state == CANCELLED:
+            await self.block_stacked_above(result, f"{result.key} was cancelled")
+        return result
+
+    async def block_stacked_above(self, below: Task, reason: str) -> list[Task]:
+        """Move the tasks stacked on `below` to `blocked` with `reason`; answer them."""
+        blocked: list[Task] = []
+        for one in await self.tasks(below.project):
+            if one.stacked_on != below.key or one.state in (
+                BLOCKED,
+                CANCELLED,
+                DONE,
+                MERGED,
+                MOVED,
+            ):
+                continue
+            try:
+                blocked.append(
+                    await self.move(
+                        one,
+                        BLOCKED,
+                        by=Principal(kind="system", name="udl"),
+                        note=reason,
+                    )
+                )
+            except NotAllowed:
+                continue
+        return blocked
 
     async def save_moved(self, task: Task, moved: Task, *, by: Principal) -> list[Task]:
         """`moved` (what `transitions.move()` made of `task`) stored with the note that says so,
