@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from support.clock import FakeClock
 from support.engine import settings
 from support.orch import orch_registry
+from support.people import BROWSER_ONLY_OPERATIONS
 from udl.config import Settings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
@@ -710,15 +711,7 @@ async def test_browser_only_operations_allow_only_a_session_or_the_server_key(hu
         "device": (Principal(kind=PrincipalKind.DEVICE, name="device", on_behalf_of=OWNER), False),
         "server_key": (OWNER, True),
     }
-    names = (
-        "create_token",
-        "revoke_token",
-        "reset_sign_in",
-        "revoke_oauth_grant",
-        "invite_user",
-        "set_hub_admin",
-        "enable_user",
-    )
+    names = BROWSER_ONLY_OPERATIONS
     await hub.db.upsert_record(
         OAuthClient(
             client_id="https://app.example/client.json",
@@ -753,13 +746,8 @@ async def test_browser_only_operations_allow_only_a_session_or_the_server_key(hu
             else:
                 request = EnableUserRequest(user="bob")
             if allowed:
-                try:
-                    await call(hub, name, request, who)
-                except DoesNotExist:
-                    pass
-                except NotAllowed as e:
-                    assert "browser" not in (e.hint or "").lower(), (name, caller, e)
-                    raise
+                result = await call(hub, name, request, who)
+                assert result is not None, (name, caller)
             else:
                 with pytest.raises(NotAllowed) as caught:
                     await call(hub, name, request, who)

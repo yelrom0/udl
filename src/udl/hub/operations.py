@@ -397,18 +397,11 @@ class HubOperations:
                 ):
                     await self._require_hub(who, name)
                 if who.workspaces is not None and name != "get_me":
-                    allowed = False
-                    if name == "revoke_token":
-                        token_id = getattr(request, "token_id", None)
-                        if isinstance(token_id, UUID):
-                            token = await self.hub.get_record(AccessToken, token_id)
-                            allowed = token is not None and token.prefix == who.credential
-                    if not allowed:
-                        raise NotAllowed(
-                            f"{name} is about your whole account, and this token is limited to "
-                            f"{', '.join(sorted(who.workspaces))}",
-                            hint="Use a session or a token that is not limited to a workspace.",
-                        )
+                    raise NotAllowed(
+                        f"{name} is about your whole account, and this token is limited to "
+                        f"{', '.join(sorted(who.workspaces))}",
+                        hint="Use a session or a token that is not limited to a workspace.",
+                    )
         if not isinstance(request, op.request):
             request = op.request.model_validate(request.model_dump())
         return await op.method(self, request)
@@ -1079,11 +1072,8 @@ class HubOperations:
 
         who = current_principal.get() or OWNER
         grant = await self.hub.get_record(OAuthGrant, request.grant_id)
-        if (
-            grant is None
-            or who.kind is not PrincipalKind.USER
-            or who.user_id is None
-            or grant.user_id != who.user_id
+        if grant is None or (
+            who.kind is PrincipalKind.USER and (who.user_id is None or grant.user_id != who.user_id)
         ):
             raise DoesNotExist(
                 "No such OAuth grant",
