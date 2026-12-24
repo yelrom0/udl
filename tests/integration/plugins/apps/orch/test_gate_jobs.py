@@ -1354,3 +1354,50 @@ async def test_orch_push_answers_before_the_gate_and_gates_show_gives_the_result
     shown = GateInfo.model_validate(await service.call("orch_get_gate", {"job": job.id}))
     assert shown.state is GateState.PASSED
     assert shown.pull == job.pull
+
+
+class _MissingUnderSystemdShell:
+    """A host with user systemd where systemd-run cannot exec the gate program."""
+
+    def __init__(self, shell: Any) -> None:
+        self._shell = shell
+        self.host = shell.host
+
+    async def run(self, argv: Any, **kwargs: Any) -> Any:
+        if list(argv) == ["systemd-run", "--user", "--scope", "-q", "true"]:
+            return ProcessResult(returncode=0, stdout="", stderr="")
+        if kwargs.get("limits") is not None:
+            return ProcessResult(
+                returncode=1,
+                stdout="",
+                stderr="Failed to exec udl-no-such-gate-program-xyz: No such file or directory",
+                limits="enforced",
+            )
+        return await self._shell.run(argv, **kwargs)
+
+
+async def test_a_gate_missing_under_systemd_run_says_not_installed(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+) -> None:
+    await set_gate(service, ["udl-no-such-gate-program-xyz"])
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None
+    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
+    assert repo is not None
+    real_shell = await service.hosts.shell("local")
+    check = await workspace.check_push(
+        found, repo=repo, shell=real_shell, records=AppRecords(service.db)
+    )
+
+    async def fake_shell(name: str) -> Any:
+        return _MissingUnderSystemdShell(real_shell)
+
+    monkeypatch.setattr(service.hosts, "shell", fake_shell)
+    gates = _gates(service, settings_=OrchSettings(gate_memory=1024))
+    job = _job(service, sha=check.sha, origin_sha=check.origin_sha)
+    await GateJobRecords(AppRecords(service.db)).save(job)
+    await gates._execute(job)  # pyright: ignore[reportPrivateUsage]
+    ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
+    assert ended is not None
+    assert ended.state is GateState.FAILED
+    assert "not installed" in ended.why

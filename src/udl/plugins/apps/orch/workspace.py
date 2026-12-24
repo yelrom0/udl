@@ -738,9 +738,12 @@ async def _gate(
     gate runs past its time (so the suite's own children go with it, rather than being left
     running on a host nobody is watching); `cleanup` runs after either kind of stop."""
     try:
-        return await shell.run(
+        result = await shell.run(
             gate, cwd=path, within=within, check=False, tail=True, limits=limits, unit=unit
         )
+        if result.returncode != 0 and "Failed to exec" in (result.stderr or ""):
+            raise ToolUnavailable(f"{gate[0]} is not installed")
+        return result
     except TimeoutError as slow:
         said = await _stopped_gate(shell, unit, limits=limits, cleanup=cleanup, path=path)
         raise NotAllowed(
