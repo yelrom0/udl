@@ -484,6 +484,39 @@ function parseToken(value: unknown): TokenInfo {
 	};
 }
 
+export interface ConfirmOptions {
+	readonly password: boolean;
+	readonly passkeys: readonly PasskeyInfo[];
+	readonly passkey: unknown;
+}
+
+export async function getConfirmOptions(): Promise<ConfirmOptions> {
+	const body = object(
+		await request("/auth/account/confirm/options", { method: "POST", body: {} }),
+		"confirmation options",
+	);
+	const passkey = body.passkey;
+	return {
+		password: flag(body.password, "password"),
+		passkeys: list(body.passkeys, "passkeys").map(parsePasskey),
+		passkey: passkey === null || passkey === undefined ? null : passkey,
+	};
+}
+
+export async function confirmWithPassword(password: string, code: string): Promise<void> {
+	await request("/auth/account/confirm", {
+		method: "POST",
+		body: { password, code: code === "" ? null : code },
+	});
+}
+
+export async function confirmWithPasskey(credential: unknown): Promise<void> {
+	await request("/auth/account/confirm", {
+		method: "POST",
+		body: { credential },
+	});
+}
+
 export async function getAccount(): Promise<Account> {
 	const body = object(await request("/auth/account"), "account");
 	const totp = object(body.totp, "totp");

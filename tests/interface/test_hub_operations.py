@@ -624,7 +624,7 @@ async def test_deleting_and_recreating_a_workspace_forgets_its_people_and_access
             )
             await db.upsert_record(Membership(user=handle, workspace="acme", role=role))
             issued = await tokens.issue(handle, f"{handle}-all", scopes=["read"])
-            session = await app.state.person_sessions.sign_in(user)
+            session = await app.state.person_sessions.sign_in(user, signed_in_with="password")
             old.append((handle, role, issued.token, session))
         bob = await db.upsert_record(
             User(

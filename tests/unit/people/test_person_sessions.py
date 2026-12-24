@@ -71,7 +71,10 @@ async def test_signing_in_stores_only_the_hash_of_the_token(
         alice = await save_user(hub)
         sessions = PersonSessions(hub, clock=clock)
         token = await sessions.sign_in(
-            alice, ip="203.0.113.5", user_agent="Firefox/128 on Linux" * 10
+            alice,
+            ip="203.0.113.5",
+            user_agent="Firefox/128 on Linux" * 10,
+            signed_in_with="password",
         )
 
         assert len(token) >= 43
@@ -119,7 +122,7 @@ async def test_a_session_expires_and_is_dropped(registry: PluginRegistry, clock:
     async with hub_manager(hub_settings(), registry) as hub:
         alice = await save_user(hub)
         sessions = PersonSessions(hub, clock=clock)
-        token = await sessions.sign_in(alice)
+        token = await sessions.sign_in(alice, signed_in_with="password")
         assert await sessions.check(token, slide=False) is not None
 
         await clock.advance(PERSON_SESSION_IDLE - timedelta(seconds=1))
@@ -135,7 +138,7 @@ async def test_sliding_writes_at_most_once_an_hour_and_caps_at_thirty_days(
     async with hub_manager(hub_settings(), registry) as hub:
         alice = await save_user(hub)
         sessions = PersonSessions(hub, clock=clock)
-        token = await sessions.sign_in(alice)
+        token = await sessions.sign_in(alice, signed_in_with="password")
         original = hub.swap_record
         writes = 0
 
@@ -181,7 +184,7 @@ async def test_a_slide_that_loses_the_race_with_a_revoke_does_not_bring_the_sess
     async with hub_manager(hub_settings(), registry) as hub:
         alice = await save_user(hub)
         sessions = PersonSessions(hub, clock=clock)
-        token = await sessions.sign_in(alice)
+        token = await sessions.sign_in(alice, signed_in_with="password")
         original = hub.swap_record
 
         async def swap_then_revoke(old: PersonSession, new: PersonSession) -> bool:
@@ -203,9 +206,9 @@ async def test_signing_out_ends_one_session_or_the_others(
         alice = await save_user(hub)
         bob = await save_user(hub, "bob")
         sessions = PersonSessions(hub, clock=clock)
-        first = await sessions.sign_in(alice)
-        second = await sessions.sign_in(alice)
-        bobs = await sessions.sign_in(bob)
+        first = await sessions.sign_in(alice, signed_in_with="password")
+        second = await sessions.sign_in(alice, signed_in_with="password")
+        bobs = await sessions.sign_in(bob, signed_in_with="password")
 
         assert await sessions.sign_out(first) is True
         assert await sessions.sign_out(first) is False
@@ -214,7 +217,7 @@ async def test_signing_out_ends_one_session_or_the_others(
         assert second_record is not None
 
         assert await sessions.sign_out_others(alice.id, keep=second_record.id) == 0
-        third = await sessions.sign_in(alice)
+        third = await sessions.sign_in(alice, signed_in_with="password")
         third_record = await sessions.check(third)
         assert third_record is not None
         assert await sessions.sign_out_others(alice.id, keep=third_record.id) == 1

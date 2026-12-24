@@ -806,12 +806,12 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
                 "X-UDL-Workspace": workspace,
             }
 
-        hank_session = session_headers(await sessions.sign_in(hank))
-        carol_session = session_headers(await sessions.sign_in(carol))
-        alice_session = session_headers(await sessions.sign_in(alice))
-        erin_session = session_headers(await sessions.sign_in(erin))
-        frank_session = session_headers(await sessions.sign_in(frank))
-        gina_session = session_headers(await sessions.sign_in(gina), "b")
+        hank_session = session_headers(await sessions.sign_in(hank, signed_in_with="password"))
+        carol_session = session_headers(await sessions.sign_in(carol, signed_in_with="password"))
+        alice_session = session_headers(await sessions.sign_in(alice, signed_in_with="password"))
+        erin_session = session_headers(await sessions.sign_in(erin, signed_in_with="password"))
+        frank_session = session_headers(await sessions.sign_in(frank, signed_in_with="password"))
+        gina_session = session_headers(await sessions.sign_in(gina, signed_in_with="password"), "b")
         alice_read = (
             await tokens.issue("alice", "matrix-read", scopes=["read"], workspaces=["a"])
         ).token
@@ -997,7 +997,9 @@ async def test_reset_sign_in_lock_logs_the_person_and_the_target(
         services = hub.app.state.workspace_services
         alice = (await services.hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
         alice = await services.hub.upsert_record(alice.model_copy(update={"hub_admin": True}))
-        session = await PersonSessions(services.hub, clock=hub.clock).sign_in(alice)
+        session = await PersonSessions(services.hub, clock=hub.clock).sign_in(
+            alice, signed_in_with="password"
+        )
         headers = {
             "Cookie": f"{SESSION_COOKIE}={session}",
             CSRF_HEADER: CSRF_VALUE,
@@ -1078,7 +1080,9 @@ async def test_an_ipv6_lock_is_listed_as_its_64_and_reset_by_its_listed_or_other
 async def hub_session(hub: Hub, handle: str) -> str:
     services = hub.app.state.workspace_services
     found = await services.hub.list_records(User, RecordQuery(where={"handle": handle}))
-    return await PersonSessions(services.hub, clock=hub.clock).sign_in(found[0])
+    return await PersonSessions(services.hub, clock=hub.clock).sign_in(
+        found[0], signed_in_with="password"
+    )
 
 
 async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:

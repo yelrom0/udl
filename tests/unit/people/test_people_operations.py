@@ -786,9 +786,15 @@ async def test_sessions_list_and_revoke_only_the_callers_own(hub: Hub) -> None:
     bob = await add_user(hub, "bob", Role.MEMBER)
     assert hub.ops is not None
     sessions = PersonSessions(hub.db, clock=hub.clock)
-    first_token = await sessions.sign_in(alice, ip="203.0.113.1", user_agent="Firefox")
-    second_token = await sessions.sign_in(alice, ip="203.0.113.2", user_agent="Chrome")
-    other_token = await sessions.sign_in(bob, ip="203.0.113.3", user_agent="Safari")
+    first_token = await sessions.sign_in(
+        alice, ip="203.0.113.1", user_agent="Firefox", signed_in_with="password"
+    )
+    second_token = await sessions.sign_in(
+        alice, ip="203.0.113.2", user_agent="Chrome", signed_in_with="password"
+    )
+    other_token = await sessions.sign_in(
+        bob, ip="203.0.113.3", user_agent="Safari", signed_in_with="password"
+    )
     first = await sessions.check(first_token, slide=False)
     second = await sessions.check(second_token, slide=False)
     other = await sessions.check(other_token, slide=False)
@@ -976,7 +982,7 @@ async def test_disabling_a_user_ends_their_sessions_and_tokens_and_cannot_be_sel
     bob = await add_user(hub, "bob", Role.MEMBER)
     assert hub.ops is not None
     sessions = PersonSessions(hub.db, clock=hub.clock)
-    session_token = await sessions.sign_in(bob)
+    session_token = await sessions.sign_in(bob, signed_in_with="password")
     issued = await AccessTokens(hub.db, clock=hub.clock).issue("bob", "laptop", scopes=["read"])
     root = user_who("alice", "a", hub_admin=True, user_id=alice.id)
     with pytest.raises(NotAllowed):

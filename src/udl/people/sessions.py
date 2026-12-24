@@ -55,7 +55,7 @@ class PersonSessions:
         *,
         ip: str = "",
         user_agent: str = "",
-        signed_in_with: str = "password",
+        signed_in_with: str,
     ) -> str:
         """A new session token for `user` (who must be active)."""
         if user.status is not UserStatus.ACTIVE:

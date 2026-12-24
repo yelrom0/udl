@@ -188,7 +188,7 @@ async def _add_user(
 
 
 async def _cookie_for(app: FastAPI, user: User) -> dict[str, str]:
-    token = await app.state.person_sessions.sign_in(user)
+    token = await app.state.person_sessions.sign_in(user, signed_in_with="password")
     return {"Cookie": f"{SESSION_COOKIE}={token}"}
 
 

@@ -298,7 +298,7 @@ class Passkeys:
                 "The passkey belongs to another user",
                 hint="Sign in as the user this passkey was registered to.",
             )
-        if kind == "authentication" and pending.session is not None and pending.session != session:
+        if kind == "authentication" and pending.session != session:
             raise Unauthorized(
                 "The passkey challenge belongs to another session",
                 hint="Start the passkey flow again.",

@@ -44,7 +44,13 @@ from udl.config import Settings, normalise_public_url
 from udl.core.operations import Caller
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import DoesNotExist, NotAllowed, RateLimited, Unauthorized
+from udl.errors import (
+    ConfirmationRequired,
+    DoesNotExist,
+    NotAllowed,
+    RateLimited,
+    Unauthorized,
+)
 from udl.interfaces.security import (
     API_KEY_HEADER,
     AgentTokens,
@@ -55,7 +61,14 @@ from udl.interfaces.security import (
 from udl.interfaces.security import authenticate as authenticate_request
 from udl.interfaces.web.records import WebPairing, WebSession
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import OAUTH_ACCESS_PREFIX, TOKEN_PREFIX, Membership, User, UserStatus
+from udl.people.records import (
+    OAUTH_ACCESS_PREFIX,
+    TOKEN_PREFIX,
+    Membership,
+    PersonSession,
+    User,
+    UserStatus,
+)
 from udl.people.sessions import PERSON_SESSION_IDLE, PersonSessions
 from udl.people.tokens import AccessTokens
 
@@ -73,6 +86,9 @@ ATTEMPT_WINDOW: Final = timedelta(minutes=1)
 
 # How often a used session is written again (and its cookie sent again): at most once an hour.
 SLIDE_INTERVAL: Final = timedelta(hours=1)
+
+CONFIRMED_FOR: Final = timedelta(minutes=10)
+"""How long a confirmation lasts before a sensitive change asks again."""
 
 # The one message a spent, expired or unknown pairing code gets.
 BAD_PAIRING: Final = "This pairing code is not valid or has expired"
@@ -442,6 +458,47 @@ def set_person_session_cookie(answer: Response, token: str, settings: Settings) 
     )
 
 
+def clear_session_cookie(answer: Response) -> None:
+    """Tell the browser to drop its session cookie."""
+    answer.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+
+
+async def require_confirmed(
+    settings: Settings, request: Request, *, allow_key: bool = False
+) -> tuple[User | None, PersonSession | None]:
+    """The signed-in person and session after a recent confirmation; an API key has neither."""
+    principal = await authenticate(settings, request, tokens=tokens_for_request(request))
+    if principal.is_agent or principal.is_chat:
+        raise NotAllowed(
+            "Only a signed-in person may make this change",
+            hint="Sign in with a hub account.",
+        )
+    if not principal.is_user or principal.user_id is None:
+        if allow_key:
+            return None, None
+        raise Unauthorized(
+            "Sign in with a hub account",
+            hint="Use the hub's sign-in page, or send the API key as the owner.",
+        )
+    services = request.app.state.workspace_services
+    if services is None:
+        raise NotAllowed("This hub has no people accounts")
+    user = await services.hub.get_record(User, principal.user_id)
+    session = getattr(request.state, "person_session", None)
+    if user is None or user.status is not UserStatus.ACTIVE or session is None:
+        raise Unauthorized(
+            "This account's session is no longer valid",
+            hint="Sign in again.",
+        )
+    clock: Clock = request.app.state.service.clock
+    if session.confirmed_at is None or clock.now() - session.confirmed_at > CONFIRMED_FOR:
+        raise ConfirmationRequired(
+            "Confirm it's you before changing how you sign in",
+            hint="Confirm with your password or a passkey.",
+        )
+    return user, session
+
+
 def renew_session_cookie(request: Request, answer: Response, settings: Settings) -> None:
     """Send the renewed cookie when `authenticate` slid this request's session."""
     person = getattr(request.state, "slid_person_session", None)
@@ -510,7 +567,7 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
         if person_store is not None:
             await person_store.sign_out(token)
         answer = Response(status_code=204)
-        answer.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+        clear_session_cookie(answer)
         return answer
 
     for route in (
