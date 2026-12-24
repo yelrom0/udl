@@ -1122,7 +1122,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                     record = await passkeys().verify_authentication(
                         body.credential, session=session.id
                     )
-                except Unauthorized:
+                except Unauthorized, NotAllowed, DoesNotExist:
                     attempt.failed()
                     raise Unauthorized(BAD_CONFIRM_PASSKEY) from None
                 if record.user != user.handle or record.user_id != user.id:

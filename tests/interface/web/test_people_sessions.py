@@ -35,7 +35,7 @@ from udl.auth.totp import totp
 from udl.config import APISettings, Settings, WebSettings
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
-from udl.errors import DuplicateKey, NotAllowed, Unauthorized
+from udl.errors import DoesNotExist, DuplicateKey, NotAllowed, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
@@ -1898,6 +1898,60 @@ async def test_a_passkey_challenge_counts_only_for_its_own_session(tmp_path: Pat
             headers=write_headers(first),
         )
         assert confirmed.status_code == 200, confirmed.text
+
+
+async def test_a_not_allowed_passkey_error_in_confirmation_counts_as_a_failed_try(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, clock, app):
+        cookie = session_cookie(await sign_in(client, clock))
+        headers = write_headers(cookie)
+
+        async def refuse(*_args: object, **_kwargs: object) -> PasskeyCredential:
+            raise NotAllowed("Only an active user can sign in with a passkey")
+
+        monkeypatch.setattr(app.state.passkeys, "verify_authentication", refuse)
+        for _ in range(2):
+            refused = await client.post(
+                "/auth/account/confirm",
+                json={"credential": {"id": "x"}},
+                headers=headers,
+            )
+            assert refused.status_code == 401
+            assert refused.json()["message"] == "That passkey could not be checked"
+        locked = await client.post(
+            "/auth/account/confirm",
+            json={"credential": {"id": "x"}},
+            headers=headers,
+        )
+    assert locked.status_code == 429
+
+
+async def test_a_missing_passkey_error_in_confirmation_counts_as_a_failed_try(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, clock, app):
+        cookie = session_cookie(await sign_in(client, clock))
+        headers = write_headers(cookie)
+
+        async def missing(*_args: object, **_kwargs: object) -> PasskeyCredential:
+            raise DoesNotExist("No such user")
+
+        monkeypatch.setattr(app.state.passkeys, "verify_authentication", missing)
+        for _ in range(2):
+            refused = await client.post(
+                "/auth/account/confirm",
+                json={"credential": {"id": "x"}},
+                headers=headers,
+            )
+            assert refused.status_code == 401
+            assert refused.json()["message"] == "That passkey could not be checked"
+        locked = await client.post(
+            "/auth/account/confirm",
+            json={"credential": {"id": "x"}},
+            headers=headers,
+        )
+    assert locked.status_code == 429
 
 
 async def test_a_confirmation_body_that_is_no_try_is_not_counted(tmp_path: Path) -> None:
