@@ -879,6 +879,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show the audit log's state
+         * @description Whether the audit log is on, and whether the config file decides it.
+         */
+        get: operations["get_audit_status"];
+        put?: never;
+        /**
+         * Turn the audit log on or off
+         * @description Turn the audit log on or off, recording the change in the log.
+         */
+        post: operations["set_audit_enabled"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/audit/entries/{seq}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show one audit entry
+         * @description Show who asked, through which client and for whom, what was asked and what came back, for one entry of the audit log.
+         */
+        get: operations["get_audit_entry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/invites": {
         parameters: {
             query?: never;
@@ -4984,10 +5028,91 @@ export interface components {
         };
         AttrName: string;
         /**
+         * AuditEnabledChanged
+         * @description The audit log's new state, and whether the change was recorded in it.
+         */
+        AuditEnabledChanged: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Recorded
+             * @default true
+             */
+            recorded: boolean;
+        };
+        /**
+         * AuditEntryView
+         * @description One audit entry as `show` gives it: who, through what, for whom, what was asked and
+         *     what came back.
+         */
+        AuditEntryView: {
+            /** Action */
+            action: string;
+            /** Actor */
+            actor: string;
+            /** Answered */
+            answered?: string | null;
+            answered_content?: components["schemas"]["JsonValue"] | null;
+            /** Answered Size */
+            answered_size?: number | null;
+            /** Asked */
+            asked?: string | null;
+            asked_content?: components["schemas"]["JsonValue"] | null;
+            /** Asked Size */
+            asked_size?: number | null;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            by: components["schemas"]["DecidedBy"];
+            /** Correlation */
+            correlation?: string | null;
+            /** Credential */
+            credential?: string | null;
+            error?: components["schemas"]["ErrorCode"] | null;
+            /** Log */
+            log: string;
+            /** On Behalf Of */
+            on_behalf_of?: string[];
+            origin: components["schemas"]["AuditOrigin"];
+            outcome: components["schemas"]["AuditOutcome"];
+            request?: components["schemas"]["JsonObject"];
+            /** Seq */
+            seq: number;
+            target?: components["schemas"]["AuditTarget"] | null;
+            via: components["schemas"]["AuditVia"];
+        };
+        /**
+         * AuditOrigin
+         * @description Where the call came from: the client address, user agent and device (when known).
+         */
+        AuditOrigin: {
+            /** Address */
+            address?: string | null;
+            /** Device */
+            device?: string | null;
+            interface?: components["schemas"]["AuditVia"] | null;
+            /** Node */
+            node?: string | null;
+            /** Request Id */
+            request_id?: string | null;
+            /** User Agent */
+            user_agent?: string | null;
+        };
+        /**
+         * AuditOutcome
+         * @description What came of the call.
+         * @enum {string}
+         */
+        AuditOutcome: "ok" | "refused" | "failed";
+        /**
          * AuditSettings
          * @description The [audit] table: what the audit log records and how long it keeps entries.
          */
         AuditSettings: {
+            /** Enabled */
+            enabled?: boolean | null;
             /**
              * Max Field
              * @default 4096
@@ -5001,6 +5126,34 @@ export interface components {
             /** @default P5Y */
             retention: components["schemas"]["Duration-Output"] | null;
         };
+        /**
+         * AuditStatus
+         * @description Whether the audit log is on, and whether the config file decides it.
+         */
+        AuditStatus: {
+            /** Configured */
+            configured?: boolean | null;
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
+         * AuditTarget
+         * @description What the call acted on: a kind and key, e.g. `task:udl/22.4`, and a URL when there is one.
+         */
+        AuditTarget: {
+            /** Key */
+            key: string;
+            /** Kind */
+            kind: string;
+            /** Url */
+            url?: string | null;
+        };
+        /**
+         * AuditVia
+         * @description How a change reached udl.
+         * @enum {string}
+         */
+        AuditVia: "cli" | "api" | "mcp" | "web" | "automation" | "device" | "system";
         /**
          * AuthSettings
          * @description The [hub.auth] table: failed sign-in lockout (32.2).
@@ -5893,6 +6046,12 @@ export interface components {
             /** Databases */
             databases: components["schemas"]["DatabaseInfo"][];
         };
+        /**
+         * DecidedBy
+         * @description Who made the decision: a person, an AI, or udl's own rule.
+         * @enum {string}
+         */
+        DecidedBy: "human" | "ai" | "rule";
         /**
          * DeleteAgentRequest
          * @description Deleting an agent: refused while it has reports or an unfinished task.
@@ -12322,6 +12481,14 @@ export interface components {
             title?: string | null;
         };
         /**
+         * SetAuditEnabledRequest
+         * @description Turn the audit log on or off.
+         */
+        SetAuditEnabledRequest: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
          * SetAutoMergeRequest
          * @description Turning auto merge on or off, and naming its merger (28.7): the owner's alone.
          */
@@ -17624,6 +17791,225 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostCheck"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    get_audit_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditStatus"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_audit_enabled: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAuditEnabledRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEnabledChanged"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    get_audit_entry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                seq: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEntryView"];
                 };
             };
             /** @description Bad Request */

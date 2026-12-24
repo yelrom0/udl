@@ -1976,6 +1976,18 @@
               }
             ]
           },
+          "answered_size": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered Size"
+          },
           "asked": {
             "anyOf": [
               {
@@ -1996,6 +2008,18 @@
                 "type": "null"
               }
             ]
+          },
+          "asked_size": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asked Size"
           },
           "at": {
             "format": "date-time",
