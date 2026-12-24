@@ -403,6 +403,21 @@ def test_the_table_shows_projects_the_role_is_in_and_not_in(registry: OperationR
     assert not maintainer[("orch_get_task", "project:other")]
 
 
+@pytest.mark.parametrize("role", ["owner", "admin", "member", "guest"])
+def test_a_built_in_role_keeps_what_it_may_do_on_the_workspace(
+    role: str, registry: OperationRegistry
+) -> None:
+    """A built-in role that may do an operation on the workspace still may on every resource
+    the operation touches (57.3's hierarchy: the workspace covers them all but the hub)."""
+    statements = BUILT_IN_ROLES[role]
+    for line in role_table_lines(registry):
+        line_role, _name, permission, resource, allowed = line.split("\t")
+        if line_role.split(" (")[0] != role or resource == "hub":
+            continue
+        if evaluate(statements, permission, "workspace").allowed:
+            assert allowed == "True", line
+
+
 def test_plugin_areas_use_the_plugins_own_title(registry: OperationRegistry) -> None:
     found = catalogue(registry)
 

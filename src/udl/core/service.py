@@ -138,11 +138,13 @@ from udl.core.operations import (
     OperationRegistry,
     UISpec,
     account_resource,
+    action_resource,
     current_caller,
     host_resource,
     needs_local_run,
     operation,
     refuse_scopes,
+    schedule_resource,
 )
 from udl.core.paths import check_output_dir
 from udl.core.plugin_settings import PluginSettingsManager
@@ -1453,7 +1455,7 @@ class UDLService:
     @operation(
         "get_action",
         title="Show an action",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, resource=action_resource),
         cli=CLISpec(path=("actions", "show"), arguments=("name",)),
         api=APISpec(method="GET", path="/actions/{name}"),
     )
@@ -1465,7 +1467,7 @@ class UDLService:
     @operation(
         "set_action",
         title="Save an action",
-        hints=OperationHints(idempotent=True, admin=True),
+        hints=OperationHints(idempotent=True, admin=True, resource=action_resource),
         cli=CLISpec(
             path=("actions", "set"),
             arguments=("name",),
@@ -1489,7 +1491,7 @@ class UDLService:
     @operation(
         "run_action",
         title="Run an action",
-        hints=OperationHints(open_world=True, admin=True),
+        hints=OperationHints(open_world=True, admin=True, resource=action_resource),
         cli=CLISpec(path=("actions", "run"), arguments=("name",)),
         api=APISpec(method="POST", path="/actions/{name}/run"),
     )
@@ -1501,7 +1503,9 @@ class UDLService:
     @operation(
         "delete_action",
         title="Delete an action",
-        hints=OperationHints(destructive=True, idempotent=True, admin=True),
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, resource=action_resource
+        ),
         cli=CLISpec(path=("actions", "rm"), arguments=("name",)),
         api=APISpec(method="DELETE", path="/actions/{name}"),
     )
@@ -1579,7 +1583,7 @@ class UDLService:
     @operation(
         "get_schedule",
         title="Show a schedule",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, resource=schedule_resource),
         cli=CLISpec(path=("schedules", "show"), arguments=("name",)),
         api=APISpec(method="GET", path="/schedules/{name}"),
     )
@@ -1591,7 +1595,7 @@ class UDLService:
     @operation(
         "set_schedule",
         title="Save a schedule",
-        hints=OperationHints(idempotent=True, admin=True),
+        hints=OperationHints(idempotent=True, admin=True, resource=schedule_resource),
         cli=CLISpec(
             path=("schedules", "set"),
             arguments=("name",),
@@ -1615,7 +1619,7 @@ class UDLService:
     @operation(
         "run_schedule",
         title="Run a schedule now",
-        hints=OperationHints(admin=True),
+        hints=OperationHints(admin=True, resource=schedule_resource),
         cli=CLISpec(path=("schedules", "run"), arguments=("name",)),
         api=APISpec(method="POST", path="/schedules/{name}/run", status=201),
     )
@@ -1644,7 +1648,9 @@ class UDLService:
     @operation(
         "delete_schedule",
         title="Delete a schedule",
-        hints=OperationHints(destructive=True, idempotent=True, admin=True),
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, resource=schedule_resource
+        ),
         cli=CLISpec(path=("schedules", "rm"), arguments=("name",)),
         api=APISpec(method="DELETE", path="/schedules/{name}"),
     )
@@ -2821,15 +2827,18 @@ async def _check_permission(
         allowed = allowed_anywhere(statements, permission)
     else:
         if op.hints.resource_async is not None:
-            resource = await op.hints.resource_async(service, request)
+            resources = await op.hints.resource_async(service, request)
         elif op.hints.resource is not None:
-            resource = op.hints.resource(request)
+            resources = op.hints.resource(request)
         else:
-            resource = WORKSPACE
-        if resource == ANYWHERE:
+            resources = WORKSPACE
+        if resources == ANYWHERE:
             allowed = allowed_anywhere(statements, permission)
         else:
-            allowed = evaluate(statements, permission, resource).allowed
+            named = (resources,) if isinstance(resources, str) else tuple(resources)
+            allowed = bool(named) and all(
+                evaluate(statements, permission, resource).allowed for resource in named
+            )
     if not allowed:
         raise NotAllowed(
             f"{op.name} needs the {permission} permission",

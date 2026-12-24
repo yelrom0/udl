@@ -53,8 +53,11 @@ def _uuid_path(request: Request, name: str) -> UUID:
         ) from None
 
 
-async def session_stream_resource(request: Request, service: PermissionService) -> str:
-    """The project of the session a stream names, or the workspace when it has none."""
+async def session_stream_resource(
+    request: Request, service: PermissionService
+) -> str | tuple[str, ...]:
+    """The agent and project of the session a stream names (both must be allowed), or the
+    workspace when it has none."""
     from udl.people.grants import require_permission_anywhere
     from udl.people.policy import WORKSPACE
     from udl.plugins.apps.base import AppRecords
@@ -68,9 +71,14 @@ async def session_stream_resource(request: Request, service: PermissionService) 
             f"There is no session {session_id}",
             hint="An agent's current session is in its `orch_get_agent` answer.",
         )
+    resources: list[str] = []
+    if session.agent:
+        resources.append(f"agent:{session.agent}")
     if session.project:
-        return f"project:{session.project}"
-    return WORKSPACE
+        resources.append(f"project:{session.project}")
+    if not resources:
+        return WORKSPACE
+    return resources[0] if len(resources) == 1 else tuple(resources)
 
 
 async def chat_stream_resource(request: Request, service: PermissionService) -> str:

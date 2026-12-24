@@ -652,18 +652,22 @@ def _redact_agent_list(
     return kept
 
 
-async def _project_resource(service: PermissionService, request: BaseModel) -> str:
-    """A request with a `project` field: that project; left empty, the caller's only project;
-    else the workspace."""
-    project = getattr(request, "project", None)
+async def _resolve_project(service: PermissionService, project: object) -> str | None:
+    """The project named by a request, or the caller's only visible project; None when there is
+    no single one."""
     if isinstance(project, str) and project:
-        return f"project:{project}"
+        return project
     projects = await _visible_projects_for(
         service, await AppRecords(service.db).list(stored.Project, RecordQuery())
     )
-    if len(projects) == 1:
-        return f"project:{projects[0].name}"
-    return WORKSPACE
+    return projects[0].name if len(projects) == 1 else None
+
+
+async def _project_resource(service: PermissionService, request: BaseModel) -> str:
+    """A request with a `project` field: that project; left empty, the caller's only project;
+    else the workspace."""
+    name = await _resolve_project(service, getattr(request, "project", None))
+    return f"project:{name}" if name else WORKSPACE
 
 
 async def _named_project_resource(service: PermissionService, request: BaseModel) -> str:
@@ -683,13 +687,315 @@ async def _set_project_resource(service: PermissionService, request: BaseModel) 
     return f"project:{name}" if found else WORKSPACE
 
 
-async def _session_resource(service: PermissionService, request: BaseModel) -> str:
-    """A session's own project, or the workspace when it has none (or is missing)."""
+async def _task_lookup(service: PermissionService, project: str, key: str) -> stored.Task | None:
+    found = await AppRecords(service.db).list(
+        stored.Task, RecordQuery(where={"project": project, "key": key}, limit=1)
+    )
+    return found[0] if found else None
+
+
+def _task_resource_of(task: stored.Task) -> str:
+    return f"feature:{task.project}/{task.feature}/{task.key}"
+
+
+async def _task_resource_for(service: PermissionService, project: object, key: object) -> str:
+    """A task's resource (`feature:<project>/<feature>/<task>`), or the project when the task is
+    missing (the operation then answers DoesNotExist), or the workspace when no project is known."""
+    name = await _resolve_project(service, project)
+    if not name:
+        return WORKSPACE
+    if isinstance(key, str) and key:
+        task = await _task_lookup(service, name, key)
+        if task is not None:
+            return _task_resource_of(task)
+    return f"project:{name}"
+
+
+async def _key_task_resource(service: PermissionService, request: BaseModel) -> str:
+    """A task named by the request's `key` field."""
+    return await _task_resource_for(
+        service, getattr(request, "project", None), getattr(request, "key", None)
+    )
+
+
+async def _field_task_resource(service: PermissionService, request: BaseModel) -> str:
+    """A task named by the request's `task` field."""
+    return await _task_resource_for(
+        service, getattr(request, "project", None), getattr(request, "task", None)
+    )
+
+
+async def _feature_resource_for(service: PermissionService, project: object, key: object) -> str:
+    name = await _resolve_project(service, project)
+    if not name:
+        return WORKSPACE
+    if isinstance(key, str) and key:
+        return f"feature:{name}/{key}"
+    return f"project:{name}"
+
+
+async def _feature_resource(service: PermissionService, request: BaseModel) -> str:
+    """A feature named by the request's `key` field."""
+    return await _feature_resource_for(
+        service, getattr(request, "project", None), getattr(request, "key", None)
+    )
+
+
+async def _list_tasks_resource(service: PermissionService, request: BaseModel) -> str:
+    """A task list filtered by project or feature: the feature when one is named, else project."""
+    feature = getattr(request, "feature", None)
+    if isinstance(feature, str) and feature:
+        return await _feature_resource_for(service, getattr(request, "project", None), feature)
+    return await _project_resource(service, request)
+
+
+async def _set_task_resource(
+    service: PermissionService, request: BaseModel
+) -> str | tuple[str, ...]:
+    """A task being set: its old resource and, when it moves, its new feature's (both must be
+    allowed); a new task's feature or project when it has no feature yet."""
+    name = await _resolve_project(service, getattr(request, "project", None))
+    if not name:
+        return WORKSPACE
+    key = getattr(request, "key", None)
+    feature = getattr(request, "feature", None)
+    existing = await _task_lookup(service, name, key) if isinstance(key, str) and key else None
+    resources: list[str] = []
+    if existing is not None:
+        resources.append(_task_resource_of(existing))
+    if isinstance(feature, str) and feature:
+        if existing is not None:
+            if existing.feature != feature:
+                resources.append(f"feature:{name}/{feature}")
+        elif isinstance(key, str) and key:
+            resources.append(f"feature:{name}/{feature}/{key}")
+        else:
+            resources.append(f"feature:{name}/{feature}")
+    if not resources:
+        resources.append(f"project:{name}")
+    return resources[0] if len(resources) == 1 else tuple(resources)
+
+
+async def _question_resource_for(service: PermissionService, project: object, key: object) -> str:
+    """A question's resource: the task it was asked in, else its project."""
+    name = await _resolve_project(service, project)
+    if not name:
+        return WORKSPACE
+    if isinstance(key, str) and key:
+        found = await AppRecords(service.db).list(
+            stored.Question, RecordQuery(where={"project": name, "key": key}, limit=1)
+        )
+        if found and found[0].task:
+            return await _task_resource_for(service, name, found[0].task)
+    return f"project:{name}"
+
+
+async def _question_resource(service: PermissionService, request: BaseModel) -> str:
+    return await _question_resource_for(
+        service, getattr(request, "project", None), getattr(request, "key", None)
+    )
+
+
+async def _list_questions_resource(service: PermissionService, request: BaseModel) -> str:
+    task = getattr(request, "task", None)
+    if isinstance(task, str) and task:
+        return await _task_resource_for(service, getattr(request, "project", None), task)
+    return await _project_resource(service, request)
+
+
+async def _ask_resource(service: PermissionService, request: BaseModel) -> str:
+    task = getattr(request, "task", None)
+    if isinstance(task, str) and task:
+        return await _task_resource_for(service, getattr(request, "project", None), task)
+    return await _project_resource(service, request)
+
+
+async def _action_resource_for(service: PermissionService, project: object, key: object) -> str:
+    """A human action's resource: the task it is about (or waits for), else its project."""
+    name = await _resolve_project(service, project)
+    if not name:
+        return WORKSPACE
+    if isinstance(key, str) and key:
+        found = await AppRecords(service.db).list(
+            stored.HumanAction, RecordQuery(where={"project": name, "key": key}, limit=1)
+        )
+        if found:
+            action = found[0]
+            task = action.task or action.after
+            if task:
+                return await _task_resource_for(service, name, task)
+    return f"project:{name}"
+
+
+async def _action_by_key_resource(service: PermissionService, request: BaseModel) -> str:
+    return await _action_resource_for(
+        service, getattr(request, "project", None), getattr(request, "key", None)
+    )
+
+
+async def _set_action_resource(service: PermissionService, request: BaseModel) -> str:
+    """A human action being added: its task's when it names one, else its project's."""
+    task = getattr(request, "task", None) or getattr(request, "after", None)
+    if isinstance(task, str) and task:
+        return await _task_resource_for(service, getattr(request, "project", None), task)
+    return await _project_resource(service, request)
+
+
+async def _owner_resource(service: PermissionService, request: BaseModel) -> str:
+    """What a note or link hangs on: the task, feature, question or action named by `owner`."""
+    project = await _resolve_project(service, getattr(request, "project", None))
+    owner = getattr(request, "owner", None)
+    kind = getattr(request, "owner_kind", None)
+    value = str(kind) if kind is not None else ""
+    if not project:
+        return WORKSPACE
+    if not isinstance(owner, str) or not owner:
+        return f"project:{project}"
+    if value == OwnerKind.FEATURE.value:
+        return f"feature:{project}/{owner}"
+    if value == OwnerKind.TASK.value:
+        return await _task_resource_for(service, project, owner)
+    if value == OwnerKind.QUESTION.value:
+        return await _question_resource_for(service, project, owner)
+    if value == OwnerKind.ACTION.value:
+        return await _action_resource_for(service, project, owner)
+    return f"project:{project}"
+
+
+async def _promote_resource(
+    service: PermissionService, request: BaseModel
+) -> str | tuple[str, ...]:
+    """Every task a promotion names; the project when it names none."""
+    project = getattr(request, "project", None)
+    resources: list[str] = []
+    keys: list[str] = getattr(request, "tasks", [])
+    for key in keys:
+        if key:
+            resource = await _task_resource_for(service, project, key)
+            if resource not in resources:
+                resources.append(resource)
+    if not resources:
+        return await _project_resource(service, request)
+    return resources[0] if len(resources) == 1 else tuple(resources)
+
+
+async def _reorder_queue_resource(
+    service: PermissionService, request: BaseModel
+) -> str | tuple[str, ...]:
+    """Every task an agent's queue names, and the agent."""
+    project = getattr(request, "project", None)
+    resources: list[str] = []
+    keys: list[str] = getattr(request, "keys", [])
+    for key in keys:
+        if key:
+            resource = await _task_resource_for(service, project, key)
+            if resource not in resources:
+                resources.append(resource)
+    agent = getattr(request, "agent", None)
+    if isinstance(agent, str) and agent and not agent.startswith("user:"):
+        agent_resource = f"agent:{agent}"
+        if agent_resource not in resources:
+            resources.append(agent_resource)
+    if not resources:
+        return await _project_resource(service, request)
+    return resources[0] if len(resources) == 1 else tuple(resources)
+
+
+def _agent_name_resource(request: BaseModel, field: str = "name") -> str:
+    name = getattr(request, field, None)
+    if isinstance(name, str) and name and not name.startswith("user:"):
+        return f"agent:{name}"
+    return WORKSPACE
+
+
+async def _agent_resource(service: PermissionService, request: BaseModel) -> str:
+    return _agent_name_resource(request, "agent")
+
+
+async def _named_agent_resource(service: PermissionService, request: BaseModel) -> str:
+    return _agent_name_resource(request, "name")
+
+
+async def _host_field_resource(service: PermissionService, request: BaseModel) -> str:
+    host = getattr(request, "host", None)
+    if isinstance(host, str) and host:
+        return f"host:{host}"
+    return WORKSPACE
+
+
+async def _set_agent_rule(service: PermissionService, request: BaseModel) -> str | tuple[str, ...]:
+    return _set_agent_resource(request)
+
+
+async def _project_and_agent_resource(
+    service: PermissionService, request: BaseModel
+) -> str | tuple[str, ...]:
+    resources: list[str] = [await _project_resource(service, request)]
+    agent = getattr(request, "agent", None)
+    if isinstance(agent, str) and agent and not agent.startswith("user:"):
+        resources.append(f"agent:{agent}")
+    return resources[0] if len(resources) == 1 else tuple(resources)
+
+
+async def _project_and_account_resource(
+    service: PermissionService, request: BaseModel
+) -> str | tuple[str, ...]:
+    resources: list[str] = [await _project_resource(service, request)]
+    account = getattr(request, "account", None)
+    if isinstance(account, str) and account:
+        resources.append(f"account:{account}")
+    return resources[0] if len(resources) == 1 else tuple(resources)
+
+
+async def _task_and_agent_resource(
+    service: PermissionService, request: BaseModel
+) -> str | tuple[str, ...]:
+    resources: list[str] = [await _key_task_resource(service, request)]
+    agent = getattr(request, "agent", None)
+    if isinstance(agent, str) and agent and not agent.startswith("user:"):
+        resources.append(f"agent:{agent}")
+    return resources[0] if len(resources) == 1 else tuple(resources)
+
+
+def _set_agent_resource(request: BaseModel) -> str | tuple[str, ...]:
+    resources: list[str] = [_agent_name_resource(request, "name")]
+    host = getattr(request, "host", None)
+    if isinstance(host, str) and host:
+        resources.append(f"host:{host}")
+    if len(resources) == 1:
+        return resources[0]
+    return tuple(resources)
+
+
+async def _login_host_resource(service: PermissionService, request: BaseModel) -> str:
+    """A sign-in attempt's host, looked up from the attempt id (workspace when unknown)."""
+    id_ = getattr(request, "id", None)
+    apps = service.apps
+    if apps is not None and isinstance(id_, str) and id_:
+        app = await apps.get("orch")
+        if isinstance(app, Orch):
+            host = app.harnesses.attempt_host(id_)
+            if host:
+                return f"host:{host}"
+    return WORKSPACE
+
+
+async def _session_resource(
+    service: PermissionService, request: BaseModel
+) -> str | tuple[str, ...]:
+    """A session's own agent and project (both must be allowed), or the workspace when it has
+    none (or is missing)."""
     session_id = getattr(request, "session", None)
     if isinstance(session_id, UUID):
         session = await AppRecords(service.db).get(stored.AgentSession, session_id)
-        if session is not None and session.project:
-            return f"project:{session.project}"
+        if session is not None:
+            resources: list[str] = []
+            if session.agent:
+                resources.append(f"agent:{session.agent}")
+            if session.project:
+                resources.append(f"project:{session.project}")
+            if resources:
+                return resources[0] if len(resources) == 1 else tuple(resources)
     return WORKSPACE
 
 
@@ -711,75 +1017,33 @@ async def _workspace_resource(service: PermissionService, request: BaseModel) ->
     return WORKSPACE
 
 
-type ResourceRule = Callable[[PermissionService, BaseModel], Awaitable[str]]
+type ResourceRule = Callable[[PermissionService, BaseModel], Awaitable[str | tuple[str, ...]]]
 
 _PROJECT_OPERATIONS: Final = (
-    "assign",
     "reorder_queue",
-    "unassign",
     "push",
     "pr_status",
-    "get_queue",
-    "my_task",
     "suggest",
-    "set_action",
     "list_actions",
-    "finish_action",
-    "drop_action",
-    "ask",
     "block",
-    "answer",
     "reply",
     "escalate",
-    "close_question",
-    "list_questions",
-    "get_question",
     "review_task",
     "readiness",
     "ready",
     "merge_list",
     "merge",
     "promotion",
-    "promote",
     "set_auto_merge",
-    "set_repo",
     "delete_repo",
     "list_features",
-    "get_feature",
-    "set_feature",
     "progress",
-    "estimate",
-    "list_tasks",
-    "get_task",
-    "set_task",
-    "move_task",
-    "split_task",
-    "add_link",
-    "remove_link",
-    "add_note",
     "import_plan",
 )
 """Operations with a project field: that project, else orch's only project, else workspace."""
 
 _WORKSPACE_OPERATIONS: Final = (
-    "issue_token",
-    "list_runners",
-    "runner_install",
-    "runner_setup",
-    "runner_login",
-    "runner_login_reply",
-    "runner_login_status",
-    "runner_logout",
-    "host_health",
     "find_links",
-    "usage",
-    "get_agent",
-    "set_agent",
-    "clear_outage",
-    "delete_agent",
-    "pause_agent",
-    "resume_agent",
-    "send",
     "chat_start",
     "chat_send",
     "chat_list",
@@ -789,7 +1053,7 @@ _WORKSPACE_OPERATIONS: Final = (
     "chat_ask_permission",
     "chat_permission",
 )
-"""Everything else that is the workspace's: tokens, runners, hosts, agents, usage and chats."""
+"""Chats stay the workspace's: a person's chat with their own harness is not an agent's."""
 
 ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     **dict.fromkeys(_PROJECT_OPERATIONS, _project_resource),
@@ -797,7 +1061,68 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "get_project": _named_project_resource,
     "delete_project": _named_project_resource,
     "set_project": _set_project_resource,
-    # A session's own project.
+    "set_repo": _project_and_account_resource,
+    # Tasks and features named by the request.
+    "get_task": _key_task_resource,
+    "move_task": _key_task_resource,
+    "split_task": _key_task_resource,
+    "merge": _key_task_resource,
+    "pr_status": _key_task_resource,
+    "push": _key_task_resource,
+    "readiness": _key_task_resource,
+    "ready": _key_task_resource,
+    "review_task": _key_task_resource,
+    "unassign": _key_task_resource,
+    "assign": _task_and_agent_resource,
+    "set_task": _set_task_resource,
+    "block": _field_task_resource,
+    "estimate": _field_task_resource,
+    "list_tasks": _list_tasks_resource,
+    "get_feature": _feature_resource,
+    "set_feature": _feature_resource,
+    "promote": _promote_resource,
+    "reorder_queue": _reorder_queue_resource,
+    "add_link": _owner_resource,
+    "remove_link": _owner_resource,
+    "add_note": _owner_resource,
+    # Questions and human actions take their task's resource, else their project's.
+    "answer": _question_resource,
+    "close_question": _question_resource,
+    "get_question": _question_resource,
+    "reply": _question_resource,
+    "escalate": _question_resource,
+    "list_questions": _list_questions_resource,
+    "ask": _ask_resource,
+    "set_action": _set_action_resource,
+    "finish_action": _action_by_key_resource,
+    "drop_action": _action_by_key_resource,
+    # Agents.
+    "issue_token": _agent_resource,
+    "usage": _agent_resource,
+    "send": _agent_resource,
+    **dict.fromkeys(
+        ("get_agent", "clear_outage", "delete_agent", "pause_agent", "resume_agent"),
+        _named_agent_resource,
+    ),
+    "set_agent": _set_agent_rule,
+    "get_queue": _project_and_agent_resource,
+    "my_task": _project_and_agent_resource,
+    "suggest": _project_and_agent_resource,
+    # Hosts and harnesses.
+    **dict.fromkeys(
+        (
+            "list_runners",
+            "runner_install",
+            "runner_setup",
+            "runner_login",
+            "runner_logout",
+            "host_health",
+        ),
+        _host_field_resource,
+    ),
+    "runner_login_reply": _login_host_resource,
+    "runner_login_status": _login_host_resource,
+    # Sessions: the agent's and the project's.
     "get_session": _session_resource,
     "stop_session": _session_resource,
     # Lists filtered in the query: allowed anywhere, the answer holds only their projects.

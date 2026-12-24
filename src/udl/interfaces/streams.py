@@ -27,7 +27,7 @@ STREAM_RECHECK_SECONDS = 60.0
 """How often an open stream asks for its permission again."""
 
 
-type ResourceFor = Callable[[Request, PermissionService], Awaitable[str]]
+type ResourceFor = Callable[[Request, PermissionService], Awaitable[str | tuple[str, ...]]]
 
 
 async def _authenticate_stream(request: Request) -> None:
@@ -42,7 +42,7 @@ async def _check_stream(
     service: PermissionService,
     permission: str,
     *,
-    resource: str = WORKSPACE,
+    resource: str | tuple[str, ...] = WORKSPACE,
     resource_for: ResourceFor | None = None,
 ) -> None:
     """Authenticate the stream's caller, pick its resource, and ask for the permission."""
@@ -54,7 +54,7 @@ async def _check_stream(
 def stream_permission(
     permission: str,
     *,
-    resource: str = WORKSPACE,
+    resource: str | tuple[str, ...] = WORKSPACE,
     resource_for: ResourceFor | None = None,
 ) -> Callable[..., Awaitable[None]]:
     """A FastAPI dependency that checks `permission` before a stream answers its headers."""
@@ -73,7 +73,7 @@ async def guarded_stream[T](
     permission: str,
     source: AsyncGenerator[T],
     *,
-    resource: str = WORKSPACE,
+    resource: str | tuple[str, ...] = WORKSPACE,
     resource_for: ResourceFor | None = None,
 ) -> AsyncGenerator[T]:
     """Yield from `source`, re-asking the stream's permission at least once a minute."""

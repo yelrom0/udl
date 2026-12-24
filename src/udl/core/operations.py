@@ -299,6 +299,20 @@ def project_resource(request: BaseModel) -> str:
     return f"project:{project}" if isinstance(project, str) and project else "workspace"
 
 
+def schedule_resource(request: BaseModel) -> str:
+    """What a request with a schedule's `name` touches: `schedule:<name>` when it names one,
+    else `workspace`."""
+    name = getattr(request, "name", None)
+    return f"schedule:{name}" if isinstance(name, str) and name else "workspace"
+
+
+def action_resource(request: BaseModel) -> str:
+    """What a request with an action's `name` touches: `action:<name>` when it names one,
+    else `workspace`."""
+    name = getattr(request, "name", None)
+    return f"action:{name}" if isinstance(name, str) and name else "workspace"
+
+
 def account_resource(request: BaseModel) -> str:
     """What a request with an `account` field touches: `account:<integration:name>` when it
     names one, else `workspace`."""
@@ -346,13 +360,15 @@ class OperationHints(BaseModel):
     permission: str | None = None
     """The permission it needs, when the area's own (`<area>.read`, `.write` or `.admin`) is not
     the right one (e.g. `sessions.read` for reading a transcript)."""
-    resource: Callable[[BaseModel], str] | None = Field(default=None, exclude=True)
-    """What a request touches, for the permission check: `project:<name>` or `workspace`; None
-    means `workspace`."""
-    resource_async: Callable[[PermissionService, BaseModel], Awaitable[str]] | None = Field(
-        default=None, exclude=True
-    )
-    """What a request touches when finding it needs the service (e.g. a session's project)."""
+    resource: Callable[[BaseModel], str | Sequence[str]] | None = Field(default=None, exclude=True)
+    """What a request touches, for the permission check: one resource (`project:<name>`,
+    `feature:<project>/<feature>/<task>`, `workspace`, ...) or several, all of which must be
+    allowed; None means `workspace`."""
+    resource_async: (
+        Callable[[PermissionService, BaseModel], Awaitable[str | Sequence[str]]] | None
+    ) = Field(default=None, exclude=True)
+    """What a request touches when finding it needs the service (e.g. a session's project and
+    agent, a task's feature, a question's task)."""
 
 
 @dataclass(frozen=True)
