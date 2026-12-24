@@ -4,6 +4,18 @@ import type { components } from "./schema";
 /** A sample of each list the API answers, by the operation that answers it: what FakeUdl
  * answers with until a test says otherwise. */
 export const fixtures = {
+	list_access_notices: {
+		"notices": [
+			{
+				"at": "2026-01-01T00:00:00Z",
+				"by": "text",
+				"id": "text",
+				"seen": false,
+				"what": "passkey_added"
+			}
+		],
+		"unseen": 0
+	} satisfies components["schemas"]["AccessNoticeList"],
 	list_accounts: {
 		"accounts": [
 			{

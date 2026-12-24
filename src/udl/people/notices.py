@@ -1,0 +1,97 @@
+"""
+------------
+- notices.py -
+------------
+
+What other people change about a person's access (32.28): notices they see in udl, kept for a
+year, and marked seen when they have read them.
+"""
+
+# System Imports
+from datetime import datetime, timedelta
+from uuid import UUID
+
+# Local Imports
+from udl.db.manager import DBManager
+from udl.db.models import utcnow
+from udl.db.records import RecordQuery
+from udl.people.records import AccessNotice, AccessNoticeKind, UserHandle
+
+ACCESS_NOTICE_KEEP = timedelta(days=365)
+"""How long an access notice is kept."""
+
+__all__ = [
+    "ACCESS_NOTICE_KEEP",
+    "actor_name",
+    "forget_access_notices",
+    "list_access_notices",
+    "mark_access_notices_seen",
+    "record_access_notice",
+]
+
+
+def actor_name() -> str | None:
+    """The current caller's name, for a notice's `by` (None when there is no caller)."""
+    from udl.people.principals import current_principal
+
+    who = current_principal.get()
+    return who.name if who is not None else None
+
+
+async def record_access_notice(
+    hub: DBManager,
+    *,
+    user: UserHandle,
+    user_id: UUID,
+    what: AccessNoticeKind,
+    workspace: str | None = None,
+    by: str | None = None,
+) -> AccessNotice | None:
+    """Write a notice for `user` when somebody else made the change (None when they did)."""
+    actor = by if by is not None else actor_name()
+    if actor is None or actor == user:
+        return None
+    notice = AccessNotice(
+        user_id=user_id,
+        what=what,
+        workspace=workspace,
+        by=actor,
+    )
+    return await hub.upsert_record(notice)
+
+
+async def list_access_notices(
+    hub: DBManager, user_id: UUID, *, now: datetime | None = None
+) -> list[AccessNotice]:
+    """A person's own access notices, newest first; notices older than a year are dropped."""
+    moment = now or utcnow()
+    await hub.prune_records(AccessNotice, moment - ACCESS_NOTICE_KEEP)
+    found = await hub.list_records(AccessNotice, RecordQuery(where={"user_id": user_id}))
+    found.sort(key=lambda notice: (notice.at, notice.id), reverse=True)
+    return found
+
+
+async def mark_access_notices_seen(
+    hub: DBManager, user_id: UUID, *, now: datetime | None = None
+) -> int:
+    """Mark all of a person's unseen notices as seen; returns how many were marked."""
+    moment = now or utcnow()
+    unseen = [
+        notice
+        for notice in await list_access_notices(hub, user_id, now=moment)
+        if notice.seen_at is None
+    ]
+    if not unseen:
+        return 0
+    marked = [notice.model_copy(update={"seen_at": moment}) for notice in unseen]
+    await hub.upsert_records(marked)
+    return len(marked)
+
+
+async def forget_access_notices(hub: DBManager, user_id: UUID) -> int:
+    """Delete every notice for an account that is gone; returns how many were deleted."""
+    deleted = 0
+    for notice in await hub.list_records(AccessNotice, RecordQuery(where={"user_id": user_id})):
+        if await hub.delete_record(AccessNotice, notice.id):
+            deleted += 1
+    return deleted

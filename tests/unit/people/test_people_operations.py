@@ -36,6 +36,8 @@ from udl.hub.operations import DeleteWorkspaceRequest, HubOperations
 from udl.hub.records import Workspace
 from udl.hub.services import WorkspaceServices
 from udl.people.operations import (
+    AccessNoticeList,
+    AccessNoticesSeen,
     CreateTokenRequest,
     DeleteOAuthClientRequest,
     DisableUserRequest,
@@ -46,12 +48,14 @@ from udl.people.operations import (
     InviteList,
     InviteRevoked,
     InviteUserRequest,
+    ListAccessNoticesRequest,
     ListInvitesRequest,
     ListMySessionsRequest,
     ListOAuthClientsRequest,
     ListOAuthGrantsRequest,
     ListTokensRequest,
     ListUsersRequest,
+    MarkAccessNoticesSeenRequest,
     Me,
     MemberRemoved,
     OAuthClientDeleted,
@@ -80,6 +84,8 @@ from udl.people.operations import (
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import (
     RESET_LIFETIME,
+    AccessNotice,
+    AccessNoticeKind,
     AccessToken,
     Invite,
     Membership,
@@ -320,6 +326,24 @@ async def call(
     request: ListMySessionsRequest,
     who: Principal | None = None,
 ) -> SessionList: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["list_access_notices"],
+    request: ListAccessNoticesRequest,
+    who: Principal | None = None,
+) -> AccessNoticeList: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["mark_access_notices_seen"],
+    request: MarkAccessNoticesSeenRequest,
+    who: Principal | None = None,
+) -> AccessNoticesSeen: ...
 
 
 @overload
@@ -1473,3 +1497,241 @@ async def test_invite_stands_can_reuse_a_sender_check_within_one_list(hub: Hub) 
     await hub.db.delete_record(Membership, membership.id)
     assert await hub.ops.invite_stands(invites[0]) is False
     assert await hub.ops.invite_stands(invites[1], cache=cache) is True
+
+
+async def test_each_change_by_an_admin_leaves_a_notice_and_own_changes_leave_none(
+    hub: Hub,
+) -> None:
+    from udl.people.notices import record_access_notice
+
+    alice = await add_user(hub, "alice", Role.OWNER, hub_admin=True)
+    bob = await add_user(hub, "bob")
+    await add_user(hub, "carol", Role.MEMBER)
+    owner = OWNER
+
+    # (member_added)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+        owner,
+    )
+    # (role_changed)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
+        owner,
+    )
+    # (hub_admin_given and hub_admin_taken)
+    await call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), owner)
+    await call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=False), owner)
+    # (sign_in_reset)
+    await call(hub, "reset_sign_in", ResetSignInRequest(user="bob"), owner)
+    # (member_removed)
+    await call(hub, "remove_member", RemoveMemberRequest(workspace="a", user="bob"), owner)
+
+    found = await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert sorted(notice.what for notice in found) == sorted(
+        [
+            AccessNoticeKind.MEMBER_ADDED,
+            AccessNoticeKind.ROLE_CHANGED,
+            AccessNoticeKind.HUB_ADMIN_GIVEN,
+            AccessNoticeKind.HUB_ADMIN_TAKEN,
+            AccessNoticeKind.SIGN_IN_RESET,
+            AccessNoticeKind.MEMBER_REMOVED,
+        ]
+    )
+    assert all(notice.by == "owner" for notice in found)
+    by_kind = {notice.what: notice.workspace for notice in found}
+    assert by_kind[AccessNoticeKind.MEMBER_ADDED] == "a"
+    assert by_kind[AccessNoticeKind.MEMBER_REMOVED] == "a"
+    assert by_kind[AccessNoticeKind.HUB_ADMIN_GIVEN] is None
+    assert by_kind[AccessNoticeKind.SIGN_IN_RESET] is None
+
+    # (passkeys: by an admin is a notice, by the person themselves is none)
+    await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.PASSKEY_ADDED,
+        by="alice",
+    )
+    assert (
+        await record_access_notice(
+            hub.db,
+            user="bob",
+            user_id=bob.id,
+            what=AccessNoticeKind.PASSKEY_REMOVED,
+            by="bob",
+        )
+        is None
+    )
+    # (the person changing their own access: no notice)
+    carol = user_who("carol", "a", user_id=None)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="carol", role=Role.ADMIN),
+        owner,
+    )
+    assert (
+        await record_access_notice(
+            hub.db,
+            user="carol",
+            user_id=alice.id,
+            what=AccessNoticeKind.ROLE_CHANGED,
+            by="carol",
+        )
+        is None
+    )
+    assert carol.name == "carol"
+    kinds = [
+        notice.what
+        for notice in await hub.db.list_records(
+            AccessNotice, RecordQuery(where={"user_id": bob.id})
+        )
+    ]
+    assert kinds.count(AccessNoticeKind.PASSKEY_ADDED) == 1
+    assert kinds.count(AccessNoticeKind.PASSKEY_REMOVED) == 0
+
+
+async def test_a_person_changing_their_own_role_leaves_no_notice(hub: Hub) -> None:
+    bob = await add_user(hub, "bob", Role.MEMBER, hub_admin=True)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
+        user_who("bob", "a", hub_admin=True, user_id=bob.id),
+    )
+    assert await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id})) == []
+
+
+async def test_a_change_that_fails_leaves_no_notice(hub: Hub) -> None:
+    await add_user(hub, "bob", Role.OWNER)
+    await add_user(hub, "carol", Role.ADMIN)
+    # (carol is not an owner: changing bob's owner role is refused)
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "set_membership",
+            SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+            user_who("carol", "a"),
+        )
+    # (removing the workspace's only owner is refused)
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "remove_member",
+            RemoveMemberRequest(workspace="a", user="bob"),
+            user_who("carol", "a", hub_admin=True),
+        )
+    assert await hub.db.list_records(AccessNotice, RecordQuery()) == []
+
+
+async def test_another_persons_notices_are_neither_listed_nor_marked(hub: Hub) -> None:
+    from udl.people.notices import mark_access_notices_seen, record_access_notice
+
+    bob = await add_user(hub, "bob")
+    alice = await add_user(hub, "alice", hub_admin=True)
+    await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.MEMBER_ADDED,
+        workspace="a",
+        by="owner",
+    )
+    listed = await call(
+        hub,
+        "list_access_notices",
+        ListAccessNoticesRequest(),
+        user_who("alice", "a", user_id=alice.id),
+    )
+    assert listed.notices == []
+    assert listed.unseen == 0
+    marked = await call(
+        hub,
+        "mark_access_notices_seen",
+        MarkAccessNoticesSeenRequest(),
+        user_who("alice", "a", user_id=alice.id),
+    )
+    assert marked.marked == 0
+    bob_notices = await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert len(bob_notices) == 1
+    assert bob_notices[0].seen_at is None
+    assert await mark_access_notices_seen(hub.db, alice.id) == 0
+
+
+async def test_two_changes_at_once_both_leave_notices(hub: Hub) -> None:
+    bob = await add_user(hub, "bob")
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+        OWNER,
+    )
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="b", user="bob", role=Role.MEMBER),
+        OWNER,
+    )
+    found = await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert sorted(notice.workspace or "" for notice in found) == ["a", "b"]
+
+
+async def test_the_unseen_count_goes_when_the_notices_are_seen(hub: Hub) -> None:
+    bob = await add_user(hub, "bob", Role.MEMBER)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
+        OWNER,
+    )
+    bob_who = user_who("bob", "a", user_id=bob.id)
+    listed = await call(hub, "list_access_notices", ListAccessNoticesRequest(), bob_who)
+    assert listed.unseen == 1
+    assert [notice.what for notice in listed.notices] == [AccessNoticeKind.ROLE_CHANGED]
+    assert listed.notices[0].seen is False
+    marked = await call(hub, "mark_access_notices_seen", MarkAccessNoticesSeenRequest(), bob_who)
+    assert marked.marked == 1
+    assert marked.unseen == 0
+    again = await call(hub, "list_access_notices", ListAccessNoticesRequest(), bob_who)
+    assert again.unseen == 0
+    assert again.notices[0].seen is True
+    assert (
+        await call(hub, "mark_access_notices_seen", MarkAccessNoticesSeenRequest(), bob_who)
+    ).marked == 0
+
+
+async def test_notices_are_kept_for_a_year_and_deleted_with_the_account(hub: Hub) -> None:
+    from udl.people.notices import (
+        forget_access_notices,
+        list_access_notices,
+        record_access_notice,
+    )
+
+    bob = await add_user(hub, "bob")
+    await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.MEMBER_ADDED,
+        workspace="a",
+        by="owner",
+    )
+    later = hub.clock.now() + timedelta(days=366)
+    assert await list_access_notices(hub.db, bob.id, now=later) == []
+    assert await forget_access_notices(hub.db, bob.id) == 0
+
+    await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.ROLE_CHANGED,
+        workspace="a",
+        by="owner",
+    )
+    assert await forget_access_notices(hub.db, bob.id) == 1
+    assert await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id})) == []

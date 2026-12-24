@@ -676,3 +676,45 @@ export async function answerDevice(
 	);
 	return text(body.status, "status");
 }
+
+export interface AccessNoticeInfo {
+	readonly id: string;
+	readonly what: string;
+	readonly workspace: string | null;
+	readonly by: string;
+	readonly at: string;
+	readonly seen: boolean;
+}
+
+export interface AccessNotices {
+	readonly notices: readonly AccessNoticeInfo[];
+	readonly unseen: number;
+}
+
+function parseAccessNotice(value: unknown): AccessNoticeInfo {
+	const notice = object(value, "access notice");
+	return {
+		id: text(notice.id, "id"),
+		what: text(notice.what, "what"),
+		workspace: optionalText(notice.workspace, "workspace"),
+		by: text(notice.by, "by"),
+		at: text(notice.at, "at"),
+		seen: flag(notice.seen, "seen"),
+	};
+}
+
+export async function getAccessNotices(): Promise<AccessNotices> {
+	const body = object(await request("/hub/notices"), "access notices");
+	return {
+		notices: list(body.notices, "notices").map(parseAccessNotice),
+		unseen: number(body.unseen, "unseen"),
+	};
+}
+
+export async function markAccessNoticesSeen(): Promise<{ marked: number; unseen: number }> {
+	const body = object(
+		await request("/hub/notices/seen", { method: "POST", body: {} }),
+		"seen notices",
+	);
+	return { marked: number(body.marked, "marked"), unseen: number(body.unseen, "unseen") };
+}

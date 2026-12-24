@@ -62,7 +62,15 @@ from udl.errors import (
     SecretStoreError,
     Unauthorized,
 )
-from udl.people.records import PasskeyCredential, PasswordCredential, User, UserHandle, UserStatus
+from udl.people.notices import record_access_notice
+from udl.people.records import (
+    AccessNoticeKind,
+    PasskeyCredential,
+    PasswordCredential,
+    User,
+    UserHandle,
+    UserStatus,
+)
 from udl.plugins.secrets.base import SecretRef, SecretStore
 
 CHALLENGE_LIFETIME: Final = timedelta(minutes=5)
@@ -435,7 +443,14 @@ class Passkeys:
             name=name,
             rp_id=self.rp_id,
         )
-        return await self._hub.upsert_record(record)
+        stored = await self._hub.upsert_record(record)
+        await record_access_notice(
+            self._hub,
+            user=user,
+            user_id=found.id,
+            what=AccessNoticeKind.PASSKEY_ADDED,
+        )
+        return stored
 
     async def invitation_registration_options(
         self,
@@ -659,4 +674,12 @@ class Passkeys:
                     "have no password",
                     hint="Add another passkey or a password before removing this one.",
                 )
-            return await self._hub.delete_record(PasskeyCredential, record.id)
+            removed = await self._hub.delete_record(PasskeyCredential, record.id)
+            if removed:
+                await record_access_notice(
+                    self._hub,
+                    user=user,
+                    user_id=found_user[0].id,
+                    what=AccessNoticeKind.PASSKEY_REMOVED,
+                )
+            return removed

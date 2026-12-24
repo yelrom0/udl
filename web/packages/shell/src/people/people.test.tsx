@@ -1743,6 +1743,98 @@ describe("the account page", () => {
 		});
 	});
 
+	it("lists changes by others on the account page and marks them seen by keyboard", async () => {
+		const notice = {
+			id: "n1",
+			what: "member_added",
+			workspace: "a",
+			by: "owner",
+			at: "2026-01-02T03:04:05Z",
+			seen: false,
+		};
+		let current = [notice];
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ memberships: [{ workspace: "a", role: "member" }] }));
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices" && call.method === "GET") {
+				return answer(200, {
+					notices: current,
+					unseen: current.filter((one) => !one.seen).length,
+				});
+			}
+			if (call.path === "/hub/notices/seen" && call.method === "POST") {
+				current = current.map((one) => ({ ...one, seen: true }));
+				return answer(200, { marked: 1, unseen: 0 });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({
+			available: true,
+			viewer: "person",
+			hubAdmin: false,
+			unseenNotices: 1,
+		});
+		draw("/ui/account");
+
+		const list = await screen.findByRole("list", { name: "Changes by others" });
+		expect(within(list).getByRole("listitem")).toBeTruthy();
+		expect(within(list).getByText("You were added to a workspace: a")).toBeTruthy();
+		expect(
+			within(list).getByLabelText(/You were added to a workspace: a, by owner, .*, unseen/),
+		).toBeTruthy();
+		const mark = screen.getByRole("button", { name: "Mark as seen" });
+		mark.focus();
+		expect(document.activeElement).toBe(mark);
+		fireEvent.keyDown(mark, { key: "Enter" });
+		mark.click();
+		expect(await screen.findByText("1 change marked as seen.")).toBeTruthy();
+		expect(calls.find((call) => call.path === "/hub/notices/seen")?.method).toBe("POST");
+		expect(usePeople.getState().unseenNotices).toBe(0);
+		expect(screen.queryByRole("button", { name: "Mark as seen" })).toBeNull();
+	});
+
+	it("still shows changes by others after being removed from the last workspace", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ memberships: [] }));
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices") {
+				return answer(200, {
+					notices: [
+						{
+							id: "n2",
+							what: "member_removed",
+							workspace: "a",
+							by: "owner",
+							at: "2026-01-02T03:04:05Z",
+							seen: false,
+						},
+					],
+					unseen: 1,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByText("You were removed from a workspace: a")).toBeTruthy();
+		expect(screen.getByText("No workspaces yet.")).toBeTruthy();
+	});
+
 	it("adds a passkey, and says when adding one was cancelled", async () => {
 		fakePasskeys();
 		const calls = serve((call) => {
@@ -2027,6 +2119,9 @@ describe("the account page", () => {
 			}
 			if (call.path === "/auth/account/oauth/grants") {
 				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices") {
+				return answer(200, { notices: [], unseen: 0 });
 			}
 			return answer(200, EMPTY);
 		});
@@ -2322,6 +2417,9 @@ describe("the account page", () => {
 			}
 			if (call.path === "/auth/account/oauth/grants") {
 				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices") {
+				return answer(200, { notices: [], unseen: 0 });
 			}
 			return answer(200, EMPTY);
 		});
