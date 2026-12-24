@@ -185,7 +185,7 @@ class PersonSessions:
         for record in await self.for_user(user_id):
             if record.signed_in_with != signed_in_with:
                 continue
-            if await self._hub.delete_record(PersonSession, record.id):
+            if await self._revoke_record(record):
                 ended += 1
         return ended
 

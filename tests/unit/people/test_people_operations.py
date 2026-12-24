@@ -365,9 +365,36 @@ async def call(
 ) -> BaseModel: ...
 
 
+async def _confirmed_session(hub: Hub, who: Principal) -> Principal:
+    """Give a synthetic browser caller a confirmed session, as a real browser has (32.27)."""
+    now = hub.clock.now()
+    session = await hub.db.upsert_record(
+        PersonSession(
+            user=who.name,
+            user_id=who.user_id or uuid4(),
+            token_hash=hashlib.sha256(str(uuid4()).encode()).hexdigest(),
+            expires_at=now + timedelta(hours=12),
+            last_seen_at=now,
+            confirmed_at=now,
+            signed_in_with="password",
+        )
+    )
+    return who.model_copy(update={"credential": str(session.id)})
+
+
 async def call(hub: Hub, name: str, request: BaseModel, who: Principal | None = None) -> BaseModel:
     assert hub.ops is not None
-    with as_who(who or OWNER):
+    caller = who or OWNER
+    from udl.hub.operations import hub_operations
+
+    if (
+        hub_operations()[name].hints.browser_only
+        and caller.kind is PrincipalKind.USER
+        and caller.scopes is None
+        and caller.credential is None
+    ):
+        caller = await _confirmed_session(hub, caller)
+    with as_who(caller):
         return await hub.ops.call(name, request)
 
 
