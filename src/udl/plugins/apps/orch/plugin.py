@@ -193,10 +193,14 @@ from udl.plugins.apps.orch.models import (
     Links,
     ListActionsRequest,
     ListFeaturesRequest,
+    ListMentionableRequest,
     ListProjectsRequest,
     ListQuestionsRequest,
     ListTasksRequest,
     ManagerVerdict,
+    Mention,
+    Mentionable,
+    MentionableList,
     Merged,
     MergeList,
     MergeListRequest,
@@ -764,6 +768,7 @@ _PROJECT_OPERATIONS: Final = (
 _WORKSPACE_OPERATIONS: Final = (
     "issue_token",
     "list_runners",
+    "list_mentionable",
     "runner_install",
     "runner_setup",
     "runner_login",
@@ -1317,7 +1322,17 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "add_note",
                 title="Write a note on a task or a feature",
-                cli=CLISpec(path=("orch", "note"), arguments=("owner", "text")),
+                cli=CLISpec(
+                    path=("orch", "note"),
+                    arguments=("owner", "text"),
+                    options={"reply_to": "--reply-to", "mentions": "--mention"},
+                ),
+            ),
+            cls.operation(
+                "list_mentionable",
+                title="Models you can ask with @",
+                hints=OperationHints(read_only=True, open_world=True, local=True),
+                cli=CLISpec(path=("orch", "mentionable")),
             ),
             cls.operation(
                 "import_plan",
@@ -2905,9 +2920,12 @@ class Orch(AppPlugin[OrchSettings]):
             elif isinstance(one, stored.Task):
                 await scan_links(self.records, one.project, OwnerKind.TASK, one.key, one.spec)
 
-    async def add_note(self, request: AddNoteRequest) -> NoteInfo:
+    async def add_note(self, request: AddNoteRequest, *, service: UDLService) -> NoteInfo:
         """Write a note on a feature or a task (appended: a correction is another note), as
-        whoever is calling: an agent's note is the agent's, and a system note is udl's own."""
+        whoever is calling: an agent's note is the agent's, and a system note is udl's own.
+        `reply_to` is another note of the same owner, and `mentions` are model names from
+        `list_mentionable` (a mention this person cannot use is refused before the note is
+        written)."""
         if request.note_kind is NoteKind.SYSTEM:
             raise NotAllowed(
                 "A system note is udl's own: the moves and the splits write them",
@@ -2915,18 +2933,108 @@ class Orch(AppPlugin[OrchSettings]):
             )
         project = await self._project(request.project)
         owners = await self._owner_ids(project, request.owner_kind, request.owner)
+        notes = stored.NoteRecords(self.records)
+        if request.reply_to is not None:
+            reply = await notes.get(request.reply_to)
+            if (
+                reply is None
+                or reply.owner_kind is not request.owner_kind
+                or reply.owner != owners[0]
+            ):
+                raise NotAllowed(
+                    "A reply must be to a note on the same task or feature",
+                    hint="Name a note of this item as `reply_to`.",
+                )
+        chosen: list[Mention] = []
+        if request.mentions:
+            offered = await self.list_mentionable(
+                ListMentionableRequest(project=project), service=service
+            )
+            by_name = {one.name: one for one in offered.models}
+            for wanted in request.mentions:
+                found = by_name.get(wanted)
+                if found is None:
+                    raise NotAllowed(
+                        f"You cannot mention {wanted!r} here",
+                        hint="Pick a model from `orch_list_mentionable`: "
+                        + (", ".join(sorted(by_name)) or "none is available"),
+                    )
+                chosen.append(
+                    Mention(
+                        kind=found.kind,
+                        runner=found.runner,
+                        provider=found.provider,
+                        host=found.host,
+                        model=found.model,
+                    )
+                )
+            unique: dict[tuple[str | None, str | None, str | None, str], Mention] = {}
+            for one in chosen:
+                unique.setdefault((one.runner, one.provider, one.host, one.model), one)
+            chosen = list(unique.values())
         from udl.core.service import principal  # (the caller's, as each interface set it)
 
-        note = await stored.NoteRecords(self.records).add(
+        who = _by(principal()).who
+        note = await notes.add(
             stored.Note(
                 owner_kind=request.owner_kind,
                 owner=owners[0],
                 note_kind=request.note_kind,
                 text=request.text,
-                author=_by(principal()).who,
+                author=who,
+                reply_to=request.reply_to,
+                mentions=chosen,
+                asked_by=who if chosen else "",
             )
         )
         return as_shape(NoteInfo, note)
+
+    async def list_mentionable(
+        self, request: ListMentionableRequest, *, service: UDLService
+    ) -> MentionableList:
+        """The models this person can use here, from the installed harnesses and AI providers:
+        each with a short name, where it runs and whether it costs money per use. A name that
+        two hosts or providers share is told apart by the host (or provider) in it."""
+        await self._project(request.project)
+        runners = await self.list_runners(ListRunnersRequest())
+        found: list[Mentionable] = []
+        for status in runners.items:
+            if status.health.problems:
+                continue
+            for model in status.models:
+                found.append(
+                    Mentionable(
+                        name=model.name,
+                        runner=status.runner,
+                        host=status.host,
+                        model=model.id,
+                        costs_money=False,
+                    )
+                )
+        detail = await service.call("list_ai_models", {})
+        from udl.plugins.ai.models import AIModelList
+
+        models = AIModelList.model_validate(detail.model_dump())
+        for model in models.models:
+            found.append(
+                Mentionable(
+                    name=model.name,
+                    provider=model.provider,
+                    host=model.provider,
+                    model=model.name,
+                    costs_money=True,
+                )
+            )
+        counts: dict[str, int] = {}
+        for one in found:
+            counts[one.name] = counts.get(one.name, 0) + 1
+        named: list[Mentionable] = []
+        for one in found:
+            name = one.name
+            if counts[name] > 1:
+                name = f"{one.name}@{one.host or one.provider or ''}"
+            named.append(one.model_copy(update={"name": name}))
+        return MentionableList(models=named)
 
     async def _require_feature(self, project: str, key: str) -> stored.Feature:
         """The feature `key` of `project`, or DoesNotExist."""

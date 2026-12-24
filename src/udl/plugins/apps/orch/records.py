@@ -100,6 +100,7 @@ from udl.plugins.apps.orch.models import (
     Key,
     LinkKind,
     ManagerVerdict,
+    Mention,
     MergePolicy,
     NoteKind,
     OwnerKind,
@@ -359,6 +360,12 @@ class Note(Record):
     """Who wrote it: an agent's name, `user:<handle>`, or `udl`."""
     at: AwareDatetime = Field(default_factory=utcnow)
     """When it was written."""
+    reply_to: UUID | None = None
+    """The note this one replies to (same owner; one level deep, 66.1)."""
+    mentions: list[Mention] = Field(default_factory=list[Mention])
+    """The models this note asks with `@` (a choice, never searched from the text)."""
+    asked_by: str = ""
+    """Who asked the mentions, when there are any."""
 
     @classmethod
     def example(cls) -> Self:

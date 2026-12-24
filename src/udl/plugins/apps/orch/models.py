@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Protocol, Self, get_args
+from uuid import UUID
 
 # Package Imports
 from pydantic import (
@@ -275,6 +276,60 @@ class NoteKind(StrEnum):
     FINDING = "finding"
     REVIEW = "review"
     SYSTEM = "system"
+
+
+class MentionKind(StrEnum):
+    """What a mention asks: a model (66.1)."""
+
+    MODEL = "model"
+
+
+class Mention(BaseModel):
+    """A model asked in a comment (66.1): a runner's model on its host, or an AI provider's."""
+
+    kind: MentionKind = MentionKind.MODEL
+    """What is asked (for now, a model)."""
+    runner: str | None = None
+    """The runner it runs on, when it is a harness's model."""
+    provider: str | None = None
+    """The AI provider it belongs to, when it is a provider's model."""
+    host: str | None = None
+    """The host it runs on, when it is a runner's model."""
+    model: str
+    """The model's own name."""
+
+
+class Mentionable(BaseModel):
+    """A model this person can use here, as `@` offers it (66.1)."""
+
+    name: str
+    """The short name `@` and `--mention` use (unique on this host: host/model when needed)."""
+    kind: MentionKind = MentionKind.MODEL
+    """What it is."""
+    runner: str | None = None
+    """The runner it runs on, when it is a harness's model."""
+    provider: str | None = None
+    """The AI provider it belongs to, when it is a provider's model."""
+    host: str | None = None
+    """Where it runs (a host, or the provider's service)."""
+    model: str
+    """The model's name."""
+    costs_money: bool = False
+    """Whether using it costs money per use."""
+
+
+class ListMentionableRequest(BaseModel):
+    """Which models this person can ask with `@`."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+
+
+class MentionableList(BaseModel):
+    """The models this person can use here, each with its short name and where it runs."""
+
+    models: list[Mentionable] = Field(default_factory=list[Mentionable])
+    """The models, runners first then providers."""
 
 
 class MergePolicy(StrEnum):
@@ -1825,6 +1880,8 @@ def as_shape[S: BaseModel](shape: type[S], record: BaseModel) -> S:
 class NoteInfo(_Model):
     """A note as an operation answers it (the record is orch.records.Note)."""
 
+    id: UUID | None = None
+    """The note's id (what a reply names)."""
     note_kind: NoteKind
     """What kind of note it is."""
     text: Spec
@@ -1833,6 +1890,12 @@ class NoteInfo(_Model):
     """Who wrote it: an agent, `user:<handle>`, or `udl`."""
     at: AwareDatetime
     """When it was written."""
+    reply_to: UUID | None = None
+    """The note this one replies to, when it is a reply (one level deep)."""
+    mentions: list[Mention] = Field(default_factory=list[Mention])
+    """The models this note asked with `@` (a choice, never searched from the text)."""
+    asked_by: str = ""
+    """Who asked the mentions, when there are any."""
 
 
 class ListProjectsRequest(_Model):
@@ -2415,5 +2478,9 @@ class AddNoteRequest(_Model):
     """The note, as markdown."""
     note_kind: NoteKind = NoteKind.PROGRESS
     """What kind of note it is (not `system`: that is udl's own)."""
+    reply_to: UUID | None = None
+    """The note this one replies to (same task or feature; one level deep)."""
+    mentions: list[str] = Field(default_factory=list[str])
+    """The model names this note asks with `@` (from list_mentionable)."""
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""

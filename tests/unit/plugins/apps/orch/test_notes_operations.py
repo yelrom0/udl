@@ -132,3 +132,93 @@ def test_a_note_s_owner_is_a_key() -> None:
         AddNoteRequest.model_validate(
             {"owner_kind": "task", "owner": "26." + "1" * 40, "text": "A note."}
         )
+
+
+async def test_a_reply_is_to_a_note_of_the_same_task(service: UDLService) -> None:
+    first = await a_note(service, owner_kind="task", owner="26.1", text="First.")
+    reply = await a_note(
+        service,
+        owner_kind="task",
+        owner="26.1",
+        text="A reply.",
+        reply_to=str(first.id),
+    )
+
+    assert reply.reply_to == first.id
+    read = await service.call("orch_get_task", {"key": "26.1"})
+    assert isinstance(read, TaskInfo)
+    assert [(note.text, note.reply_to) for note in read.notes] == [
+        ("First.", None),
+        ("A reply.", first.id),
+    ]
+
+
+async def test_a_reply_to_a_note_of_another_task_is_refused(service: UDLService) -> None:
+    first = await a_note(service, owner_kind="task", owner="26.1", text="First.")
+    with pytest.raises(NotAllowed, match="same task or feature"):
+        await a_note(
+            service,
+            owner_kind="task",
+            owner="26.2",
+            text="Not a reply here.",
+            reply_to=str(first.id),
+        )
+    read = await service.call("orch_get_task", {"key": "26.2"})
+    assert isinstance(read, TaskInfo)
+    assert read.notes == []
+
+
+async def test_a_mention_this_person_cannot_use_is_refused_before_writing(
+    service: UDLService,
+) -> None:
+    with pytest.raises(NotAllowed, match="cannot mention"):
+        await a_note(
+            service,
+            owner_kind="task",
+            owner="26.1",
+            text="Ask @nobody.",
+            mentions=["nobody"],
+        )
+    read = await service.call("orch_get_task", {"key": "26.1"})
+    assert isinstance(read, TaskInfo)
+    assert read.notes == []
+
+
+async def test_at_name_in_text_is_plain_text_and_gives_no_mention(service: UDLService) -> None:
+    made = await a_note(service, owner_kind="task", owner="26.1", text="@sonnet are you there?")
+    assert made.mentions == []
+    assert made.asked_by == ""
+
+
+async def test_a_picked_model_is_held_as_the_mention(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.runners.base import RunnerHealth, RunnerModel
+    from udl.plugins.runners.manage import RunnerStatus, RunnerStatusList
+
+    async def offered(self: Orch, request: Any) -> RunnerStatusList:
+        return RunnerStatusList(
+            items=[
+                RunnerStatus(
+                    host="local",
+                    runner="claude-code",
+                    health=RunnerHealth(installed=True, signed_in=True),
+                    models=[RunnerModel(id="claude-sonnet", name="sonnet")],
+                )
+            ]
+        )
+
+    monkeypatch.setattr(Orch, "list_runners", offered)
+    listed = await service.call("orch_list_mentionable", {})
+    assert [one.name for one in listed.models] == ["sonnet"]
+    made = await a_note(
+        service,
+        owner_kind="task",
+        owner="26.1",
+        text="Ask @sonnet.",
+        mentions=["sonnet"],
+    )
+    assert len(made.mentions) == 1
+    assert made.mentions[0].model == "claude-sonnet"
+    assert made.mentions[0].runner == "claude-code"
+    assert made.asked_by == "user:owner"
