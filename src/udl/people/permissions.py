@@ -271,6 +271,14 @@ def _allow(permissions: tuple[str, ...], resources: tuple[str, ...] = (WORKSPACE
     return Statement(effect="allow", permissions=permissions, resources=resources)
 
 
+_AGENT_WORKER: Final = (
+    "orch.read",
+    "orch.write",
+    "decide.done",
+    "decide.merge",
+    "github.read",
+)
+
 BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
     "owner": (_allow((EVERY,)),),
     "admin": (
@@ -292,6 +300,15 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
     "member": (_allow(("*.read", "*.write", MCP_CONNECT)),),
     # A guest's access is what its project roles give it; the workspace role alone gives nothing.
     "guest": (),
+    # An agent's built-in roles (57.4): its role is one of these, and it never holds the
+    # workspace, people or hub administration permissions.
+    "agent-worker": (_allow(_AGENT_WORKER),),
+    "agent-supervisor": (_allow((*_AGENT_WORKER, "decide.answer")),),
+    "agent-assigns": (_allow((*_AGENT_WORKER, "decide.assign")),),
+    "agent-answers": (_allow((*_AGENT_WORKER, "decide.answer")),),
+    "agent-reviews": (_allow((*_AGENT_WORKER, "decide.done")),),
+    "agent-plans": (_allow((*_AGENT_WORKER, "orch.write")),),
+    "agent-admin": (_allow(("orch.admin", "orch.read", "orch.write", "decide.*", "github.read")),),
 }
 """The built-in workspace roles' statements: only allows (a deny would hold for a stronger
 role too)."""
