@@ -401,6 +401,7 @@ class HubOperations:
                 result=result,
                 error=outcome_error,
                 workspace=None,
+                key_store=self.services.base_store(),
             )
 
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:

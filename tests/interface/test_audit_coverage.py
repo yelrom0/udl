@@ -15,6 +15,7 @@ from udl.audit.log import AuditLog
 from udl.audit.models import AuditEntry, AuditOutcome, AuditSwitch
 from udl.core.operations import Operation
 from udl.core.service import UDLService
+from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations, hub_operations
@@ -429,3 +430,25 @@ async def test_a_hub_publishes_its_audit_keys_at_well_known(tmp_path: Path) -> N
         assert [key["key"] for key in body["keys"]] == [body["current"]]
         again = await client.get("/.well-known/udl-audit-keys.json")
         assert again.json()["current"] == body["current"]
+
+
+async def test_a_checkpoint_is_signed_when_the_log_reaches_its_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit import writer
+    from udl.audit.chain import AuditCheckpoint, verify_checkpoint
+    from udl.audit.keys import load_signing_key
+
+    monkeypatch.setattr(writer, "CHECKPOINT_EVERY", 2)
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": True})
+    service = harness.service()
+    await service.start()
+    try:
+        for _ in range(2):
+            await service.call("get_config", {})
+        checkpoints = await service.db.list_records(AuditCheckpoint, RecordQuery())
+        assert checkpoints
+        key = await load_signing_key(service.secrets)
+        assert all(verify_checkpoint(key.public_key(), one) for one in checkpoints)
+    finally:
+        await service.close()

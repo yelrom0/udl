@@ -33,6 +33,7 @@ from udl.core.operations import Caller, Operation, current_caller
 from udl.db.records import RecordQuery
 from udl.errors import DatabaseError, ErrorCode, UDLError
 from udl.people.principals import Principal, PrincipalKind
+from udl.plugins.secrets.base import SecretStore
 
 if TYPE_CHECKING:
     from udl.db.manager import DBManager
@@ -73,6 +74,21 @@ async def audit_enabled(state: AuditState, audit: AuditSettings) -> bool:
     return value
 
 
+CHECKPOINT_EVERY = 1_000
+
+
+async def _checkpoint(db: DBManager, log_name: str, key_store: SecretStore, clock: Clock) -> None:
+    """Sign a checkpoint at the log's head when the log reaches a checkpoint every 1,000 entries."""
+    from udl.audit.chain import write_checkpoint
+    from udl.audit.keys import load_signing_key
+
+    try:
+        key = await load_signing_key(key_store)
+        await write_checkpoint(db, log_name, key, clock)
+    except Exception as error:  # noqa: BLE001 - a checkpoint failure does not undo the call
+        log.warning("Could not write an audit checkpoint for %s: %s", log_name, error)
+
+
 def _principal_label(who: Principal | None) -> str:
     if who is None:
         return "system:udl"
@@ -98,19 +114,20 @@ def _audit_via(who: Principal | None, caller: Caller | None) -> AuditVia:
         return AuditVia.SYSTEM
 
 
-async def _append_shielded(db: DBManager, log_name: str, entry: AuditEntry) -> None:
+async def _append_shielded(db: DBManager, log_name: str, entry: AuditEntry) -> AuditEntry:
     """Write one entry in a task of its own so a cancelled caller cannot stop it, within a
     time limit; a cancellation that arrives meanwhile is raised once the entry is stored."""
 
-    async def write() -> None:
+    async def write() -> AuditEntry:
         async with asyncio.timeout(AUDIT_WRITE_SECONDS):
-            await AuditLog(db, log_name).append(entry)
+            return await AuditLog(db, log_name).append(entry)
 
     task = asyncio.ensure_future(write())
+    stored: AuditEntry | None = None
     cancelled: asyncio.CancelledError | None = None
     while True:
         try:
-            await asyncio.shield(task)
+            stored = await asyncio.shield(task)
             break
         except asyncio.CancelledError as error:
             cancelled = error
@@ -124,6 +141,9 @@ async def _append_shielded(db: DBManager, log_name: str, entry: AuditEntry) -> N
         if task.done() and not task.cancelled():
             task.exception()
         raise cancelled
+    if stored is None:
+        raise RuntimeError("the audit write finished without a stored entry")
+    return stored
 
 
 _KIND_BY_OP: dict[str, str] = {
@@ -529,6 +549,7 @@ async def audit_call(
     error: BaseException | None,
     service: PermissionService | None = None,
     workspace: str | None = None,
+    key_store: SecretStore | None = None,
 ) -> None:
     """Write one entry for a call after it happened; keep its result if the write still fails."""
     if not enabled:
@@ -597,7 +618,9 @@ async def audit_call(
     )
     for attempt in range(2):
         try:
-            await _append_shielded(db, log_name, entry)
+            stored = await _append_shielded(db, log_name, entry)
+            if key_store is not None and stored.seq % CHECKPOINT_EVERY == 0:
+                await _checkpoint(db, log_name, key_store, clock)
             if not state.pending:
                 state.blocked = None
             return

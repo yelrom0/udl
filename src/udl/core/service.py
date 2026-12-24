@@ -613,6 +613,7 @@ class UDLService:
                 error=outcome_error,
                 service=self,
                 workspace=self.workspace or "default",
+                key_store=self.secrets,
             )
 
     async def _download_ended(self, job: JobInfo) -> None:

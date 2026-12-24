@@ -322,6 +322,10 @@ class WorkspaceServices:
             )
         return self.settings.model_copy(update=updates)
 
+    def base_store(self) -> SecretStore:
+        """The hub's own secret store, where the audit signing key is kept."""
+        return self._base_store()
+
     def _base_store(self) -> SecretStore:
         if self._secrets is None:
             self._secrets = open_secret_store(self.settings.secrets, self.registry)
