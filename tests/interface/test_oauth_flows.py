@@ -38,7 +38,15 @@ from udl.hub.config import HubSettings
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
-from udl.people.oauth_server import OAuthClientError, OAuthError, OAuthFetchError, OAuthServer
+from udl.people.oauth_server import (
+    AuthorizationCode,
+    AuthorizationRequest,
+    DevicePending,
+    OAuthClientError,
+    OAuthError,
+    OAuthFetchError,
+    OAuthServer,
+)
 from udl.people.records import (
     AccessToken,
     Membership,
@@ -3112,8 +3120,6 @@ async def test_forget_client_drops_its_address_and_open_entries(tmp_path: Path) 
         gone = "udl_oc_gone"
         server._client_addresses[kept] = "198.51.100.1"
         server._client_addresses[gone] = "203.0.113.1"
-        from udl.people.oauth_server import AuthorizationCode, AuthorizationRequest, DevicePending
-
         now = datetime.now(UTC)
         server._requests = {
             uuid4(): AuthorizationRequest(
