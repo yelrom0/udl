@@ -52,17 +52,19 @@ export function SettingsNav({ pages }: { pages: readonly NavEntry[] }) {
 			>
 				<SettingsGroups groups={groups} />
 			</nav>
-			<details
-				key={path}
+			<nav
+				aria-label="Settings"
 				className="w-full shrink-0 border-b border-base-300 bg-base-100 lg:hidden"
 			>
-				<summary className="cursor-pointer px-4 py-2 font-medium">
-					{settingsCurrentTitle(path, pages)}
-				</summary>
-				<div className="p-4">
-					<SettingsGroups groups={groups} />
-				</div>
-			</details>
+				<details key={path}>
+					<summary className="cursor-pointer px-4 py-2 font-medium">
+						{settingsCurrentTitle(path, pages)}
+					</summary>
+					<div className="p-4">
+						<SettingsGroups groups={groups} />
+					</div>
+				</details>
+			</nav>
 		</>
 	);
 }
