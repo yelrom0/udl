@@ -28,7 +28,7 @@ from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, Unauthorized
 from udl.hub.config import OAuthRegistration
-from udl.hub.records import WorkspaceName
+from udl.hub.records import Workspace, WorkspaceName, WorkspaceStatus
 from udl.people.permissions import connect_refusal_message, connect_refused, may_connect
 from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import (
@@ -476,6 +476,27 @@ class OAuthServer:
         self._document_in_flight = 0
         self._last_sweep: datetime | None = None
         self._registration = settings.hub.oauth.registration
+
+    def forget_workspace(self, workspace: str) -> None:
+        """Drop this server's in-memory requests, codes and approved devices for `workspace`."""
+        self._requests = {
+            request_id: request
+            for request_id, request in self._requests.items()
+            if self.workspace_of_resource(request.resource) != workspace
+        }
+        self._codes = {
+            digest: code for digest, code in self._codes.items() if code.workspace != workspace
+        }
+        self._devices = {
+            digest: device
+            for digest, device in self._devices.items()
+            if device.workspace != workspace
+        }
+        self._device_codes = {
+            user_code: digest
+            for user_code, digest in self._device_codes.items()
+            if digest in self._devices
+        }
 
     # -- metadata -----------------------------------------------------------------------------
 
@@ -1516,6 +1537,25 @@ class OAuthServer:
         if pending.granted_scopes is None:
             raise OAuthError("expired_token", "This device code was already used")
         pending.issued = True
+        user = (
+            await self._hub.get_record(User, pending.user_id)
+            if pending.user_id is not None
+            else None
+        )
+        workspaces = await self._hub.list_records(
+            Workspace, RecordQuery(where={"name": pending.workspace}, limit=1)
+        )
+        if (
+            user is None
+            or user.status is not UserStatus.ACTIVE
+            or await self._membership(user, pending.workspace) is None
+            or not workspaces
+            or workspaces[0].status is not WorkspaceStatus.ACTIVE
+        ):
+            raise OAuthError(
+                "access_denied",
+                "The person is no longer an active member of that workspace",
+            )
         self._devices.pop(digest, None)
         self._device_codes.pop(pending.user_code, None)
         self._remember_expired_device(digest)
