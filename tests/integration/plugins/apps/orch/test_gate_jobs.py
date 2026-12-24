@@ -14,6 +14,7 @@ import pytest
 from pydantic import BaseModel
 
 # Local Imports
+from support.clock import FakeClock
 from support.engine import registry, settings
 from support.git import git
 from udl.core.operations import OperationHints
@@ -23,7 +24,7 @@ from udl.hosts import Host
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppContext, AppEvents, AppPlugin, AppRecords, AppSettings
 from udl.plugins.apps.orch import gate_jobs as gates_module
-from udl.plugins.apps.orch import workspace
+from udl.plugins.apps.orch import reaper, workspace
 from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.dispatcher import Dispatcher, Telling
 from udl.plugins.apps.orch.gate_jobs import GateJobs
@@ -269,6 +270,7 @@ async def _ended(service: UDLService, job_id: Any, states: tuple[GateState, ...]
 def _gates(
     service: UDLService,
     *,
+    clock: FakeClock | None = None,
     settings_: OrchSettings | None = None,
     repo_of: Any = None,
     held: Any = None,
@@ -284,7 +286,7 @@ def _gates(
     return GateJobs(
         records,
         service=service,
-        clock=service.clock,
+        clock=clock or service.clock,
         settings=settings_ or OrchSettings(),
         repo_of=repo_of or default_repo,
         held=held,
@@ -1542,3 +1544,33 @@ async def test_a_push_runs_the_gate_again_after_a_failed_run(
     assert result.job is not None
     await _ended(service, result.job, (GateState.PASSED,))
     assert counter.read_text().splitlines() == ["ran", "ran"]
+
+
+async def test_a_waiter_in_another_gate_jobs_keeps_the_run_alive(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gates_module, "POLL_SECONDS", 0.01)
+    clock = FakeClock()
+    records = GateJobRecords(AppRecords(service.db))
+    job = _job(service, state=GateState.RUNNING, started_at=clock.now())
+    await records.save(job)
+    gates = _gates(service, clock=clock)
+    waiter = asyncio.create_task(gates.wait(job.id, within=timedelta(minutes=5)))
+    try:
+        await asyncio.sleep(0.03)
+        first = await records.job(job.id)
+        assert first is not None
+        assert first.waited_at == clock.now()
+        await clock.advance(timedelta(seconds=30))
+        await asyncio.sleep(0.05)
+        touched = await records.job(job.id)
+        assert touched is not None
+        assert touched.waited_at == clock.now()
+        assert reaper.due(touched, reaper.Measures(), clock.now() + timedelta(seconds=30)) is None
+    finally:
+        waiter.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await waiter
+    left = await records.job(job.id)
+    assert left is not None
+    assert reaper.due(left, reaper.Measures(), clock.now() + timedelta(seconds=61)) == "left"
