@@ -6,8 +6,8 @@ import json
 from typing import TYPE_CHECKING
 
 # Local Imports
-from udl.audit.chain import AuditGenesis, verify_entries
-from udl.audit.models import AuditEntry
+from udl.audit.chain import AuditCheckpoint, AuditGenesis, verify_chain, verify_entries
+from udl.audit.models import AuditContent, AuditEntry
 from udl.db.records import RecordQuery
 from udl.errors import Conflict, DuplicateKey
 
@@ -30,22 +30,29 @@ def entry_hash(entry: AuditEntry) -> str:
 
 
 async def move_log(source: DBManager, target: DBManager, log: str) -> int:
-    """Move one log whole and verified from `source` to `target`; returns how many entries."""
+    """Move one log whole and verified from `source` to `target`: its entries, its genesis, its
+    checkpoints and its contents; returns how many entries."""
+    from udl.audit.contents import check_contents
+
     source_log = AuditLog(source, log)
     entries = await source_log.entries()
     if not entries:
         return 0
-    genesis = (await source_log.genesis()).digest()
+    source_genesis = await source_log.genesis()
+    genesis = source_genesis.digest()
     verify_entries(entries, log, genesis)
+    await check_contents(source, log, entries)
+    checkpoints = await source.list_records(AuditCheckpoint, RecordQuery(where={"log": log}))
+    verify_chain(entries, checkpoints, log=log, genesis=genesis)
+    contents = await source.list_records(AuditContent, RecordQuery(where={"log": log}))
     existing = sorted(
         await target.list_records(AuditEntry, RecordQuery(where={"log": log})),
         key=lambda entry: entry.seq,
     )
-    source_genesis = await source_log.genesis()
     target_genesis = await target.list_records(
         AuditGenesis, RecordQuery(where={"log": log}, limit=1)
     )
-    if target_genesis and target_genesis[0].digest() != source_genesis.digest():
+    if target_genesis and target_genesis[0].digest() != genesis:
         raise Conflict(
             f"Audit log {log!r} already exists in the target database with another start",
             hint="Keep one copy of the log.",
@@ -59,12 +66,40 @@ async def move_log(source: DBManager, target: DBManager, log: str) -> int:
         rest = entries[len(existing) :]
         if rest:
             await target.upsert_records(rest)
-        if not target_genesis:
-            await target.upsert_record(source_genesis)
-        return len(entries)
-    await target.upsert_records(entries)
+    else:
+        await target.upsert_records(entries)
     if not target_genesis:
         await target.upsert_record(source_genesis)
+    target_contents = {
+        one.digest: one
+        for one in await target.list_records(AuditContent, RecordQuery(where={"log": log}))
+    }
+    for content in contents:
+        found = target_contents.get(content.digest)
+        if found is not None:
+            if found.body != content.body:
+                raise Conflict(
+                    f"Audit content {content.digest} of log {log!r} exists in the target with "
+                    "other bytes",
+                    hint="Keep one copy of the log.",
+                )
+            continue
+        await target.upsert_record(content)
+    target_checkpoints = {
+        one.seq: one
+        for one in await target.list_records(AuditCheckpoint, RecordQuery(where={"log": log}))
+    }
+    for checkpoint in checkpoints:
+        found = target_checkpoints.get(checkpoint.seq)
+        if found is not None:
+            if found.hash != checkpoint.hash or found.signature != checkpoint.signature:
+                raise Conflict(
+                    f"Audit checkpoint {checkpoint.seq} of log {log!r} exists in the target "
+                    "with another signature",
+                    hint="Keep one copy of the log.",
+                )
+            continue
+        await target.upsert_record(checkpoint)
     return len(entries)
 
 

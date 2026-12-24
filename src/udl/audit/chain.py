@@ -152,10 +152,11 @@ def verify_chain(
     checkpoints: list[AuditCheckpoint],
     public_key: Ed25519PublicKey | None = None,
     log: str | None = None,
+    genesis: str | None = None,
 ) -> None:
     """Verify the entry chain and every checkpoint: its seq and hash exist in the log, and its
     signature holds when a public key is given."""
-    verify_entries(entries, log)
+    verify_entries(entries, log, genesis)
     by_seq = {entry.seq: entry for entry in entries}
     for checkpoint in checkpoints:
         entry = by_seq.get(checkpoint.seq)
