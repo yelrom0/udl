@@ -3,11 +3,18 @@
 # System Imports
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 # Package Imports
 import pytest
@@ -16,10 +23,11 @@ from pydantic import BaseModel
 # Local Imports
 from support.engine import registry, settings
 from support.git import git
-from udl.core.operations import OperationHints
+from udl.core.operations import Operation, OperationHints
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
 from udl.hosts import Host
+from udl.hosts.shell import HostShell, ResourceLimits
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppContext, AppEvents, AppPlugin, AppRecords, AppSettings
 from udl.plugins.apps.orch import gate_jobs as gates_module
@@ -33,8 +41,13 @@ from udl.plugins.apps.orch.models import (
     IN_PROGRESS,
     GateInfo,
     GatePurpose,
+    GateRun,
     Gates,
     GateState,
+    PushResult,
+    Role,
+    State,
+    WaitKind,
 )
 from udl.plugins.apps.orch.models import Principal as Who
 from udl.plugins.apps.orch.plugin import Orch
@@ -57,7 +70,7 @@ from udl.plugins.apps.orch.settings import OrchSettings
 from udl.plugins.apps.orch.workspace import prepare
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.runners.base import SessionRef
-from udl.process import ProcessResult
+from udl.process import CancelToken, ProcessResult
 
 AGENT = "deepseek-b"
 
@@ -89,10 +102,10 @@ class FakeGitHub(AppPlugin[AppSettings]):
 
     def __init__(self, settings_: AppSettings | None = None, **kwargs: object) -> None:
         super().__init__(settings_ or AppSettings(), **kwargs)  # pyright: ignore[reportArgumentType]
-        self.opened: list[dict[str, Any]] = []
+        self.opened: list[dict[str, object]] = []
 
     @classmethod
-    def operations(cls) -> list[Any]:
+    def operations(cls) -> list[Operation]:
         return [
             cls.operation("open_pull", title="Open a pull", hints=OperationHints(open_world=True))
         ]
@@ -219,8 +232,10 @@ async def worktree(service: UDLService) -> Path:
     return path
 
 
-async def pushed(service: UDLService, **request: Any) -> Any:
-    return await service.call("orch_push", request)
+async def pushed(service: UDLService, **request: object) -> PushResult:
+    answer = await service.call("orch_push", request)
+    assert isinstance(answer, PushResult)
+    return answer
 
 
 async def _submitted(
@@ -284,7 +299,7 @@ async def serving(service: UDLService) -> AsyncIterator[None]:
         await asyncio.wait_for(task, timeout=30)
 
 
-async def _ended(service: UDLService, job_id: Any, states: tuple[GateState, ...]) -> Any:
+async def _ended(service: UDLService, job_id: UUID, states: tuple[GateState, ...]) -> GateJob:
     records = GateJobRecords(AppRecords(service.db))
     for _ in range(400):
         job = await records.job(job_id)
@@ -298,9 +313,9 @@ def _gates(
     service: UDLService,
     *,
     settings_: OrchSettings | None = None,
-    repo_of: Any = None,
-    held: Any = None,
-    events: Any = None,
+    repo_of: Callable[[Task], Awaitable[Repo]] | None = None,
+    held: Callable[[str], Awaitable[bool]] | None = None,
+    events: AppEvents | None = None,
 ) -> GateJobs:
     records = AppRecords(service.db)
 
@@ -320,24 +335,36 @@ def _gates(
     )
 
 
-def _job(service: UDLService, *, state: GateState = GateState.WAITING, **fields: Any) -> GateJob:
+def _job(
+    service: UDLService,
+    *,
+    state: GateState = GateState.WAITING,
+    job_id: UUID | None = None,
+    project: str = "udl",
+    task: str = "F-1.1",
+    agent: str = AGENT,
+    host: str = "local",
+    sha: str = "a" * 40,
+    origin_sha: str = "b" * 40,
+    queued_at: datetime | None = None,
+    started_at: datetime | None = None,
+) -> GateJob:
     now = datetime.now(UTC)
     return GateJob(
-        id=fields.pop("id", uuid4()),
-        project=fields.pop("project", "udl"),
-        task=fields.pop("task", "F-1.1"),
-        agent=fields.pop("agent", AGENT),
-        host=fields.pop("host", "local"),
+        id=uuid4() if job_id is None else job_id,
+        project=project,
+        task=task,
+        agent=agent,
+        host=host,
         purpose=GatePurpose.PUSH,
         check="gate",
-        sha=fields.pop("sha", "a" * 40),
-        origin_sha=fields.pop("origin_sha", "b" * 40),
+        sha=sha,
+        origin_sha=origin_sha,
         state=state,
         title="It",
         body="",
-        queued_at=fields.pop("queued_at", now),
-        started_at=fields.pop("started_at", None),
-        **fields,
+        queued_at=now if queued_at is None else queued_at,
+        started_at=started_at,
     )
 
 
@@ -416,7 +443,7 @@ async def test_submit_returns_the_job_that_ends_while_it_is_being_swapped(
     original = gates._records.swap  # pyright: ignore[reportPrivateUsage]
     swapped = {"n": 0}
 
-    async def swap(before: Any, after: Any) -> bool:
+    async def swap(before: GateJob, after: GateJob) -> bool:
         if swapped["n"] == 0 and before.id == first.id and before.state is GateState.WAITING:
             swapped["n"] += 1
             await gates._end(first, state=GateState.FAILED, why="it ended during the call")  # pyright: ignore[reportPrivateUsage]
@@ -534,7 +561,7 @@ async def test_ahead_counts_older_active_jobs_only(
 
 
 async def test_submit_stops_an_older_different_head_and_resolves_duplicates(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gates = _gates(service)
     first = await _submitted(gates, service)
@@ -562,14 +589,14 @@ async def test_submit_stops_an_older_different_head_and_resolves_duplicates(
 
 
 async def test_stopping_a_missing_task_and_a_bad_unit_is_safe(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gates = _gates(service)
     job = _job(service, task="missing", started_at=datetime.now(UTC))
     await gates._stop_unit_for(job)  # pyright: ignore[reportPrivateUsage]
     job2 = _job(service, started_at=datetime.now(UTC))
 
-    async def broken(*args: Any, **kwargs: Any) -> None:
+    async def broken(*args: object, **kwargs: object) -> None:
         raise RuntimeError("cannot stop")
 
     monkeypatch.setattr(workspace, "stop_gate_unit", broken)
@@ -665,9 +692,9 @@ async def test_watch_tasks_wakes_on_task_change_and_survives_a_broken_bus(
         def __init__(self, *, broken: bool = False) -> None:
             self.broken = broken
 
-        def subscribe(self, pattern: str) -> Any:
+        def subscribe(self, pattern: str) -> object:
             @contextlib.asynccontextmanager
-            async def made() -> AsyncGenerator[Any]:
+            async def made() -> AsyncGenerator[object]:
                 if self.broken:
                     raise RuntimeError("bus down")
 
@@ -686,13 +713,13 @@ async def test_watch_tasks_wakes_on_task_change_and_survives_a_broken_bus(
     with contextlib.suppress(asyncio.CancelledError):
         await gate
 
-    broken = _gates(service, events=Events(broken=True))
+    broken = _gates(service, events=Events(broken=True))  # pyright: ignore[reportArgumentType]
     await broken._watch_tasks()  # pyright: ignore[reportPrivateUsage]
 
     class WakingEvents(Events):
-        def subscribe(self, pattern: str) -> Any:
+        def subscribe(self, pattern: str) -> object:
             @contextlib.asynccontextmanager
-            async def made() -> AsyncGenerator[Any]:
+            async def made() -> AsyncGenerator[object]:
                 async def items() -> AsyncIterator[str]:
                     await asyncio.sleep(0)
                     yield "changed"
@@ -702,7 +729,7 @@ async def test_watch_tasks_wakes_on_task_change_and_survives_a_broken_bus(
 
             return made()
 
-    waking = _gates(service, events=WakingEvents())
+    waking = _gates(service, events=WakingEvents())  # pyright: ignore[reportArgumentType]
     watch = asyncio.create_task(waking._watch_tasks())  # pyright: ignore[reportPrivateUsage]
     await asyncio.sleep(0.05)
     watch.cancel()
@@ -711,7 +738,7 @@ async def test_watch_tasks_wakes_on_task_change_and_survives_a_broken_bus(
 
 
 async def test_run_retries_a_broken_recover_and_scheduling(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(gates_module, "POLL_SECONDS", 0.01)
     gates = _gates(service)
@@ -794,7 +821,7 @@ async def test_external_stop_cancels_a_running_job(
 
 
 async def test_a_gate_that_passes_then_finishes_push_uses_the_tested_commit(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gates = _gates(service)
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
@@ -809,7 +836,7 @@ async def test_a_gate_that_passes_then_finishes_push_uses_the_tested_commit(
     original = workspace.worktree_problem
     calls = {"n": 0}
 
-    async def problem(task: Task, *, shell: Any, sha: str) -> str:
+    async def problem(task: Task, *, shell: HostShell, sha: str) -> str:
         calls["n"] += 1
         said = await original(task, shell=shell, sha=sha)
         if calls["n"] == 2:
@@ -869,7 +896,7 @@ async def test_secrets_in_gate_output_and_stop_reason_are_masked(
 
 
 async def test_worker_errors_become_failed_jobs_and_event_failures_are_safe(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gates = _gates(service)
     job = _job(service, sha="a" * 40, origin_sha="b" * 40)
@@ -886,7 +913,7 @@ async def test_worker_errors_become_failed_jobs_and_event_failures_are_safe(
     assert "no repo for you" in found.why
 
     # An unexpected exception is caught and the job failed.
-    async def boom(*args: Any, **kwargs: Any) -> Any:
+    async def boom(*args: object, **kwargs: object) -> object:
         raise ValueError("unexpected")
 
     monkeypatch.setattr(gates, "_repo_of", boom)
@@ -900,10 +927,10 @@ async def test_worker_errors_become_failed_jobs_and_event_failures_are_safe(
 
     # Emitting an event that fails does not fail the job.
     class BadEvents:
-        async def emit(self, *args: Any, **kwargs: Any) -> None:
+        async def emit(self, *args: object, **kwargs: object) -> None:
             raise RuntimeError("event bus down")
 
-    bad = _gates(service, events=BadEvents())
+    bad = _gates(service, events=BadEvents())  # pyright: ignore[reportArgumentType]
     await bad._emit_started(job)  # pyright: ignore[reportPrivateUsage]
     await bad._emit_ended(job)  # pyright: ignore[reportPrivateUsage]
     await _gates(service)._emit_started(job)  # pyright: ignore[reportPrivateUsage]
@@ -911,7 +938,7 @@ async def test_worker_errors_become_failed_jobs_and_event_failures_are_safe(
 
 
 async def test_execute_handles_missing_job_and_unswappable_job(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gates = _gates(service)
     missing = _job(service)
@@ -920,7 +947,7 @@ async def test_execute_handles_missing_job_and_unswappable_job(
     await GateJobRecords(AppRecords(service.db)).save(job)
     original = gates._records.swap  # pyright: ignore[reportPrivateUsage]
 
-    async def never(*args: Any, **kwargs: Any) -> bool:
+    async def never(*args: object, **kwargs: object) -> bool:
         return False
 
     monkeypatch.setattr(gates._records, "swap", never)  # pyright: ignore[reportPrivateUsage]
@@ -932,7 +959,7 @@ async def test_execute_handles_missing_job_and_unswappable_job(
 
 
 async def test_end_handles_a_missing_record_and_swap_races(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gates = _gates(service)
     job = _job(service)
@@ -948,7 +975,7 @@ async def test_end_handles_a_missing_record_and_swap_races(
     original = gates._records.swap  # pyright: ignore[reportPrivateUsage]
     calls = {"n": 0}
 
-    async def gone(*args: Any, **kwargs: Any) -> bool:
+    async def gone(*args: object, **kwargs: object) -> bool:
         calls["n"] += 1
         await gates._records.delete(GateJob, job2.id)  # pyright: ignore[reportPrivateUsage]
         return False
@@ -987,7 +1014,7 @@ async def test_end_handles_a_missing_record_and_swap_races(
 
 
 async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gates = _gates(service)
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
@@ -1001,8 +1028,35 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
     await GateJobRecords(AppRecords(service.db)).save(job)
     original = workspace.run_gate
 
-    async def stopped_after(*args: Any, **kwargs: Any) -> Any:
-        result = await original(*args, **kwargs)
+    async def stopped_after(
+        task: Task,
+        *,
+        repo: workspace.RepoLike,
+        host: Host,
+        shell: HostShell,
+        service: UDLService,
+        within: timedelta,
+        memory: int | None = None,
+        cleanup: Sequence[str] | None = None,
+        slots: int = 1,
+        unit: str | None = None,
+        holder: str | None = None,
+        lane: workspace.GateLane | None = None,
+    ) -> GateRun:
+        result = await original(
+            task,
+            repo=repo,
+            host=host,
+            shell=shell,
+            service=service,
+            within=within,
+            memory=memory,
+            cleanup=cleanup,
+            slots=slots,
+            unit=unit,
+            holder=holder,
+            lane=lane,
+        )
         current = await GateJobRecords(AppRecords(service.db)).job(job.id)
         assert current is not None
         await AppRecords(service.db).swap(
@@ -1059,8 +1113,8 @@ async def test_two_jobs_on_one_slot_run_in_turn_and_on_two_together(
     second = _job(service, queued_at=datetime.now(UTC))
     await records.save(first)
     await records.save(second)
-    started: list[Any] = []
-    releases: dict[Any, asyncio.Event] = {}
+    started: list[UUID] = []
+    releases: dict[UUID, asyncio.Event] = {}
 
     async def hold(job: GateJob) -> None:
         started.append(job.id)
@@ -1120,19 +1174,45 @@ async def test_a_host_that_cannot_be_reached_fails_the_job(
 class _CappedShell:
     """The local shell, with the gate's ending scripted for a time or memory cap."""
 
-    def __init__(self, shell: Any, mode: str) -> None:
+    def __init__(self, shell: HostShell, mode: str) -> None:
         self._shell = shell
         self.host = shell.host
         self.mode = mode
 
-    async def run(self, argv: Any, **kwargs: Any) -> Any:
+    async def run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
+        within: timedelta | None = None,
+        cancel: CancelToken | None = None,
+        check: bool = True,
+        tail: bool = False,
+        limits: ResourceLimits | None = None,
+        unit: str | None = None,
+    ) -> ProcessResult:
         if list(argv) == ["systemd-run", "--user", "--scope", "-q", "true"]:
             return ProcessResult(returncode=127, stdout="", stderr="")
-        if kwargs.get("limits") is not None:
+        if limits is not None:
             if self.mode == "timeout":
                 raise TimeoutError
             return ProcessResult(returncode=137, stdout="", stderr="", limits="enforced")
-        return await self._shell.run(argv, **kwargs)
+        return await self._shell.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            secret_env=secret_env,
+            stdin=stdin,
+            within=within,
+            cancel=cancel,
+            check=check,
+            tail=tail,
+            limits=limits,
+            unit=unit,
+        )
 
 
 async def test_a_gate_that_is_not_installed_fails_the_job(
@@ -1157,7 +1237,7 @@ async def test_a_gate_that_is_not_installed_fails_the_job(
 
 
 async def test_time_and_memory_caps_fail_the_job_with_their_words(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
     assert found is not None
@@ -1176,7 +1256,7 @@ async def test_time_and_memory_caps_fail_the_job_with_their_words(
         job = _job(service, sha=check.sha, origin_sha=check.origin_sha)
         await GateJobRecords(AppRecords(service.db)).save(job)
 
-        def capped(name: str, m: str = mode) -> Any:
+        def capped(name: str, m: str = mode) -> object:
             return _shell(real_shell, m)
 
         monkeypatch.setattr(service.hosts, "shell", capped)
@@ -1187,13 +1267,13 @@ async def test_time_and_memory_caps_fail_the_job_with_their_words(
         assert words in ended.output
 
 
-async def _shell(real: Any, mode: str) -> Any:
+async def _shell(real: HostShell, mode: str) -> object:
     return _CappedShell(real, mode)
 
 
 @pytest.mark.parametrize(("state", "role"), [(CANCELLED, "cancel"), (BLOCKED, "block")])
 async def test_a_cancelled_or_blocked_task_stops_its_job(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, state: Any, role: Any
+    service: UDLService, worktree: Path, home: Path, as_agent: None, state: State, role: Role
 ) -> None:
     tasks = TaskRecords(AppRecords(service.db))
     task = await tasks.task("udl", "F-1.1")
@@ -1231,15 +1311,19 @@ async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
         def __init__(self) -> None:
             pass
 
+        answer_text: str | None = None
+
         async def _answers(self, task: Task, session: AgentSession, telling: Telling) -> str:
+            if self.answer_text is not None:
+                return self.answer_text
             return await Dispatcher._answers(self, task, session, telling)
 
         async def _what_changed(
             self, task: Task, session: AgentSession, telling: Telling
-        ) -> tuple[str | None, AgentSession, Any]:
+        ) -> tuple[str | None, AgentSession, WaitKind | None]:
             return await Dispatcher._what_changed(self, task, session, telling)
 
-    fake: Any = FakeDispatcher()
+    fake: FakeDispatcher = FakeDispatcher()
     active = _job(service, state=GateState.RUNNING, started_at=datetime.now(UTC))
     active = await GateJobRecords(records).save(active)
     said, _session, waiting = await Dispatcher._what_changed(fake, task, session, Telling())  # pyright: ignore[reportPrivateUsage]
@@ -1250,10 +1334,7 @@ async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
     assert kind == "waiting"
     assert waiting == "tests"
 
-    async def answered(*args: Any) -> str:
-        return "Your question was answered: yes"
-
-    fake._answers = answered
+    fake.answer_text = "Your question was answered: yes"
     prompt, _session, kind, waiting = await Dispatcher._next_prompt(fake, task, session, Telling())  # pyright: ignore[reportPrivateUsage]
     assert prompt is not None
     assert "Your question was answered: yes" in prompt
