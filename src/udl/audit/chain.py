@@ -232,9 +232,12 @@ class AuditVerification(BaseModel):
     ok: bool = True
 
 
-async def verify_database(db: DBManager, log: str) -> AuditVerification:
+async def verify_database(
+    db: DBManager, log: str, *, keys_db: DBManager | None = None
+) -> AuditVerification:
     """Verify a log's chain and every checkpoint's signature in `db`, naming the first bad
-    entry. Raises DatabaseError when anything does not hold."""
+    entry. Raises DatabaseError when anything does not hold. `keys_db` is where the signing
+    keys are kept (a workspace on a hub keeps them in the hub)."""
     from udl.audit.keys import AuditSigningKeys, public_key_from_text
     from udl.audit.log import AuditLog
 
@@ -250,7 +253,7 @@ async def verify_database(db: DBManager, log: str) -> AuditVerification:
         await db.list_records(AuditCheckpoint, RecordQuery(where={"log": log})),
         key=lambda one: one.seq,
     )
-    keys_found = await db.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    keys_found = await (keys_db or db).list_records(AuditSigningKeys, RecordQuery(limit=1))
     keys = keys_found[0].keys if keys_found else []
     for checkpoint in checkpoints:
         if checkpoint.seq < 1 or checkpoint.seq > len(entries):

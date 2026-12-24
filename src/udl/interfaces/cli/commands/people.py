@@ -523,7 +523,11 @@ def audit_verify(ctx: typer.Context, as_json: JsonOption = False) -> None:
     from udl.audit.chain import verify_database
 
     async def work(service: UDLService) -> None:
-        report = await verify_database(service.db, service.audit_log)
+        report = await verify_database(
+            service.db,
+            service.audit_log,
+            keys_db=service.audit_keys_db or service.hub_db or service.db,
+        )
         show(report, as_json, render.model)
 
     run(ctx, work, local=True)

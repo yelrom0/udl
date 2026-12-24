@@ -2220,3 +2220,31 @@ async def test_a_workspaces_genesis_gets_the_hub_key_when_a_call_came_before_the
         genesis = await service.db.list_records(AuditGenesis, RecordQuery(where={"log": log_name}))
         assert genesis
         assert genesis[0].hub_key == keys[0].current
+
+
+async def test_verify_on_a_live_workspace_uses_the_hubs_signing_key(tmp_path: Path) -> None:
+    from udl.audit.chain import verify_database
+    from udl.audit.keys import AuditSigningKeys
+    from udl.people.operations import SetAuditEnabledRequest
+
+    hub = Hub(tmp_path)
+    hub.settings = hub.settings.model_copy(
+        update={"audit": hub.settings.audit.model_copy(update={"reads": True})}
+    )
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        workspace = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        service = await services.get("a")
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            await service.call("get_config", {})
+        finally:
+            current_principal.reset(token)
+        assert await service.db.list_records(AuditSigningKeys, RecordQuery()) == []
+        report = await verify_database(service.db, str(workspace.id), keys_db=service.audit_keys_db)
+        assert report.ok
+        assert report.checkpoints == 1
