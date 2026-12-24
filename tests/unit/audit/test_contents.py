@@ -202,3 +202,71 @@ async def test_verify_database_names_the_entry_with_a_changed_content(tmp_path: 
         await db.upsert_record(changed)
         with pytest.raises(DatabaseError, match="entry 1"):
             await verify_database(db, "hub")
+
+
+@pytest.mark.parametrize("ai", [False, True])
+async def test_an_invalid_request_with_a_secret_is_not_recorded_raw(
+    tmp_path: Path, ai: bool
+) -> None:
+    from pydantic import ValidationError
+
+    from support.interfaces import Harness
+    from udl.audit.writer import audit_call
+    from udl.core.operations import Caller, current_caller
+    from udl.integrations.models import ConnectAccountRequest
+    from udl.people.principals import Principal, PrincipalKind
+
+    secret = "hunter2-" + "very-secret"
+    payload: dict[str, object] = {
+        "integration": "fake",
+        "name": "work",
+        "tokens": secret,
+        "wrong_field": 1,
+    }
+    validation: ValidationError | None = None
+    try:
+        ConnectAccountRequest.model_validate(payload)
+    except ValidationError as error:
+        validation = error
+    assert validation is not None
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    try:
+        op = service.operations.get("connect_account")
+        who = (
+            Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+            if ai
+            else Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+        )
+        token = current_caller.set(Caller.MCP if ai else Caller.API)
+        try:
+            await audit_call(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                op=op,
+                who=who,
+                request=payload,
+                result=None,
+                error=validation,
+            )
+        finally:
+            current_caller.reset(token)
+        entries = [
+            entry
+            for entry in await AuditLog(service.db, "hub").entries()
+            if entry.action == "connect_account"
+        ]
+        assert len(entries) == 1
+        assert secret not in entries[0].model_dump_json()
+        for content in await service.db.list_records(
+            AuditContent, RecordQuery(where={"log": "hub"})
+        ):
+            loaded = await load_content(service.db, "hub", content.digest)
+            assert secret not in str(loaded)
+    finally:
+        await service.close()
