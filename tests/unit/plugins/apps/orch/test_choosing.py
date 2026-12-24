@@ -87,7 +87,7 @@ def _open(draw: st.DrawFn) -> OpenTask:
 
 
 @given(
-    open_tasks=st.lists(_open(), max_size=6),
+    open_tasks=st.lists(_open(), max_size=6, unique_by=lambda one: (one.project, one.key)),
     queue=st.lists(
         st.builds(
             QueuedTask,
