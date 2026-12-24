@@ -50,19 +50,24 @@ from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
     ConfigError,
+    ConfirmationRequired,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
 )
 from udl.hub.manager import connections_for
-from udl.hub.records import Workspace, WorkspaceStatus
+from udl.hub.records import Workspace, WorkspaceStatus, workspace_not_found
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.access_changes import notify_access_changed
 from udl.people.leaving import forget_workspace
 from udl.people.lockout import Lockout
 from udl.people.memberships import Memberships
+from udl.people.notices import make_access_notice, record_access_notice
 from udl.people.oauth_server import OAuthServer
 from udl.people.operations import (
+    AccessNoticeList,
+    AccessNoticesSeen,
+    AccessNoticeSummary,
     CreateTokenRequest,
     DeleteOAuthClientRequest,
     DisableUserRequest,
@@ -74,6 +79,7 @@ from udl.people.operations import (
     InviteRevoked,
     InviteSummary,
     InviteUserRequest,
+    ListAccessNoticesRequest,
     ListInvitesRequest,
     ListMySessionsRequest,
     ListOAuthClientsRequest,
@@ -83,6 +89,7 @@ from udl.people.operations import (
     ListUsersRequest,
     LockedAccount,
     LockedAddress,
+    MarkAccessNoticesSeenRequest,
     Me,
     MemberRemoved,
     OAuthClientDeleted,
@@ -118,18 +125,21 @@ from udl.people.principals import OWNER, Principal, PrincipalKind, current_princ
 from udl.people.records import (
     INVITE_LIFETIME,
     RESET_LIFETIME,
+    AccessNotice,
+    AccessNoticeKind,
     AccessToken,
     Invite,
     Membership,
     OAuthClient,
     OAuthGrant,
+    PersonSession,
     Role,
     SignInReset,
     User,
     UserHandle,
     UserStatus,
 )
-from udl.people.sessions import PersonSessions
+from udl.people.sessions import PersonSessions, is_confirmed
 from udl.people.tokens import AccessTokens
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import DATABASES
@@ -384,6 +394,18 @@ class HubOperations:
             elif rule == "workspace":
                 workspace = getattr(request, "workspace", None)
                 if isinstance(workspace, str) and workspace:
+                    if who.kind is PrincipalKind.USER and not who.is_hub_admin:
+                        member = bool(
+                            await self.hub.list_records(
+                                Membership,
+                                RecordQuery(
+                                    where={"user": who.name, "workspace": workspace},
+                                    limit=1,
+                                ),
+                            )
+                        )
+                        if not member:
+                            raise workspace_not_found(workspace)
                     await self._require_on_workspace(who, workspace, required_permission(op))
                 else:
                     await self._require_hub(who, name)
@@ -401,6 +423,20 @@ class HubOperations:
                         f"{', '.join(sorted(who.workspaces))}",
                         hint="Use a session or a token that is not limited to a workspace.",
                     )
+        if op.hints.browser_only and who is not None and who.kind is PrincipalKind.USER:
+            session = None
+            if who.credential is not None:
+                try:
+                    session = await self.services.hub.get_record(
+                        PersonSession, UUID(who.credential)
+                    )
+                except ValueError:
+                    session = None
+            if session is None or not is_confirmed(session, self.services.clock.now()):
+                raise ConfirmationRequired(
+                    "Confirm it's you first",
+                    hint="Confirm with your password or a passkey.",
+                )
         if not isinstance(request, op.request):
             request = op.request.model_validate(request.model_dump())
         return await op.method(self, request)
@@ -440,10 +476,7 @@ class HubOperations:
     async def _workspace(self, name: str) -> Workspace:
         found = await self.hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
         if not found:
-            raise DoesNotExist(
-                f"No workspace called {name!r}",
-                hint="List the workspaces with `udl workspaces` (or GET /hub/workspaces).",
-            )
+            raise workspace_not_found(name)
         return found[0]
 
     def _memberships(self) -> Memberships:
@@ -514,7 +547,10 @@ class HubOperations:
         from udl.people.grants import statements_for
         from udl.people.policy import evaluate
 
-        record = await self._workspace(workspace)
+        try:
+            record = await self._workspace(workspace)
+        except DoesNotExist:
+            return False
         async with self.services.read_database(record) as db:
             statements = await statements_for(
                 who,
@@ -535,19 +571,20 @@ class HubOperations:
         missing_hint: str,
         conflict: str,
         conflict_hint: str,
-    ) -> R:
-        """Swap a changed record, retrying when another request changed it first."""
+    ) -> tuple[R, R]:
+        """Swap a changed record, retrying when another request changed it first.
+        Returns the record before the swap and the one stored after it."""
         for _ in range(5):
             updated = change(record)
             if await self.services.hub.swap_record(record, updated):
-                return updated
+                return record, updated
             fresh = await self.hub.get_record(kind, record.id)
             if fresh is None:
                 raise DoesNotExist(missing, hint=missing_hint)
             record = fresh
         raise AlreadyExists(conflict, hint=conflict_hint)
 
-    async def _swap_user(self, user: User, **fields: object) -> User:
+    async def _swap_user(self, user: User, **fields: object) -> tuple[User, User]:
         """Change a user's record with swap_record, retrying a lost race."""
         return await self._swap_retrying(
             user,
@@ -751,15 +788,28 @@ class HubOperations:
         )
         for reset in previous:
             await self.hub.delete_record(SignInReset, reset.id)
-        stored = await self.hub.upsert_record(
-            SignInReset(
-                user=user.handle,
-                user_id=user.id,
-                token_hash=digest,
-                expires_at=self.services.clock.now() + RESET_LIFETIME,
-                created_by=created_by,
-            )
+        notice = make_access_notice(
+            user=user.handle,
+            user_id=user.id,
+            what=AccessNoticeKind.SIGN_IN_RESET,
+            by=who,
+            at=self.services.clock.now(),
         )
+        created = await self.services.hub.upsert_records(
+            [
+                SignInReset(
+                    user=user.handle,
+                    user_id=user.id,
+                    token_hash=digest,
+                    expires_at=self.services.clock.now() + RESET_LIFETIME,
+                    created_by=created_by,
+                ),
+                *([notice] if notice is not None else []),
+            ]
+        )
+        stored = created[0]
+        if not isinstance(stored, SignInReset):
+            raise RuntimeError("the created record is not a sign-in reset")
         link = f"{base}/ui/reset#{token}"
         return SignInResetLink(
             id=stored.id,
@@ -830,14 +880,36 @@ class HubOperations:
 
         who = current_principal.get()
         await self._workspace(request.workspace)
-        await self._user(request.user)
+        user = await self._user(request.user)
         memberships = self._memberships()
         existing = await memberships.get(request.user, request.workspace)
         if who is not None and (
             request.role is Role.OWNER or (existing is not None and existing.role is Role.OWNER)
         ):
             await self._require_on_workspace(who, request.workspace, "workspace.owners")
-        return await memberships.set(request.user, request.workspace, request.role)
+        notice: AccessNotice | None = None
+        if existing is None:
+            notice = make_access_notice(
+                user=user.handle,
+                user_id=user.id,
+                what=AccessNoticeKind.MEMBER_ADDED,
+                workspace=request.workspace,
+                at=self.services.clock.now(),
+            )
+        elif existing.role is not request.role:
+            notice = make_access_notice(
+                user=user.handle,
+                user_id=user.id,
+                what=AccessNoticeKind.ROLE_CHANGED,
+                workspace=request.workspace,
+                at=self.services.clock.now(),
+            )
+        return await memberships.set(
+            request.user,
+            request.workspace,
+            request.role,
+            also=[notice] if notice is not None else [],
+        )
 
     async def remove_member(self, request: RemoveMemberRequest) -> MemberRemoved:
         from udl.people.principals import current_principal
@@ -850,7 +922,21 @@ class HubOperations:
             return MemberRemoved(removed=False)
         if who is not None and existing.role is Role.OWNER:
             await self._require_on_workspace(who, request.workspace, "workspace.owners")
-        return MemberRemoved(removed=await memberships.remove(request.user, request.workspace))
+        user = await self._user(request.user)
+        removed = await memberships.remove(request.user, request.workspace)
+        if removed:
+            try:
+                await record_access_notice(
+                    self.services.hub,
+                    user=user.handle,
+                    user_id=user.id,
+                    what=AccessNoticeKind.MEMBER_REMOVED,
+                    workspace=request.workspace,
+                    at=self.services.clock.now(),
+                )
+            except Exception:
+                log.exception("Writing an access notice for %r failed", user.handle)
+        return MemberRemoved(removed=removed)
 
     async def disable_user(self, request: DisableUserRequest) -> UserSummary:
         from udl.people.principals import current_principal
@@ -862,7 +948,7 @@ class HubOperations:
                 hint="Ask another hub admin to disable it.",
             )
         user = await self._user(request.user)
-        updated = await self._swap_user(user, status=UserStatus.DISABLED)
+        _, updated = await self._swap_user(user, status=UserStatus.DISABLED)
         await PersonSessions(self.services.hub, clock=self.services.clock).sign_out_everywhere(
             user.id
         )
@@ -886,7 +972,7 @@ class HubOperations:
 
     async def enable_user(self, request: EnableUserRequest) -> UserSummary:
         user = await self._user(request.user)
-        updated = await self._swap_user(user, status=UserStatus.ACTIVE)
+        _, updated = await self._swap_user(user, status=UserStatus.ACTIVE)
         return self._user_summary(updated, admin=True)
 
     async def set_hub_admin(self, request: SetHubAdminRequest) -> UserSummary:
@@ -899,7 +985,23 @@ class HubOperations:
                 hint="Ask another hub admin to change them.",
             )
         user = await self._user(request.user)
-        updated = await self._swap_user(user, hub_admin=request.hub_admin)
+        before, updated = await self._swap_user(user, hub_admin=request.hub_admin)
+        if before.hub_admin != updated.hub_admin:
+            notice = make_access_notice(
+                user=user.handle,
+                user_id=user.id,
+                what=(
+                    AccessNoticeKind.HUB_ADMIN_GIVEN
+                    if updated.hub_admin
+                    else AccessNoticeKind.HUB_ADMIN_TAKEN
+                ),
+                at=self.services.clock.now(),
+            )
+            if notice is not None:
+                try:
+                    await self.services.hub.upsert_record(notice)
+                except Exception:
+                    log.exception("Writing an access notice for %r failed", user.handle)
         notify_access_changed(user_id=user.id)
         return self._user_summary(updated, admin=True)
 
@@ -926,6 +1028,46 @@ class HubOperations:
                 )
                 for session in sessions
             ]
+        )
+
+    async def list_access_notices(self, request: ListAccessNoticesRequest) -> AccessNoticeList:
+        from udl.people.notices import list_access_notices as list_notices
+        from udl.people.principals import current_principal
+
+        who = current_principal.get()
+        if who is None or who.kind is not PrincipalKind.USER or who.user_id is None:
+            return AccessNoticeList(notices=[], unseen=0)
+        found = await list_notices(self.services.hub, who.user_id, now=self.services.clock.now())
+        notices = [
+            AccessNoticeSummary(
+                id=notice.id,
+                what=notice.what,
+                workspace=notice.workspace,
+                by=notice.by,
+                at=notice.at,
+                seen=notice.seen_at is not None,
+            )
+            for notice in found
+        ]
+        return AccessNoticeList(
+            notices=notices, unseen=sum(1 for notice in found if notice.seen_at is None)
+        )
+
+    async def mark_access_notices_seen(
+        self, request: MarkAccessNoticesSeenRequest
+    ) -> AccessNoticesSeen:
+        from udl.people.notices import list_access_notices as list_notices
+        from udl.people.notices import mark_access_notices_seen as mark_seen
+        from udl.people.principals import current_principal
+
+        who = current_principal.get()
+        if who is None or who.kind is not PrincipalKind.USER or who.user_id is None:
+            return AccessNoticesSeen(marked=0, unseen=0)
+        now = self.services.clock.now()
+        marked = await mark_seen(self.services.hub, who.user_id, now=now)
+        remaining = await list_notices(self.services.hub, who.user_id, now=now)
+        return AccessNoticesSeen(
+            marked=marked, unseen=sum(1 for notice in remaining if notice.seen_at is None)
         )
 
     async def revoke_session(self, request: RevokeSessionRequest) -> SessionRevoked:
@@ -1131,7 +1273,7 @@ class HubOperations:
         if request.approved:
             # (An approval is a use: it keeps the client from the unused-client sweep.)
             changes["last_used_at"] = self.services.clock.now()
-        client = await self._swap_retrying(
+        _, client = await self._swap_retrying(
             client,
             OAuthClient,
             lambda current: current.model_copy(update=changes),
@@ -2086,6 +2228,33 @@ def _make_hub_operations() -> dict[str, Operation]:
             method=HubOperations.revoke_session,
             api=APISpec("DELETE", "/hub/sessions/{session_id}", status=200),
             hints=OperationHints(destructive=True),
+            hub_rule="own",
+        ),
+        Operation(
+            name="list_access_notices",
+            title="List changes to your access",
+            request=ListAccessNoticesRequest,
+            response=AccessNoticeList,
+            summary="List changes to your access",
+            description=(
+                "Changes somebody else made to the caller's access: memberships, roles, "
+                "hub admin rights, sign-in resets and passkeys, newest first."
+            ),
+            method=HubOperations.list_access_notices,
+            api=APISpec("GET", "/hub/notices", status=200),
+            hints=OperationHints(read_only=True, idempotent=True),
+            hub_rule="own",
+        ),
+        Operation(
+            name="mark_access_notices_seen",
+            title="Mark changes to your access as seen",
+            request=MarkAccessNoticesSeenRequest,
+            response=AccessNoticesSeen,
+            summary="Mark changes to your access as seen",
+            description="Mark every unseen notice on the caller's own account as seen.",
+            method=HubOperations.mark_access_notices_seen,
+            api=APISpec("POST", "/hub/notices/seen", status=200),
+            hints=OperationHints(idempotent=True),
             hub_rule="own",
         ),
         Operation(

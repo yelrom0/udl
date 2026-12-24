@@ -352,7 +352,13 @@ def a_repo(tmp_path: Path) -> tuple[Path, Path]:
     return checkout, bare
 
 
-def the_setup(served: Served, checkout: Path, plan: Path, github_url: str) -> None:
+def the_setup(
+    served: Served,
+    checkout: Path,
+    plan: Path,
+    github_url: str,
+    gate: list[str] | None = None,
+) -> None:
     """What a person does once, before any work: the account, the project, its repo, the agent,
     the plan, and the task on the agent's queue."""
     served.cli(
@@ -393,7 +399,7 @@ def the_setup(served: Served, checkout: Path, plan: Path, github_url: str) -> No
         "--checkouts",
         json.dumps({"local": str(checkout)}),
         "--gate",
-        json.dumps(["make", "check"]),
+        json.dumps(gate or ["make", "check"]),
     )
     served.cli(
         "orch",
@@ -705,6 +711,52 @@ def test_the_whole_run(served: Served, github: tuple[FakeGitHub, str], tmp_path:
     assert "Merged lately: 1.1" in done["Ready to merge"]
     assert "https://github.com/yelrom0/udl/pull/1" not in done["Ready to merge"]
     assert str(question["key"]) not in done["Questions"]
+
+
+def _gate_jobs(served: Served) -> list[dict[str, object]]:
+    listed = _dict(served.json("orch", "gates", "list", "--project", "udl", "--json"))
+    return [_dict(one) for one in _list(listed["items"]) if _is_dict(one)]
+
+
+def test_a_push_answers_at_once_and_gates_show_gives_result_and_pull(
+    served: Served, github: tuple[FakeGitHub, str], tmp_path: Path
+) -> None:
+    """63.1's done-when, through a real `udl serve`: `orch_push` answers before the slow gate
+    ends, and `udl orch gates show` gives the passed result and the pull."""
+    _fake, github_url = github
+    checkout, origin = a_repo(tmp_path)
+    script = tmp_path / "slow-gate.sh"
+    script.write_text("sleep 8\n")
+    plan = tmp_path / "plan.md"
+    plan.write_text(PLAN)
+    the_setup(served, checkout, plan, github_url, gate=["sh", str(script)])
+    served.script(
+        [
+            a_turn(
+                {"shell": ["sh", "-c", "echo 'the right thing' > README.md"]},
+                {"shell": ["git", "add", "-A"]},
+                {"shell": ["git", "commit", "-m", "feat: the thing"]},
+                {"mcp": {"tool": "orch_push", "arguments": {"key": "1.1", "title": "It"}}},
+                when="Your task is 1.1",
+            )
+        ]
+    )
+    served.start()
+    first = served.wait_for("a queued gate job", lambda: _gate_jobs(served))
+    job_id = str(first[0]["id"])
+    assert first[0]["state"] in ("waiting", "running")
+
+    def _passed() -> dict[str, object] | None:
+        for one in _gate_jobs(served):
+            if str(one["id"]) == job_id and one["state"] == "passed":
+                return one
+        return None
+
+    served.wait_for("the gate to pass", _passed)
+    shown = _dict(served.json("orch", "gates", "show", job_id, "--json"))
+    assert shown["state"] == "passed"
+    assert shown["pull"] == "https://github.com/yelrom0/udl/pull/1"
+    assert _the_head(served, origin, "1.1")
 
 
 def test_two_people_on_a_hub_each_see_only_their_own_inbox(

@@ -49,9 +49,11 @@ from udl.interfaces.web.sessions import (
     authenticate,
     browser_label,
     check_write_origin,
+    clear_session_cookie,
     client_of,
     current_workspace_name,
     renew_session_cookie,
+    require_confirmed,
     set_person_session_cookie,
     tokens_for_request,
 )
@@ -97,6 +99,9 @@ _DUMMY_HASH: Final = hash_password("not-a-real-password")
 
 BAD_SIGN_IN: Final = "That handle or email, password, or second-factor code is not right"
 BAD_SIGN_IN_HINT: Final = "Check your details, or use a recovery code if you lost your device."
+BAD_CONFIRM_WITH_CODE: Final = "That password or second-factor code is not right"
+BAD_CONFIRM_PASSWORD: Final = "That password is not right"  # noqa: S105 - a message, not a secret
+BAD_CONFIRM_PASSKEY: Final = "That passkey could not be checked"
 BAD_INVITE: Final = "This invitation is not valid or has expired"
 BAD_INVITE_HINT: Final = "Ask a hub admin for a new invitation."
 BAD_RESET: Final = "This sign-in reset link is not valid or has expired"
@@ -217,8 +222,21 @@ class ResetPasskeyVerifyBody(InviteTokenBody):
 class PasswordChangeBody(BaseModel):
     """Changing a signed-in person's password."""
 
-    current_password: str = Field(min_length=1, max_length=1024)
     new_password: str = Field(min_length=8, max_length=1024)
+
+
+class PasskeyNameBody(BaseModel):
+    """The new name of one of a person's passkeys."""
+
+    name: str = Field(min_length=1, max_length=100)
+
+
+class ConfirmBody(BaseModel):
+    """Confirming it is the signed-in person, with a password or a passkey."""
+
+    password: str | None = Field(default=None, min_length=1, max_length=1024)
+    code: str | None = Field(default=None, max_length=64)
+    credential: JsonObject | None = None
 
 
 class PasswordBody(BaseModel):
@@ -231,12 +249,6 @@ class CodeBody(BaseModel):
     """A TOTP or recovery code."""
 
     code: str = Field(min_length=1, max_length=64)
-
-
-class TotpSetupBody(BaseModel):
-    """Replacing a confirmed second factor asks for its current code."""
-
-    code: str | None = Field(default=None, max_length=64)
 
 
 class TokenCreateBody(BaseModel):
@@ -360,6 +372,15 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             raise Unauthorized(
                 "This account's session is no longer valid",
                 hint="Sign in again.",
+            )
+        return user, session
+
+    async def confirmed_person(request: Request) -> tuple[User, PersonSession]:
+        user, session = await require_confirmed(settings, request)
+        if user is None or session is None:
+            raise Unauthorized(
+                "Sign in with a hub account",
+                hint="Use the hub's sign-in page, or send the API key as the owner.",
             )
         return user, session
 
@@ -660,6 +681,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 user,
                 ip=client,
                 user_agent=browser_label(request.headers.get("user-agent")),
+                signed_in_with="password",
             )
         response = JSONResponse({"user": user.handle}, headers=_NO_STORE)
         set_person_session_cookie(response, token, settings)
@@ -764,6 +786,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             user,
             ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
+            signed_in_with="password",
         )
         response = JSONResponse(
             {
@@ -849,6 +872,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             user,
             ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
+            signed_in_with=f"passkey:{passkey.credential_id}",
         )
         response = JSONResponse(
             {"user": user.handle, "workspace": user.default_workspace},
@@ -935,6 +959,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             user,
             ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
+            signed_in_with="password",
         )
         response = JSONResponse(
             {"user": user.handle, "recovery_codes": pending.recovery_codes},
@@ -990,6 +1015,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             user,
             ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
+            signed_in_with=f"passkey:{passkey.credential_id}",
         )
         response = JSONResponse({"user": user.handle}, headers=_NO_STORE)
         set_person_session_cookie(response, token, settings)
@@ -1047,6 +1073,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                     if workspace_service is not None
                     else app.state.service.operations,
                 ),
+                "signed_in_with": session.signed_in_with,
                 "manages": manageable_areas(
                     statements,
                     workspace_service.operations
@@ -1056,118 +1083,181 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             },
         )
 
-    async def change_password(request: Request) -> Response:
+    async def confirm_options(request: Request) -> Response:
         user, session = await current_person(request)
+        credentials = await passkeys().for_user(user.handle, user_id=user.id)
+        has_password = await password_credential(user) is not None
+        passkey_options = (
+            await passkeys().authentication_options(
+                user.handle, client=client_of(request), session=session.id
+            )
+            if credentials
+            else None
+        )
+        totp = await totp_credential(user)
+        return answer(
+            request,
+            {
+                "password": has_password,
+                "totp": bool(totp and totp.confirmed),
+                "passkeys": [_passkey_json(item) for item in credentials],
+                "passkey": passkey_options,
+            },
+        )
+
+    async def confirm(request: Request) -> Response:
+        user, session = await current_person(request)
+        try:
+            body = ConfirmBody.model_validate_json(await request.body())
+        except ValueError:
+            return _bad_body('A confirmation is {"password", "code"} or {"credential"}')
+        if body.credential is not None:
+            if body.code is not None or body.password is not None:
+                return _bad_body('A confirmation is {"password", "code"} or {"credential"}')
+        elif body.password is None:
+            return _bad_body('A confirmation is {"password", "code"} or {"credential"}')
+        client = client_of(request)
+        async with lockout.attempt(user.handle, client) as attempt:
+            if body.credential is not None:
+                try:
+                    record = await passkeys().verify_authentication(
+                        body.credential, session=session.id
+                    )
+                except Unauthorized, NotAllowed, DoesNotExist:
+                    attempt.failed()
+                    raise Unauthorized(BAD_CONFIRM_PASSKEY) from None
+                if record.user != user.handle or record.user_id != user.id:
+                    attempt.failed()
+                    raise Unauthorized(BAD_CONFIRM_PASSKEY)
+                signed_in_with = f"passkey:{record.credential_id}"
+            else:
+                credential = await password_credential(user)
+                totp = await totp_credential(user)
+                has_code = totp is not None and totp.confirmed
+                wrong_password = BAD_CONFIRM_WITH_CODE if has_code else BAD_CONFIRM_PASSWORD
+                if credential is None or body.password is None:
+                    attempt.failed()
+                    raise Unauthorized(wrong_password)
+                checked = await verify_password_off_loop(body.password, credential.hash)
+                if not checked.matches:
+                    attempt.failed()
+                    raise Unauthorized(wrong_password)
+                if (
+                    totp is not None
+                    and totp.confirmed
+                    and not await check_totp_or_recovery(totp, body.code or "")
+                ):
+                    attempt.failed()
+                    raise Unauthorized(BAD_CONFIRM_WITH_CODE)
+                signed_in_with = "password"
+            attempt.succeeded()
+            stored = False
+            for _ in range(3):
+                current = await person_sessions().get(session.id)
+                if current is None:
+                    raise Unauthorized("This session is no longer valid")
+                updated = current.model_copy(
+                    update={
+                        "confirmed_at": clock.now(),
+                        "signed_in_with": current.signed_in_with or signed_in_with,
+                    }
+                )
+                if await hub.swap_record(current, updated):
+                    stored = True
+                    break
+            if not stored:
+                raise NotAllowed(
+                    "This session changed by another request",
+                    hint="Try confirming again.",
+                )
+        return answer(request, {"confirmed": True})
+
+    async def change_password(request: Request) -> Response:
+        user, session = await confirmed_person(request)
         try:
             body = PasswordChangeBody.model_validate_json(await request.body())
         except ValueError:
-            return _bad_body('A password change is {"current_password", "new_password"}')
-        client = client_of(request)
-        async with lockout.attempt(user.handle, client) as attempt:
-            credential = await password_credential(user)
-            if credential is None:
+            return _bad_body('A password change is {"new_password"}')
+        credential = await password_credential(user)
+        if credential is None:
+            raise DoesNotExist(
+                "This account has no password",
+                hint="Sign in with your passkey, or ask a hub admin to reset it.",
+            )
+        new_hash = await hash_password_off_loop(body.new_password)
+        updated = credential.model_copy(update={"hash": new_hash})
+        if not await hub.swap_record(credential, updated):
+            current = await password_credential(user)
+            if current is None:
                 raise DoesNotExist(
                     "This account has no password",
                     hint="Sign in with your passkey, or ask a hub admin to reset it.",
                 )
-            checked = await verify_password_off_loop(body.current_password, credential.hash)
-            if not checked.matches:
-                attempt.failed()
-                raise Unauthorized(
-                    "The current password is wrong",
-                    hint="Enter your current password to change it.",
+            updated = current.model_copy(update={"hash": new_hash})
+            if not await hub.swap_record(current, updated):
+                raise NotAllowed(
+                    "The password was changed by another request",
+                    hint="Try changing it again.",
                 )
-            new_hash = await hash_password_off_loop(body.new_password)
-            updated = credential.model_copy(update={"hash": new_hash})
-            if not await hub.swap_record(credential, updated):
-                current = await password_credential(user)
-                if current is None:
-                    raise DoesNotExist(
-                        "This account has no password",
-                        hint="Sign in with your passkey, or ask a hub admin to reset it.",
-                    )
-                updated = current.model_copy(update={"hash": new_hash})
-                if not await hub.swap_record(current, updated):
-                    raise NotAllowed(
-                        "The password was changed by another request",
-                        hint="Try changing it again.",
-                    )
-            attempt.succeeded()
-            ended = await person_sessions().sign_out_others(user.id, keep=session.id)
+        ended = await person_sessions().sign_out_others(user.id, keep=session.id)
         return answer(request, {"changed": True, "ended_sessions": ended})
 
     async def totp_setup(request: Request) -> Response:
-        user, _session = await current_person(request)
-        raw = await request.body()
-        try:
-            body = TotpSetupBody.model_validate_json(raw) if raw.strip() else TotpSetupBody()
-        except ValueError:
-            return _bad_body('A second-factor setup is {"code"} or {}')
-        client = client_of(request)
-        async with lockout.attempt(user.handle, client) as attempt:
-            if await password_credential(user) is None:
-                raise DoesNotExist(
-                    "This account has no password",
-                    hint="Add a password before setting up a second factor.",
-                )
-            await prune_totp_replacements()
-            existing = await totp_credential(user)
-            if existing is not None and existing.confirmed:
-                if body.code is None or not await check_totp_or_recovery(existing, body.code):
-                    attempt.failed()
-                    raise Unauthorized(
-                        "A current second-factor code is needed to replace it",
-                        hint="Enter the code from your authenticator app.",
-                    )
-                attempt.succeeded()
-                secret, ref = await new_totp_secret(user.id)
-                codes = generate_recovery_codes()
-                previous = totp_replacements.pop(user.id, None)
-                if previous is not None:
-                    await delete_secret(previous.ref)
-                totp_replacements[user.id] = _TotpReplacement(
-                    ref=ref,
-                    recovery_hashes=[hash_recovery_code(code) for code in codes],
-                    expires_at=clock.now() + TOTP_REPLACEMENT_LIFETIME,
-                )
-                return answer(request, {"secret": secret, "recovery_codes": codes})
-            secret, ref = await new_totp_secret(user.id)
-            codes = generate_recovery_codes()
-            recovery_hashes = [hash_recovery_code(code) for code in codes]
-            if existing is not None:
-                updated = existing.model_copy(
-                    update={
-                        "secret": ref,
-                        "confirmed": False,
-                        "last_step": None,
-                        "recovery_hashes": recovery_hashes,
-                    }
-                )
-                if not await hub.swap_record(existing, updated):
-                    await delete_secret(ref)
-                    raise NotAllowed(
-                        "The second factor was changed by another request",
-                        hint="Try setting it up again.",
-                    )
-                await delete_secret(existing.secret)
-            else:
-                try:
-                    await hub.upsert_record(
-                        TotpCredential(
-                            user=user.handle,
-                            user_id=user.id,
-                            secret=ref,
-                            confirmed=False,
-                            recovery_hashes=recovery_hashes,
-                        )
-                    )
-                except Exception:
-                    await delete_secret(ref)
-                    raise
+        user, _session = await confirmed_person(request)
+        if await password_credential(user) is None:
+            raise DoesNotExist(
+                "This account has no password",
+                hint="Add a password before setting up a second factor.",
+            )
+        await prune_totp_replacements()
+        existing = await totp_credential(user)
+        secret, ref = await new_totp_secret(user.id)
+        codes = generate_recovery_codes()
+        recovery_hashes = [hash_recovery_code(code) for code in codes]
+        if existing is not None and existing.confirmed:
+            previous = totp_replacements.pop(user.id, None)
+            if previous is not None:
+                await delete_secret(previous.ref)
+            totp_replacements[user.id] = _TotpReplacement(
+                ref=ref,
+                recovery_hashes=recovery_hashes,
+                expires_at=clock.now() + TOTP_REPLACEMENT_LIFETIME,
+            )
             return answer(request, {"secret": secret, "recovery_codes": codes})
+        if existing is not None:
+            updated = existing.model_copy(
+                update={
+                    "secret": ref,
+                    "confirmed": False,
+                    "last_step": None,
+                    "recovery_hashes": recovery_hashes,
+                }
+            )
+            if not await hub.swap_record(existing, updated):
+                await delete_secret(ref)
+                raise NotAllowed(
+                    "The second factor was changed by another request",
+                    hint="Try setting it up again.",
+                )
+            await delete_secret(existing.secret)
+        else:
+            try:
+                await hub.upsert_record(
+                    TotpCredential(
+                        user=user.handle,
+                        user_id=user.id,
+                        secret=ref,
+                        confirmed=False,
+                        recovery_hashes=recovery_hashes,
+                    )
+                )
+            except Exception:
+                await delete_secret(ref)
+                raise
+        return answer(request, {"secret": secret, "recovery_codes": codes})
 
     async def totp_confirm(request: Request) -> Response:
-        user, _session = await current_person(request)
+        user, _session = await confirmed_person(request)
         try:
             body = CodeBody.model_validate_json(await request.body())
         except ValueError:
@@ -1261,7 +1351,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         return answer(request, {"tokens": [_token_json(item) for item in tokens]})
 
     async def create_token(request: Request) -> Response:
-        user, _session = await current_person(request)
+        user, _session = await confirmed_person(request)
         try:
             body = TokenCreateBody.model_validate_json(await request.body())
         except ValueError:
@@ -1283,7 +1373,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         )
 
     async def revoke_token(request: Request) -> Response:
-        user, _session = await current_person(request)
+        user, _session = await confirmed_person(request)
         try:
             token_id = UUID(request.path_params["token_id"])
         except ValueError as error:
@@ -1298,7 +1388,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         return answer(request, {"grants": grants})
 
     async def revoke_oauth_grant(request: Request) -> Response:
-        user, _session = await current_person(request)
+        user, _session = await confirmed_person(request)
         server: OAuthServer | None = getattr(app.state, "oauth_server", None)
         if server is None:
             raise DoesNotExist("No such connected program")
@@ -1316,11 +1406,30 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         return answer(request, {"passkeys": [_passkey_json(item) for item in credentials]})
 
     async def remove_passkey(request: Request) -> Response:
-        user, _session = await current_person(request)
-        removed = await passkeys().remove(user.handle, request.path_params["credential_id"])
+        user, session = await confirmed_person(request)
+        credential_id = request.path_params["credential_id"]
+        removed = await passkeys().remove(user.handle, credential_id)
         if not removed:
             raise DoesNotExist("No such passkey")
-        return answer(request, {"removed": True})
+        ended = await person_sessions().sign_out_with(user.id, f"passkey:{credential_id}")
+        signed_out = ended > 0 and session.signed_in_with == f"passkey:{credential_id}"
+        response = answer(request, {"removed": True, "signed_out": signed_out})
+        if signed_out:
+            clear_session_cookie(response, settings)
+        return response
+
+    async def rename_passkey(request: Request) -> Response:
+        user, _session = await current_person(request)
+        try:
+            body = PasskeyNameBody.model_validate_json(await request.body())
+        except ValueError:
+            return _bad_body('A passkey rename is {"name"}')
+        renamed = await passkeys().rename(
+            user.handle, request.path_params["credential_id"], body.name
+        )
+        if not renamed:
+            raise DoesNotExist("No such passkey")
+        return answer(request, {"renamed": True})
 
     for route in (
         Route("/auth/sign-in", no_tokens(sign_in), methods=["POST"]),
@@ -1337,6 +1446,8 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         Route("/auth/reset/passkey/options", no_tokens(reset_passkey_options), methods=["POST"]),
         Route("/auth/reset/passkey/verify", no_tokens(reset_passkey_verify), methods=["POST"]),
         Route("/auth/account", no_tokens(account), methods=["GET"]),
+        Route("/auth/account/confirm/options", no_tokens(confirm_options), methods=["POST"]),
+        Route("/auth/account/confirm", no_tokens(confirm), methods=["POST"]),
         Route("/auth/account/password", no_tokens(change_password), methods=["POST"]),
         Route("/auth/account/totp/setup", no_tokens(totp_setup), methods=["POST"]),
         Route("/auth/account/totp/confirm", no_tokens(totp_confirm), methods=["POST"]),
@@ -1369,6 +1480,11 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             "/auth/account/passkeys/{credential_id}",
             no_tokens(remove_passkey),
             methods=["DELETE"],
+        ),
+        Route(
+            "/auth/account/passkeys/{credential_id}",
+            no_tokens(rename_passkey),
+            methods=["PATCH"],
         ),
     ):
         app.router.routes.insert(0, route)

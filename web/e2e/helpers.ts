@@ -79,6 +79,13 @@ export function hub(): { url: string; controls: string } {
 	return { url: `http://localhost:${port}`, controls: `http://127.0.0.1:${controls}` };
 }
 
+/** Clear every session's `confirmed_at` in the hub, as the clock would after ten minutes (32.27). */
+export async function unconfirmSessions(): Promise<void> {
+	const { controls } = hub();
+	const answered = await fetch(`${controls}/unconfirm`, { method: "POST" });
+	expect(answered.status).toBe(204);
+}
+
 /** A software passkey authenticator on the page, for passkey sign-up and sign-in. */
 export async function addVirtualAuthenticator(page: Page, transport = "internal"): Promise<void> {
 	const cdp = await page.context().newCDPSession(page);

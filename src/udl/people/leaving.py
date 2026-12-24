@@ -16,7 +16,7 @@ from uuid import UUID
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.people.access_changes import notify_access_changed
-from udl.people.records import AccessToken, Invite, Membership, OAuthGrant, User
+from udl.people.records import AccessNotice, AccessToken, Invite, Membership, OAuthGrant, User
 
 __all__ = ["forget_workspace"]
 
@@ -37,6 +37,8 @@ async def forget_workspace(
     }
     for invite in await hub.list_records(Invite, RecordQuery(where={"workspace": workspace})):
         await hub.delete_record(Invite, invite.id)
+    for notice in await hub.list_records(AccessNotice, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(AccessNotice, notice.id)
     for grant in await hub.list_records(OAuthGrant, RecordQuery(where={"workspace": workspace})):
         await hub.delete_record(OAuthGrant, grant.id)
         notify_access_changed(user_id=grant.user_id, credential=grant.client_id)

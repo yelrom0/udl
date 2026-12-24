@@ -117,6 +117,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
         {"DoesNotExist"},
         "names one feature; workspace b has its own project but no features",
     ),
+    "orch_get_gate": (
+        {"DoesNotExist"},
+        "names one gate job; other records' requests name none",
+    ),
     "orch_get_question": (
         {"DoesNotExist"},
         "names one question; workspace b has its own project but no questions",
@@ -495,6 +499,8 @@ def _identifiers(record: Record | Site | Strategy | DownloadRecord) -> dict[str,
         found["name"] = data["plugin"]
     if kind == "AgentSession":
         found["session"] = data["id"]
+    if kind == "GateJob":
+        found["job"] = data["id"]
     if kind == "Chat":
         found["chat"] = data["id"]
     if kind == "ChatPermission":
