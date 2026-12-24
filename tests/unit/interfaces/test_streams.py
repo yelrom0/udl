@@ -521,3 +521,48 @@ async def test_an_mcp_get_stream_ends_once_when_the_app_lets_the_end_through(
         current_principal.reset(token)
     finishes = [one for one in sent if one == "http.response.body"]
     assert len(refused) + len(finishes) == 1
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_an_mcp_app_error_of_its_own_is_raised_when_access_did_not_end(
+    where: str, method: str
+) -> None:
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.interfaces.streams import McpAccessStream
+
+    who = Principal(kind=PrincipalKind.USER, name="alice")
+
+    async def recheck(_watcher: Any) -> Principal:
+        return who
+
+    async def refuse(_error: Any) -> None:
+        return None
+
+    async def receive() -> Message:
+        await asyncio.sleep(3600)
+        return {"type": "http.disconnect"}
+
+    async def send(_message: Message) -> None:
+        return None
+
+    start: Message = {"type": "http.response.start", "status": 200, "headers": []}
+
+    async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+        if where == "after":
+            await send(start)
+        raise ValueError("the app's own error")
+
+    stream = McpAccessStream(
+        inner,
+        {"type": "http", "method": method},
+        receive,
+        method,
+        send,
+        recheck,
+        refuse,
+        lambda: None,
+    )
+    with pytest.raises(ValueError, match="the app's own error"):
+        await asyncio.wait_for(stream.run(), 2)
