@@ -755,13 +755,21 @@ async def test_somebody_without_any_permission_sees_an_empty_inbox(
         # A project they may not read is not there, as far as they can tell (57.3).
         with pytest.raises(DoesNotExist):
             await app.inbox(InboxRequest(project="udl", who="all"), service=service)
-        # Without a project named, the inbox is empty.
+        # Without a project named, the inbox is empty and names no project they may not read.
         found = await app.inbox(InboxRequest(who="all"), service=service)
         assert isinstance(found, Inbox)
+        assert found.project is None
         assert found.actions == []
         assert found.questions == []
         assert found.merge.ready == []
         assert found.agents == []
+        assert "udl" not in found.model_dump_json()
+        # With no project at all the answer is the same, word for word (bar the read's time).
+        await ProjectRecords(records).delete_project("udl")
+        empty = await app.inbox(InboxRequest(who="all"), service=service)
+        assert isinstance(empty, Inbox)
+        assert empty.project is None
+        assert empty.model_dump(exclude={"updated_at"}) == found.model_dump(exclude={"updated_at"})
     finally:
         current_principal.reset(nobody)
 

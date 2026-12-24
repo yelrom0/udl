@@ -5358,7 +5358,7 @@ export interface components {
             resource: string;
             /** @description The role given. */
             role: components["schemas"]["RoleName"];
-            /** @description Who it is for: user:<handle>, agent:<name> or group:<name>. */
+            /** @description Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`. */
             subject: components["schemas"]["RoleSubject"];
         };
         /**
@@ -7881,7 +7881,7 @@ export interface components {
              * @description The group's id.
              */
             id: string;
-            /** @description Who manages it: people or provider:<name>. */
+            /** @description Who manages it: people or `provider:<name>`. */
             managed_by: components["schemas"]["GroupProvider"];
             /**
              * Members
@@ -8430,8 +8430,8 @@ export interface components {
              * @description The agent that merges them (28.7).
              */
             merger?: string | null;
-            /** @description The project it is of. */
-            project: components["schemas"]["Name"];
+            /** @description The project it is of, or None when the caller may read none (an empty inbox). */
+            project?: components["schemas"]["Name"] | null;
             /**
              * Questions
              * @description The open questions, the blocking ones first, each newest first.
@@ -12717,7 +12717,7 @@ export interface components {
             reason: string;
             /** @description The statement to add. */
             statement: components["schemas"]["Statement"];
-            /** @description Who it is for: user:<handle>, agent:<name> or group:<name>. */
+            /** @description Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`. */
             subject: components["schemas"]["RoleSubject"];
         };
         /** SetAccountRequestBody */

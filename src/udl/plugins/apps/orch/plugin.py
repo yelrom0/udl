@@ -4085,15 +4085,10 @@ class Orch(AppPlugin[OrchSettings]):
                 await stored.ProjectRecords(self.records).projects()
             )
             if not visible:
-                # (No project they may read and none named: the inbox is empty.)
-                every = await stored.ProjectRecords(self.records).projects()
-                if not every:
-                    raise NotAllowed(
-                        "There is no project to work in",
-                        hint="Add one first: a project is what features, tasks and queues are of.",
-                    )
+                # (No project they may read and none named: the inbox is empty, and names no
+                # project — the same answer whether any project exists or not.)
                 return Inbox(
-                    project=every[0].name,
+                    project=None,
                     who=who,
                     merge=MergeList(),
                     updated_at=self.clock.now(),

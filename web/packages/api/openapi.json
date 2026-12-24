@@ -2148,7 +2148,7 @@
           },
           "subject": {
             "$ref": "#/components/schemas/RoleSubject",
-            "description": "Who it is for: user:<handle>, agent:<name> or group:<name>.",
+            "description": "Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`.",
             "x-udl-ui": {
               "label": "Subject",
               "placeholder": "group:reviewers"
@@ -6778,7 +6778,7 @@
           },
           "managed_by": {
             "$ref": "#/components/schemas/GroupProvider",
-            "description": "Who manages it: people or provider:<name>."
+            "description": "Who manages it: people or `provider:<name>`."
           },
           "members": {
             "description": "Its members: `user:<handle>` or `agent:<name>`.",
@@ -7726,8 +7726,15 @@
             "title": "Merger"
           },
           "project": {
-            "$ref": "#/components/schemas/Name",
-            "description": "The project it is of."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project it is of, or None when the caller may read none (an empty inbox)."
           },
           "questions": {
             "description": "The open questions, the blocking ones first, each newest first.",
@@ -7754,7 +7761,6 @@
           }
         },
         "required": [
-          "project",
           "who",
           "merge",
           "updated_at"
@@ -15117,7 +15123,7 @@
           },
           "subject": {
             "$ref": "#/components/schemas/RoleSubject",
-            "description": "Who it is for: user:<handle>, agent:<name> or group:<name>.",
+            "description": "Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`.",
             "x-udl-ui": {
               "label": "Subject",
               "placeholder": "user:alice"
