@@ -501,9 +501,9 @@ def test_a_deny_on_one_feature_does_not_hide_its_project_from_may_see() -> None:
 
 def test_allowed_anywhere_finds_what_a_deny_does_not_cover() -> None:
     from udl.people.grants import allowed_anywhere
-    from udl.people.policy import Statement
+    from udl.people.policy import Effect, Statement
 
-    def statement(effect: str, *resources: str) -> Statement:
+    def statement(effect: Effect, *resources: str) -> Statement:
         return Statement(effect=effect, permissions=("orch.read",), resources=resources)
 
     assert allowed_anywhere(

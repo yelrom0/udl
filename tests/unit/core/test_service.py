@@ -249,6 +249,14 @@ def test_the_operations_are_the_feature_matrix_s() -> None:
         "delete_group",
         "add_to_group",
         "remove_from_group",
+        "list_roles",
+        "set_role",
+        "delete_role",
+        "list_bindings",
+        "bind_role",
+        "unbind_role",
+        "set_access_rule",
+        "delete_access_rule",
     }
 
 

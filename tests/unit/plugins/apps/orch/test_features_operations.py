@@ -44,7 +44,7 @@ def test_orch_offers_the_features_operations() -> None:
     assert [name for name in offered if name in FEATURE_OPERATIONS] == FEATURE_OPERATIONS
     assert offered["list_features"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(read_only=True, resource=project_resource)
+    ) == OperationHints(read_only=True, filters_itself=True, resource=project_resource)
     assert offered["get_feature"].hints.model_copy(
         update={"resource_async": None}
     ) == OperationHints(read_only=True, resource=project_resource)

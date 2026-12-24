@@ -180,7 +180,7 @@ async def test_a_workspace_record_cannot_give_hub_rights_even_if_it_is_already_s
         )
         original = AppRecords.list
 
-        async def legacy[R: Record](self: AppRecords, kind: type[R], query: RecordQuery) -> list[R]:
+        async def legacy(self: AppRecords, kind: type[Record], query: RecordQuery) -> list[Record]:
             if kind is AccessRule:
                 return [rule]
             if kind is CustomRole:

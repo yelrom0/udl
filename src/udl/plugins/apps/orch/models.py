@@ -1717,8 +1717,8 @@ class Inbox(_Model):
     merge, what is being asked, and what only a person can do — with what every agent is doing
     beside them (28.4). It reads: nothing changes."""
 
-    project: Name
-    """The project it is of."""
+    project: Name | None = None
+    """The project it is of, or None when the caller may read none (an empty inbox)."""
     who: Literal["me", "all"]
     """Whose inbox this is: `me` or `all` (the default the server used)."""
     merge: MergeList

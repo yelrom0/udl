@@ -5,6 +5,7 @@ sees nothing from another project or another feature in the same project."""
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
+from uuid import UUID
 
 # Package Imports
 import pytest
@@ -27,8 +28,8 @@ from udl.people.records import (
     UserStatus,
 )
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import SessionState
-from udl.plugins.apps.orch.models import MergePolicy
+from udl.plugins.apps.orch.agents import AgentInfo, SessionState
+from udl.plugins.apps.orch.models import MergePolicy, OwnerKind
 from udl.plugins.apps.orch.models import Principal as Actor
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -38,7 +39,6 @@ from udl.plugins.apps.orch.records import (
     FeatureRecords,
     HumanAction,
     Link,
-    OwnerKind,
     Project,
     ProjectRecords,
     Question,
@@ -70,7 +70,7 @@ def _operations() -> list[Operation]:
 
 
 @pytest.fixture
-async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, int]]:
+async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, UUID]]:
     registry = orch_registry()
     hub = HubSettings.model_validate(
         {
@@ -149,7 +149,7 @@ async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, int]]:
                 state=SessionState.RUNNING,
             )
         )
-        user = await hub_db.upsert_record(
+        await hub_db.upsert_record(
             User(handle="gina", display_name="Gina", status=UserStatus.ACTIVE)
         )
         await hub_db.upsert_record(Membership(user="gina", workspace="acme", role=Role.GUEST))
@@ -158,7 +158,8 @@ async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, int]]:
                 workspace="acme",
                 name="one-feature",
                 statements=[
-                    Statement(effect="allow", permissions=("*",), resources=("workspace",))
+                    Statement(effect="allow", permissions=("*",), resources=("feature:udl/26",)),
+                    Statement(effect="allow", permissions=("*",), resources=("agent:*",)),
                 ],
             )
         )
@@ -167,14 +168,39 @@ async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, int]]:
                 workspace="acme",
                 subject="user:gina",
                 role="one-feature",
-                resource="feature:udl/26",
+                resource="workspace",
             )
         )
-        yield one, user.id
+        yield one, UUID("00000000-0000-0000-0000-000000000001")
+
+
+async def test_get_agent_hides_the_agent_whose_work_is_not_readable(
+    service: tuple[UDLService, UUID],
+) -> None:
+    from udl.errors import DoesNotExist
+
+    one, user_id = service
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name="gina",
+            user_id=user_id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        shown = await one.call("orch_get_agent", {"name": "mine"})
+        assert isinstance(shown, AgentInfo)
+        assert shown.agent.name == "mine"
+        with pytest.raises(DoesNotExist):
+            await one.call("orch_get_agent", {"name": "hidden"})
+    finally:
+        current_principal.reset(token)
 
 
 async def test_every_filtering_operation_hides_what_the_caller_cannot_read(
-    service: tuple[UDLService, int],
+    service: tuple[UDLService, UUID],
 ) -> None:
     one, user_id = service
     token = current_principal.set(

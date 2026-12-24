@@ -1992,6 +1992,16 @@ class Orch(AppPlugin[OrchSettings]):
         Its usage line is the one `orch_usage` gives (27.14): the same per-provider health and
         the same account-wide `left`, so the two never disagree."""
         found = await self._require_agent(request.name)
+        visibility = await _visibility_for(self._permission_service())
+        if not visibility.full:
+            current = await stored.SessionRecords(self.records).current(found.name)
+            if current is not None and current.task and visibility.reads(current.project):
+                worked = await stored.TaskRecords(self.records).task(current.project, current.task)
+                if worked is not None and not visibility.reads_task(worked):
+                    raise DoesNotExist(
+                        f"There is nothing called {request.name!r} here",
+                        hint="It may not exist, or you may not see it.",
+                    )
         service = self.service
         lines: dict[str, str] = {}
         if service is not None:
@@ -4088,12 +4098,25 @@ class Orch(AppPlugin[OrchSettings]):
         and newest first within them, actions now/after/later), so one call is what a person
         reads today in human-comms.md. It reads: nothing changes."""
         read = await self._read_filter()
-        project = await self._project_for_read(request.project, read)
         visibility = await _visibility_for(self._permission_service())
         principal = principals.current_principal.get()
         who = request.who
         if who is None:
             who = "all" if principal is None or principal.is_owner or principal.is_agent else "me"
+        if request.project is None:
+            visible = await self._visible_projects(
+                await stored.ProjectRecords(self.records).projects()
+            )
+            if not visible:
+                # (No project they may read and none named: the inbox is empty, and names no
+                # project — the same answer whether any project exists or not.)
+                return Inbox(
+                    project=None,
+                    who=who,
+                    merge=MergeList(),
+                    updated_at=self.clock.now(),
+                )
+        project = await self._project_for_read(request.project, read)
         merge = await self.merge_list(MergeListRequest(project=project), service=service)
         hub = service.hub_db
         from udl.people.grants import needs_permission_check

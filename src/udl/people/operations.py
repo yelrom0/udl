@@ -609,7 +609,7 @@ class GroupSummary(_Frozen):
     name: GroupName = Field(description="Its name, unique in the workspace.")
     title: str = Field(default="", description="Its title.")
     description: str = Field(default="", description="What it is for.")
-    managed_by: GroupProvider = Field(description="Who manages it: people or provider:<name>.")
+    managed_by: GroupProvider = Field(description="Who manages it: people or `provider:<name>`.")
     members: list[GroupMemberName] = Field(
         default_factory=list, description="Its members: `user:<handle>` or `agent:<name>`."
     )
@@ -783,7 +783,7 @@ class BindRoleRequest(_Frozen):
     """Give a person, agent or group a role, optionally limited to a resource and an expiry."""
 
     subject: RoleSubject = Field(
-        description="Who it is for: user:<handle>, agent:<name> or group:<name>.",
+        description="Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`.",
         json_schema_extra=ui_field(label="Subject", placeholder="group:reviewers"),
     )
     role: RoleName = Field(
@@ -836,7 +836,7 @@ class SetAccessRuleRequest(_Frozen):
     """Add a statement for one person, agent or group."""
 
     subject: RoleSubject = Field(
-        description="Who it is for: user:<handle>, agent:<name> or group:<name>.",
+        description="Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`.",
         json_schema_extra=ui_field(label="Subject", placeholder="user:alice"),
     )
     statement: Statement = Field(description="The statement to add.")
