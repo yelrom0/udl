@@ -1743,6 +1743,46 @@ describe("the account page", () => {
 		});
 	});
 
+	it("names each passkey's rename and remove buttons for a screen reader", async () => {
+		const passkeys = [
+			{
+				id: "p1",
+				credential_id: "cred-1",
+				name: "Laptop",
+				transports: ["internal"],
+				rp_id: "localhost",
+				sign_count: 1,
+				created_at: "2026-01-01T00:00:00Z",
+				last_used_at: null,
+			},
+			{
+				id: "p2",
+				credential_id: "cred-2",
+				name: "Phone",
+				transports: ["internal"],
+				rp_id: "localhost",
+				sign_count: 1,
+				created_at: "2026-01-02T00:00:00Z",
+				last_used_at: null,
+			},
+		];
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ passkeys, has_password: true }));
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		expect(await screen.findByRole("button", { name: "Rename Laptop" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Rename Phone" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Remove passkey Laptop" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Remove passkey Phone" })).toBeTruthy();
+	});
+
 	it("renames a passkey in place, keeps the name, and cancels on Escape", async () => {
 		const passkey = {
 			id: "p1",
