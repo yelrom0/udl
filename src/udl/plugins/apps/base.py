@@ -83,7 +83,10 @@ _record_hooks: dict[str, Callable[[Record], None]] = {}
 
 
 def watch_records[R: Record](kind: type[R], hook: Callable[[R], None]) -> None:
-    """Call `hook(record)` after a record of `kind` is saved, swapped or deleted."""
+    """Call `hook(record)` after a record of `kind` is saved, swapped or deleted.
+
+    One hook per kind on purpose: a second would quietly change who is told, so a second is
+    refused loudly with `PluginError`."""
     name = kind.kind
 
     def apply(record: Record) -> None:
