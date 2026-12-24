@@ -11,7 +11,8 @@ import pytest
 # Local Imports
 from support.clock import FakeClock
 from support.engine import connection, registry, settings
-from udl.audit.log import AuditLog, entry_hash, move_log, verify_entries
+from udl.audit.chain import verify_entries
+from udl.audit.log import AuditLog, entry_hash, move_log
 from udl.audit.models import AuditEntry, AuditOutcome, AuditVia, DecidedBy
 from udl.config import DBConnectionConfig
 from udl.db.manager import DBManager

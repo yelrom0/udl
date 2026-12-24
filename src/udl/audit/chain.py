@@ -17,7 +17,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 # Local Imports
 from udl.audit.jcs import jcs
 from udl.audit.models import AuditEntry
-from udl.db.records import Record, RecordScope, SyncRule
+from udl.clock import Clock
+from udl.db.manager import DBManager
+from udl.db.records import Record, RecordQuery, RecordScope, SyncRule
 from udl.errors import DatabaseError
 
 
@@ -163,3 +165,33 @@ def verify_chain(
             raise DatabaseError(f"Audit checkpoint {checkpoint.seq} has a different hash")
         if public_key is not None and not verify_checkpoint(public_key, checkpoint):
             raise DatabaseError(f"Audit checkpoint {checkpoint.seq} has a bad signature")
+
+
+async def write_checkpoint(
+    db: DBManager,
+    log: str,
+    private_key: Ed25519PrivateKey,
+    clock: Clock,
+) -> AuditCheckpoint | None:
+    """Sign and store a checkpoint at the log's head, unless one is already stored for it."""
+    from udl.audit.log import AuditLog
+
+    head = await AuditLog(db, log).head()
+    if head is None:
+        return None
+    existing = await db.list_records(
+        AuditCheckpoint,
+        RecordQuery(where={"log": log, "seq": head.seq}, limit=1),
+    )
+    if existing:
+        return existing[0]
+    signature = sign_checkpoint(private_key, log, head.seq, head.hash)
+    return await db.upsert_record(
+        AuditCheckpoint(
+            log=log,
+            seq=head.seq,
+            hash=head.hash,
+            at=clock.now(),
+            signature=signature,
+        )
+    )

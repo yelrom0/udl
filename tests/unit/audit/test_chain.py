@@ -2,7 +2,7 @@
 
 import pytest
 
-from udl.audit.log import verify_entries
+from udl.audit.chain import verify_entries
 from udl.audit.models import AuditEntry, AuditOutcome, AuditVia, DecidedBy
 from udl.errors import DatabaseError
 
@@ -121,3 +121,32 @@ def test_verify_chain_checks_the_chain_and_every_checkpoint() -> None:
         verify_chain(entries, [checkpoint.model_copy(update={"hash": "c" * 64})], public, "hub")
     with pytest.raises(DatabaseError, match="checkpoint 9"):
         verify_chain(entries, [checkpoint.model_copy(update={"seq": 9})], None, "hub")
+
+
+async def test_write_checkpoint_signs_the_head_once() -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import verify_checkpoint, write_checkpoint
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig
+    from udl.db.manager import DBManager
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    from pathlib import Path
+
+    db = DBManager(settings(Path(), connections=[connection]).db, registry(), clock=FakeClock())
+    private = Ed25519PrivateKey.generate()
+    async with db:
+        log = AuditLog(db, "hub")
+        assert await write_checkpoint(db, "hub", private, FakeClock()) is None
+        for _ in range(3):
+            await log.append(_entry(0))
+        first = await write_checkpoint(db, "hub", private, FakeClock())
+        assert first is not None
+        assert first.seq == 3
+        assert verify_checkpoint(private.public_key(), first)
+        again = await write_checkpoint(db, "hub", private, FakeClock())
+        assert again is not None
+        assert again.id == first.id
