@@ -21,13 +21,14 @@ def decided_by(
     """Whether a change was decided by a person, an AI, or udl's own rule.
 
     An agent, a chat, an OAuth or MCP client, and a session udl knows as an AI's are AI. udl's
-    own calls, automations and the public unauthenticated path are rules; the rest are people."""
+    own calls, automations, devices and the public unauthenticated path are rules; the rest are
+    people."""
     if principal is None:
         return DecidedBy.RULE
     chosen = _via(via if via is not None else principal.via)
-    if principal.kind is PrincipalKind.SYSTEM:
+    if principal.kind in (PrincipalKind.SYSTEM, PrincipalKind.DEVICE):
         return DecidedBy.RULE
-    if principal.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT, PrincipalKind.DEVICE):
+    if principal.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
         return DecidedBy.AI
     if chosen in _RULE_VIA:
         return DecidedBy.RULE

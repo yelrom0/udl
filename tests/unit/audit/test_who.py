@@ -33,7 +33,7 @@ def a(kind: PrincipalKind, via: Caller | None = None) -> Principal:
         (a(PrincipalKind.CHAT), Caller.API, DecidedBy.AI),
         (a(PrincipalKind.CHAT), Caller.MCP, DecidedBy.AI),
         (a(PrincipalKind.USER), Caller.MCP, DecidedBy.AI),
-        (a(PrincipalKind.DEVICE), Caller.API, DecidedBy.AI),
+        (a(PrincipalKind.DEVICE), Caller.API, DecidedBy.RULE),
         (a(PrincipalKind.PUBLIC), AuditVia.WEB, DecidedBy.RULE),
         (a(PrincipalKind.SYSTEM), None, DecidedBy.RULE),
         (a(PrincipalKind.SYSTEM), Caller.API, DecidedBy.RULE),
