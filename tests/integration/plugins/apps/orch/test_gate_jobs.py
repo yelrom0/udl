@@ -480,7 +480,8 @@ async def test_wait_holds_while_waiting_and_counts_its_limit_from_started_at(
         await gates._end(waiting, state=GateState.STOPPED, why="stopped")  # pyright: ignore[reportPrivateUsage]
 
     stopper = asyncio.create_task(stop_later())
-    found = await gates.wait(waiting.id, within=timedelta(seconds=0.05))
+    async with asyncio.timeout(5):
+        found = await gates.wait(waiting.id, within=timedelta(seconds=0.05))
     await stopper
     assert found is not None
     assert found.state is GateState.STOPPED
@@ -494,7 +495,8 @@ async def test_wait_holds_while_waiting_and_counts_its_limit_from_started_at(
     )
     await GateJobRecords(AppRecords(service.db)).save(running)
     began = asyncio.get_running_loop().time()
-    expired = await gates.wait(running.id, within=timedelta(seconds=1))
+    async with asyncio.timeout(5):
+        expired = await gates.wait(running.id, within=timedelta(seconds=1))
     assert expired is not None
     assert expired.state is GateState.RUNNING
     assert asyncio.get_running_loop().time() - began < 0.5
@@ -504,14 +506,16 @@ async def test_wait_times_out_and_answers_missing_jobs(
     service: UDLService, worktree: Path, home: Path, as_agent: None
 ) -> None:
     gates = _gates(service)
-    assert await gates.wait(uuid4(), within=timedelta(seconds=0.05)) is None
+    async with asyncio.timeout(5):
+        assert await gates.wait(uuid4(), within=timedelta(seconds=0.05)) is None
     job = _job(
         service,
         state=GateState.RUNNING,
         started_at=datetime.now(UTC) - timedelta(seconds=10),
     )
     await GateJobRecords(AppRecords(service.db)).save(job)
-    found = await gates.wait(job.id, within=timedelta(seconds=0.05))
+    async with asyncio.timeout(5):
+        found = await gates.wait(job.id, within=timedelta(seconds=0.05))
     assert found is not None
     assert found.id == job.id
 
@@ -524,10 +528,11 @@ async def test_wait_times_out_and_answers_missing_jobs(
         await gates._end(waiting, state=GateState.STOPPED, why="stop")  # pyright: ignore[reportPrivateUsage]
 
     stopper = asyncio.create_task(stop_later())
-    one, two = await asyncio.gather(
-        gates.wait(waiting.id, within=timedelta(seconds=2)),
-        gates.wait(waiting.id, within=timedelta(seconds=2)),
-    )
+    async with asyncio.timeout(5):
+        one, two = await asyncio.gather(
+            gates.wait(waiting.id, within=timedelta(seconds=2)),
+            gates.wait(waiting.id, within=timedelta(seconds=2)),
+        )
     await stopper
     assert one is not None
     assert two is not None
