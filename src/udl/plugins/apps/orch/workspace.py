@@ -530,11 +530,13 @@ async def run_gate(
         raise NotAllowed(
             f"the gate passed its memory cap of {capped.words}",
             hint=_stopped_hint("memory", ran.output),
+            exit_code=ran.exit_code,
         )
     if gate.returncode != 0:
         raise NotAllowed(
             f"the gate failed with exit code {gate.returncode}",
             hint=ran.output or None,
+            exit_code=gate.returncode,
         )
     return ran
 
@@ -790,6 +792,15 @@ async def _gate(
     A capped run (27.12) is a transient scope named `unit`, which is what udl stops when the
     gate runs past its time (so the suite's own children go with it, rather than being left
     running on a host nobody is watching); `cleanup` runs after either kind of stop."""
+    if gate:
+        present = await shell.run(
+            ["sh", "-c", 'command -v -- "$1"', "sh", gate[0]],
+            cwd=path,
+            within=timedelta(seconds=10),
+            check=False,
+        )
+        if present.returncode != 0:
+            raise ToolUnavailable(f"{gate[0]} is not installed")
     try:
         running: asyncio.Future[ProcessResult] = asyncio.ensure_future(
             shell.run(
