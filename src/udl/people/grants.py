@@ -159,14 +159,26 @@ async def _custom_statements_for_subjects(
 ) -> list[Statement]:
     """The statements of the active role bindings and access rules of `subjects`."""
     records = AppRecords(hub)
-    roles = {
-        role.name: role
-        for role in await records.list(CustomRole, RecordQuery(where={"workspace": workspace}))
-    }
+    bindings: list[RoleBinding] = []
+    rules: list[AccessRule] = []
+    for subject in subjects:
+        found_bindings = await records.list(
+            RoleBinding, RecordQuery(where={"workspace": workspace, "subject": subject})
+        )
+        bindings.extend(binding for binding in found_bindings if _active(binding.expires_at, now))
+        found_rules = await records.list(
+            AccessRule, RecordQuery(where={"workspace": workspace, "subject": subject})
+        )
+        rules.extend(rule for rule in found_rules if _active(rule.expires_at, now))
+    roles: dict[str, CustomRole] = {}
+    for name in {binding.role for binding in bindings if binding.role not in BUILT_IN_ROLES}:
+        found = await records.list(
+            CustomRole, RecordQuery(where={"workspace": workspace, "name": name}, limit=1)
+        )
+        if found:
+            roles[name] = found[0]
     statements: list[Statement] = []
-    for binding in await records.list(RoleBinding, RecordQuery(where={"workspace": workspace})):
-        if binding.subject not in subjects or not _active(binding.expires_at, now):
-            continue
+    for binding in bindings:
         if binding.role in BUILT_IN_ROLES:
             role_statements = BUILT_IN_ROLES[binding.role]
         else:
@@ -178,9 +190,8 @@ async def _custom_statements_for_subjects(
             limited = _restrict_statement(statement, binding.resource)
             if limited is not None:
                 statements.append(limited)
-    for rule in await records.list(AccessRule, RecordQuery(where={"workspace": workspace})):
-        if rule.subject in subjects and _active(rule.expires_at, now):
-            statements.append(rule.statement)
+    for rule in rules:
+        statements.append(rule.statement)
     return list(_without_hub(statements))
 
 

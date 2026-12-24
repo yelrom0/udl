@@ -309,7 +309,7 @@ class AccessRule(Record):
     workspace: WorkspaceName
     subject: RoleSubject
     statement: Statement
-    reason: str = ""
+    reason: str = Field(default="", max_length=500)
     expires_at: AwareDatetime | None = None
     created_by: str = ""
 

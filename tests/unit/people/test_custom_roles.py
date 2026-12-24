@@ -91,6 +91,27 @@ def test_a_custom_role_takes_at_most_fifty_statements_and_not_a_built_in_name() 
         CustomRole(workspace="acme", name="admin", statements=[allow("orch.read")])
 
 
+def test_an_access_rule_s_reason_is_at_most_500_characters() -> None:
+    with pytest.raises(ValidationError):
+        AccessRule(
+            workspace="acme",
+            subject="user:alice",
+            statement=deny("orch.write"),
+            reason="x" * 501,
+        )
+    assert (
+        len(
+            AccessRule(
+                workspace="acme",
+                subject="user:alice",
+                statement=deny("orch.write"),
+                reason="x" * 500,
+            ).reason
+        )
+        == 500
+    )
+
+
 def test_a_deny_rule_needs_a_reason_and_subjects_are_named() -> None:
     with pytest.raises(ValidationError, match="reason"):
         AccessRule(
@@ -224,6 +245,75 @@ async def test_a_role_bound_to_one_project_applies_only_there(tmp_path: Path) ->
         assert evaluate(statements, "decide.merge", "project:udl").allowed
         assert not evaluate(statements, "decide.merge", "project:other").allowed
         assert not evaluate(statements, "decide.merge", WORKSPACE).allowed
+
+
+async def test_statements_ask_for_bindings_and_rules_by_subject_and_load_only_bound_roles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        DBManager(settings(tmp_path).db, registry) as db,
+    ):
+        await seed_member(hub, "bob", Role.GUEST)
+        await hub.upsert_record(
+            CustomRole(workspace="acme", name="bound", statements=[allow("decide.merge")])
+        )
+        await hub.upsert_record(
+            CustomRole(workspace="acme", name="unbound", statements=[allow("orch.write")])
+        )
+        await hub.upsert_record(
+            RoleBinding(workspace="acme", subject="user:bob", role="bound", resource="project:udl")
+        )
+        await hub.upsert_record(
+            RoleBinding(
+                workspace="acme", subject="user:carol", role="bound", resource="project:udl"
+            )
+        )
+        await hub.upsert_record(
+            AccessRule(
+                workspace="acme",
+                subject="user:bob",
+                statement=allow("orch.read", resources=("project:udl",)),
+                reason="",
+            )
+        )
+        await hub.upsert_record(
+            AccessRule(
+                workspace="acme",
+                subject="user:carol",
+                statement=allow("orch.admin", resources=("project:udl",)),
+                reason="",
+            )
+        )
+        queries: list[tuple[type[object], dict[str, object]]] = []
+        original = AppRecords.list
+
+        async def spy[R: Record](self: AppRecords, kind: type[R], query: RecordQuery) -> list[R]:
+            queries.append((kind, dict(query.where)))
+            return await original(self, kind, query)
+
+        monkeypatch.setattr(AppRecords, "list", spy)
+        statements = await statements_for(
+            Principal(kind=PrincipalKind.USER, name="bob"),
+            "acme",
+            hub=hub,
+            db=db,
+            registry=registry,
+        )
+        assert evaluate(statements, "decide.merge", "project:udl").allowed
+        assert not evaluate(statements, "orch.write", "project:udl").allowed
+
+        binding_where = [where for kind, where in queries if kind is RoleBinding]
+        rule_where = [where for kind, where in queries if kind is AccessRule]
+        role_where = [where for kind, where in queries if kind is CustomRole]
+        assert binding_where
+        assert all("subject" in where for where in binding_where)
+        assert rule_where
+        assert all("subject" in where for where in rule_where)
+        assert role_where
+        assert all("name" in where for where in role_where)
+        assert {where["name"] for where in role_where} == {"bound"}
 
 
 async def test_a_role_bound_to_a_group_applies_through_the_group(tmp_path: Path) -> None:
