@@ -333,6 +333,10 @@ class AccountManager:
         self._changed()
         return await self._service.db.get_record(Account, account.id)
 
+    async def save_if_present(self, account: Account) -> Account | None:
+        """Store `account` only if it is still there, answering the stored record or None."""
+        return await self._save_existing(account)
+
     async def remove(self, account: Account) -> bool:
         """Delete an account and forget its credentials. Returns whether it was there."""
         self._gone.add(account.id)
