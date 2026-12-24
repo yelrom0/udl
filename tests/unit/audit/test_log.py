@@ -284,3 +284,70 @@ async def test_canonical_orders_keys_as_rfc_8785_jcs() -> None:
     fields = set(AuditEntry.own_fields()) - {"hash"}
     assert canonical(entry) == jcs(entry.model_dump(mode="json", include=fields))
     assert canonical(entry).index(b'"\xf0\x90\x80\x80"') < canonical(entry).index(b'"\xef\xbf\xbf"')
+
+
+async def test_checkpoint_due_counts_a_thousand_entries_since_the_last(
+    plugin: str, tmp_path: Path
+) -> None:
+    from udl.audit.chain import AuditCheckpoint, checkpoint_due
+
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        entry = await log.append(an_entry(action="one"))
+        clock = FakeClock()
+        assert await checkpoint_due(db, "hub", clock) is True
+        await db.upsert_record(
+            AuditCheckpoint(
+                log="hub", seq=entry.seq, hash=entry.hash, at=clock.now(), signature="s"
+            )
+        )
+        await db.upsert_records(
+            [an_entry(seq=number, action=f"change-{number}") for number in range(2, 1001)]
+        )
+        assert await checkpoint_due(db, "hub", clock) is False
+        await db.upsert_records(
+            [an_entry(seq=number, action=f"change-{number}") for number in range(1001, 1501)]
+        )
+        assert await checkpoint_due(db, "hub", clock) is True
+
+
+async def test_the_checkpoint_job_writes_one_when_an_hour_passed_and_nothing_was_written(
+    plugin: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+
+    from udl.audit import writer
+    from udl.audit.chain import AuditCheckpoint
+    from udl.audit.keys import load_signing_key
+    from udl.config import SecretsSettings
+    from udl.plugins.secrets.memory import MemorySecretStore
+
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        first = await log.append(an_entry(action="one"))
+        clock = FakeClock()
+        store = MemorySecretStore(SecretsSettings())
+        await load_signing_key(store)
+        monkeypatch.setattr(writer, "CHECKPOINT_CHECK_SECONDS", 0.01)
+        stop = asyncio.Event()
+        task = asyncio.create_task(writer.checkpoint_loop(db, "hub", store, clock, stop))
+        checkpoints: list[AuditCheckpoint] = []
+        try:
+            for _ in range(100):
+                checkpoints = await db.list_records(AuditCheckpoint, RecordQuery())
+                if checkpoints:
+                    break
+                await asyncio.sleep(0.01)
+            assert [one.seq for one in checkpoints] == [first.seq]
+            second = await log.append(an_entry(action="two"))
+            await clock.jump(timedelta(hours=2))
+            for _ in range(100):
+                checkpoints = await db.list_records(AuditCheckpoint, RecordQuery())
+                if any(one.seq == second.seq for one in checkpoints):
+                    break
+                await asyncio.sleep(0.01)
+            assert sorted(one.seq for one in checkpoints) == [first.seq, second.seq]
+        finally:
+            stop.set()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
