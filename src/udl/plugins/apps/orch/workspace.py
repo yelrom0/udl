@@ -37,6 +37,8 @@ from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.links import pull_ref
 from udl.plugins.apps.orch.models import (
+    CANCELLED,
+    DONE,
     MERGED,
     GateRun,
     OwnerKind,
@@ -388,12 +390,68 @@ async def check_push(
                 " then push again."
             ),
         )
+    if task.stacked_on:
+        base = await _rebase_stacked(task, repo=repo, shell=shell, path=path, records=records)
+        sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
+        return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha, base=base)
     onto = await _built_on(task, repo=repo, records=records)
     if not await _contains(shell, path, onto):
         await _rebase(shell, path, onto, key=task.key)
     sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
     base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
     return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha, base=base)
+
+
+async def _rebase_stacked(
+    task: Task,
+    *,
+    repo: RepoLike,
+    shell: HostShell,
+    path: str,
+    records: AppRecords,
+) -> str:
+    """Move a stacked task onto what its below task is now (or onto the base after a merge),
+    keeping only its own commits (`git rebase --onto <new base> <base_sha>`); answer the new base
+    commit. A below task that is cancelled or whose pull is closed refuses before any rebase."""
+    below = await TaskRecords(records).task(task.project, task.stacked_on or "")
+    if below is None:
+        raise NotAllowed(f"{task.key!r} is stacked on {task.stacked_on!r}, which is not a task")
+    if below.state == CANCELLED:
+        raise NotAllowed(
+            f"{task.key!r} is blocked: {below.key} was cancelled",
+            hint="A task stacked on a cancelled one is not rebased by guess.",
+        )
+    links = await LinkRecords(records).for_owner(below.project, OwnerKind.TASK, below.key)
+    pull = next((link for link in links if link.link_kind == "pull"), None)
+    if pull is not None and pull.state.state == "closed":
+        raise NotAllowed(
+            f"{task.key!r} is blocked: the pull of {below.key} was closed",
+            hint="A task stacked on a closed pull is not rebased by guess.",
+        )
+    if below.state in (MERGED, DONE) or not below.branch:
+        onto = f"origin/{repo.base_branch}"
+    else:
+        onto = f"origin/{below.branch}"
+    new_base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
+    old_base = task.base_sha or ""
+    if old_base and old_base != new_base:
+        await _rebase_onto(shell, path, new_base, old_base, key=task.key)
+        await TaskRecords(records).save_task(task.model_copy(update={"base_sha": new_base}))
+    elif not old_base:
+        await TaskRecords(records).save_task(task.model_copy(update={"base_sha": new_base}))
+    return new_base
+
+
+async def _rebase_onto(shell: HostShell, path: str, onto: str, old_base: str, *, key: str) -> None:
+    """Rebase `path` onto `onto`, dropping the commits before `old_base`; a conflict is the
+    agent's to fix, so nothing is pushed and git's words are the refusal."""
+    try:
+        await shell.run(["git", "-C", path, "rebase", "--onto", onto, old_base], within=GIT)
+    except PluginFailed as failed:
+        raise NotAllowed(
+            f"{key!r} does not rebase onto {onto}: fix the conflict and push again",
+            hint=failed.hint,
+        ) from failed
 
 
 async def check_checks(

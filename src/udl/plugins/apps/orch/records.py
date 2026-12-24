@@ -165,6 +165,8 @@ class Project(Record):
     """The agent that merges them (28.7)."""
     decisions: dict[DecisionKind, list[ProjectRole]] = Field(default_factory=_default_decisions)
     """Which project roles may make each decision (32.7): default maintainers."""
+    stack: bool = False
+    """Whether a task may start on top of one that is not merged yet (63.4)."""
 
     @model_validator(mode="after")
     def _fill_decisions(self) -> Self:
@@ -316,6 +318,10 @@ class Task(Record):
     """The branch it is done on, once it has one."""
     worktree: str | None = None
     """The worktree it is done in, once the dispatcher has made one."""
+    stacked_on: str | None = None
+    """The task below this one, by key, when its branch is built on that task (63.4)."""
+    base_sha: str | None = None
+    """The commit this task's branch was made off, when it is stacked on another task (63.4)."""
     updated_by: str = ""
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
