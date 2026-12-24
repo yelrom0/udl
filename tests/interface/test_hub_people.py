@@ -29,8 +29,10 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import registry, settings
 from support.interfaces import Harness
+from support.people import BROWSER_ONLY_OPERATIONS
 from udl.config import APISettings, AutomationsSettings, Settings, data_dir
 from udl.core.jobs import InstanceLock
+from udl.core.operations import Operation, OperationRegistry
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
@@ -43,6 +45,7 @@ from udl.interfaces.remote import RemoteHub, RemoteService
 from udl.interfaces.web.generated import generated
 from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
 from udl.people.lockout import Lockout
+from udl.people.operations import InviteLink, SignInResetLink, TokenIssued
 from udl.people.records import (
     Membership,
     OAuthClient,
@@ -260,24 +263,119 @@ async def test_a_workspace_admin_token_reaches_their_workspace_but_not_another(
         users = await client.get("/hub/users", params={"workspace": "a"}, headers=admin)
         assert users.status_code == 200, users.text
 
-        invited = await client.post(
-            "/hub/invites",
+        updated = await client.put(
+            "/hub/members/bob",
             headers=admin,
-            json={"workspace": "a", "email": "other@example.com"},
+            json={"workspace": "a", "role": "member"},
         )
-        assert invited.status_code == 201, invited.text
+        assert updated.status_code == 200, updated.text
 
-        # (A read token cannot invite, and a member token cannot either.)
+        # (A read token cannot change a membership.)
         reader = {
             "Authorization": f"Bearer {hub.bob_read_token}",
             "X-UDL-Workspace": "a",
         }
-        refused = await client.post(
-            "/hub/invites",
+        refused = await client.put(
+            "/hub/members/bob",
             headers=reader,
-            json={"workspace": "a", "email": "nope@example.com"},
+            json={"workspace": "a", "role": "member"},
         )
         assert refused.status_code == 403, refused.text
+
+
+async def test_the_mcp_server_offers_none_of_the_browser_only_people_operations(
+    hub: Hub,
+) -> None:
+    async with hub.client() as client:
+        started = await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+        assert started.status_code == 200, started.text
+        session = {"mcp-session-id": started.headers.get("mcp-session-id", "")}
+        await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            headers={**MCP_HEADERS, **session},
+        )
+        listed = await client.post(
+            "/mcp",
+            headers={**MCP_HEADERS, **session},
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+        assert listed.status_code == 200, listed.text
+        for name in BROWSER_ONLY_OPERATIONS:
+            assert f'"{name}"' not in listed.text, name
+
+
+def test_every_browser_only_operation_has_its_hint_and_is_no_mcp_tool() -> None:
+    found = {name for name, op in hub_operations().items() if op.hints.browser_only}
+    assert found == set(BROWSER_ONLY_OPERATIONS)
+    for name in BROWSER_ONLY_OPERATIONS:
+        assert hub_operations()[name].hints.mcp is False, name
+
+
+NOT_BROWSER_ONLY = {
+    "revoke_invite": "only takes an invitation away",
+    "revoke_session": "only ends a session",
+    "reset_sign_in_lock": "only frees a sign-in lock",
+    "orch_issue_token": "the orchestrator's own token for an agent",
+}
+BROWSER_ONLY_PREFIXES = (
+    "create_token",
+    "issue",
+    "invite",
+    "reset",
+    "revoke",
+    "enable",
+    "set_hub_admin",
+)
+MAKER_RESPONSES = (TokenIssued, SignInResetLink, InviteLink)
+
+
+def _every_operation() -> dict[str, Operation]:
+    found = OperationRegistry.discover(PluginRegistry.discover(builtin_only=True))
+    return {**{op.name: op for op in found}, **hub_operations()}
+
+
+def test_every_operation_that_makes_a_credential_or_a_link_is_browser_only() -> None:
+    all_ops = _every_operation()
+    candidates: set[str] = set()
+    for name, op in all_ops.items():
+        local = name.removeprefix(f"{op.namespace}_") if op.namespace else name
+        if op.response in MAKER_RESPONSES or any(
+            name.startswith(prefix) or local.startswith(prefix) for prefix in BROWSER_ONLY_PREFIXES
+        ):
+            candidates.add(name)
+    assert candidates == set(BROWSER_ONLY_OPERATIONS) | set(NOT_BROWSER_ONLY)
+    for name in BROWSER_ONLY_OPERATIONS:
+        assert all_ops[name].hints.browser_only, name
+        assert all_ops[name].hints.mcp is False, name
+    for name, reason in NOT_BROWSER_ONLY.items():
+        assert not all_ops[name].hints.browser_only, (name, reason)
+
+
+def test_the_cli_with_a_personal_token_is_sent_to_the_browser_page(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+    with patch("udl.interfaces.remote.open_remote", remote_as(seeded, seeded.alice_token)):
+        refused = runner.invoke(
+            cli_app,
+            [
+                "--config",
+                str(config),
+                "-W",
+                "a",
+                "--hub",
+                "hub",
+                "users",
+                "invite",
+                "new@example.com",
+                "--json",
+            ],
+        )
+    assert refused.exit_code == 1, refused.output
+    assert "browser" in refused.output.lower(), refused.output
+    assert "https://hub.example/ui/p/hub-invitations/" in refused.output, refused.output
 
 
 async def test_the_mcp_server_lists_and_calls_the_people_tools(hub: Hub) -> None:
@@ -858,11 +956,11 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
             ),
             "token_admin": (
                 {"Authorization": f"Bearer {alice_admin}", "X-UDL-Workspace": "a"},
-                WORKSPACE_ADMIN | {"get_me", "list_users"},
+                (WORKSPACE_ADMIN - set(BROWSER_ONLY_OPERATIONS)) | {"get_me", "list_users"},
             ),
             "hub_admin_token": (
                 {"Authorization": f"Bearer {hank_admin}", "X-UDL-Workspace": "a"},
-                WORKSPACE_ADMIN | {"get_me", "list_users"},
+                (WORKSPACE_ADMIN - set(BROWSER_ONLY_OPERATIONS)) | {"get_me", "list_users"},
             ),
             "agent": ({"Authorization": f"Bearer {agent_token}"}, {"get_me"}),
             "chat": ({"Authorization": f"Bearer {chat_token}"}, {"get_me"}),
@@ -898,8 +996,8 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
             },
         )
         assert refused_hub_admin.status_code == 403, refused_hub_admin.text
-        # (Point 2: a workspace-limited token may only call get_me among the account
-        # operations; it may revoke itself, not another token of its user.)
+        # (A workspace-limited token may only call get_me among the account operations; it
+        # cannot revoke a token from a personal token, its own included.)
         self_token = await tokens.issue("alice", "self", scopes=["write"], workspaces=["a"])
         other_token = await tokens.issue("alice", "other", scopes=["write"], workspaces=["a"])
         self_headers = {
@@ -917,7 +1015,7 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
         revoked_self = await client.delete(
             f"/hub/tokens/{self_token.access_token.id}", headers=self_headers
         )
-        assert revoked_self.status_code == 200, revoked_self.text
+        assert revoked_self.status_code == 403, revoked_self.text
         # Point 1: a token limited to `a` cannot act on `b`, nor on hub operations.
         refused_b = await client.post(
             "/hub/invites",
