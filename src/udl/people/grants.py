@@ -25,11 +25,10 @@ from udl.errors import NotAllowed
 from udl.people.permissions import (
     AREAS,
     BUILT_IN_ROLES,
-    NAMED_PERMISSIONS,
     area_of,
     workspace_statements,
 )
-from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate, matches_permission
+from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import (
     AccessRule,
@@ -178,56 +177,6 @@ async def _custom_statements_for_subjects(
     return list(_without_hub(statements))
 
 
-def _resource_probes(pattern: str) -> tuple[str, ...]:
-    if not _has_glob(pattern):
-        return (pattern,)
-    if pattern == EVERY:
-        return (WORKSPACE, "project:udl", "project:other")
-    if pattern == WORKSPACE:
-        return (WORKSPACE, "project:udl")
-    if pattern.startswith("project:"):
-        return ("project:udl", "project:other")
-    return (pattern,)
-
-
-def _owner_allows(
-    owner: Sequence[Statement], statement: Statement, registry: PluginRegistry | None
-) -> bool:
-    """Whether `owner`'s statements allow everything an allow `statement` would allow."""
-    if statement.effect == "deny":
-        return True
-    areas = set(AREAS)
-    if registry is not None:
-        areas.update(info.name for info in registry.plugins())
-    known = sorted(
-        {info.name for info in NAMED_PERMISSIONS}
-        | {f"{area}.{action}" for area in areas for action in ("read", "write", "admin")}
-    )
-    for permission in statement.permissions:
-        if _has_glob(permission):
-            names = [name for name in known if matches_permission(permission, name, "allow")]
-            if not names:
-                return False
-        else:
-            names = [permission]
-        for resource in statement.resources:
-            probes = _resource_probes(resource)
-            for name in names:
-                for probe in probes:
-                    if not evaluate(owner, name, probe).allowed:
-                        return False
-    return True
-
-
-def _limited_to_owner(
-    own: Sequence[Statement],
-    owner: Sequence[Statement],
-    registry: PluginRegistry | None,
-) -> list[Statement]:
-    """An agent's own statements, keeping only allows its owner may use too."""
-    return [statement for statement in own if _owner_allows(owner, statement, registry)]
-
-
 async def statements_for(
     principal: Principal,
     workspace: str | None,
@@ -264,7 +213,11 @@ async def statements_for(
         current = now or utcnow()
         subjects = await _subjects_for(hub, workspace, f"agent:{principal.name}")
         own = await _custom_statements_for_subjects(hub, workspace, subjects, current)
-        return _without_hub((*owner, *_limited_to_owner(own, owner, registry)))
+        # (57.4 gives an agent what it holds itself. Until then it has all its owner's
+        # statements, so its own allows add nothing; its own denies and its groups' denies
+        # still count.)
+        own_denies = [statement for statement in own if statement.effect == "deny"]
+        return _without_hub((*owner, *own_denies))
     if principal.kind is PrincipalKind.OWNER or principal.is_hub_admin:
         return _everything()
     if principal.kind is not PrincipalKind.USER:

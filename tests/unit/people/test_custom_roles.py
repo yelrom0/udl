@@ -8,11 +8,15 @@ them for a person, an agent and its groups, limited by a binding's resource and 
 """
 
 # System Imports
+import asyncio
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # Package Imports
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 # Local Imports
@@ -361,6 +365,147 @@ async def test_an_agent_gets_a_group_role_only_while_its_owner_can_use_it(tmp_pa
         )
         allowed = await statements_for(bot, "acme", hub=hub, db=db, registry=registry)
         assert evaluate(allowed, "decide.merge", "project:udl").allowed
+
+
+async def test_an_agent_gets_nothing_its_owner_cannot_do(tmp_path: Path) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        DBManager(settings(tmp_path).db, registry) as db,
+    ):
+        await seed_member(hub, "bob", Role.GUEST)
+        await hub.upsert_record(
+            CustomRole(workspace="acme", name="merger", statements=[allow("decide.merge")])
+        )
+        for resource in ("project:udl", "project:other"):
+            await hub.upsert_record(
+                RoleBinding(workspace="acme", subject="user:bob", role="merger", resource=resource)
+            )
+        await hub.upsert_record(
+            AccessRule(
+                workspace="acme",
+                subject="agent:claude",
+                statement=allow("decide.merge", resources=("project:*",)),
+                reason="",
+            )
+        )
+        owner = await statements_for(
+            Principal(kind=PrincipalKind.USER, name="bob"),
+            "acme",
+            hub=hub,
+            db=db,
+            registry=registry,
+        )
+        agent = await statements_for(
+            Principal(
+                kind=PrincipalKind.AGENT,
+                name="claude",
+                role="implementer",
+                on_behalf_of=Principal(kind=PrincipalKind.USER, name="bob"),
+            ),
+            "acme",
+            hub=hub,
+            db=db,
+            registry=registry,
+        )
+        assert not evaluate(owner, "decide.merge", "project:secret").allowed
+        assert not evaluate(agent, "decide.merge", "project:secret").allowed
+
+
+async def test_an_agent_s_own_deny_still_denies(tmp_path: Path) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        DBManager(settings(tmp_path).db, registry) as db,
+    ):
+        await seed_member(hub, "bob", Role.ADMIN)
+        await hub.upsert_record(
+            AccessRule(
+                workspace="acme",
+                subject="agent:claude",
+                statement=deny("decide.merge"),
+                reason="No merging here",
+            )
+        )
+        agent = await statements_for(
+            Principal(
+                kind=PrincipalKind.AGENT,
+                name="claude",
+                role="implementer",
+                on_behalf_of=Principal(kind=PrincipalKind.USER, name="bob"),
+            ),
+            "acme",
+            hub=hub,
+            db=db,
+            registry=registry,
+        )
+        assert not evaluate(agent, "decide.merge", "project:udl").allowed
+
+
+_AGENT_PERMISSIONS = st.sampled_from(["decide.merge", "orch.read", "hub.admin"])
+_AGENT_RESOURCES = st.sampled_from(
+    ["workspace", "project:udl", "project:other", "project:secret", "project:*", "project:s*"]
+)
+_PROBED_RESOURCES = ("workspace", "project:udl", "project:other", "project:secret", "hub")
+
+
+@given(permission=_AGENT_PERMISSIONS, resource=_AGENT_RESOURCES)
+def test_whatever_is_bound_to_an_agent_never_allows_more_than_its_owner(
+    permission: str, resource: str
+) -> None:
+    async def run() -> None:
+        directory = Path(tempfile.mkdtemp(prefix="udl-agent-owner-"))
+        registry = orch_registry()
+        async with (
+            hub_manager(hub_settings(), registry) as hub,
+            DBManager(settings(directory).db, registry) as db,
+        ):
+            await seed_member(hub, "bob", Role.GUEST)
+            await hub.upsert_record(
+                CustomRole(
+                    workspace="acme",
+                    name="merger",
+                    statements=[allow("decide.merge"), allow("orch.read")],
+                )
+            )
+            for target in ("project:udl", "project:other"):
+                await hub.upsert_record(
+                    RoleBinding(
+                        workspace="acme", subject="user:bob", role="merger", resource=target
+                    )
+                )
+            await hub.upsert_record(
+                AccessRule(
+                    workspace="acme",
+                    subject="agent:claude",
+                    statement=allow(permission, resources=(resource,)),
+                    reason="",
+                )
+            )
+            owner = await statements_for(
+                Principal(kind=PrincipalKind.USER, name="bob"),
+                "acme",
+                hub=hub,
+                db=db,
+                registry=registry,
+            )
+            agent = await statements_for(
+                Principal(
+                    kind=PrincipalKind.AGENT,
+                    name="claude",
+                    role="implementer",
+                    on_behalf_of=Principal(kind=PrincipalKind.USER, name="bob"),
+                ),
+                "acme",
+                hub=hub,
+                db=db,
+                registry=registry,
+            )
+            for target in _PROBED_RESOURCES:
+                if evaluate(agent, permission, target).allowed:
+                    assert evaluate(owner, permission, target).allowed
+
+    asyncio.run(run())
 
 
 async def test_the_last_owner_cannot_be_denied_by_a_rule(tmp_path: Path) -> None:
