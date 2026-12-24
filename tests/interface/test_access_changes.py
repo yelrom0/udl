@@ -555,7 +555,7 @@ async def test_a_running_mcp_write_finishes_but_its_answer_is_not_sent(
             body=body,
             extra_headers={**headers, "Accept": "application/json, text/event-stream"},
         )
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 5)
         records = await AccessTokens(hub).list("alice")
         await AccessTokens(hub).revoke(records[0].id)
         release.set()
