@@ -9,7 +9,7 @@
 
 import { FakeUdl } from "@udl/api/testing";
 import { describe, expect, it, vi } from "vitest";
-import { answerConfirmation, confirmations } from "../stores/confirmation";
+import { answerConfirmation, ConfirmationCancelled, confirmations } from "../stores/confirmation";
 import { pathNames, requestFor, runOperation, saidBy } from "./run";
 import type { GeneratedOperation } from "./spec";
 
@@ -232,7 +232,7 @@ describe("an operation's request", () => {
 		const running = runOperation({ ...fake.api(), callAt: at }, OPERATION, { account: "a" });
 		await vi.waitFor(() => expect(confirmations.getState().asked).toHaveLength(1));
 		answerConfirmation(false);
-		await expect(running).rejects.toThrow("Confirm it's you");
+		await expect(running).rejects.toBeInstanceOf(ConfirmationCancelled);
 		expect(tries).toBe(1);
 	});
 

@@ -10,7 +10,7 @@
 
 import { operations, type UdlApi } from "@udl/api";
 import type { JsonObject, JsonValue } from "@udl/ui-sdk";
-import { askConfirmation } from "../stores/confirmation";
+import { askConfirmation, ConfirmationCancelled } from "../stores/confirmation";
 import type { GeneratedOperation } from "./spec";
 
 /** The names of an operation's path parameters (`/accounts/{account}/check` → `account`). A
@@ -42,7 +42,6 @@ export function requestFor(
 	return { params, body: Object.keys(body).length === 0 ? undefined : body };
 }
 
-/** Run `operation` with `values` (its form's), and answer what udl said. */
 function needsConfirmation(error: unknown): boolean {
 	if (typeof error !== "object" || error === null || !("info" in error)) {
 		return false;
@@ -56,6 +55,7 @@ function needsConfirmation(error: unknown): boolean {
 	);
 }
 
+/** Run `operation` with `values` (its form's), and answer what udl said. */
 async function runOnce(
 	api: UdlApi,
 	operation: GeneratedOperation,
@@ -81,8 +81,11 @@ export async function runOperation(
 	try {
 		return await runOnce(api, operation, values);
 	} catch (error) {
-		if (needsConfirmation(error) && (await askConfirmation())) {
-			return runOnce(api, operation, values);
+		if (needsConfirmation(error)) {
+			if (await askConfirmation()) {
+				return runOnce(api, operation, values);
+			}
+			throw new ConfirmationCancelled();
 		}
 		throw error;
 	}

@@ -4,7 +4,7 @@
  * `PeopleError` carries the server's own words, and nothing here stores a secret.
  */
 
-import { askConfirmation } from "../stores/confirmation";
+import { askConfirmation, ConfirmationCancelled } from "../stores/confirmation";
 
 export class PeopleError extends Error {
 	readonly status: number;
@@ -259,6 +259,7 @@ async function request(
 			if (await askConfirmation()) {
 				return request(path, { ...options, confirm: false });
 			}
+			throw new ConfirmationCancelled();
 		}
 		throw error;
 	}
@@ -266,6 +267,9 @@ async function request(
 }
 
 export function said(error: unknown): string {
+	if (error instanceof ConfirmationCancelled) {
+		return "";
+	}
 	if (error instanceof PeopleError) {
 		let text = error.message;
 		if (error.hint !== null && error.hint !== "") {

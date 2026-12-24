@@ -32,7 +32,6 @@ import { usePeople } from "../people/store";
 import { tokenExpiresAt, tokenMaxDate, tokenMinDate } from "../people/tokenDates";
 import { totpAddress } from "../people/totp";
 import { createPasskey, passkeysSupported } from "../people/webauthn";
-import { setConfirmationReason } from "../stores/confirmation";
 import { ask } from "../stores/confirms";
 import { session } from "../stores/session";
 
@@ -102,7 +101,7 @@ function AccountPage() {
 					session.setState({ state: "signed-out" });
 					return;
 				}
-				setProblem(said(error));
+				setProblem(said(error) || null);
 			});
 		const loadGrants =
 			oauthAvailable !== false
@@ -112,7 +111,7 @@ function AccountPage() {
 							setGrantsProblem(null);
 						})
 						.catch((error: unknown) => {
-							setGrantsProblem(said(error));
+							setGrantsProblem(said(error) || null);
 						})
 				: Promise.resolve().then(() => {
 						setGrants([]);
@@ -298,12 +297,16 @@ function PasskeysSection({
 			await reload();
 			onNotice("Passkey added.");
 		})()
-			.catch((error: unknown) => onProblem(said(error)))
+			.catch((error: unknown) => onProblem(said(error) || null))
 			.finally(() => setBusy(null));
 	};
 
 	const remove = (credentialId: string, passkeyName: string) => {
-		void ask(`Remove the passkey "${passkeyName}"? You won't be able to sign in with it again.`, {
+		const signsOut = account.signed_in_with === `passkey:${credentialId}`;
+		const question = signsOut
+			? `Remove the passkey "${passkeyName}"? You won't be able to sign in with it again, and removing it signs you out of this browser.`
+			: `Remove the passkey "${passkeyName}"? You won't be able to sign in with it again.`;
+		void ask(question, {
 			ok: "Remove passkey",
 		}).then(async (yes) => {
 			if (!yes) {
@@ -313,11 +316,6 @@ function PasskeysSection({
 			onProblem(null);
 			onNotice(null);
 			try {
-				if (account.signed_in_with === `passkey:${credentialId}`) {
-					setConfirmationReason(
-						"Removing this passkey signs you out of this browser. Sign in with another passkey to come back.",
-					);
-				}
 				const signedOut = await removePasskey(credentialId);
 				if (signedOut) {
 					usePeople.getState().resetViewer();
@@ -328,7 +326,7 @@ function PasskeysSection({
 				await reload();
 				onNotice("Passkey removed.");
 			} catch (error) {
-				onProblem(said(error));
+				onProblem(said(error) || null);
 			} finally {
 				setBusy(null);
 			}
@@ -432,7 +430,7 @@ function PasswordSection({
 						: `Password changed. ${ended} other sessions ended.`,
 				);
 			})
-			.catch((error: unknown) => onProblem(said(error)))
+			.catch((error: unknown) => onProblem(said(error) || null))
 			.finally(() => setBusy(false));
 	};
 
@@ -496,7 +494,7 @@ function SecondFactorSection({
 				setPending(answer);
 				setNewCode("");
 			})
-			.catch((error: unknown) => onProblem(said(error)))
+			.catch((error: unknown) => onProblem(said(error) || null))
 			.finally(() => setBusy(false));
 	};
 
@@ -515,7 +513,7 @@ function SecondFactorSection({
 				await reload();
 				onNotice("Second factor confirmed.");
 			})
-			.catch((error: unknown) => onProblem(said(error)))
+			.catch((error: unknown) => onProblem(said(error) || null))
 			.finally(() => setBusy(false));
 	};
 
@@ -650,7 +648,7 @@ function SessionsSection({
 				await reload();
 				onNotice("Session ended.");
 			} catch (error) {
-				onProblem(said(error));
+				onProblem(said(error) || null);
 			} finally {
 				setBusy(null);
 			}
@@ -672,7 +670,7 @@ function SessionsSection({
 				await reload();
 				onNotice(ended === 1 ? "Ended 1 other session." : `Ended ${ended} other sessions.`);
 			} catch (error) {
-				onProblem(said(error));
+				onProblem(said(error) || null);
 			} finally {
 				setBusy(null);
 			}
@@ -749,7 +747,7 @@ function ConnectedProgramsSection({
 				await reload();
 				onNotice("Program disconnected.");
 			} catch (error) {
-				onProblem(said(error));
+				onProblem(said(error) || null);
 			} finally {
 				setBusy(null);
 			}
@@ -884,7 +882,7 @@ function TokensSection({
 				await reload();
 				onNotice("Token created.");
 			})
-			.catch((error: unknown) => onProblem(said(error)))
+			.catch((error: unknown) => onProblem(said(error) || null))
 			.finally(() => setBusy(null));
 	};
 
@@ -903,7 +901,7 @@ function TokensSection({
 				await reload();
 				onNotice("Token revoked.");
 			} catch (error) {
-				onProblem(said(error));
+				onProblem(said(error) || null);
 			} finally {
 				setBusy(null);
 			}

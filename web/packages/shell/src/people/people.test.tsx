@@ -9,6 +9,7 @@ import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/sh
 import { BASE } from "../router";
 import { safeNext } from "../routes/login";
 import { routeTree } from "../routeTree.gen";
+import { confirmations } from "../stores/confirmation";
 import { setGenerated } from "../stores/generated";
 import { clear } from "../stores/live";
 import { plugins, setPlugins, type UIPluginInfo } from "../stores/plugins";
@@ -150,6 +151,7 @@ function noPasskeys() {
 }
 
 beforeEach(() => {
+	confirmations.setState({ asked: [] });
 	startFakingMatchMedia();
 	window.history.replaceState({}, "", "/");
 	session.setState({ state: "unknown" });
@@ -1742,6 +1744,82 @@ describe("the account page", () => {
 		await waitFor(() => {
 			expect(calls.some((call) => call.method === "DELETE")).toBe(true);
 		});
+	});
+
+	it("says in the passkey question that removing the one signed in with signs you out", async () => {
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Laptop",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		let current = account({
+			passkeys: [passkey],
+			has_password: true,
+			signed_in_with: "passkey:cred-1",
+		});
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, current);
+			}
+			if (call.method === "DELETE" && call.path === "/auth/account/passkeys/cred-1") {
+				current = account({ passkeys: [], has_password: true, signed_in_with: "passkey:cred-1" });
+				return answer(200, { signed_out: true });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("signs you out of this browser");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+	});
+
+	it("cancelling the confirmation leaves the account page as it was and shows no error", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/password") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		const passwordCard = (await screen.findByRole("heading", { name: "Password" })).closest(
+			"section",
+		) as HTMLElement;
+		fireEvent.change(within(passwordCard).getByLabelText("New password"), {
+			target: { value: "a new password" },
+		});
+		fireEvent.click(within(passwordCard).getByRole("button", { name: "Change password" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("Confirm it's you");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.queryByText(/Confirm it's you before/)).toBeNull();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect((within(passwordCard).getByLabelText("New password") as HTMLInputElement).value).toBe(
+			"a new password",
+		);
 	});
 
 	it("adds a passkey, and says when adding one was cancelled", async () => {
