@@ -1472,6 +1472,113 @@ async def test_leaving_a_workspace_whose_service_cannot_start_takes_the_member_o
         )
 
 
+async def test_a_refused_removal_of_the_last_owner_leaves_the_groups_as_they_were(
+    hub: Hub,
+) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        existing = (
+            await services.hub.list_records(
+                Membership, RecordQuery(where={"workspace": "a", "user": "alice"})
+            )
+        )[0]
+        await services.hub.upsert_record(existing.model_copy(update={"role": Role.OWNER}))
+        assert (await client.put("/groups/editors", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post("/groups/editors/members", json={"member": "user:alice"}, headers=a)
+        ).status_code in (200, 201)
+        refused = await client.delete("/hub/members/alice", params={"workspace": "a"})
+        assert refused.status_code == 403, refused.text
+        shown = await client.get("/groups/editors", headers=a)
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == ["user:alice"]
+
+
+async def test_a_member_removal_failing_after_the_group_step_leaves_less_and_a_retry_finishes(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post("/groups/editors/members", json={"member": "user:alice"}, headers=a)
+        ).status_code in (200, 201)
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        hubdb = services.hub
+        original = hubdb.delete_record
+        failed = False
+
+        async def failing_delete[R: object](kind: type[R], record_id: Any) -> bool:
+            nonlocal failed
+            if kind is Membership and not failed:
+                failed = True
+                raise RuntimeError("the membership write failed")
+            return await original(kind, record_id)
+
+        monkeypatch.setattr(hubdb, "delete_record", failing_delete)
+        with pytest.raises(RuntimeError, match="membership write failed"):
+            await client.delete("/hub/members/alice", params={"workspace": "a"})
+        shown = await client.get("/groups/editors", headers=a)
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == []
+        assert (
+            await hubdb.list_records(
+                Membership, RecordQuery(where={"workspace": "a", "user": "alice"})
+            )
+            != []
+        )
+        retry = await client.delete("/hub/members/alice", params={"workspace": "a"})
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["removed"] is True
+        assert (
+            await hubdb.list_records(
+                Membership, RecordQuery(where={"workspace": "a", "user": "alice"})
+            )
+            == []
+        )
+
+
+async def test_deleting_an_agent_failing_after_the_group_step_leaves_less_and_a_retry_finishes(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub.registry.register(APPS, Orch)
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={})).status_code == 200
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("default")
+        agents = AgentRecords(AppRecords(service.db))
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
+        )
+        added = await client.post("/groups/editors/members", json={"member": "agent:bot"})
+        assert added.status_code in (200, 201), added.text
+        original = AgentRecords.delete_agent
+        failed = False
+
+        async def failing_delete(self: AgentRecords, name: str) -> bool:
+            nonlocal failed
+            if name == "bot" and not failed:
+                failed = True
+                raise RuntimeError("the agent write failed")
+            return await original(self, name)
+
+        monkeypatch.setattr(AgentRecords, "delete_agent", failing_delete)
+        with pytest.raises(RuntimeError, match="agent write failed"):
+            await service.call("orch_delete_agent", {"name": "bot"})
+        shown = await client.get("/groups/editors")
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == []
+        assert await agents.agent("bot") is not None
+        retry = await service.call("orch_delete_agent", {"name": "bot"})
+        assert isinstance(retry, Deleted)
+        assert retry.deleted is True
+        assert await agents.agent("bot") is None
+
+
 async def test_deleting_an_agent_takes_it_out_of_groups(hub: Hub) -> None:
     hub.registry.register(APPS, Orch)
     async with hub.client() as client:
