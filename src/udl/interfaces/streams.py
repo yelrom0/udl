@@ -83,13 +83,13 @@ async def _audit_stream(
     *,
     items: int = 0,
     digest: str = "",
-) -> None:
+) -> bool:
     from udl.audit.operations import StreamAuditRequest
 
     if not isinstance(service, UDLService):
-        return
+        return False
     request = StreamAuditRequest(stream=name, permission=permission, items=items, digest=digest)
-    await service.audit_stream(opened, request)
+    return await service.audit_stream(opened, request)
 
 
 type ResourceFor = Callable[[Request, PermissionService], Awaitable[str]]
@@ -144,7 +144,7 @@ async def guarded_stream[T](
     """Yield from `source`, re-asking the stream's permission at least once a minute."""
     iterator = source
     name = _stream_name(request, permission)
-    await _audit_stream(service, True, name, permission)
+    logging_on = await _audit_stream(service, True, name, permission)
     count = 0
     digest = hashlib.sha256()
 
@@ -181,7 +181,11 @@ async def guarded_stream[T](
             except StopAsyncIteration:
                 return
             count += 1
-            digest.update(jcs(_jsonable(item)))
+            if logging_on:
+                try:
+                    digest.update(jcs(_jsonable(item)))
+                except Exception as error:  # noqa: BLE001 - a digest failure never ends the stream
+                    log.warning("Could not digest a stream item for the audit log: %s", error)
             yield item
             next_task = asyncio.create_task(next_item())
     finally:

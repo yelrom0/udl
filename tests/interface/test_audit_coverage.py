@@ -551,3 +551,88 @@ async def test_every_operation_an_ai_calls_records_what_was_asked_and_answered(
     finally:
         current_principal.reset(token)
         await service.close()
+
+
+async def test_a_stream_does_not_digest_its_items_while_the_log_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+    from typing import Any
+
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path)
+    service = harness.service()
+    await service.start()
+
+    async def authenticate(_request: object) -> None:
+        current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+
+    async def require(_service: object, _permission: str, _resource: str) -> None:
+        return None
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+
+    def refuse_jcs(_value: object) -> bytes:
+        raise AssertionError("a stream item was digested while the log is off")
+
+    monkeypatch.setattr(streams, "jcs", refuse_jcs)
+    request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+
+    async def source() -> AsyncGenerator[dict[str, str]]:
+        yield {"note": "one"}
+        yield {"note": "two"}
+
+    try:
+        items = [
+            one async for one in streams.guarded_stream(request, service, "events.read", source())
+        ]
+        assert items == [{"note": "one"}, {"note": "two"}]
+        assert await AuditLog(service.db, "hub").entries() == []
+    finally:
+        await service.close()
+
+
+async def test_a_stream_item_jcs_cannot_encode_never_ends_the_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+    from typing import Any
+
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+
+    async def authenticate(_request: object) -> None:
+        current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+
+    async def require(_service: object, _permission: str, _resource: str) -> None:
+        return None
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+
+    async def source() -> AsyncGenerator[dict[str, str]]:
+        yield {"note": "\ud800"}
+        yield {"note": "ok"}
+
+    try:
+        items = [
+            one async for one in streams.guarded_stream(request, service, "events.read", source())
+        ]
+        assert items == [{"note": "\ud800"}, {"note": "ok"}]
+        entries = await AuditLog(service.db, "hub").entries()
+        assert [one.action for one in entries if one.action.startswith("stream.")] == [
+            "stream.opened",
+            "stream.closed",
+        ]
+    finally:
+        await service.close()

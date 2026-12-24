@@ -536,15 +536,16 @@ class UDLService:
         )
         return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
 
-    async def audit_stream(self, opened: bool, request: StreamAuditRequest) -> None:
-        """Write the entry for a stream opening or closing, when the audit log is on."""
+    async def audit_stream(self, opened: bool, request: StreamAuditRequest) -> bool:
+        """Write the entry for a stream opening or closing, when the audit log is on.
+        Returns whether the log is on."""
         from udl.audit.operations import STREAM_CLOSED, STREAM_OPENED
         from udl.audit.writer import audit_call, audit_enabled
 
         state = self._audit_state
         audit = self.settings.audit
         if not await audit_enabled(state, audit):
-            return
+            return False
         await audit_call(
             state=state,
             db=self.db,
@@ -562,6 +563,7 @@ class UDLService:
             hub_key=await self._audit_hub_key(),
             secret_store=self.secrets,
         )
+        return True
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
         from udl.audit.contents import entry_view, may_see_entry_contents
