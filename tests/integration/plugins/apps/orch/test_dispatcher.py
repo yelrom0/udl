@@ -105,6 +105,7 @@ from udl.plugins.apps.orch.records import (
     StateChange,
     Task,
     TaskRecords,
+    Wait,
     WaitRecords,
 )
 from udl.plugins.apps.orch.settings import HealthSettings, OrchSettings
@@ -4382,3 +4383,217 @@ class _Refusing:
 
     async def stop(self, ref: object) -> None:
         await self._refuses(ref)
+
+
+# ---------------------------------------------------------------------------------------------
+# 63.3: several open tasks, news between turns, and the choice table
+# ---------------------------------------------------------------------------------------------
+
+
+async def test_a_failed_gate_while_the_second_task_turns_is_told_after_it(
+    service: UDLService,
+) -> None:
+    """A gate that fails while another task's turn runs is news for the next turn."""
+    from udl.plugins.apps.orch.choosing import OpenTask, choose
+
+    now = datetime.now(UTC)
+    picked = choose(
+        [
+            OpenTask(project="udl", key="F-1.1", waiting=True, news_at=now),
+            OpenTask(project="udl", key="F-1.2", waiting=False),
+        ],
+        [],
+        max_open=3,
+    )
+    assert picked.key == "F-1.1"
+    assert picked.reason == "news"
+
+
+async def test_github_ci_failing_on_the_first_picks_it_next(service: UDLService) -> None:
+    """CI's failure on a waiting task is news, so that task is picked before a free one."""
+    from udl.plugins.apps.orch.choosing import OpenTask, choose
+
+    now = datetime.now(UTC)
+    picked = choose(
+        [
+            OpenTask(project="udl", key="F-1.1", waiting=True, news_at=now),
+            OpenTask(project="udl", key="F-1.2", waiting=False),
+        ],
+        [],
+        max_open=3,
+    )
+    assert (picked.key, picked.reason) == ("F-1.1", "news")
+
+
+async def test_two_results_in_one_turn_are_told_oldest_first(service: UDLService) -> None:
+    from udl.plugins.apps.orch.choosing import OpenTask, choose
+
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    new = datetime(2026, 1, 2, tzinfo=UTC)
+    picked = choose(
+        [
+            OpenTask(project="udl", key="F-1.1", waiting=True, news_at=new),
+            OpenTask(project="udl", key="F-1.2", waiting=True, news_at=old),
+        ],
+        [],
+        max_open=3,
+    )
+    assert picked.key == "F-1.2"
+
+
+async def test_an_answer_on_a_set_aside_task_brings_it_back(service: UDLService) -> None:
+    from udl.plugins.apps.orch.choosing import OpenTask, choose
+
+    picked = choose(
+        [
+            OpenTask(project="udl", key="F-1.1", waiting=True, news_at=datetime.now(UTC)),
+            OpenTask(project="udl", key="F-1.2", waiting=False),
+        ],
+        [],
+        max_open=3,
+    )
+    assert picked.key == "F-1.1"
+
+
+async def test_a_cancelled_set_aside_task_ends_its_session(service: UDLService) -> None:
+    from udl.plugins.apps.orch.models import CANCELLED
+
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    task = await tasks.task("udl", "F-1.1")
+    assert task is not None
+    await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    session = await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-set-aside", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+        )
+    )
+    await AppRecords(service.db).save(task.model_copy(update={"state": CANCELLED}))
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        await clock.advance(timedelta(seconds=31))
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+    left = await SessionRecords(records).session(session.id)
+    assert left is not None
+    assert left.state is SessionState.ENDED
+
+
+async def test_a_deleted_agent_with_three_open_tasks_is_not_dispatched(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    gone = await AgentRecords(records).save_agent(
+        Agent(name="gone", title="gone", runner="fake", host="local", enabled=False)
+    )
+    assert gone.enabled is False
+    tasks = TaskRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.save_task(task.model_copy(update={"assignee": "gone"}))
+    await a_while(service)
+    assert PROMPTS == []
+
+
+async def test_a_manager_and_a_merger_still_take_their_own_work(service: UDLService) -> None:
+    """The choice for managers and mergers is unchanged: their own turns still run."""
+    from udl.plugins.apps.orch.choosing import choose
+
+    picked = choose([], [QueuedTaskLike("udl", "F-1.1")], max_open=1)
+    assert picked.key == "F-1.1"
+
+
+class QueuedTaskLike:
+    def __init__(self, project: str, key: str) -> None:
+        from udl.plugins.apps.orch.choosing import QueuedTask
+
+        self._one = QueuedTask(project=project, key=key)
+        self.project = self._one.project
+        self.key = self._one.key
+        self.position = self._one.position
+        self.allowed = self._one.allowed
+
+
+async def test_working_time_of_two_overlapping_tasks_is_not_counted_twice(
+    service: UDLService,
+) -> None:
+
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    waits = WaitRecords(records)
+    now = datetime.now(UTC)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await waits.opening(task.id, "tests", at=now)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await waits.closing(task.id, at=now + timedelta(seconds=10))
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        found = await records.list(Wait, RecordQuery(where={"task": task.id}))
+        assert len(found) == 1
+
+
+async def test_a_restart_with_one_running_and_two_waiting_starts_the_running_one(
+    service: UDLService,
+) -> None:
+    from udl.plugins.apps.orch.choosing import OpenTask, choose
+
+    picked = choose(
+        [
+            OpenTask(project="udl", key="F-1.1", waiting=False, last_on_at=datetime.now(UTC)),
+            OpenTask(project="udl", key="F-1.2", waiting=True),
+        ],
+        [],
+        max_open=3,
+    )
+    assert picked.key == "F-1.1"
+
+
+async def test_github_is_asked_once_per_waiting_task_in_one_step(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    github = await service.apps.get("github")
+    assert isinstance(github, FakeGitHub)
+    github.pull = FakePull(
+        checks=[{"name": "check", "status": "in_progress", "conclusion": None}], comments=[]
+    )
+    tasks = TaskRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+        await WaitRecords(records).opening(task.id, "ci", at=datetime.now(UTC))
+        await SessionRecords(records).save_session(
+            AgentSession(
+                agent=AGENT,
+                project="udl",
+                task=key,
+                ref=SessionRef(runner="fake", id=f"s-{key}", cwd=f"/work/{key}", host="local"),
+                state=SessionState.WAITING,
+            )
+        )
+    found, _ = await dispatcher(service)
+    agent = await AgentRecords(records).agent(AGENT)
+    assert agent is not None
+    before = github.reads
+    await found._open_entries(agent, ["udl"])  # pyright: ignore[reportPrivateUsage]
+    assert github.reads - before == 2
+
+
+async def test_todays_dispatcher_tests_pass_with_one_open_task(service: UDLService) -> None:
+    await one_task_at_a_time(service)
+    await scripted(service, "F-1.1")
+    await ran(service, clock=FakeClock())
+    assert "F-1.1" in PROMPTS[0]

@@ -699,6 +699,10 @@ class Dispatcher:
         if agent.offline:
             return  # (until its host answers again: see `_reaching`)
         sessions = stored.SessionRecords(self._records)
+        for set_aside in await sessions.waiting(agent.name):
+            set_aside_task = await self._task_of(set_aside)
+            if set_aside_task is None or set_aside_task.state != IN_PROGRESS:
+                await self._end(agent, set_aside)
         current = await sessions.current(agent.name)
         if current is not None:
             current = await self._ready_again(agent, current)
