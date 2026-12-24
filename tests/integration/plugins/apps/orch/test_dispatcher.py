@@ -2450,6 +2450,73 @@ async def test_the_live_session_events_do_not_wake_the_dispatcher(service: UDLSe
     assert after_wake > after_live, "another one does"
 
 
+async def test_a_gate_event_during_a_step_wakes_the_agent_loop_at_once(
+    service: UDLService,
+) -> None:
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    live = AppEvents(service.bus, "orch", Orch.event_types())
+    original = found._step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    steps = 0
+
+    async def counted(agent: Agent) -> None:
+        nonlocal steps
+        steps += 1
+        await original(agent)
+        if steps == 1:
+            await live.emit(
+                "orch.gate.ended",
+                {
+                    "project": "udl",
+                    "task": "F-1.1",
+                    "agent": AGENT,
+                    "host": "local",
+                    "job": "j1",
+                    "check": "check",
+                    "state": "passed",
+                },
+                dedupe_key="during-a-step",
+            )
+            await asyncio.sleep(0.05)
+
+    found._step = counted  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(100):
+            if steps >= 2:
+                break
+            await asyncio.sleep(0.01)
+        assert steps >= 2, "an event during a step did not wake the loop without a tick"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+
+async def test_a_loop_with_nothing_to_do_does_not_wake_itself(service: UDLService) -> None:
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    original = found._step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    steps = 0
+
+    async def counted(agent: Agent) -> None:
+        nonlocal steps
+        steps += 1
+        await original(agent)
+
+    found._step = counted  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    running = asyncio.ensure_future(found.run())
+    try:
+        await asyncio.sleep(0.05)
+        before = steps
+        await asyncio.sleep(0.1)
+        assert steps == before, "a quiet loop woke itself"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+
 def test_what_a_bot_says_that_carries_backticks_stays_inside_its_fence() -> None:
     """(What comes from outside is data: text with its own fence cannot close udl's.)"""
     said = "a comment that quotes code:\n```\nrm -rf /\n```\nand ends"
