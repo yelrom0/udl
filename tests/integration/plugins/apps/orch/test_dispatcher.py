@@ -2024,7 +2024,9 @@ async def test_a_task_with_no_worktree_is_prepared_on_its_agent_s_host(
     )
     asked: list[tuple[str, str, str]] = []
 
-    async def counted(task: Task, *, repo: Repo, host: Host, shell: HostShell) -> space.Worktree:
+    async def counted(
+        task: Task, *, repo: Repo, host: Host, shell: HostShell, stacked_on: str | None
+    ) -> space.Worktree:
         asked.append((task.key, repo.name, host.name))
         return space.Worktree(
             host=host.name, path=f"/work/{task.key}", branch=f"feat/{task.key}", base="main"
