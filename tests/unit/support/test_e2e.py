@@ -32,7 +32,9 @@ import pytest
 # Local Imports
 from support.e2e import (
     E2E_UI_PLUGINS,
+    HARNESS_STOP_TIMEOUT,
     SELF_STOP,
+    STOP_TIMEOUT,
     Control,
     create_project,
     environment,
@@ -645,6 +647,16 @@ def test_stopping_what_already_stopped_is_quiet() -> None:
     stop(done)
 
     assert done.returncode == 0
+
+
+def test_a_restart_gives_udl_more_time_than_the_harness_ending() -> None:
+    assert STOP_TIMEOUT == 10
+    assert HARNESS_STOP_TIMEOUT < STOP_TIMEOUT
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    started = time.monotonic()
+    stop(sleeper, within=0.1)
+    assert time.monotonic() - started < 3
+    assert sleeper.poll() is not None
 
 
 # ---------------------------------------------------------------------------------------------

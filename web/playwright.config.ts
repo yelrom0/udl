@@ -50,10 +50,13 @@ function reservedPorts(count: number): Promise<number[]> {
 		});
 		helper.stdout.setEncoding("utf8");
 		helper.stdout.on("data", (chunk: string) => {
+			if (done) return;
 			output += chunk;
-			const lines = output.split("\n").filter((line) => line !== "");
-			if (lines.length < count) return;
-			const ports = lines.slice(0, count).map(Number);
+			// (Only a line that ends in a newline is a whole port: a last line still being
+			// written could be "40" of "4000".)
+			const complete = output.split("\n").slice(0, -1);
+			if (complete.length < count) return;
+			const ports = complete.slice(0, count).map(Number);
 			if (ports.some((one) => !Number.isInteger(one) || one <= 0)) {
 				fail(new Error(`support.ports gave bad ports: ${output.trim()}`));
 				return;
