@@ -2187,3 +2187,36 @@ async def test_a_workspaces_audit_log_uses_the_hubs_signing_key_and_survives_del
         shown = await entry_view(services.hub, log_name, 1)
         assert shown is not None
         assert shown.action == "get_config"
+
+
+async def test_a_workspaces_genesis_gets_the_hub_key_when_a_call_came_before_the_log_turned_on(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.chain import AuditGenesis
+    from udl.audit.keys import AuditSigningKeys
+    from udl.people.operations import SetAuditEnabledRequest
+
+    hub = Hub(tmp_path)
+    hub.settings = hub.settings.model_copy(
+        update={"audit": hub.settings.audit.model_copy(update={"reads": True})}
+    )
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        workspace = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        service = await services.get("a")
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            await service.call("get_config", {})
+            await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+            await service.call("get_config", {})
+        finally:
+            current_principal.reset(token)
+        log_name = str(workspace.id)
+        keys = await services.hub.list_records(AuditSigningKeys, RecordQuery())
+        assert len(keys) == 1
+        genesis = await service.db.list_records(AuditGenesis, RecordQuery(where={"log": log_name}))
+        assert genesis
+        assert genesis[0].hub_key == keys[0].current

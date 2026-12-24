@@ -507,7 +507,9 @@ class UDLService:
         keys = await (self.audit_keys_db or self.hub_db).list_records(
             AuditSigningKeys, RecordQuery(limit=1)
         )
-        self._audit_hub_key_text = keys[0].current if keys else ""
+        if not keys:
+            return ""
+        self._audit_hub_key_text = keys[0].current
         return self._audit_hub_key_text
 
     async def audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
