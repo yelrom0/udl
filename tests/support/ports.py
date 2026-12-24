@@ -10,9 +10,11 @@ itself never get the same port twice.
 """
 
 # System Imports
+import contextlib
 import fcntl
 import os
 import socket
+import sys
 from pathlib import Path
 from typing import Final
 
@@ -80,3 +82,35 @@ def free_port() -> int:
         f"no free port left on 127.0.0.1 between {_LOWEST} and {start - 1}: "
         "all are in use or reserved"
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`python -m support.ports N`: print N reserved ports, one per line, and keep their locks
+    held until stdin closes (the Playwright process that started this helper has ended)."""
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
+        sys.stderr.write("usage: python -m support.ports COUNT\n")
+        return 2
+    try:
+        count = int(args[0])
+    except ValueError:
+        sys.stderr.write("COUNT must be a whole number\n")
+        return 2
+    if count < 1:
+        sys.stderr.write("COUNT must be at least 1\n")
+        return 2
+    try:
+        ports = [free_port() for _ in range(count)]
+    except RuntimeError as error:
+        sys.stderr.write(f"{error}\n")
+        return 1
+    for port in ports:
+        sys.stdout.write(f"{port}\n")
+        sys.stdout.flush()
+    with contextlib.suppress(KeyboardInterrupt):
+        sys.stdin.read()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

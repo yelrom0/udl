@@ -878,11 +878,97 @@ def test_main_stops_on_sigterm() -> None:
         assert started.wait(timeout=30) == 0
         started.stdout.close()
     finally:
+        if started.stdout is not None:
+            started.stdout.close()
         if started.poll() is None:  # pragma: no cover - the server must have stopped
             started.kill()
             started.wait(timeout=10)
     # (The home it made was there while it ran, and is gone after: a SIGTERM runs the `with`.)
     assert _homes(started.pid) == []
+
+
+def _harness_script(extra: str = "") -> str:
+    return (
+        "import pathlib\n"
+        "import support.e2e as e2e\n" + extra + "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
+        "raise SystemExit(e2e.main())\n"
+    )
+
+
+def test_main_stops_with_an_open_connection() -> None:
+    """(A request left open to udl must not keep the harness from stopping in time.)"""
+    started = subprocess.Popen(  # noqa: S603 - the module under test
+        [sys.executable, "-c", _harness_script()],
+        cwd=ROOT,
+        env=environment_for_the_test(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    connection: socket.socket | None = None
+    try:
+        assert started.stdout is not None
+        line = started.stdout.readline()
+        assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
+        port = int(line.split("http://127.0.0.1:", 1)[1].split("/", 1)[0])
+        connection = socket.create_connection(("127.0.0.1", port))
+        connection.sendall(b"GET /docs HTTP/1.1\r\nHost: x\r\n")
+        started.send_signal(signal.SIGTERM)
+        assert started.wait(timeout=10) == 0
+    finally:
+        if connection is not None:
+            connection.close()
+        if started.stdout is not None:
+            started.stdout.close()
+        if started.poll() is None:  # pragma: no cover - the harness must have ended
+            started.kill()
+            started.wait(timeout=10)
+
+
+def test_main_stops_when_udl_ignores_sigterm(tmp_path: Path) -> None:
+    """(A udl that ignores SIGTERM is killed, and the harness still ends in time.)"""
+    marker = tmp_path / "ignoring"
+    ignore = (
+        "import signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"open({str(marker)!r}, 'w').write('ready')\n"
+        "time.sleep(60)"
+    )
+    extra = (
+        "import sys\n"
+        "real_popen = e2e.subprocess.Popen\n"
+        f"ignore = {ignore!r}\n"
+        "def popen(args, *a, **kw):\n"
+        "    if isinstance(args, list) and args[:2] == [sys.executable, '-m']:\n"
+        "        args = [sys.executable, '-c', ignore]\n"
+        "    return real_popen(args, *a, **kw)\n"
+        "e2e.subprocess.Popen = popen\n"
+        "e2e.wait_until = lambda *a, **kw: None\n"
+    )
+    started = subprocess.Popen(  # noqa: S603 - the module under test
+        [sys.executable, "-c", _harness_script(extra)],
+        cwd=ROOT,
+        env=environment_for_the_test(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert started.stdout is not None
+        line = started.stdout.readline()
+        assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
+        deadline = time.monotonic() + 5
+        while not marker.exists():
+            assert time.monotonic() < deadline, "the fake udl never started ignoring SIGTERM"
+            time.sleep(0.02)
+        started.send_signal(signal.SIGTERM)
+        assert started.wait(timeout=10) == 0
+    finally:
+        if started.stdout is not None:
+            started.stdout.close()
+        if started.poll() is None:  # pragma: no cover - the harness must have ended
+            started.kill()
+            started.wait(timeout=10)
 
 
 def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
@@ -918,8 +1004,9 @@ def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
         assert not stale.exists()
         started.send_signal(signal.SIGTERM)
         assert started.wait(timeout=30) == 0
-        started.stdout.close()
     finally:
+        if started.stdout is not None:
+            started.stdout.close()
         if started.poll() is None:  # pragma: no cover - the server must have stopped
             started.kill()
             started.wait(timeout=10)
@@ -997,8 +1084,9 @@ def test_the_log_a_test_asks_for_has_udl_s_own_lines(tmp_path: Path) -> None:
         assert started.stdout.readline().startswith("e2e: udl serve on"), "the server came up"
         started.send_signal(signal.SIGTERM)
         assert started.wait(timeout=30) == 0
-        started.stdout.close()
     finally:
+        if started.stdout is not None:
+            started.stdout.close()
         if started.poll() is None:  # pragma: no cover - the server must have stopped
             started.kill()
             started.wait(timeout=10)

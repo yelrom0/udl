@@ -72,6 +72,13 @@ ORCH_UI: Final[Path] = ROOT / "src" / "udl" / "plugins" / "apps" / "orch" / "ui"
 SHELL_DIST: Final[Path] = ROOT / "src" / "udl" / "interfaces" / "web" / "dist"
 # How long a test server gets to answer before it is called broken (a loaded machine is slow).
 READY_TIMEOUT: Final[float] = 30
+# How long udl gets to stop on SIGTERM before it is killed, and how long the kill is waited for.
+# (Bounded so a udl that is slow to stop, or ignores SIGTERM, cannot keep the harness past the
+# time a test gives it.)
+STOP_TIMEOUT: Final[float] = 5
+KILL_TIMEOUT: Final[float] = 1
+# How long a server's own thread gets to end after it has been told to stop.
+JOIN_TIMEOUT: Final[float] = 1
 # How long the server runs on its own before it stops itself, so a test that leaves it behind
 # does not leave it forever (Playwright's webServer stops it with SIGTERM, which it also takes).
 # Above the e2e job's timeout-minutes in .github/workflows/ci.yml (30): the job is killed first,
@@ -545,7 +552,7 @@ def github() -> Generator[tuple[FakeGitHub, int]]:
         yield fake, port
     finally:
         server.should_exit = True
-        thread.join(timeout=10)
+        thread.join(timeout=JOIN_TIMEOUT)
 
 
 def head_of(control: Control, branch: str) -> str:
@@ -589,6 +596,10 @@ def repo(root: Path) -> Generator[tuple[Path, Path]]:
 def serving(control: Control, port: int = 0) -> Generator[int]:
     """The control API, answering on `port` (a free one when it is 0) while the block runs."""
     server = ThreadingHTTPServer(("127.0.0.1", port), handler_for(control))
+    # (A connection a test leaves open must not hold server_close: the handler threads are
+    # daemons and server_close does not wait for them.)
+    server.daemon_threads = True
+    server.block_on_close = False
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -596,7 +607,7 @@ def serving(control: Control, port: int = 0) -> Generator[int]:
     finally:
         server.shutdown()
         server.server_close()
-        thread.join(timeout=5)
+        thread.join(timeout=JOIN_TIMEOUT)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -610,10 +621,10 @@ def stop(process: subprocess.Popen[bytes]) -> None:
         return
     process.terminate()
     try:
-        process.wait(timeout=10)
+        process.wait(timeout=STOP_TIMEOUT)
     except subprocess.TimeoutExpired:  # pragma: no cover - a server that ignores SIGTERM
         process.kill()
-        process.wait(timeout=5)
+        process.wait(timeout=KILL_TIMEOUT)
 
 
 def _listening_inodes(port: int) -> set[str] | None:
