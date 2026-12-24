@@ -1926,7 +1926,10 @@ describe("the account page", () => {
 		fireEvent.click(await screen.findByRole("button", { name: "Rename Passkey" }));
 		const field = screen.getByLabelText("New name for Passkey");
 		fireEvent.change(field, { target: { value: "Too long" } });
-		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		const save = screen.getByRole("button", { name: "Save" });
+		save.focus();
+		expect(document.activeElement).toBe(save);
+		fireEvent.click(save);
 		expect(await screen.findByRole("alert")).toHaveProperty(
 			"textContent",
 			"A passkey's name must be 1 to 100 characters",
@@ -1934,6 +1937,7 @@ describe("the account page", () => {
 		expect((screen.getByLabelText("New name for Passkey") as HTMLInputElement).value).toBe(
 			"Too long",
 		);
+		expect(document.activeElement).toBe(screen.getByLabelText("New name for Passkey"));
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		await waitFor(() => {
 			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Passkey" }));
