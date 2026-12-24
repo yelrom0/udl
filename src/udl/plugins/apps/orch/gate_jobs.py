@@ -197,8 +197,9 @@ class GateJobs:
         )
 
     async def wait(self, job_id: UUID, *, within: timedelta) -> GateJob | None:
-        """Wait until `job_id` has ended, or `within` passes after it started; answer its
-        newest record."""
+        """Wait until `job_id` has ended, or `within` passes: while it is waiting, that runs
+        from this call; once it is running, from its `started_at`. Answer its newest record."""
+        waiting_deadline = self._clock.now() + within
         deadline: datetime | None = None
         self._waiters[job_id] = self._waiters.get(job_id, 0) + 1
         try:
@@ -208,14 +209,22 @@ class GateJobs:
                     return None
                 if found.state not in (GateState.WAITING, GateState.RUNNING):
                     return found
+                if found.state is GateState.WAITING and self._clock.now() >= waiting_deadline:
+                    return found
                 if found.state is GateState.RUNNING:
                     if deadline is None:
                         deadline = (found.started_at or self._clock.now()) + within
                     if self._clock.now() >= deadline:
                         return found
                 event = self._events_by_job.setdefault(job_id, asyncio.Event())
+                remaining = (
+                    waiting_deadline - self._clock.now()
+                    if found.state is GateState.WAITING
+                    else (deadline - self._clock.now() if deadline is not None else POLL_SECONDS)
+                )
+                pause = max(0.0, min(POLL_SECONDS, remaining.total_seconds()))
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(event.wait(), timeout=POLL_SECONDS)
+                    await asyncio.wait_for(event.wait(), timeout=pause)
                 event.clear()
         finally:
             remaining = self._waiters.get(job_id, 1) - 1

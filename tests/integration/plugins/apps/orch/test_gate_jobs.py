@@ -482,11 +482,21 @@ async def test_wait_holds_while_waiting_and_counts_its_limit_from_started_at(
 
     stopper = asyncio.create_task(stop_later())
     async with asyncio.timeout(5):
-        found = await gates.wait(waiting.id, within=timedelta(seconds=0.05))
+        found = await gates.wait(waiting.id, within=timedelta(seconds=0.5))
     await stopper
     assert found is not None
     assert found.state is GateState.STOPPED
     assert asyncio.get_running_loop().time() - started >= 0.12
+
+    # A waiting job's limit runs from the call itself.
+    still_waiting = _job(service, state=GateState.WAITING)
+    await GateJobRecords(AppRecords(service.db)).save(still_waiting)
+    began_wait = asyncio.get_running_loop().time()
+    async with asyncio.timeout(5):
+        unanswered = await gates.wait(still_waiting.id, within=timedelta(seconds=0.05))
+    assert unanswered is not None
+    assert unanswered.state is GateState.WAITING
+    assert asyncio.get_running_loop().time() - began_wait < 0.5
 
     running = _job(
         service,

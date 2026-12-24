@@ -4854,7 +4854,11 @@ class Orch(AppPlugin[OrchSettings]):
         return gates_jobs.GateJobs.info(found)
 
     async def stop_gate(self, request: StopGateRequest) -> GateInfo:
-        """Stop a waiting or running gate job (63.1)."""
+        """Stop a waiting or running gate job (63.1).
+
+        A stop called from the CLI (no service attached) writes the ended record directly and
+        reaches no event bus of the server; a running udl notices the changed record on its
+        next look."""
         jobs = stored.GateJobRecords(self.records)
         found = await jobs.job(request.job)
         if found is None:
@@ -4884,6 +4888,8 @@ class Orch(AppPlugin[OrchSettings]):
             if stopped is None:
                 raise DoesNotExist(f"There is no gate job {request.job}")
         else:
+            # (No service attached: this is the CLI process. There is no server event bus to
+            # tell; the record swap is all another serving udl reads.)
             stopped = None
             for _ in range(5):
                 if found.state not in (GateState.WAITING, GateState.RUNNING):
