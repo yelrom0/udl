@@ -8,7 +8,7 @@ import pytest
 
 from udl.db.records import RECORD_KINDS, Record
 from udl.errors import PluginError
-from udl.plugins.apps.base import _record_hooks, notify_record_changed, watch_records
+from udl.plugins.apps.base import notify_record_changed, unwatch_records, watch_records
 
 
 class Watched(Record):
@@ -24,7 +24,7 @@ class Watched(Record):
 def _forget_the_test_kind() -> object:
     yield
     RECORD_KINDS.pop("test_watched_record", None)
-    _record_hooks.pop("test_watched_record", None)
+    unwatch_records(Watched)
 
 
 def test_a_watched_record_reaches_its_hook() -> None:

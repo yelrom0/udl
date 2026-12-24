@@ -95,6 +95,11 @@ def watch_records[R: Record](kind: type[R], hook: Callable[[R], None]) -> None:
     _record_hooks[name] = apply
 
 
+def unwatch_records[R: Record](kind: type[R]) -> None:
+    """Forget the hook watching records of `kind`, if one is set."""
+    _record_hooks.pop(kind.kind, None)
+
+
 def notify_record_changed(record: Record) -> None:
     hook = _record_hooks.get(record.kind)
     if hook is not None:
