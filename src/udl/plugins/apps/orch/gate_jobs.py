@@ -16,8 +16,8 @@ from uuid import UUID
 # Package Imports
 from udl.clock import Clock
 from udl.core.service import UDLService
-from udl.errors import NotAllowed, UDLError
-from udl.hosts.shell import ResourceLimits, unit_name
+from udl.errors import NotAllowed, PluginFailed, ToolUnavailable, UDLError
+from udl.hosts.shell import HostShell, ResourceLimits, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import workspace
 from udl.plugins.apps.orch.events import GATE_ENDED, GATE_STARTED, GateEnded, GateStarted
@@ -55,6 +55,8 @@ class _GateSettings(Protocol):
     gate_minutes: int
     gate_memory: int | None
     gates_per_host: int
+    tests_per_agent: int
+    test_quiet_minutes: int
 
 
 class GateJobs:
@@ -84,6 +86,7 @@ class GateJobs:
         self._waiters: dict[UUID, int] = {}
         self._tasks: dict[UUID, asyncio.Task[None]] = {}
         self._task_hosts: dict[UUID, str] = {}
+        self._task_purposes: dict[UUID, GatePurpose] = {}
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._lock_waiters: dict[tuple[str, str], int] = {}
 
@@ -105,6 +108,9 @@ class GateJobs:
         base: str = "",
         title: str,
         body: str,
+        args: list[str] | None = None,
+        minutes: int = 10,
+        waited: bool = True,
     ) -> GateJob:
         """Queue a gate job, or take the slot of the task's waiting one (63.1)."""
 
@@ -127,7 +133,9 @@ class GateJobs:
         self._lock_waiters[key] = self._lock_waiters.get(key, 0) + 1
         try:
             async with lock:
-                existing = await self._jobs.active(project, task)
+                existing = (
+                    None if purpose is GatePurpose.TEST else await self._jobs.active(project, task)
+                )
                 now = self._clock.now()
                 if existing is not None:
                     if existing.sha == sha:
@@ -183,6 +191,9 @@ class GateJobs:
                     title=title,
                     body=body,
                     queued_at=now,
+                    args=list(args or []),
+                    minutes=minutes,
+                    waited=waited,
                 )
                 saved = await self._jobs.save(job)
                 active = await self._jobs.active_jobs(project=project, task=task)
@@ -217,7 +228,12 @@ class GateJobs:
             state=GateState.PASSED,
         )
         for one in found:
-            if one.check == "gate" and one.sha == sha and one.base == base:
+            if (
+                one.purpose is not GatePurpose.TEST
+                and one.check == "gate"
+                and one.sha == sha
+                and one.base == base
+            ):
                 return one
         return None
 
@@ -444,19 +460,35 @@ class GateJobs:
                         continue
                 except Exception:
                     log.warning("checking whether %s is held", job.host, exc_info=True)
-            running_here = sum(
-                1
-                for job_id, task in self._tasks.items()
-                if not task.done() and self._task_hosts.get(job_id) == job.host
-            )
-            db_running = sum(
-                1 for one in await self._jobs.running(host=job.host) if one.id not in self._tasks
-            )
-            if running_here + db_running >= slots:
-                continue
+            if job.purpose is GatePurpose.TEST:
+                running_tests = [
+                    one
+                    for one in await self._jobs.unfinished()
+                    if one.purpose is GatePurpose.TEST
+                    and one.agent == job.agent
+                    and (one.state is GateState.RUNNING or one.id in self._tasks)
+                ]
+                if len(running_tests) >= self._settings.tests_per_agent:
+                    continue
+            else:
+                running_here = sum(
+                    1
+                    for job_id, task in self._tasks.items()
+                    if not task.done()
+                    and self._task_hosts.get(job_id) == job.host
+                    and self._task_purposes.get(job_id) is not GatePurpose.TEST
+                )
+                db_running = sum(
+                    1
+                    for one in await self._jobs.running(host=job.host)
+                    if one.id not in self._tasks and one.purpose is not GatePurpose.TEST
+                )
+                if running_here + db_running >= slots:
+                    continue
             task = asyncio.create_task(self._execute(job))
             self._tasks[job.id] = task
             self._task_hosts[job.id] = job.host
+            self._task_purposes[job.id] = job.purpose
             task.add_done_callback(lambda _, job_id=job.id, task=task: self._forget(job_id, task))
 
     def _forget(self, job_id: UUID, task: asyncio.Task[None]) -> None:
@@ -465,6 +497,7 @@ class GateJobs:
             return
         self._tasks.pop(job_id, None)
         self._task_hosts.pop(job_id, None)
+        self._task_purposes.pop(job_id, None)
         self.wake()
 
     async def _execute(self, queued: GateJob) -> None:
@@ -478,8 +511,9 @@ class GateJobs:
             ttl=within + workspace.GATE_MARGIN,
             slots=self._settings.gates_per_host,
         )
+        holding = contextlib.nullcontext() if queued.purpose is GatePurpose.TEST else lane.held()
         try:
-            async with lane.held():
+            async with holding:
                 running: GateJob | None = None
                 for _ in range(5):
                     fresh = await self._jobs.job(queued.id)
@@ -559,6 +593,9 @@ class GateJobs:
         repo = await self._repo_of(task)
         host = await self._service.hosts.get(running.host)
         shell = await self._service.hosts.shell(running.host)
+        if running.purpose is GatePurpose.TEST:
+            await self._run_test(running, task, repo=repo, shell=shell)
+            return
         problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
         if problem:
             await self._end(running, state=GateState.VOID, why=problem)
@@ -637,6 +674,64 @@ class GateJobs:
             output=ran.output,
             pull=result.pull or "",
         )
+
+    async def _run_test(
+        self, running: GateJob, task: Task, *, repo: Repo, shell: HostShell
+    ) -> None:
+        """Run a test command in the worktree (63.7): uncommitted work is allowed."""
+        command = repo.tests.get(running.check)
+        if command is None:
+            await self._end(
+                running,
+                state=GateState.VOID,
+                why=f"the repo has no test {running.check!r}",
+            )
+            return
+        if not task.worktree:
+            await self._end(running, state=GateState.VOID, why="the task has no worktree")
+            return
+        argv = [*command.argv, *running.args]
+        limits = (
+            ResourceLimits(memory=self._settings.gate_memory)
+            if self._settings.gate_memory
+            else None
+        )
+        try:
+            result = await shell.run(
+                argv,
+                cwd=task.worktree,
+                within=timedelta(minutes=running.minutes),
+                check=False,
+                tail=True,
+                limits=limits,
+                unit=unit_name("udl-test", running.project, running.task, running.id.hex[:8]),
+            )
+        except TimeoutError:
+            await self._end(
+                running,
+                state=GateState.STOPPED,
+                why="time",
+                output="",
+            )
+            return
+        except (PluginFailed, ToolUnavailable) as error:
+            await self._end(
+                running,
+                state=GateState.FAILED,
+                why=f"{type(error).__name__}: {error}",
+            )
+            return
+        output = (result.stdout or "") + (result.stderr or "")
+        if result.returncode == 0:
+            await self._end(running, state=GateState.PASSED, exit_code=0, output=output)
+        else:
+            await self._end(
+                running,
+                state=GateState.FAILED,
+                why=f"the test failed with exit code {result.returncode}",
+                exit_code=result.returncode,
+                output=output,
+            )
 
     async def _end(
         self,

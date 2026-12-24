@@ -115,6 +115,7 @@ from udl.plugins.apps.orch.models import (
     State,
     Tag,
     TaskKind,
+    TestCommand,
     Text,
     Title,
     URLText,
@@ -221,6 +222,8 @@ class Repo(Record):
     """The argv that is its gate, run before a push (e.g. ["make", "check"])."""
     checks: dict[Name, Gate] = Field(default_factory=dict)
     """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
+    tests: dict[Name, TestCommand] = Field(default_factory=dict)
+    """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
     """An argv run in the worktree after a gate that was stopped (27.12)."""
     checkouts: dict[HostName, str] = Field(default_factory=dict)
@@ -913,6 +916,16 @@ class GateJob(Record):
     """How many times it has started (a restart while running gives it back once)."""
     told: bool = False
     """Whether its result has been told to the agent's session."""
+    unit: str = ""
+    """The unit udl made for it (empty: made from the record)."""
+    invocation: str = ""
+    """The unit's InvocationID when it started (another or none means the run is over)."""
+    args: list[str] = Field(default_factory=list[str])
+    """The arguments of a test run (63.7)."""
+    minutes: int = 10
+    """How long it may run before the reaper ends it (63.7)."""
+    waited: bool = True
+    """Whether the call that waited for it is still there (63.7)."""
 
     @classmethod
     def example(cls) -> Self:

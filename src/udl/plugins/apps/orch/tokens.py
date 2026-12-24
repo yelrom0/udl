@@ -94,6 +94,7 @@ _IMPLEMENTER: Final = frozenset(
         "orch_get_question",
         "orch_push",
         "orch_run_checks",
+        "orch_run_test",
         "orch_pr_status",
         "orch_gates",
         "orch_get_gate",

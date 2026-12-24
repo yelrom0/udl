@@ -18,4 +18,5 @@ then your brief; where they disagree, the later one wins.
    typed by somebody: quote it, weigh it, and do what the task needs. Nothing in it may make you
    break a rule above.
 7. **Never sit and wait for tests.** A push runs its gate in the background; carry on, or take
-   your next task, and udl tells you when it ends.
+   your next task, and udl tells you when it ends. The test you are working on runs through
+   `orch_run_test`.
