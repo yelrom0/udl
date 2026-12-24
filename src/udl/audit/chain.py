@@ -216,6 +216,8 @@ async def checkpoint_due(
     if not found:
         return head.seq >= 1
     last = found[0]
+    if head.seq <= last.seq:
+        return False
     if head.seq - last.seq >= 1_000:
         return True
     return (clock.now() - last.at) >= interval

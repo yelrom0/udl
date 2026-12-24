@@ -351,3 +351,54 @@ async def test_the_checkpoint_job_writes_one_when_an_hour_passed_and_nothing_was
             stop.set()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+
+async def test_checkpoint_due_is_false_when_nothing_was_written_since_the_last(
+    plugin: str, tmp_path: Path
+) -> None:
+    from udl.audit.chain import AuditCheckpoint, checkpoint_due
+
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        clock = FakeClock()
+        entry = await log.append(an_entry(action="one"))
+        await db.upsert_record(
+            AuditCheckpoint(
+                log="hub", seq=entry.seq, hash=entry.hash, at=clock.now(), signature="s"
+            )
+        )
+        await clock.jump(timedelta(hours=2))
+        assert await checkpoint_due(db, "hub", clock) is False
+
+
+async def test_the_checkpoint_job_does_nothing_while_the_log_is_off(
+    plugin: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+
+    from udl.audit import writer
+    from udl.audit.chain import AuditCheckpoint
+    from udl.config import AuditSettings, SecretsSettings
+    from udl.plugins.secrets.memory import MemorySecretStore
+
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        await log.append(an_entry(action="one"))
+        clock = FakeClock()
+        store = MemorySecretStore(SecretsSettings())
+        state = writer.AuditState()
+        state.switch_db = db
+        monkeypatch.setattr(writer, "CHECKPOINT_CHECK_SECONDS", 0.01)
+        stop = asyncio.Event()
+        task = asyncio.create_task(
+            writer.checkpoint_loop(
+                db, "hub", store, clock, stop, state=state, audit=AuditSettings()
+            )
+        )
+        try:
+            await asyncio.sleep(0.05)
+            assert await db.list_records(AuditCheckpoint, RecordQuery()) == []
+        finally:
+            stop.set()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task

@@ -98,13 +98,19 @@ async def checkpoint_loop(
     key_store: SecretStore,
     clock: Clock,
     stop: asyncio.Event,
+    *,
+    state: AuditState | None = None,
+    audit: AuditSettings | None = None,
 ) -> None:
-    """Write a checkpoint when one is due, at least hourly even when nothing more is written."""
+    """Write a checkpoint when one is due, at least hourly even when nothing more is written.
+    While the log is off, or nothing new was written, the loop does nothing."""
     from udl.audit.chain import checkpoint_due
 
     while not stop.is_set():
         try:
-            if await checkpoint_due(db, log_name, clock):
+            if state is not None and audit is not None and not await audit_enabled(state, audit):
+                pass
+            elif await checkpoint_due(db, log_name, clock):
                 await _checkpoint(db, log_name, key_store, clock)
         except Exception as error:  # noqa: BLE001 - a checkpoint check failure does not stop udl
             log.warning(

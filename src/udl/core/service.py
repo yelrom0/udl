@@ -477,6 +477,8 @@ class UDLService:
                     self.audit_key_store or self.secrets,
                     self.clock,
                     self._checkpoint_stop,
+                    state=self.audit_state,
+                    audit=self.settings.audit,
                 )
             )
         try:

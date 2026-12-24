@@ -234,7 +234,13 @@ class WorkspaceServices:
             self._checkpoint_stop.clear()
             self._checkpoint_task = asyncio.create_task(
                 checkpoint_loop(
-                    self._hub, "hub", self._base_store(), self.clock, self._checkpoint_stop
+                    self._hub,
+                    "hub",
+                    self._base_store(),
+                    self.clock,
+                    self._checkpoint_stop,
+                    state=self.audit_state,
+                    audit=self.settings.audit,
                 )
             )
             self._connected = True
