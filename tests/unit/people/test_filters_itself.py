@@ -1,5 +1,5 @@
 """Generated check for 57.3's `filters_itself` operations: a caller limited to one feature
-sees nothing from another project or feature in any of them."""
+sees nothing from another project or another feature in the same project."""
 
 # System Imports
 import json
@@ -27,20 +27,26 @@ from udl.people.records import (
     UserStatus,
 )
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.agents import SessionState
+from udl.plugins.apps.orch.models import MergePolicy
+from udl.plugins.apps.orch.models import Principal as Actor
 from udl.plugins.apps.orch.records import (
     Agent,
     AgentRecords,
+    AgentSession,
     Feature,
     FeatureRecords,
     HumanAction,
+    Link,
+    OwnerKind,
     Project,
     ProjectRecords,
     Question,
     Task,
     TaskRecords,
 )
-from udl.plugins.apps.orch.models import MergePolicy
 from udl.plugins.registry import PluginRegistry
+from udl.plugins.runners.base import SessionRef
 
 FORBIDDEN = (
     "other",
@@ -50,6 +56,8 @@ FORBIDDEN = (
     "OtherQuestion",
     "OtherAction",
     "theirs",
+    "Hidden",
+    "hidden",
 )
 
 
@@ -84,18 +92,62 @@ async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, int]]:
         )
         features = FeatureRecords(records)
         await features.save_feature(Feature(project="udl", key="26", title="MineFeature"))
+        await features.save_feature(Feature(project="udl", key="27", title="HiddenFeature"))
         await features.save_feature(Feature(project="other", key="1", title="OtherFeature"))
         tasks = TaskRecords(records)
-        await tasks.save_task(Task(project="udl", feature="26", key="26.1", title="MineTask"))
+        mine = await tasks.save_task(
+            Task(project="udl", feature="26", key="26.1", title="MineTask")
+        )
+        await tasks.move(mine, "ready", by=Actor(kind="human", name="user:owner"))
+        hidden = await tasks.save_task(
+            Task(project="udl", feature="27", key="27.1", title="HiddenTask")
+        )
+        await tasks.move(hidden, "ready", by=Actor(kind="human", name="user:owner"))
         await tasks.save_task(Task(project="other", feature="1", key="1.1", title="OtherTask"))
-        await records.save(Question(project="other", key="1.2", title="OtherQuestion", task="1.1"))
-        await records.save(HumanAction(project="other", key="1.3", title="OtherAction", task="1.1"))
+        await records.save(
+            Link(
+                project="udl",
+                owner_kind=OwnerKind.TASK,
+                owner="26.1",
+                link_kind="pull",
+                url="https://github.com/yelrom0/udl/pull/1",
+            )
+        )
+        await records.save(
+            Link(
+                project="udl",
+                owner_kind=OwnerKind.TASK,
+                owner="27.1",
+                link_kind="pull",
+                url="https://github.com/yelrom0/udl/pull/2",
+            )
+        )
+        await records.save(Question(project="udl", key="Q-26", title="MineQuestion", task="26.1"))
+        await records.save(Question(project="udl", key="Q-27", title="HiddenQuestion", task="27.1"))
+        await records.save(Question(project="other", key="Q-1", title="OtherQuestion", task="1.1"))
+        await records.save(HumanAction(project="udl", key="A-26", title="MineAction", task="26.1"))
+        await records.save(
+            HumanAction(project="udl", key="A-27", title="HiddenAction", task="27.1")
+        )
+        await records.save(HumanAction(project="other", key="A-1", title="OtherAction", task="1.1"))
         agents = AgentRecords(records)
         await agents.save_agent(
             Agent(name="mine", title="MineAgent", runner="fake", projects=["udl"])
         )
         await agents.save_agent(
+            Agent(name="hidden", title="HiddenAgent", runner="fake", projects=["udl"])
+        )
+        await agents.save_agent(
             Agent(name="theirs", title="OtherAgent", runner="fake", projects=["other"])
+        )
+        await records.save(
+            AgentSession(
+                agent="hidden",
+                project="udl",
+                task="27.1",
+                ref=SessionRef(runner="fake", id="h1", cwd="/", host="local"),
+                state=SessionState.RUNNING,
+            )
         )
         user = await hub_db.upsert_record(
             User(handle="gina", display_name="Gina", status=UserStatus.ACTIVE)
@@ -139,7 +191,7 @@ async def test_every_filtering_operation_hides_what_the_caller_cannot_read(
         for op in _operations():
             request: dict[str, object] = {}
             if op.name == "orch_search":
-                request = {"query": "Other"}
+                request = {"query": "Task"}
             try:
                 answer = await one.call(op.name, request)
             except Exception as failure:  # noqa: BLE001 - a refusal is not a leak
@@ -149,6 +201,8 @@ async def test_every_filtering_operation_hides_what_the_caller_cannot_read(
             for word in FORBIDDEN:
                 if word in shown:
                     leaks.append(f"{op.name} showed {word!r}")
+            if "Mine" not in shown:
+                leaks.append(f"{op.name} showed nothing of feature 26")
         assert not leaks, "\n".join(leaks)
     finally:
         current_principal.reset(token)

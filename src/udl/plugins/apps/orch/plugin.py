@@ -546,10 +546,19 @@ class _Visibility:
     full: bool
     statements: tuple[Statement, ...]
     projects: frozenset[str]
+    read_filter: ResourceFilter | None = None
 
     def reads(self, project: str) -> bool:
         """Whether the caller may read `project` (`orch.read`)."""
         return self.full or project in self.projects
+
+    def reads_task(self, task: stored.Task) -> bool:
+        """Whether the caller may read `task` itself (not only its project)."""
+        return (
+            self.full
+            or self.read_filter is None
+            or self.read_filter.allows(_task_resource_of(task))
+        )
 
 
 async def _visibility_for(
@@ -575,7 +584,7 @@ async def _visibility_for(
         projects = await stored.ProjectRecords(AppRecords(service.db)).projects()
     read_filter = ResourceFilter(statements, "orch.read")
     visible = frozenset(one.name for one in projects if read_filter.may_see(f"project:{one.name}"))
-    return _Visibility(False, statements, visible)
+    return _Visibility(False, statements, visible, read_filter)
 
 
 async def _visible_projects_for(
@@ -1927,14 +1936,24 @@ class Orch(AppPlugin[OrchSettings]):
             found = [one for one in found if not one.projects or bool(visible & set(one.projects))]
         # (No usage line here: a list is polled, and the line costs a transcript read. `orch_usage`
         # is the operation for the whole list, and `orch_get_agent` fills the one agent's line.)
-        items = [await self._agent_info(one) for one in sorted(found, key=lambda one: one.name)]
+        session_projects: dict[str, str] = {}
+        hidden_names: set[str] = set()
         if not full:
-            session_projects: dict[str, str] = {}
             sessions = stored.SessionRecords(self.records)
             for one in found:
                 current = await sessions.current(one.name)
-                if current is not None:
-                    session_projects[one.name] = current.project
+                if current is None:
+                    continue
+                session_projects[one.name] = current.project
+                if current.task and visibility.reads(current.project):
+                    task = await stored.TaskRecords(self.records).task(
+                        current.project, current.task
+                    )
+                    if task is not None and not visibility.reads_task(task):
+                        hidden_names.add(one.name)
+            found = [one for one in found if one.name not in hidden_names]
+        items = [await self._agent_info(one) for one in sorted(found, key=lambda one: one.name)]
+        if not full:
             items = _redact_agent_list(
                 items,
                 visible=visible,
@@ -4312,6 +4331,15 @@ class Orch(AppPlugin[OrchSettings]):
             ):
                 continue
             current = await sessions.current(stored_agent.name)
+            if (
+                not visibility.full
+                and current is not None
+                and current.task
+                and visibility.reads(current.project)
+            ):
+                worked = await stored.TaskRecords(self.records).task(current.project, current.task)
+                if worked is not None and not visibility.reads_task(worked):
+                    continue
             agent = as_shape(agents_shape.Agent, stored_agent)
             task = current.task or None if current is not None else None
             if task is not None and current is not None and not visibility.reads(current.project):
