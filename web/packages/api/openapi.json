@@ -929,7 +929,7 @@
         "properties": {
           "member": {
             "$ref": "#/components/schemas/_GroupMemberInput",
-            "description": "The member to add: user:<handle> or agent:<name>.",
+            "description": "The member to add: `user:<handle>` or `agent:<name>`.",
             "x-udl-ui": {
               "label": "Member",
               "placeholder": "user:alice"
@@ -6649,7 +6649,7 @@
             "description": "Who manages it: people or provider:<name>."
           },
           "members": {
-            "description": "Its members: user:<handle> or agent:<name>.",
+            "description": "Its members: `user:<handle>` or `agent:<name>`.",
             "items": {
               "$ref": "#/components/schemas/GroupMemberName"
             },
@@ -23645,7 +23645,7 @@
     },
     "/groups/{name}/members": {
       "post": {
-        "description": "Add a person (user:<handle>) or agent (agent:<name>) to a group.",
+        "description": "Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group.",
         "operationId": "add_to_group",
         "parameters": [
           {
@@ -23746,7 +23746,7 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "Add a person (user:<handle>) or agent (agent:<name>) to a group.",
+        "summary": "Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group.",
         "tags": [
           "udl"
         ]
@@ -23768,13 +23768,13 @@
             }
           },
           {
-            "description": "The member to remove: user:<handle> or agent:<name>.",
+            "description": "The member to remove: `user:<handle>` or `agent:<name>`.",
             "in": "path",
             "name": "member",
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/_GroupMemberInput",
-              "description": "The member to remove: user:<handle> or agent:<name>."
+              "description": "The member to remove: `user:<handle>` or `agent:<name>`."
             }
           }
         ],
