@@ -74,13 +74,8 @@ are on this hub.
 
 By default, too many wrong tries lock an account for fifteen minutes (ten failures) or a client
 address for fifteen minutes (100 failures); a restart clears the counts. A hub admin can see the locks and
-clear one:
-
-```sh
-udl users locks
-udl users unlock --user bob
-udl users unlock --address 192.0.2.10
-```
+clear one on the **Hub** page, or from a logged-in hub (`udl --hub <name> users locks`,
+`udl --hub <name> users unlock --user bob`, `udl --hub <name> users unlock --address 192.0.2.10`).
 
 If somebody has forgotten their password, lost their authenticator app and has no recovery code,
 send them a new sign-in link:
@@ -133,21 +128,18 @@ A personal access token lets a script or a program act as the person who made it
 List and revoke them from the page, or from the hub's machine:
 
 ```sh
-udl tokens create "laptop" --scope read --workspaces default
+udl tokens create "laptop" --scope read --workspaces default --user bob
 udl tokens rm <token-id>
 ```
 
 A connected program (an MCP client or another OAuth application) is listed under **Account →
-Connected programs** with what it may do and where. Disconnect one there, or with:
+Connected programs** with what it may do and where. Disconnect one there.
 
-```sh
-udl oauth revoke-grant <grant-id>
-```
-
-Personal tokens and connected programs are managed in the browser, on the hub's own pages and on
-every workspace and project page. Accounts and credentials — password, second factor, recovery
-codes and passkeys — are managed only in the browser too, never through the CLI or MCP. A hub
-admin can reset somebody's sign-in, but cannot set their password or add a passkey for them.
+People make and revoke their tokens and disconnect programs on the **Account** page. On the hub's
+own machine, the CLI can make and revoke a person's tokens for them; no token, program or agent
+can manage tokens or disconnect programs. Accounts and credentials — password, second factor,
+recovery codes and passkeys — are managed only in the browser, never through the CLI or MCP. A
+hub admin can reset somebody's sign-in, but cannot set their password or add a passkey for them.
 
 ## Agents
 

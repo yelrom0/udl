@@ -15,12 +15,14 @@ plugin someone writes) is left to its page's prose.
 """
 
 # System Imports
+import asyncio
 import re
 import shlex
 import tomllib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Final
+from uuid import UUID
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -382,6 +384,69 @@ def test_every_link_in_the_people_guide_leads_somewhere() -> None:
             if anchor not in anchors:
                 problems.append(f"{target}: no such heading in {path.name}")
     assert not problems, "\n".join(problems)
+
+
+def test_every_command_in_the_people_guide_runs(tmp_path: Path) -> None:
+    """Each command in the guide's code blocks runs against a hub in a temporary folder."""
+    from typer.testing import CliRunner
+
+    from udl.hub.records import Workspace
+    from udl.hub.services import WorkspaceServices
+    from udl.interfaces.cli.app import app as cli_app
+    from udl.people.records import Membership, Role, User, UserStatus
+    from udl.people.tokens import AccessTokens
+
+    async def seed(config: Path) -> UUID:
+        services = WorkspaceServices(Settings.load(config))
+        await services.hub.connect()
+        try:
+            await services.hub.upsert_record(Workspace(name="default"))
+            await services.hub.upsert_record(
+                User(handle="bob", email="bob.old@example.com", status=UserStatus.ACTIVE)
+            )
+            await services.hub.upsert_record(
+                Membership(user="bob", workspace="default", role=Role.MEMBER)
+            )
+            issued = await AccessTokens(services.hub, clock=services.clock).issue(
+                "bob", "old", scopes=["read"], workspaces=["default"]
+            )
+            return issued.access_token.id
+        finally:
+            await services.hub.close()
+
+    def hub(name: str) -> tuple[Path, UUID]:
+        folder = tmp_path / name
+        folder.mkdir()
+        config = folder / "config.toml"
+        config.write_text(
+            "[hub]\n"
+            "enabled = true\n"
+            'public_url = "https://hub.example"\n'
+            f'workspace_db = "sqlite:///{folder / "workspaces" / "{workspace}.db"}"\n'
+            "[[hub.db]]\n"
+            'name = "hub"\n'
+            'plugin = "sqlite"\n'
+            f'url = "sqlite:///{folder / "hub.db"}"\n'
+            "primary = true\n"
+        )
+        return config, asyncio.run(seed(config))
+
+    runner = CliRunner()
+    ran = 0
+    for _, body in _blocks(PEOPLE):
+        joined = body.replace("\\\n", " ")
+        for found in COMMAND.finditer(joined):
+            tokens = shlex.split(COMMENT.sub("", found["rest"]))
+            config, token_id = hub(f"cmd-{ran}")
+            tokens = [str(token_id) if word == "<token-id>" else word for word in tokens]
+            result = runner.invoke(
+                cli_app,
+                ["--config", str(config), *tokens],
+                env={"COLUMNS": "200"},
+            )
+            assert result.exit_code == 0, f"`udl {' '.join(tokens)}`: {result.output}"
+            ran += 1
+    assert ran >= 10
 
 
 # ---------------------------------------------------------------------------------------------
