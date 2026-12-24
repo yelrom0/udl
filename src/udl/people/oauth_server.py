@@ -28,7 +28,7 @@ from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, Unauthorized
 from udl.hub.config import OAuthRegistration
-from udl.hub.records import WorkspaceName
+from udl.hub.records import Workspace, WorkspaceName, WorkspaceStatus
 from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import (
     OAUTH_ACCESS_PREFIX,
@@ -1494,6 +1494,25 @@ class OAuthServer:
         if pending.granted_scopes is None:
             raise OAuthError("expired_token", "This device code was already used")
         pending.issued = True
+        user = (
+            await self._hub.get_record(User, pending.user_id)
+            if pending.user_id is not None
+            else None
+        )
+        workspaces = await self._hub.list_records(
+            Workspace, RecordQuery(where={"name": pending.workspace}, limit=1)
+        )
+        if (
+            user is None
+            or user.status is not UserStatus.ACTIVE
+            or await self._membership(user, pending.workspace) is None
+            or not workspaces
+            or workspaces[0].status is not WorkspaceStatus.ACTIVE
+        ):
+            raise OAuthError(
+                "access_denied",
+                "The person is no longer an active member of that workspace",
+            )
         self._devices.pop(digest, None)
         self._device_codes.pop(pending.user_code, None)
         self._remember_expired_device(digest)

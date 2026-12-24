@@ -901,11 +901,139 @@ async def test_import_workspace_forgets_leftovers_and_a_failed_import_forgets_to
         missing_only, missing_two = await _write_leftovers(db, hub.clock, "missing")
         with pytest.raises(DoesNotExist):
             await ops.import_workspace(ImportWorkspaceRequest(file=missing, name="missing"))
-        await _assert_leftovers_gone(db, "missing")
-        assert await db.get_record(AccessToken, missing_only) is None
-        kept_missing = await db.get_record(AccessToken, missing_two)
-        assert kept_missing is not None
-        assert kept_missing.workspaces == ["a"]
+        assert await db.list_records(Membership, RecordQuery(where={"workspace": "missing"})) != []
+        assert await db.list_records(Invite, RecordQuery(where={"workspace": "missing"})) != []
+        assert await db.get_record(AccessToken, missing_only) is not None
+        assert await db.get_record(AccessToken, missing_two) is not None
+
+
+async def test_create_workspace_cleans_up_when_forget_fails_and_resume_does_not_wake_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        db = services.hub
+        await _write_leftovers(db, hub.clock, "reused")
+        real_delete = db.delete_record
+
+        async def fail_delete(kind: Any, record_id: UUID) -> bool:
+            if kind is Membership:
+                raise DatabaseError("hub write failed during forget")
+            return await real_delete(kind, record_id)
+
+        monkeypatch.setattr(db, "delete_record", fail_delete)
+        steps: list[str] = []
+        real_drop_secrets = ops._drop_secrets  # pyright: ignore[reportPrivateUsage]
+        real_drop_databases = ops._drop_databases  # pyright: ignore[reportPrivateUsage]
+
+        async def spy_drop_secrets(name: str) -> None:
+            steps.append("secrets")
+            await real_drop_secrets(name)
+
+        async def spy_drop_databases(workspace: Workspace) -> None:
+            steps.append("databases")
+            await real_drop_databases(workspace)
+
+        monkeypatch.setattr(ops, "_drop_secrets", spy_drop_secrets)
+        monkeypatch.setattr(ops, "_drop_databases", spy_drop_databases)
+        with pytest.raises(DatabaseError, match="hub write failed during forget"):
+            await ops.create_workspace(CreateWorkspaceRequest(name="reused", title="Reused"))
+        assert steps == ["secrets", "databases"]
+        found = await db.list_records(Workspace, RecordQuery(where={"name": "reused"}, limit=1))
+        assert found
+        assert found[0].status is WorkspaceStatus.DELETING
+        with pytest.raises(NotAllowed):
+            await ops.resume_workspace(WorkspaceRequest(name="reused"))
+        monkeypatch.setattr(db, "delete_record", real_delete)
+        await ops.delete_workspace(DeleteWorkspaceRequest(name="reused", confirm="reused"))
+        assert await db.list_records(Workspace, RecordQuery(where={"name": "reused"})) == []
+
+
+async def test_import_workspace_cleans_up_when_forget_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    file = tmp_path / "export.db"
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        db = services.hub
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        await _write_leftovers(db, hub.clock, "copy")
+        real_delete = db.delete_record
+
+        async def fail_delete(kind: Any, record_id: UUID) -> bool:
+            if kind is Membership:
+                raise DatabaseError("hub write failed during forget")
+            return await real_delete(kind, record_id)
+
+        monkeypatch.setattr(db, "delete_record", fail_delete)
+        steps: list[str] = []
+        real_drop_secrets = ops._drop_secrets  # pyright: ignore[reportPrivateUsage]
+        real_drop_databases = ops._drop_databases  # pyright: ignore[reportPrivateUsage]
+
+        async def spy_drop_secrets(name: str) -> None:
+            steps.append("secrets")
+            await real_drop_secrets(name)
+
+        async def spy_drop_databases(workspace: Workspace) -> None:
+            steps.append("databases")
+            await real_drop_databases(workspace)
+
+        monkeypatch.setattr(ops, "_drop_secrets", spy_drop_secrets)
+        monkeypatch.setattr(ops, "_drop_databases", spy_drop_databases)
+        with pytest.raises(DatabaseError, match="hub write failed during forget"):
+            await ops.import_workspace(ImportWorkspaceRequest(file=file, name="copy"))
+        assert steps == ["secrets", "databases"]
+        found = await db.list_records(Workspace, RecordQuery(where={"name": "copy"}, limit=1))
+        assert found
+        assert found[0].status is WorkspaceStatus.DELETING
+        monkeypatch.setattr(db, "delete_record", real_delete)
+        await ops.delete_workspace(DeleteWorkspaceRequest(name="copy", confirm="copy"))
+        assert await db.list_records(Workspace, RecordQuery(where={"name": "copy"})) == []
+
+
+async def test_an_import_failure_before_storing_leaves_a_new_workspace_of_that_name_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"this is not a sqlite database")
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        db = services.hub
+        await db.upsert_record(
+            User(
+                handle="late-owner",
+                display_name="Late Owner",
+                email="late@example.com",
+                status=UserStatus.ACTIVE,
+                default_workspace="late",
+            )
+        )
+        original = ops._shares_the_hubs_database  # pyright: ignore[reportPrivateUsage]
+
+        async def racing_shares(workspace: Workspace) -> bool:
+            shared = await original(workspace)
+            await db.upsert_record(Workspace(name="late", title="Someone else's"))
+            await db.upsert_record(Membership(user="late-owner", workspace="late", role=Role.OWNER))
+            return shared or True
+
+        monkeypatch.setattr(ops, "_shares_the_hubs_database", racing_shares)
+        with pytest.raises(NotAllowed):
+            await ops.import_workspace(ImportWorkspaceRequest(file=bad, name="late"))
+        found = await db.list_records(Workspace, RecordQuery(where={"name": "late"}, limit=1))
+        assert found
+        assert found[0].title == "Someone else's"
+        assert found[0].status is WorkspaceStatus.ACTIVE
+        assert await db.list_records(Membership, RecordQuery(where={"workspace": "late"})) != []
+        owner = next(
+            one for one in await db.list_records(User, RecordQuery()) if one.handle == "late-owner"
+        )
+        assert owner.default_workspace == "late"
 
 
 async def test_workspace_operations_clear_the_given_oauth_server_memory(tmp_path: Path) -> None:
