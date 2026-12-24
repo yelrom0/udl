@@ -103,10 +103,10 @@ async def guarded_stream[T](
     next_task: asyncio.Task[T] | None = None
     try:
         loop = asyncio.get_running_loop()
+        next_task = asyncio.create_task(next_item())
         if not await allowed():
             return
         deadline = loop.time() + STREAM_RECHECK_SECONDS
-        next_task = asyncio.create_task(next_item())
         while True:
             other_done, recheck = await wait_for_access(watcher, deadline, next_task)
             if recheck:
