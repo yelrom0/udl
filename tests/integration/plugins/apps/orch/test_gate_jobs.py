@@ -895,6 +895,7 @@ async def test_secrets_in_gate_output_and_stop_reason_are_masked(
     job = await _ended(service, queued.job, (GateState.FAILED,))
     assert secret not in job.output
     assert "***" in job.output
+    assert job.exit_code == 3
     info = await service.call("orch_get_gate", {"job": str(job.id)})
     assert secret not in getattr(info, "output", "")
     # A masked stop reason in the CLI branch too.
