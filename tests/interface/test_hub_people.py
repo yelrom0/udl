@@ -2251,3 +2251,41 @@ async def test_nobody_but_an_owner_may_bring_a_deny_to_an_owner(hub: Hub) -> Non
             assert rule.status_code == 403, rule.text
         finally:
             c.headers["X-API-Key"] = key
+
+
+async def test_a_removed_member_does_not_get_their_old_bindings_back(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (
+            await client.put(
+                "/roles/merger",
+                json={
+                    "statements": [
+                        {
+                            "effect": "allow",
+                            "permissions": ["decide.merge"],
+                            "resources": ["workspace"],
+                        }
+                    ]
+                },
+                headers=a,
+            )
+        ).status_code == 200
+        assert (
+            await client.post(
+                "/bindings",
+                json={"subject": "user:bob", "role": "merger", "resource": "workspace"},
+                headers=a,
+            )
+        ).status_code == 200
+        assert (
+            await client.delete("/hub/members/bob", params={"workspace": "a"}, headers=a)
+        ).status_code == 200
+        assert (
+            await client.put(
+                "/hub/members/bob", json={"workspace": "a", "role": "guest"}, headers=a
+            )
+        ).status_code == 200
+        bindings = await client.get("/bindings", params={"subject": "user:bob"}, headers=a)
+        assert bindings.status_code == 200, bindings.text
+        assert bindings.json()["bindings"] == []

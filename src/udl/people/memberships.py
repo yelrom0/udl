@@ -17,7 +17,15 @@ from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
 from udl.hub.records import WorkspaceName
-from udl.people.records import Membership, Role, User, UserHandle, UserStatus
+from udl.people.records import (
+    AccessRule,
+    Membership,
+    Role,
+    RoleBinding,
+    User,
+    UserHandle,
+    UserStatus,
+)
 
 LAST_OWNER = "A workspace must keep at least one owner"
 """What removing or demoting a workspace's only owner says."""
@@ -121,10 +129,23 @@ class Memberships:
             if removing_owner:
                 await self._keep_owner(workspace)
             await self._on_removed(user, workspace)
+            await self._drop_person_access(user, workspace)
             removed = await self._hub.delete_record(Membership, existing.id)
             if removed and removing_owner:
                 await self._ensure_owner(workspace, existing)
             return removed
+
+    async def _drop_person_access(self, user: UserHandle, workspace: WorkspaceName) -> None:
+        """Take away a departing member's own bindings and access rules in the workspace."""
+        subject = f"user:{user}"
+        for binding in await self._hub.list_records(
+            RoleBinding, RecordQuery(where={"workspace": workspace, "subject": subject})
+        ):
+            await self._hub.delete_record(RoleBinding, binding.id)
+        for rule in await self._hub.list_records(
+            AccessRule, RecordQuery(where={"workspace": workspace, "subject": subject})
+        ):
+            await self._hub.delete_record(AccessRule, rule.id)
 
     async def _owners(self, workspace: WorkspaceName) -> list[Membership]:
         return await active_owners(self._hub, workspace)
