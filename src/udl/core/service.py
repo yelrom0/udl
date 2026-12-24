@@ -2148,7 +2148,7 @@ class UDLService:
         api=APISpec(method="POST", path="/groups/{name}/members"),
     )
     async def add_to_group(self, request: AddToGroupRequest) -> GroupMember:
-        """Add a person (user:<handle>) or agent (agent:<name>) to a group."""
+        """Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group."""
         who = current_principal.get()
         added_by = who.name if who is not None else ""
         return await self.groups().add(request.name, request.member, added_by=added_by)

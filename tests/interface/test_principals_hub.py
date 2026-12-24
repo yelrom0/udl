@@ -262,6 +262,8 @@ def filled_path(path: str) -> str:
             return "default"
         if name == "user":
             return "xx"
+        if name == "member":
+            return "user:xx"
         if name in uuid_like:
             return "00000000-0000-0000-0000-000000000001"
         return "x"
@@ -273,6 +275,7 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("DELETE", "/hub/workspaces/{name}"): {"params": {"confirm": "x"}},
     ("POST", "/accounts"): {"json": {"integration": "gmail", "name": "work"}},
     ("POST", "/chains/import"): {"json": {"yaml": ""}},
+    ("POST", "/groups/{name}/members"): {"json": {"member": "user:xx"}},
     ("POST", "/chains/suggest"): {"json": {"url": "https://example.com"}},
     ("POST", "/chains/test"): {"json": {"url": "https://example.com", "chain": "video@src"}},
     ("POST", "/databases/sync"): {"json": {"source": "a", "targets": ["b"]}},

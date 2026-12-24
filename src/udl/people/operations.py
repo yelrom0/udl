@@ -548,7 +548,7 @@ class GroupSummary(_Frozen):
     description: str = Field(default="", description="What it is for.")
     managed_by: GroupProvider = Field(description="Who manages it: people or provider:<name>.")
     members: list[GroupMemberName] = Field(
-        default_factory=list, description="Its members: user:<handle> or agent:<name>."
+        default_factory=list, description="Its members: `user:<handle>` or `agent:<name>`."
     )
 
 
@@ -606,7 +606,7 @@ class AddToGroupRequest(_Frozen):
         description="The group's name.", json_schema_extra=ui_field(label="Group")
     )
     member: _GroupMemberInput = Field(
-        description="The member to add: user:<handle> or agent:<name>.",
+        description="The member to add: `user:<handle>` or `agent:<name>`.",
         json_schema_extra=ui_field(label="Member", placeholder="user:alice"),
     )
 
@@ -618,7 +618,7 @@ class RemoveFromGroupRequest(_Frozen):
         description="The group's name.", json_schema_extra=ui_field(label="Group")
     )
     member: _GroupMemberInput = Field(
-        description="The member to remove: user:<handle> or agent:<name>.",
+        description="The member to remove: `user:<handle>` or `agent:<name>`.",
         json_schema_extra=ui_field(label="Member", placeholder="user:alice"),
     )
 

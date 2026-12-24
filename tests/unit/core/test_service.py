@@ -241,6 +241,12 @@ def test_the_operations_are_the_feature_matrix_s() -> None:
         "pair_browser",
         "list_browsers",
         "forget_browser",
+        "list_groups",
+        "get_group",
+        "set_group",
+        "delete_group",
+        "add_to_group",
+        "remove_from_group",
     }
 
 

@@ -79,6 +79,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
         {"DoesNotExist"},
         "names one fetched page; other records' requests name none",
     ),
+    "get_group": (
+        {"DoesNotExist"},
+        "names one group; workspace b has none",
+    ),
     "get_plugin_settings": (
         {"DoesNotExist"},
         "names one plugin with settings; other records' requests name none",
@@ -153,6 +157,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
     "delete_ai_provider": (
         {"DoesNotExist"},
         "workspace b has no such AI provider to delete",
+    ),
+    "delete_group": (
+        {"DoesNotExist"},
+        "names one group; workspace b has none",
     ),
     "delete_cookies": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "delete_host": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
