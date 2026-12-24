@@ -8,6 +8,7 @@ import { onNavigate, routerNavigation } from "../plugins/navigation";
 import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/shell";
 import { BASE } from "../router";
 import { safeNext } from "../routes/login";
+import { landing } from "./landing";
 import { routeTree } from "../routeTree.gen";
 import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { setGenerated } from "../stores/generated";
@@ -4759,6 +4760,14 @@ describe("returning to a next page after signing in", () => {
 			expect(router.state.location.pathname).toBe("/account");
 		});
 		expect(assign).not.toHaveBeenCalled();
+	});
+
+	it("goes to a next page without asking for plugins, pages or preferences first", async () => {
+		const calls = serve(() => answer(200, EMPTY));
+
+		await expect(landing("/account")).resolves.toBe("/account");
+
+		expect(calls).toEqual([]);
 	});
 
 	it("ignores a next page outside the shell and lands where the person may read", async () => {
