@@ -7,11 +7,13 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
+	type AccessNoticeInfo,
 	type Account,
 	changePassword,
 	confirmTotp,
 	createToken,
 	endOtherSessions,
+	getAccessNotices,
 	getAccount,
 	getOAuthGrants,
 	type OAuthGrantInfo,
@@ -183,6 +185,7 @@ function AccountPage() {
 				</p>
 			)}
 			{notice === null ? null : <output className="alert alert-success text-sm">{notice}</output>}
+			<NoticesSection />
 			<Card title="You">
 				<p className="text-lg font-semibold break-words">
 					{account.user.display_name || account.user.handle}{" "}
@@ -503,6 +506,116 @@ function PasskeysSection({
 					Add a passkey
 				</button>
 			</div>
+		</Card>
+	);
+}
+
+const NOTICE_WORDS: Record<string, string> = {
+	passkey_added: "A passkey was added",
+	passkey_removed: "A passkey was removed",
+	sign_in_reset: "Your sign-in was reset",
+	member_added: "You were added to a workspace",
+	role_changed: "Your role in a workspace changed",
+	member_removed: "You were removed from a workspace",
+	hub_admin_given: "You were made a hub admin",
+	hub_admin_taken: "Your hub admin rights were taken away",
+};
+
+function noticeWords(notice: AccessNoticeInfo): string {
+	const words = NOTICE_WORDS[notice.what] ?? notice.what;
+	return notice.workspace === null ? words : `${words}: ${notice.workspace}`;
+}
+
+function NoticesSection() {
+	const viewer = usePeople((people) => people.viewer);
+	const [notices, setNotices] = useState<AccessNoticeInfo[] | null>(null);
+	const [problem, setProblem] = useState<string | null>(null);
+	const [notice, setNotice] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+
+	const load = useCallback(async () => {
+		try {
+			const found = await getAccessNotices();
+			setNotices([...found.notices]);
+			setProblem(null);
+			usePeople.setState({ unseenNotices: found.unseen });
+		} catch (error) {
+			setProblem(said(error));
+		}
+	}, []);
+
+	useEffect(() => {
+		if (viewer === "person") {
+			void load();
+		}
+	}, [viewer, load]);
+
+	const markSeen = () => {
+		setBusy(true);
+		setProblem(null);
+		setNotice(null);
+		void (async () => {
+			try {
+				const marked = await usePeople.getState().markNoticesSeen();
+				await load();
+				setNotice(marked === 1 ? "1 change marked as seen." : `${marked} changes marked as seen.`);
+			} catch (error) {
+				setProblem(said(error));
+			} finally {
+				setBusy(false);
+			}
+		})();
+	};
+
+	const unseen = notices?.filter((one) => !one.seen).length ?? 0;
+
+	return (
+		<Card title="Changes by others">
+			{problem === null ? null : (
+				<p role="alert" className="alert alert-error text-sm">
+					{problem}
+				</p>
+			)}
+			{notice === null ? null : <output className="alert alert-success text-sm">{notice}</output>}
+			{notices === null ? (
+				problem === null ? (
+					<output className="text-sm opacity-75">Loading changes…</output>
+				) : (
+					<button type="button" className="btn btn-sm" onClick={() => void load()}>
+						Try again
+					</button>
+				)
+			) : notices.length === 0 ? (
+				<p className="text-sm opacity-75">No changes by others yet.</p>
+			) : (
+				<>
+					<ul className="space-y-2" aria-label="Changes by others">
+						{notices.map((one) => (
+							<li
+								key={one.id}
+								className="rounded-box bg-base-200 p-3 text-sm"
+								aria-label={`${noticeWords(one)}, by ${one.by}, ${whenDate(one.at)}${one.seen ? "" : ", unseen"}`}
+							>
+								<p className="font-medium break-words">{noticeWords(one)}</p>
+								<p className="text-xs opacity-70">
+									By {one.by} · {whenDate(one.at)}
+									{one.seen ? "" : " · unseen"}
+								</p>
+							</li>
+						))}
+					</ul>
+					{unseen > 0 ? (
+						<button
+							type="button"
+							className="btn btn-sm btn-primary self-start"
+							disabled={busy}
+							onClick={markSeen}
+						>
+							Mark as seen
+						</button>
+					) : null}
+				</>
+			)}
 		</Card>
 	);
 }

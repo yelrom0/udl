@@ -62,7 +62,15 @@ from udl.errors import (
     SecretStoreError,
     Unauthorized,
 )
-from udl.people.records import PasskeyCredential, PasswordCredential, User, UserHandle, UserStatus
+from udl.people.notices import make_access_notice, record_access_notice
+from udl.people.records import (
+    AccessNoticeKind,
+    PasskeyCredential,
+    PasswordCredential,
+    User,
+    UserHandle,
+    UserStatus,
+)
 from udl.plugins.secrets.base import SecretRef, SecretStore
 
 CHALLENGE_LIFETIME: Final = timedelta(minutes=5)
@@ -446,7 +454,17 @@ class Passkeys:
             name=name,
             rp_id=self.rp_id,
         )
-        return await self._hub.upsert_record(record)
+        notice = make_access_notice(
+            user=user,
+            user_id=found.id,
+            what=AccessNoticeKind.PASSKEY_ADDED,
+            at=self._clock.now(),
+        )
+        stored = await self._hub.upsert_records([record, *([notice] if notice is not None else [])])
+        created = stored[0]
+        if not isinstance(created, PasskeyCredential):
+            raise RuntimeError("the created record is not a passkey")
+        return created
 
     async def invitation_registration_options(
         self,
@@ -709,4 +727,16 @@ class Passkeys:
                     "have no password",
                     hint="Add another passkey or a password before removing this one.",
                 )
-            return await self._hub.delete_record(PasskeyCredential, record.id)
+            removed = await self._hub.delete_record(PasskeyCredential, record.id)
+            if removed:
+                try:
+                    await record_access_notice(
+                        self._hub,
+                        user=user,
+                        user_id=owner.id,
+                        what=AccessNoticeKind.PASSKEY_REMOVED,
+                        at=self._clock.now(),
+                    )
+                except Exception:
+                    log.exception("Writing an access notice for %r failed", user)
+            return removed
