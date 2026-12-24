@@ -969,3 +969,89 @@ async def test_the_secret_store_is_read_once_for_a_short_time_and_forgotten_on_c
     finally:
         current_principal.reset(token)
         await service.close()
+
+
+async def test_mcp_connected_cleans_masks_and_cuts_the_clients_words(tmp_path: Path) -> None:
+    from pydantic import SecretStr
+
+    from support.interfaces import Harness
+    from udl.audit.redact import MASK
+    from udl.audit.writer import audit_mcp_connected
+    from udl.core.operations import Caller
+    from udl.people.principals import Principal, PrincipalKind
+    from udl.plugins.secrets.base import SecretRef
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    await service.secrets.set(SecretRef("test/secret"), SecretStr("supersecret"))
+    try:
+        who = Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+        await audit_mcp_connected(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            who=who,
+            client={
+                "name": "bad\ud800name",
+                "version": 1.5,
+                "token": "ghp_" + "a" * 30,
+                "secret": "supersecret",
+                "long": "x" * 5000,
+            },
+            secret_store=service.secrets,
+        )
+        entries = [
+            one
+            for one in await AuditLog(service.db, "hub").entries()
+            if one.action == "mcp.connected"
+        ]
+        assert len(entries) == 1
+        request = entries[0].request
+        assert request["name"] == "bad?name"
+        assert request["version"] == "1.5"
+        assert request["token"] == MASK
+        assert request["secret"] == MASK
+        assert isinstance(request["long"], dict)
+        assert request["long"]["length"] == 5000
+    finally:
+        await service.close()
+
+
+async def test_an_mcp_connected_entry_that_cannot_be_written_goes_to_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.interfaces import Harness
+    from udl.audit.writer import audit_mcp_connected
+    from udl.core.operations import Caller
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+
+    async def failing(*_args: object, **_kwargs: object) -> object:
+        raise DatabaseError("the database is down")
+
+    monkeypatch.setattr("udl.audit.writer.store_content", failing)
+    try:
+        who = Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+        await audit_mcp_connected(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            who=who,
+            client={"name": "test", "version": 1.5},
+            secret_store=service.secrets,
+        )
+        assert service.audit_state.blocked
+        assert len(service.audit_state.pending) == 1
+        assert service.audit_state.pending_contents
+    finally:
+        await service.close()

@@ -25,7 +25,7 @@ import logging
 import math
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, Final, cast
+from typing import Annotated, Final, TypeIs
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
@@ -35,7 +35,6 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import JsonValue
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -463,6 +462,10 @@ class McpWorkspace:
             current_workspace.reset(chosen)
 
 
+def _is_object_dict(value: object) -> TypeIs[dict[object, object]]:
+    return isinstance(value, dict)
+
+
 class McpConnect:
     """Writes an audit entry `mcp.connected` when an MCP client initializes a session, with
     the name and version it calls itself."""
@@ -505,23 +508,17 @@ class McpConnect:
             loaded: object = json.loads(body)
         except ValueError, UnicodeDecodeError:
             return
-        if not isinstance(loaded, dict):
+        if not _is_object_dict(loaded) or loaded.get("method") != "initialize":
             return
-        data = cast(dict[str, object], loaded)
-        if data.get("method") != "initialize":
-            return
-        params = data.get("params")
-        info: object = None
-        if isinstance(params, dict):
-            info = cast(dict[str, object], params).get("clientInfo")
-        client: dict[str, JsonValue] = {}
-        if isinstance(info, dict):
-            info = cast(dict[str, object], info)
-            client = {
-                str(key): value
-                for key, value in info.items()
-                if isinstance(value, (str, int, float, bool)) or value is None
-            }
+        params = loaded.get("params")
+        info: object = params.get("clientInfo") if _is_object_dict(params) else None
+        client: dict[str, object] = {}
+        if _is_object_dict(info):
+            for key, value in info.items():
+                if isinstance(key, str) and (
+                    isinstance(value, (str, int, float, bool)) or value is None
+                ):
+                    client[key] = value
         from udl.audit.writer import audit_enabled, audit_mcp_connected
 
         service = await self.service_for()
@@ -535,6 +532,7 @@ class McpConnect:
             clock=service.clock,
             who=current_principal.get(),
             client=client,
+            secret_store=service.secrets,
         )
 
 

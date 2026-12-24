@@ -29,7 +29,7 @@ from udl.audit.models import (
     AuditVia,
     DecidedBy,
 )
-from udl.audit.redact import clean_text, mask_json, mask_secrets, redact
+from udl.audit.redact import clean_text, mask_json, mask_secrets, redact, redact_object
 from udl.audit.who import decided_by
 from udl.clock import Clock
 from udl.config import AuditSettings
@@ -513,18 +513,18 @@ async def audit_mcp_connected(
     enabled: bool,
     clock: Clock,
     who: Principal | None,
-    client: dict[str, JsonValue],
+    client: Mapping[str, object],
+    secret_store: SecretStore | None = None,
 ) -> None:
     """Record an MCP client connecting (its `initialize`), with what it called itself."""
     if not enabled:
         return
-    from udl.audit.contents import store_content
-
+    secret_values = await _secret_values(secret_store) if secret_store is not None else []
+    recorded = redact_object(client, max_field=audit.max_field, secrets=secret_values)
+    answered_raw: JsonValue = {"connected": True}
     via = _audit_via(who, current_caller.get())
     at = clock.now()
     retention = audit.retention
-    asked = await store_content(db, log_name, client)
-    answered = await store_content(db, log_name, {"connected": True})
     entry = AuditEntry(
         log=log_name,
         at=at,
@@ -532,16 +532,34 @@ async def audit_mcp_connected(
         on_behalf_of=_on_behalf_of(who),
         via=via,
         credential=who.credential if who is not None else None,
-        origin=_origin(who),
+        origin=_origin(who, secret_values),
         action="mcp.connected",
-        request=client,
+        request=recorded,
         outcome=AuditOutcome.OK,
         by=decided_by(who, via),
-        asked=asked.digest,
-        answered=answered.digest,
+        asked=content_digest(recorded),
+        answered=content_digest(answered_raw),
         keep_until=None if retention is None else at + retention,
     )
-    await _append_shielded(db, log_name, entry)
+    for attempt in range(2):
+        try:
+            await store_content(db, log_name, recorded)
+            await store_content(db, log_name, answered_raw)
+            await _append_shielded(db, log_name, entry)
+            return
+        except Exception as audit_error:  # noqa: BLE001 - the answer has already gone
+            if attempt == 0:
+                continue
+            log.error(
+                "Could not write the audit entry for mcp.connected by %s at %s: %s",
+                entry.actor,
+                entry.at.isoformat(),
+                audit_error,
+            )
+            state.blocked = str(audit_error)
+            state.pending_contents.append((log_name, recorded))
+            state.pending_contents.append((log_name, answered_raw))
+            state.pending.append(entry)
 
 
 def _config_entry(log_name: str, *, action: str, clock: Clock, audit: AuditSettings) -> AuditEntry:

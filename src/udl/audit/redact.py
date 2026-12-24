@@ -3,7 +3,7 @@
 # System Imports
 import hashlib
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final, TypeIs
 
@@ -130,6 +130,19 @@ def _value(value: object, *, max_field: int, secrets: Sequence[str] = ()) -> Jso
             for key, one in value.items()
         }
     return str(value)
+
+
+def redact_object(
+    value: Mapping[str, object], *, max_field: int = 4096, secrets: Sequence[str] = ()
+) -> dict[str, JsonValue]:
+    """An object of plain values as an audit entry keeps it: keys and strings cleaned and
+    secrets masked, long strings hashed, floats as strings."""
+    out: dict[str, JsonValue] = {}
+    for key, item in value.items():
+        out[mask_secrets(clean_text(str(key)), secrets)] = _value(
+            item, max_field=max_field, secrets=secrets
+        )
+    return out
 
 
 def _model(

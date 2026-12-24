@@ -403,3 +403,56 @@ async def test_an_mcp_client_connecting_listing_tools_and_calling_a_tool_is_reco
         }
         answered = await load_content(service.db, str(workspace.id), call.answered)
         assert answered == structured
+
+
+async def test_an_mcp_client_connecting_with_awkward_words_is_recorded_cleanly(
+    tmp_path: Path,
+) -> None:
+    from pydantic import SecretStr as PydanticSecretStr
+
+    from udl.audit.redact import MASK
+    from udl.plugins.secrets.base import SecretRef
+
+    async with hub_app(tmp_path) as (client, app, harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        await harness.secrets.set(SecretRef("test/secret"), PydanticSecretStr("supersecret"))
+        path = "/w/alpha/mcp"
+        initialize = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "badname",
+                    "version": 1.5,
+                    "token": "ghp_" + "a" * 30,
+                    "secret": "supersecret",
+                    "long": "x" * 5000,
+                },
+            },
+        }
+        answer = await client.post(
+            path,
+            content=json.dumps(initialize).encode(),
+            headers={**MCP_HEADERS, "X-API-Key": KEY, "Content-Type": "application/json"},
+        )
+        assert answer.status_code == 200, answer.text
+        entries = await AuditLog(service.db, str(workspace.id)).entries()
+        connected = [one for one in entries if one.action == "mcp.connected"]
+        assert len(connected) == 1
+        request = connected[0].request
+        assert request["name"] == "badname"
+        assert request["version"] == "1.5"
+        assert request["token"] == MASK
+        assert request["secret"] == MASK
+        assert isinstance(request["long"], dict)
+        assert request["long"]["length"] == 5000
+        assert request["long"]["head"].startswith("x" * 10)
