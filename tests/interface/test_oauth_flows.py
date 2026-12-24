@@ -44,6 +44,7 @@ from udl.people.records import (
     User,
     UserStatus,
 )
+from udl.people.tokens import AccessTokens
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
 
@@ -785,6 +786,7 @@ async def test_page_answer_checks_workspace_scopes_and_answers_once(tmp_path: Pa
             "scopes": ["read", "write"],
             "approved": True,
             "workspace": "acme",
+            "refusal": None,
         }
         wrong_workspace = await _approve(
             client, app, user, request_id=request_id, workspace="other"
@@ -989,11 +991,49 @@ async def test_device_grant_gives_a_personal_token_and_polls(tmp_path: Path) -> 
         assert again.json()["error"] == "expired_token"
 
 
-@pytest.mark.parametrize("role", [Role.MEMBER, Role.GUEST])
-async def test_a_member_and_a_guest_can_use_both_pages(tmp_path: Path, role: Role) -> None:
+async def test_a_member_connects_a_client_with_only_the_read_scope(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, _clock, app):
         hub = _hub(app)
-        user = await _add_user(hub, "bob", role=role, hub_admin=False)
+        user = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client,
+            app,
+            user,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            scope="read",
+            allowed_scopes=["read"],
+        )
+        exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        init = await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        assert init.status_code == 200, init.text
+        session = {**headers, "mcp-session-id": init.headers["mcp-session-id"]}
+        answer = await client.post(
+            "/w/acme/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "get_status", "arguments": {}},
+            },
+            headers=session,
+        )
+        assert answer.status_code == 200, answer.text
+        assert '"iserror":true' not in answer.text.lower(), answer.text
+
+
+async def test_a_guest_is_refused_on_the_consent_page_and_at_the_answer(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.GUEST, hub_admin=False)
         client_id = await _register(client)
         verifier, challenge = _pkce()
         start = await _authorize(
@@ -1004,14 +1044,19 @@ async def test_a_member_and_a_guest_can_use_both_pages(tmp_path: Path, role: Rol
         cookie = await _cookie_for(app, user)
         page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
         assert page.status_code == 200, page.text
-        assert page.json()["workspaces"] == ["acme"]
+        assert page.json()["workspaces"] == []
+        assert "mcp.connect" in str(page.json()["refusal"])
+        assert "admin" in str(page.json()["refusal"]).lower()
         answered = await client.post(
             f"/auth/oauth/requests/{request_id}",
             json={"allow": True, "workspace": "acme", "scopes": ["read"]},
             headers=_page_headers(cookie),
         )
-        assert answered.status_code == 200, answered.text
+        assert answered.status_code == 400, answered.text
+        assert "mcp.connect" in answered.text
+        assert "admin" in answered.text.lower()
 
+        # (The device page stays as it is: `udl login` signs in udl's own CLI.)
         started = await client.post(
             "/oauth/device_authorization",
             data={"client_id": "udl-cli", "scope": "read write", "name": "laptop"},
@@ -1029,6 +1074,185 @@ async def test_a_member_and_a_guest_can_use_both_pages(tmp_path: Path, role: Rol
         )
         assert allowed.status_code == 200, allowed.text
         assert allowed.json()["status"] == "approved"
+
+
+async def test_a_person_with_no_workspace_is_told_to_ask_for_an_invitation(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await hub.upsert_record(
+            User(
+                handle="bob",
+                display_name="Bob",
+                email="bob@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=False,
+            )
+        )
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == []
+        refusal = str(page.json()["refusal"])
+        assert "not a member of any workspace" in refusal
+        assert "invite" in refusal
+        assert "mcp.connect" not in refusal
+
+
+async def test_a_person_with_workspaces_but_no_mcp_connect_is_told_the_permission(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.GUEST, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == []
+        refusal = str(page.json()["refusal"])
+        assert "mcp.connect" in refusal
+        assert "any workspace" in refusal
+        assert "admin" in refusal.lower()
+
+
+async def test_a_hub_admin_who_is_a_guest_in_a_workspace_may_connect(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.GUEST, hub_admin=True)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == ["acme"]
+        issued = await AccessTokens(hub, clock=clock).issue("bob", "bob-token", scopes=["read"])
+        answer = await client.post(
+            "/w/acme/mcp",
+            json=INITIALIZE,
+            headers={**MCP_HEADERS, "Authorization": f"Bearer {issued.token}"},
+        )
+        assert answer.status_code == 200, answer.text
+
+
+async def test_a_person_with_mcp_connect_in_one_of_two_workspaces_is_offered_that_one(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
+        await hub.upsert_record(Workspace(name="other"))
+        await hub.upsert_record(Membership(user="bob", workspace="other", role=Role.GUEST))
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == ["acme"]
+        refused = await client.post(
+            f"/auth/oauth/requests/{request_id}",
+            json={"allow": True, "workspace": "other", "scopes": ["read"]},
+            headers=_page_headers(cookie),
+        )
+        assert refused.status_code == 400, refused.text
+        assert "mcp.connect" in refused.text
+
+
+async def test_losing_mcp_connect_refuses_the_code_exchange(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client, app, user, client_id=client_id, verifier=verifier, challenge=challenge
+        )
+        [membership] = await hub.list_records(Membership, RecordQuery(where={"user": "bob"}))
+        await hub.upsert_record(membership.model_copy(update={"role": Role.GUEST}))
+        exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert exchanged.status_code == 400, exchanged.text
+        assert "mcp.connect" in exchanged.text
+        assert await hub.list_records(OAuthGrant, RecordQuery()) == []
+
+
+async def test_losing_mcp_connect_ends_a_running_client_at_the_next_call_and_refresh(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client, app, user, client_id=client_id, verifier=verifier, challenge=challenge
+        )
+        exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        refresh = str(exchanged.json()["refresh_token"])
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        assert (
+            await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        ).status_code == 200
+
+        [membership] = await hub.list_records(Membership, RecordQuery(where={"user": "bob"}))
+        await hub.upsert_record(membership.model_copy(update={"role": Role.GUEST}))
+        refused = await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        assert refused.status_code == 403, refused.text
+        assert "mcp.connect" in refused.text
+        assert "admin" in refused.text.lower()
+        refreshed = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+                "client_id": client_id,
+                "resource": f"{ORIGIN}/w/acme/mcp",
+            },
+        )
+        assert refreshed.status_code == 400, refreshed.text
+        assert "mcp.connect" in refreshed.text
+        assert await hub.list_records(OAuthGrant, RecordQuery()) == []
 
 
 async def test_device_grant_is_only_for_the_cli_and_wrong_codes_are_limited(

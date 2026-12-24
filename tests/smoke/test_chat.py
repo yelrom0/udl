@@ -39,6 +39,7 @@ from pydantic import JsonValue, TypeAdapter
 # Local Imports
 from support import e2e
 from support.claude_settings import runs_without_asking, user_settings
+from support.ports import free_port
 from udl.clock import SystemClock
 from udl.hosts.shell import Host, LocalShell
 from udl.plugins.runners.claude_code import ClaudeCode, ClaudeCodeOptions
@@ -178,7 +179,7 @@ def _asking_or_done(one: dict[str, JsonValue]) -> bool:
 def hub(home: Path) -> Generator[tuple[int, str]]:
     """A udl server on a free port with an API key, started as `udl serve` (the way the e2e
     support starts one), and stopped again. What it yields is the port and the key."""
-    port = e2e.free_port()
+    port = free_port()
     config = e2e.write_config(home, port)
     process = subprocess.Popen(
         [sys.executable, "-m", "udl", "serve"],
