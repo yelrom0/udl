@@ -2116,3 +2116,29 @@ async def test_audit_is_off_by_default_and_can_be_turned_on_and_off(tmp_path: Pa
         entries = await AuditLog(services.hub, "hub").entries()
         assert [entry.action for entry in entries[-2:]] == ["audit.turned_off", "audit.turned_on"]
         assert entries[-1].prev_hash == entries[-2].hash
+
+
+async def test_only_the_owner_and_a_hub_admin_may_switch_the_audit_log(
+    tmp_path: Path,
+) -> None:
+    from udl.people.operations import SetAuditEnabledRequest
+
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        for principal, allowed in (
+            (Principal(kind=PrincipalKind.OWNER, name="owner"), True),
+            (Principal(kind=PrincipalKind.AGENT, name="a", role="manager"), False),
+            (Principal(kind=PrincipalKind.CHAT, name="c"), False),
+        ):
+            token = current_principal.set(principal)
+            try:
+                if allowed:
+                    await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+                    await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=False))
+                else:
+                    with pytest.raises(NotAllowed):
+                        await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+            finally:
+                current_principal.reset(token)
