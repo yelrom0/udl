@@ -432,14 +432,10 @@ async def test_a_hub_publishes_its_audit_keys_at_well_known(tmp_path: Path) -> N
         assert again.json()["current"] == body["current"]
 
 
-async def test_a_checkpoint_is_signed_when_the_log_reaches_its_interval(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from udl.audit import writer
+async def test_a_checkpoint_is_signed_when_the_log_reaches_its_interval(tmp_path: Path) -> None:
     from udl.audit.chain import AuditCheckpoint, verify_checkpoint
     from udl.audit.keys import load_signing_key
 
-    monkeypatch.setattr(writer, "CHECKPOINT_EVERY", 2)
     harness = Harness(tmp_path, audit={"enabled": True, "reads": True})
     service = harness.service()
     await service.start()

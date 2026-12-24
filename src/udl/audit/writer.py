@@ -74,7 +74,14 @@ async def audit_enabled(state: AuditState, audit: AuditSettings) -> bool:
     return value
 
 
-CHECKPOINT_EVERY = 1_000
+async def _checkpoint_due(db: DBManager, log_name: str, clock: Clock) -> bool:
+    from udl.audit.chain import checkpoint_due
+
+    try:
+        return await checkpoint_due(db, log_name, clock)
+    except Exception as error:  # noqa: BLE001 - a checkpoint check failure does not undo the call
+        log.warning("Could not tell whether an audit checkpoint is due for %s: %s", log_name, error)
+        return False
 
 
 async def _checkpoint(db: DBManager, log_name: str, key_store: SecretStore, clock: Clock) -> None:
@@ -618,8 +625,8 @@ async def audit_call(
     )
     for attempt in range(2):
         try:
-            stored = await _append_shielded(db, log_name, entry)
-            if key_store is not None and stored.seq % CHECKPOINT_EVERY == 0:
+            await _append_shielded(db, log_name, entry)
+            if key_store is not None and await _checkpoint_due(db, log_name, clock):
                 await _checkpoint(db, log_name, key_store, clock)
             if not state.pending:
                 state.blocked = None

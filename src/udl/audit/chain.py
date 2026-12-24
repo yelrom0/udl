@@ -3,7 +3,7 @@
 # System Imports
 import base64
 import hashlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Self
 
 # Package Imports
@@ -195,3 +195,24 @@ async def write_checkpoint(
             signature=signature,
         )
     )
+
+
+async def checkpoint_due(
+    db: DBManager, log: str, clock: Clock, *, interval: timedelta = timedelta(hours=1)
+) -> bool:
+    """Whether the log's head needs a checkpoint now: every 1,000 entries, or an hour since the
+    last one."""
+    from udl.audit.log import AuditLog
+
+    head = await AuditLog(db, log).head()
+    if head is None:
+        return False
+    if head.seq % 1_000 == 0:
+        return True
+    found = await db.list_records(
+        AuditCheckpoint,
+        RecordQuery(where={"log": log}, order_by="seq", limit=1),
+    )
+    if not found:
+        return head.seq >= 1
+    return (clock.now() - found[0].at) >= interval
