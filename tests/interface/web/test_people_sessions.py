@@ -930,6 +930,41 @@ async def test_a_signed_in_person_may_register_passkeys_only_for_themselves(
         assert verified.status_code == 200, verified.text
 
 
+async def test_passkey_registration_checks_the_session_once_per_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path, admin=False) as (client, hub, harness, clock, _app):
+        await add_user(hub, harness, handle="bob", hub_admin=False)
+        answer = await sign_in(client, clock, user="bob")
+        assert answer.status_code == 200, answer.text
+        cookie = session_cookie(answer)
+        original = require_confirmed
+        calls = 0
+
+        async def counting(*args: object, **kwargs: object):
+            nonlocal calls
+            calls += 1
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr("udl.interfaces.web.passkeys.require_confirmed", counting)
+        options = await client.post(
+            "/auth/passkeys/register/options",
+            json={"user": "bob"},
+            headers=write_headers(cookie),
+        )
+        assert options.status_code == 200, options.text
+        assert calls == 1
+        credential = auth.register(options.json())
+        verified = await client.post(
+            "/auth/passkeys/register/verify",
+            json={"user": "bob", "credential": credential, "name": "Laptop"},
+            headers=write_headers(cookie),
+        )
+        assert verified.status_code == 200, verified.text
+        assert calls == 2
+
+
 async def test_a_plain_person_reaches_workspace_routes_but_not_the_hub(tmp_path: Path) -> None:
     async with hub_client(tmp_path, admin=False) as (client, _hub, _harness, clock, _app):
         answer = await sign_in(client, clock)
