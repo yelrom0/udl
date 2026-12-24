@@ -226,3 +226,35 @@ test("the hours stay on one line at every width, light and dark (45.5)", async (
 	}
 });
 
+test("the pointer over three days matches the table's rows (45.5)", async ({
+	page,
+}, testInfo) => {
+	await seed(page, `${testInfo.project.name}-days`);
+	await page.goto("/ui/p/orch/progress?project=udl");
+	const chart = named(page, "The burn-up's chart");
+	const box = await chart.boundingBox();
+	if (box === null) {
+		throw new Error("the burn-up is not drawn");
+	}
+	const chosen: { day: string; value: string; bar: string }[] = [];
+	for (const fraction of [0.25, 0.5, 0.75]) {
+		await page.mouse.move(box.x + box.width * fraction, box.y + box.height / 2);
+		const merged = page.getByRole("group", { name: /^Merged/ });
+		const legend = await merged.locator("legend").textContent();
+		const day = (legend ?? "").replace(/^Merged by /, "").trim();
+		expect(day).not.toBe("");
+		const value = ((await merged.locator("p").first().textContent()) ?? "").trim();
+		const bar = await page.locator('progress[aria-label="Points merged"]').getAttribute("value");
+		chosen.push({ day, value, bar: bar ?? "" });
+	}
+	expect(new Set(chosen.map((one) => one.day)).size).toBe(3);
+	await page.getByRole("button", { name: "Show as a table" }).click();
+	const table = page.locator('table[aria-label="The burn-up as a table"]');
+	for (const one of chosen) {
+		const row = table.locator("tbody tr").filter({ hasText: one.day }).first();
+		await expect(row).toBeVisible();
+		const total = ((await row.locator("td").nth(2).textContent()) ?? "").trim();
+		expect(Number(one.value), one.day).toBe(Number(total));
+		expect(Number(one.bar), one.day).toBe(Number(total));
+	}
+});
