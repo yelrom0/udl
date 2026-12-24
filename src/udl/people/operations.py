@@ -13,9 +13,10 @@ from typing import Final, Self
 from uuid import UUID
 
 # Package Imports
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Local Imports
+from udl.auth.addresses import locked_address
 from udl.core.operations import ui_field
 from udl.hub.records import WorkspaceName
 from udl.people.principals import PrincipalKind
@@ -253,6 +254,11 @@ class ResetSignInLockRequest(_Frozen):
         description="The client address to clear.",
         json_schema_extra=ui_field(label="Address", placeholder="203.0.113.1"),
     )
+
+    @field_validator("address")
+    @classmethod
+    def _address(cls, value: str | None) -> str | None:
+        return None if value is None else locked_address(value)
 
     @model_validator(mode="after")
     def _exactly_one(self) -> Self:
