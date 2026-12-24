@@ -1055,3 +1055,151 @@ async def test_an_mcp_connected_entry_that_cannot_be_written_goes_to_pending(
         assert service.audit_state.pending_contents
     finally:
         await service.close()
+
+
+@pytest.mark.parametrize("ai", [False, True])
+async def test_an_invalid_requests_field_name_with_a_lone_surrogate_is_cleaned(
+    tmp_path: Path, ai: bool
+) -> None:
+    from pydantic import ValidationError
+
+    from support.interfaces import Harness
+    from udl.audit.writer import audit_call
+    from udl.core.operations import Caller, current_caller
+    from udl.integrations.models import ConnectAccountRequest
+    from udl.people.principals import Principal, PrincipalKind
+
+    payload: dict[str, object] = {
+        "integration": "fake",
+        "name": "work",
+        "bad\ud800key": 1,
+    }
+    validation: ValidationError | None = None
+    try:
+        ConnectAccountRequest.model_validate(payload)
+    except ValidationError as error:
+        validation = error
+    assert validation is not None
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    try:
+        op = service.operations.get("connect_account")
+        who = (
+            Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+            if ai
+            else Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+        )
+        token = current_caller.set(Caller.MCP if ai else Caller.API)
+        try:
+            await audit_call(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                op=op,
+                who=who,
+                request=payload,
+                result=None,
+                error=validation,
+            )
+        finally:
+            current_caller.reset(token)
+        entries = [
+            entry
+            for entry in await AuditLog(service.db, "hub").entries()
+            if entry.action == "connect_account"
+        ]
+        assert len(entries) == 1
+        fields = entries[0].request["fields"]
+        assert isinstance(fields, list)
+        assert "bad?key" in fields
+        assert "\ud800" not in entries[0].model_dump_json()
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("ai", [False, True])
+async def test_invalid_request_field_names_and_error_places_are_masked(
+    tmp_path: Path, ai: bool
+) -> None:
+    from pydantic import SecretStr, ValidationError
+
+    from support.interfaces import Harness
+    from udl.audit.redact import MASK
+    from udl.audit.writer import audit_call
+    from udl.core.operations import Caller, current_caller
+    from udl.integrations.models import ConnectAccountRequest
+    from udl.people.principals import Principal, PrincipalKind
+    from udl.plugins.secrets.base import SecretRef
+
+    payload: dict[str, object] = {
+        "integration": "fake",
+        "name": "work",
+        "supersecretkey": 1,
+        "tokens": {"supersecretkey": 1},
+    }
+    validation: ValidationError | None = None
+    try:
+        ConnectAccountRequest.model_validate(payload)
+    except ValidationError as error:
+        validation = error
+    assert validation is not None
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    await service.secrets.set(SecretRef("test/secret"), SecretStr("supersecret"))
+    try:
+        op = service.operations.get("connect_account")
+        who = (
+            Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+            if ai
+            else Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+        )
+        token = current_caller.set(Caller.MCP if ai else Caller.API)
+        try:
+            await audit_call(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                op=op,
+                who=who,
+                request=payload,
+                result=None,
+                error=validation,
+                secret_store=service.secrets,
+            )
+        finally:
+            current_caller.reset(token)
+        entries = [
+            entry
+            for entry in await AuditLog(service.db, "hub").entries()
+            if entry.action == "connect_account"
+        ]
+        assert len(entries) == 1
+        request = entries[0].request
+        fields = request["fields"]
+        assert isinstance(fields, list)
+        assert f"{MASK}key" in fields
+        errors = request["errors"]
+        assert isinstance(errors, list)
+        places = [
+            place
+            for one in errors
+            if isinstance(one, dict) and isinstance(one["loc"], list)
+            for place in one["loc"]
+        ]
+        assert f"{MASK}key" in places
+        assert "supersecret" not in entries[0].model_dump_json()
+        for content in await service.db.list_records(
+            AuditContent, RecordQuery(where={"log": "hub"})
+        ):
+            loaded = await load_content(service.db, "hub", content.digest)
+            assert "supersecret" not in str(loaded)
+    finally:
+        await service.close()

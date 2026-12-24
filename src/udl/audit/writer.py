@@ -29,7 +29,14 @@ from udl.audit.models import (
     AuditVia,
     DecidedBy,
 )
-from udl.audit.redact import clean_text, mask_json, mask_secrets, redact, redact_object
+from udl.audit.redact import (
+    clean_text,
+    mask_json,
+    mask_secrets,
+    redact,
+    redact_object,
+    redact_string,
+)
 from udl.audit.who import decided_by
 from udl.clock import Clock
 from udl.config import AuditSettings
@@ -724,11 +731,15 @@ async def audit_call(
         )
         field_names: list[JsonValue] = []
         for name in sorted(names):
-            field_names.append(str(name))
+            field_names.append(
+                redact_string(str(name), max_field=audit.max_field, secrets=secret_values)
+            )
         for one in validation.errors():
             places: list[JsonValue] = []
             for part in one["loc"]:
-                places.append(str(part))
+                places.append(
+                    redact_string(str(part), max_field=audit.max_field, secrets=secret_values)
+                )
             error_list.append({"loc": places, "type": str(one["type"])})
         recorded = {"fields": field_names, "errors": error_list}
     elif isinstance(request, BaseModel):
@@ -739,12 +750,18 @@ async def audit_call(
         except ValidationError as invalid:
             invalid_names: list[JsonValue] = []
             for invalid_name in sorted(request.keys()):
-                invalid_names.append(str(invalid_name))
+                invalid_names.append(
+                    redact_string(
+                        str(invalid_name), max_field=audit.max_field, secrets=secret_values
+                    )
+                )
             errors: list[JsonValue] = []
             for one in invalid.errors():
                 places: list[JsonValue] = []
                 for part in one["loc"]:
-                    places.append(str(part))
+                    places.append(
+                        redact_string(str(part), max_field=audit.max_field, secrets=secret_values)
+                    )
                 errors.append({"loc": places, "type": str(one["type"])})
             recorded = {"fields": invalid_names, "errors": errors}
         else:
@@ -780,13 +797,10 @@ async def audit_call(
     else:
         outcome = AuditOutcome.FAILED
         code = ErrorCode.UDL_ERROR
-    asked_digest = ""
-    answered_digest = ""
     asked_raw: JsonValue | None = None
     answered_raw: JsonValue | None = None
     if by is DecidedBy.AI:
         asked_raw = recorded
-        asked_digest = content_digest(asked_raw)
         answered_value: JsonValue
         if error is None and isinstance(result, AuditEntryView) and op.name == "get_audit_entry":
             answered_value = {"entries": [result.seq]}
@@ -801,7 +815,6 @@ async def audit_call(
         else:
             answered_value = {"error": type(error).__name__}
         answered_raw = answered_value
-        answered_digest = content_digest(answered_raw)
     entry = AuditEntry(
         log=log_name,
         at=at,
@@ -815,14 +828,16 @@ async def audit_call(
         outcome=outcome,
         error=code,
         by=by,
-        asked=asked_digest,
-        answered=answered_digest,
         origin=_origin(who, secret_values),
         correlation=_clean_optional(await _correlation(db, who)),
         keep_until=None if retention is None else at + retention,
     )
     for attempt in range(2):
         try:
+            if asked_raw is not None:
+                entry = entry.model_copy(update={"asked": content_digest(asked_raw)})
+            if answered_raw is not None:
+                entry = entry.model_copy(update={"answered": content_digest(answered_raw)})
             if asked_raw is not None:
                 await store_content(db, log_name, asked_raw)
             if answered_raw is not None:

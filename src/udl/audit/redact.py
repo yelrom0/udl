@@ -132,6 +132,11 @@ def _value(value: object, *, max_field: int, secrets: Sequence[str] = ()) -> Jso
     return str(value)
 
 
+def redact_string(value: str, *, max_field: int = 4096, secrets: Sequence[str] = ()) -> JsonValue:
+    """A string as an audit entry keeps it: cleaned, secrets masked, long strings hashed."""
+    return _value(value, max_field=max_field, secrets=secrets)
+
+
 def redact_object(
     value: Mapping[str, object], *, max_field: int = 4096, secrets: Sequence[str] = ()
 ) -> dict[str, JsonValue]:
