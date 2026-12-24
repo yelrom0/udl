@@ -6,15 +6,11 @@
 
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { loadGeneratedAfterSignIn } from "../generated/load";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
-import { landingPath } from "../people/nav";
+import { landing } from "../people/landing";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
-import { loadPluginsOnce } from "../plugins/list";
 import { navigate as goTo } from "../plugins/navigation";
-import { plugins } from "../stores/plugins";
-import { preferences } from "../stores/preferences";
 import { SignInError, session, signIn } from "../stores/session";
 
 /** A `next` path the login page may return to: only inside `/ui/` on this same origin. */
@@ -35,31 +31,6 @@ export function safeNext(next: string | undefined): string | null {
 	} catch {
 		return null;
 	}
-}
-
-/** Where this person's navigation says to go now: `next` when asked to go on, else their
- * chosen start page, else the dashboard if readable, else the first page they may read, else
- * Account. Waits for the one plugin-list request, the one generated-pages request and the
- * preferences, so a plugin's page and the start page are known; a list that cannot be read
- * leaves the shell's own pages. */
-export async function landing(next: string | null = null): Promise<string> {
-	await Promise.all([
-		loadPluginsOnce().catch(() => {}),
-		loadGeneratedAfterSignIn().catch(() => {}),
-		preferences.getState().load(),
-	]);
-	const { viewer, reads, manages, hubAdmin } = usePeople.getState();
-	const { nav, manifests } = plugins.getState();
-	return landingPath(
-		nav,
-		manifests,
-		reads,
-		hubAdmin,
-		viewer === "person",
-		manages,
-		preferences.getState().values.start_page,
-		next,
-	);
 }
 
 export const Route = createFileRoute("/login")({
@@ -152,7 +123,6 @@ async function goOnAfter(
 ): Promise<void> {
 	const target = nextPath(next);
 	await usePeople.getState().identify();
-	await preferences.getState().load();
 	const destination = await landing(target);
 	if (target !== null) {
 		goTo(destination);
@@ -199,7 +169,6 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 	const goOn = async () => {
 		const target = nextPath(next);
 		await usePeople.getState().identify();
-		await preferences.getState().load();
 		const destination = await landing(target);
 		if (target !== null) {
 			goTo(destination);

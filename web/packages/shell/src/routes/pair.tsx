@@ -6,10 +6,9 @@
 
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { landing } from "../people/landing";
 import { usePeople } from "../people/store";
-import { preferences } from "../stores/preferences";
 import { pair, SignInError } from "../stores/session";
-import { landing } from "./login";
 
 export const Route = createFileRoute("/pair")({
 	component: PairPage,
@@ -36,7 +35,6 @@ function PairPage() {
 		void pair(code)
 			.then(async () => {
 				await usePeople.getState().identify();
-				await preferences.getState().load();
 				void navigate({ to: await landing() });
 			})
 			.catch((error: unknown) => {
