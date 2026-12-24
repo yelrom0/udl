@@ -9,6 +9,7 @@ database (PersonPreference, by user_id), and the owner's on the primary connecti
 """
 
 # System Imports
+import asyncio
 import json
 import re
 from typing import Final
@@ -114,10 +115,28 @@ class Preferences:
                 raise ValueError(f"At most {MAX_KEYS} preferences may be kept")
             record = kind.model_validate({**where, "key": key, "value": value})
             try:
-                await db.upsert_record(record)
-                return
+                saved = await db.upsert_record(record)
             except DuplicateKey:
                 continue
+            ordered = sorted(
+                await db.list_records(kind, RecordQuery(where=where)),
+                key=lambda one: (one.created_at, one.id),
+            )
+            if len(ordered) > MAX_KEYS:
+                # (Another request inserted at the same time. The one past the 100th withdraws
+                # its own record; the one inside the 100 lets that happen before deciding.)
+                if any(one.id == saved.id for one in ordered[MAX_KEYS:]):
+                    await db.delete_record(kind, saved.id)
+                    raise ValueError(f"At most {MAX_KEYS} preferences may be kept")
+                await asyncio.sleep(0)
+                ordered = sorted(
+                    await db.list_records(kind, RecordQuery(where=where)),
+                    key=lambda one: (one.created_at, one.id),
+                )
+                if len(ordered) > MAX_KEYS:
+                    await db.delete_record(kind, saved.id)
+                    raise ValueError(f"At most {MAX_KEYS} preferences may be kept")
+            return
         raise DatabaseError("A preference could not be saved after several tries")
 
     async def forget(self, key: str) -> None:
