@@ -1620,3 +1620,55 @@ async def test_a_waiter_that_goes_away_ends_the_run_after_a_minute(
     assert left.waited_at == clock.now()
     assert reaper.due(left, reaper.Measures(), clock.now() + timedelta(seconds=59)) is None
     assert reaper.due(left, reaper.Measures(), clock.now() + timedelta(seconds=61)) == "left"
+
+
+async def set_tests(service: UDLService, tests: dict[str, RepoTest]) -> None:
+    repos = RepoRecords(AppRecords(service.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(repo.model_copy(update={"tests": tests}))
+
+
+async def test_test_arguments_that_look_like_shell_arrive_as_plain_arguments(
+    service: UDLService, worktree: Path, as_agent: None
+) -> None:
+    await set_tests(
+        service,
+        {"echo": RepoTest(argv=["sh", "-c", 'printf "%s\\n" "$@"', "sh"])},
+    )
+    sentinel = worktree / "sentinel"
+    args = [f"; touch {sentinel}", "$(echo hi)", "line\nbreak"]
+    result = PushResult.model_validate(
+        await service.call("orch_run_test", {"key": "F-1.1", "test": "echo", "args": args})
+    )
+    assert result.state is GateState.PASSED
+    assert result.gate is not None
+    assert result.gate.output == "\n".join(args) + "\n"
+    assert not sentinel.exists()
+
+
+async def test_another_agent_cannot_run_a_test_on_another_agents_task(
+    service: UDLService, worktree: Path
+) -> None:
+    await set_tests(service, {"true": RepoTest(argv=["true"])})
+    token = current_principal.set(
+        Principal(kind=PrincipalKind.AGENT, name="someone-else", role="implementer")
+    )
+    try:
+        with pytest.raises(NotAllowed, match="not yours to test"):
+            await service.call("orch_run_test", {"key": "F-1.1", "test": "true"})
+    finally:
+        current_principal.reset(token)
+
+
+@pytest.mark.parametrize("role", ["guest", "viewer"])
+async def test_a_guest_and_a_reader_cannot_run_a_test(
+    service: UDLService, worktree: Path, role: str
+) -> None:
+    await set_tests(service, {"true": RepoTest(argv=["true"])})
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="someone", role=role))
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call("orch_run_test", {"key": "F-1.1", "test": "true"})
+    finally:
+        current_principal.reset(token)
