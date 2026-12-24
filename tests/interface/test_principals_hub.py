@@ -290,7 +290,6 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
     ("POST", "/hub/sign-in-locks/reset"): {"json": {"user": "alice"}},
     ("POST", "/hub/audit"): {"json": {"enabled": True}},
-
     ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
     ("POST", "/hub/workspaces"): {"json": {"name": "x"}},
     ("POST", "/hub/workspaces/import"): {"json": {"file": "/work/x.sqlite", "name": "x"}},
@@ -1924,7 +1923,6 @@ async def test_only_the_owner_and_a_hub_admin_may_switch_the_audit_log(
                 body = called.json()
                 assert body.get("error") or body.get("result", {}).get("isError"), (label, body)
         assert admin.id != plain.id
-
 
 
 async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(

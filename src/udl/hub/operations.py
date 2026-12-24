@@ -538,7 +538,6 @@ class HubOperations:
             await self.services.start_checkpoint_loop()
         return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
 
-
     async def _require_hub(self, who: Principal, name: str) -> None:
         """Refuse `who` unless they hold hub.admin on the hub."""
         from udl.people.grants import statements_for
