@@ -14,7 +14,15 @@ from collections.abc import Callable
 # Local Imports
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.people.records import AccessToken, Invite, Membership, OAuthGrant, User
+from udl.people.records import (
+    AccessToken,
+    Group,
+    GroupMember,
+    Invite,
+    Membership,
+    OAuthGrant,
+    User,
+)
 
 __all__ = ["forget_workspace"]
 
@@ -30,6 +38,10 @@ async def forget_workspace(
         Membership, RecordQuery(where={"workspace": workspace})
     ):
         await hub.delete_record(Membership, membership.id)
+    for member in await hub.list_records(GroupMember, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(GroupMember, member.id)
+    for group in await hub.list_records(Group, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(Group, group.id)
     for invite in await hub.list_records(Invite, RecordQuery(where={"workspace": workspace})):
         await hub.delete_record(Invite, invite.id)
     for grant in await hub.list_records(OAuthGrant, RecordQuery(where={"workspace": workspace})):
