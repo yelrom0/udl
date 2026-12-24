@@ -369,7 +369,8 @@ class BugSource(StrEnum):
 
 
 type PriorityBy = Literal["person", "reports"]
-"""Who set a task's priority: a person (never overwritten), or its bug reports."""
+"""Who set a task's priority: by hand (a person, or an agent with the `plan` power; never
+overwritten), or its bug reports."""
 
 BUG_SUMMARY_MAX: Final = 200
 """What a bug report's summary may be (characters)."""
@@ -824,7 +825,8 @@ class Task(_Model):
     priority: Priority | None = None
     """How urgent it is (None reads as normal, 46.1)."""
     priority_by: PriorityBy = "reports"
-    """Who set its priority: a person (never overwritten by reports), or its reports (46.1)."""
+    """Who set its priority: by hand (a person, or an agent with the `plan` power; never
+    overwritten by reports), or its reports (46.1)."""
     tags: list[Tag] = Field(default_factory=list)
     """What it is, for finding it again (29.15): lowercase slugs, sorted and without repeats, so
     two tasks with the same tags read the same. A set in meaning; a list in storage, as `needs`
@@ -2352,7 +2354,8 @@ class SetTaskRequest(_Model):
     size: Size | None = None
     """How big it is: S, M, L or XL (an agent sets it only with the `plan` power, 26.8)."""
     priority: Priority | None = None
-    """How urgent it is (46.1); setting it marks it a person's choice (`priority_by = "person"`)."""
+    """How urgent it is (46.1); setting it marks it set by hand (`priority_by = "person"`, an
+    agent with the `plan` power included), and null hands it back to the reports."""
     tags: set[Tag] | None = None
     """What it is, for finding it again (29.15), as a set: what is given replaces what it had,
     and an empty set clears them (none given keeps them)."""

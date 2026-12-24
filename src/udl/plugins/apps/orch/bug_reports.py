@@ -38,7 +38,6 @@ from udl.plugins.apps.orch.models import (
     NoteKind,
     OwnerKind,
     Principal,
-    Priority,
     ReportBugRequest,
     ReportedBug,
     as_shape,
@@ -56,6 +55,7 @@ from udl.plugins.apps.orch.records import (
     Note,
     Project,
     ProjectRecords,
+    StateChange,
     Task,
     TaskRecords,
     move_note,
@@ -263,7 +263,7 @@ async def _add_report(
             )
         elif current.task != target.key:
             named = await TaskRecords(records).task(project, current.task)
-            if named is None or named.state in ("done", "merged"):
+            if named is None or "bug" not in named.tags or named.state in ("done", "merged"):
                 fingerprint = BugFingerprint(
                     project=project,
                     fingerprint=request.fingerprint,
@@ -334,29 +334,31 @@ async def report(
                 target = given
         elif request.fingerprint and current_fp is not None:
             pointed = await tasks.task(project, current_fp.task)
+            if pointed is not None and "bug" not in pointed.tags:
+                pointed = None
             if pointed is not None:
                 await _require_bug(records, project, pointed, allow_cancelled=True)
                 if pointed.state == "cancelled":
                     merged_into = await _merged_into(records, project, pointed)
                     if merged_into is not None:
                         moved = await tasks.task(project, merged_into)
-                        if moved is not None:
+                        if moved is not None and "bug" in moved.tags:
                             await _require_bug(records, project, moved, allow_cancelled=True)
                             pointed = moved
-                if pointed.state in ("done", "merged"):
-                    previous = pointed
-                else:
-                    target = pointed
+                        else:
+                            pointed = None
+                if pointed is not None:
+                    if pointed.state in ("done", "merged"):
+                        previous = pointed
+                    else:
+                        target = pointed
+        new_task: Task | None = None
+        report: BugReport | None = None
         try:
             if target is not None:
                 return await _add_report(records, project, target, request, rules, clock=clock)
             feature = await _bugs_feature(records, project, found_project)
-            if previous is not None:
-                title = previous.title
-            else:
-                title = request.title or (
-                    request.summary[:200] if request.summary else "A reported bug"
-                )
+            title = previous.title if previous is not None else request.title
             key = await _next_key(tasks, project, feature)
             hold = TRIAGE_HOLD if request.start == "held" else None
             new_task = Task(
@@ -364,17 +366,16 @@ async def report(
                 feature=feature,
                 key=key,
                 title=title,
-                spec=request.summary,
                 priority=None,
                 priority_by="reports",
                 tags=["bug"],
                 hold=hold,
             )
             report = _bug_report(project, key, request, received=received)
-            batch: list[Record] = []
+            also: list[Record] = []
             if request.fingerprint:
                 round_no = (current_fp.round + 1) if current_fp is not None else 1
-                batch.append(
+                also.append(
                     BugFingerprint(
                         project=project,
                         fingerprint=request.fingerprint,
@@ -382,24 +383,21 @@ async def report(
                         round=round_no,
                     )
                 )
-            batch.extend([new_task, report])
+            also.append(report)
             if previous is not None:
-                links = LinkRecords(records)
                 url = f"udl:task/{project}/{previous.key}"
-                existing_links = await links.for_owner(project, OwnerKind.TASK, key)
-                if not any(link.url == url for link in existing_links):
-                    batch.append(
-                        Link(
-                            project=project,
-                            owner_kind=OwnerKind.TASK,
-                            owner=key,
-                            link_kind="task",
-                            url=url,
-                            title=previous.title,
-                            added_by="udl",
-                        )
+                also.append(
+                    Link(
+                        project=project,
+                        owner_kind=OwnerKind.TASK,
+                        owner=key,
+                        link_kind="task",
+                        url=url,
+                        title=previous.title,
+                        added_by="udl",
                     )
-                batch.append(
+                )
+                also.append(
                     Note(
                         owner_kind=OwnerKind.TASK,
                         owner=new_task.id,
@@ -408,7 +406,7 @@ async def report(
                         author="udl",
                     )
                 )
-            await records.save_all(batch)
+            await tasks.save_all([new_task], also=also)
             await _emit(
                 records,
                 BUG_REPORTED,
@@ -423,6 +421,10 @@ async def report(
             )
             return ReportedBug(task=key, new=True, reports=1)
         except DuplicateKey:
+            if new_task is not None and report is not None:
+                with contextlib.suppress(Exception):
+                    await records.delete(Task, new_task.id)
+                    await records.delete(BugReport, report.id)
             continue
     raise DatabaseError(
         f"Could not report the bug in {project!r}: five tries lost to reports at once"
@@ -468,14 +470,6 @@ async def bugs(
             )
         )
 
-    def rank(bug: Bug) -> int:
-        return {
-            Priority.LOW: 0,
-            Priority.NORMAL: 1,
-            Priority.HIGH: 2,
-            Priority.URGENT: 3,
-        }[bug_rules.effective_priority(bug.priority)]
-
     if request.order == "last_seen":
         found.sort(
             key=lambda bug: (
@@ -484,7 +478,7 @@ async def bugs(
             )
         )
     elif request.order == "priority":
-        found.sort(key=lambda bug: (-rank(bug), -bug.reports, _natural(bug.key)))
+        found.sort(key=lambda bug: (-bug_rules.rank(bug.priority), -bug.reports, _natural(bug.key)))
     else:
         found.sort(key=lambda bug: (-bug.reports, _natural(bug.key)))
     return Bugs(project=project, bugs=found)
@@ -556,13 +550,40 @@ async def merge(
         RecordQuery(where={"project": project, "task": source.key}),
     )
     moved_fps = [one.model_copy(update={"task": into.key}) for one in fingerprints]
-    moved_source: Task | None = None
-    if source.state != "cancelled":
-        moved_source = move_task(source, "cancelled", by=by)
     combined = [*into_reports, *source_reports]
+    cancelled_from: Task | None = None
+    cancelled_to: Task | None = None
+    if source.state != "cancelled":
+        for _ in range(20):
+            current = await records.get(Task, source.id)
+            if current is None:
+                raise DoesNotExist(f"There is no task {request.source!r} in {project!r}")
+            if current.state == "cancelled":
+                cancelled_to = current
+                break
+            moved = move_task(current, "cancelled", by=by)
+            if await records.swap(current, moved):
+                saved = await records.get(Task, source.id)
+                cancelled_from = current
+                cancelled_to = saved if saved is not None else moved
+                break
+        else:
+            raise DatabaseError(
+                f"Could not cancel {project}'s bug {source.key!r}: too many edits at once"
+            )
     also: list[Record] = [*moved_reports, *moved_fps]
-    if moved_source is not None:
-        also.append(move_note(source, moved_source, by))
+    if cancelled_from is not None and cancelled_to is not None:
+        also.append(
+            StateChange(
+                task=cancelled_to.id,
+                from_state=cancelled_from.state,
+                to_state=cancelled_to.state,
+                at=now,
+                by=cancelled_to.updated_by or "udl",
+            )
+        )
+        also.append(move_note(cancelled_from, cancelled_to, by))
+        also.extend(await tasks.followed([cancelled_to]))
     url = f"udl:task/{project}/{into.key}"
     links = await LinkRecords(records).for_owner(project, OwnerKind.TASK, source.key)
     if not any(link.url == url for link in links):
@@ -577,8 +598,8 @@ async def merge(
                 added_by=by.who,
             )
         )
-    batch_tasks = [moved_source] if moved_source is not None else []
-    await tasks.save_all(batch_tasks, also=also)
+    if also:
+        await records.save_all(also)
     await _raise_priority(records, project, into.id, rules, now=now, emit=True)
     return MergedBugs(
         project=project,
@@ -683,7 +704,7 @@ async def move_report(
             author=by.who,
         ),
     ]
-    await records.save_all([new_task, moved, *notes])
+    await tasks.save_all([new_task], also=[moved, *notes])
     raised = await _raise_priority(
         records, project, new_task.id, found_project.bugs, now=_now(clock), emit=True
     )

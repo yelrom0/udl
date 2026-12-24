@@ -70,6 +70,16 @@ def test_none_reads_as_normal() -> None:
     assert bugs.higher(None, Priority.LOW) == "normal"
     assert bugs.higher(Priority.URGENT, Priority.NORMAL) == "urgent"
     assert bugs.higher(Priority.LOW, Priority.HIGH) == "high"
+    assert [
+        bugs.rank(one)
+        for one in (
+            None,
+            Priority.LOW,
+            Priority.NORMAL,
+            Priority.HIGH,
+            Priority.URGENT,
+        )
+    ] == [1, 0, 1, 2, 3]
 
 
 # ---------------------------------------------------------------------------------------------

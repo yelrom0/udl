@@ -5255,7 +5255,8 @@ export interface components {
             /** @description How urgent it is (None reads as normal, 46.1). */
             priority?: components["schemas"]["Priority"] | null;
             /**
-             * @description Who set its priority: a person (never overwritten by reports), or its reports (46.1).
+             * @description Who set its priority: by hand (a person, or an agent with the `plan` power; never
+             *     overwritten by reports), or its reports (46.1).
              * @default reports
              */
             priority_by: components["schemas"]["PriorityBy"];
@@ -13172,7 +13173,10 @@ export interface components {
              * @description The tasks that must be done first, by key.
              */
             needs?: string[] | null;
-            /** @description How urgent it is (46.1); setting it marks it a person's choice (`priority_by = "person"`). */
+            /**
+             * @description How urgent it is (46.1); setting it marks it set by hand (`priority_by = "person"`, an
+             *     agent with the `plan` power included), and null hands it back to the reports.
+             */
             priority?: components["schemas"]["Priority"] | null;
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
@@ -14076,7 +14080,8 @@ export interface components {
             /** @description How urgent it is (None reads as normal, 46.1). */
             priority?: components["schemas"]["Priority"] | null;
             /**
-             * @description Who set its priority: a person (never overwritten by reports), or its reports (46.1).
+             * @description Who set its priority: by hand (a person, or an agent with the `plan` power; never
+             *     overwritten by reports), or its reports (46.1).
              * @default reports
              */
             priority_by: components["schemas"]["PriorityBy"];

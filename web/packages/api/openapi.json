@@ -2256,7 +2256,7 @@
           "priority_by": {
             "$ref": "#/components/schemas/PriorityBy",
             "default": "reports",
-            "description": "Who set its priority: a person (never overwritten by reports), or its reports (46.1)."
+            "description": "Who set its priority: by hand (a person, or an agent with the `plan` power; never\noverwritten by reports), or its reports (46.1)."
           },
           "project": {
             "$ref": "#/components/schemas/Name",
@@ -16491,7 +16491,7 @@
                 "type": "null"
               }
             ],
-            "description": "How urgent it is (46.1); setting it marks it a person's choice (`priority_by = \"person\"`)."
+            "description": "How urgent it is (46.1); setting it marks it set by hand (`priority_by = \"person\"`, an\nagent with the `plan` power included), and null hands it back to the reports."
           },
           "project": {
             "anyOf": [
@@ -18184,7 +18184,7 @@
           "priority_by": {
             "$ref": "#/components/schemas/PriorityBy",
             "default": "reports",
-            "description": "Who set its priority: a person (never overwritten by reports), or its reports (46.1)."
+            "description": "Who set its priority: by hand (a person, or an agent with the `plan` power; never\noverwritten by reports), or its reports (46.1)."
           },
           "project": {
             "$ref": "#/components/schemas/Name",

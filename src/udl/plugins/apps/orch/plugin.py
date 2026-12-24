@@ -1326,7 +1326,6 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "report_bug",
                 title="Report a bug",
-                hints=OperationHints(idempotent=True),
                 cli=CLISpec(path=(*_BUGS, "report")),
             ),
             cls.operation(
@@ -1350,7 +1349,6 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "move_report",
                 title="Move a report to another bug",
-                hints=OperationHints(idempotent=True),
                 cli=CLISpec(path=(*_BUGS, "move")),
             ),
             cls.operation(
@@ -2637,8 +2635,13 @@ class Orch(AppPlugin[OrchSettings]):
         given = request.model_dump(exclude={"project", "key", "feature"}, exclude_none=True)
         if "hold" in request.model_fields_set and request.hold is None:
             given["hold"] = None
-        if request.priority is not None:
-            given["priority_by"] = "person"
+        priority_given = "priority" in request.model_fields_set
+        if priority_given:
+            if request.priority is None:
+                given["priority"] = None
+                given["priority_by"] = "reports"
+            else:
+                given["priority_by"] = "person"
         if request.tags is not None:
             # (A set in meaning, a list in storage, and the same list for the same tags: sorted,
             # without repeats, so two tasks tagged alike read alike.)
@@ -2682,11 +2685,11 @@ class Orch(AppPlugin[OrchSettings]):
                         hint="A held bug waits for a person to decide it is not one.",
                     )
             found = found.model_copy(update=given)
-        if request.size is not None or request.priority is not None:
+        if request.size is not None or priority_given:
             await self._may_plan(
                 found,
                 sized=request.size,
-                prioritize=request.priority is not None,
+                prioritize=priority_given,
             )
         return as_shape(Task, await tasks.save_task(found))
 

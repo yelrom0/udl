@@ -576,8 +576,187 @@ def test_bug_reports_need_write_but_the_bug_list_stays_readable() -> None:
     assert offered["bug_reports"].hints.read_only is True
     assert offered["bug_reports"].hints.permission == "orch.write"
     assert offered["report_bug"].hints.read_only is False
+    assert offered["report_bug"].hints.idempotent is False
     assert offered["merge_bugs"].hints.read_only is False
     assert offered["move_report"].hints.read_only is False
+    assert offered["move_report"].hints.idempotent is False
+
+
+async def test_report_and_move_report_keep_the_feature_s_status_in_step(
+    service: UDLService,
+) -> None:
+    from udl.plugins.apps.orch.records import FeatureRecords
+
+    features = FeatureRecords(AppRecords(service.db))
+    first = await report(service, {"title": "one", "fingerprint": "f"})
+    await _finish(service, first.task)
+    done = await features.feature("udl", "bugs")
+    assert done is not None
+    assert done.status == "done"
+    second = await report(service, {"title": "two", "fingerprint": "f"})
+    assert second.new is True
+    active = await features.feature("udl", "bugs")
+    assert active is not None
+    assert active.status == "active"
+    await _finish(service, second.task)
+    assert (await features.feature("udl", "bugs")) is not None
+    finished = await features.feature("udl", "bugs")
+    assert finished is not None
+    assert finished.status == "done"
+    report_id = str((await bug_reports(service, {"task": second.task})).reports[0].id)
+    moved_new = await move(service, {"report": report_id})
+    assert moved_new.new is True
+    reopened = await features.feature("udl", "bugs")
+    assert reopened is not None
+    assert reopened.status == "active"
+
+
+async def test_report_summary_stays_only_in_the_report(service: UDLService) -> None:
+    marker = "MARKER-summary-8c2d1f"
+    found = await report(
+        service,
+        {
+            "title": "saving fails",
+            "summary": f"it broke with {marker}",
+            "fingerprint": "private-summary",
+        },
+    )
+    task = await TaskRecords(AppRecords(service.db)).task("udl", found.task)
+    assert task is not None
+    assert task.spec == ""
+    assert marker not in task.model_dump_json()
+    listed = await bugs_of(service, {})
+    assert marker not in listed.model_dump_json()
+    tasks = await service.call("orch_list_tasks", {})
+    assert marker not in tasks.model_dump_json()
+    info = await task_of(service, {"key": found.task})
+    assert marker not in info.model_dump_json()
+
+
+async def test_fingerprint_on_a_task_that_lost_the_bug_tag_makes_a_new_bug(
+    service: UDLService,
+) -> None:
+    first = await report(service, {"title": "one", "fingerprint": "lost-tag"})
+    await set_task(service, {"key": first.task, "tags": []})
+    again = await report(
+        service,
+        {"title": "again", "fingerprint": "lost-tag", "external_id": "lost-tag-2"},
+    )
+    assert again.new is True
+    assert again.task != first.task
+    assert again.reports == 1
+
+
+async def test_fingerprint_merged_into_a_task_without_the_bug_tag_makes_a_new_bug(
+    service: UDLService,
+) -> None:
+    from udl.plugins.apps.orch.records import BugFingerprint
+
+    one = await report(service, {"title": "one", "fingerprint": "merged-lost"})
+    two = await report(service, {"title": "two", "fingerprint": "other-lost"})
+    await merge(service, {"source": one.task, "into": two.task})
+    records = AppRecords(service.db)
+    await records.save(
+        BugFingerprint(project="udl", fingerprint="merged-lost", task=one.task, round=2)
+    )
+    await set_task(service, {"key": two.task, "tags": []})
+    again = await report(
+        service,
+        {"title": "again", "fingerprint": "merged-lost", "external_id": "merged-lost-2"},
+    )
+    assert again.new is True
+    assert again.task not in (one.task, two.task)
+
+
+async def test_priority_null_hands_it_back_to_the_reports(service: UDLService) -> None:
+    first = await report(service, {"title": "b", "fingerprint": "back"})
+    await set_task(service, {"key": first.task, "priority": "low"})
+    task = await TaskRecords(AppRecords(service.db)).task("udl", first.task)
+    assert task is not None
+    assert task.priority == "low"
+    assert task.priority_by == "person"
+    cleared = await set_task(service, {"key": first.task, "priority": None})
+    assert cleared.priority is None
+    assert cleared.priority_by == "reports"
+    for _ in range(2):
+        await report(service, {"title": "b", "fingerprint": "back"})
+    task = await TaskRecords(AppRecords(service.db)).task("udl", first.task)
+    assert task is not None
+    assert task.priority == "high"
+
+
+async def test_merge_cancels_source_by_swapping_the_bug_as_it_is_now(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch.records import Task
+
+    one = await report(service, {"title": "one", "fingerprint": "one"})
+    two = await report(service, {"title": "two", "fingerprint": "two"})
+    tasks = TaskRecords(AppRecords(service.db))
+    source = await tasks.task("udl", one.task)
+    assert source is not None
+    original_swap = AppRecords.swap
+    edits = 0
+
+    async def swap(self: AppRecords, old: Record, new: Record) -> bool:
+        nonlocal edits
+        if edits == 0 and isinstance(old, Task) and old.id == source.id:
+            edits += 1
+            current = await self.get(Task, old.id)
+            assert current is not None
+            await self.save(
+                current.model_copy(update={"title": "edited meanwhile", "assignee": "deepseek-a"})
+            )
+        return await original_swap(self, old, new)
+
+    monkeypatch.setattr(AppRecords, "swap", swap)
+    merged = await merge(service, {"source": one.task, "into": two.task})
+    assert merged.reports == 2
+    assert edits == 1
+    after = await tasks.task("udl", one.task)
+    assert after is not None
+    assert after.state == "cancelled"
+    assert after.title == "edited meanwhile"
+    assert after.assignee == "deepseek-a"
+
+
+async def test_merge_finishes_on_a_second_try_after_the_move_batch_fails(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.errors import DatabaseError
+    from udl.plugins.apps.orch.records import BugRecords, BugReport, LinkRecords
+
+    one = await report(service, {"title": "one", "fingerprint": "one"})
+    two = await report(service, {"title": "two", "fingerprint": "two"})
+    original_save_all = AppRecords.save_all
+    failed = False
+
+    async def save_all(self: AppRecords, records: list[Record]) -> list[Record]:
+        nonlocal failed
+        if not failed and any(
+            isinstance(one, BugReport) and one.task == two.task for one in records
+        ):
+            failed = True
+            raise DatabaseError("the move batch failed")
+        return await original_save_all(self, records)
+
+    monkeypatch.setattr(AppRecords, "save_all", save_all)
+    with pytest.raises(DatabaseError, match="the move batch failed"):
+        await merge(service, {"source": one.task, "into": two.task})
+    tasks = TaskRecords(AppRecords(service.db))
+    source = await tasks.task("udl", one.task)
+    assert source is not None
+    assert source.state == "cancelled"
+    bug_records = BugRecords(AppRecords(service.db))
+    assert len(await bug_records.reports("udl", one.task)) == 1
+    merged = await merge(service, {"source": one.task, "into": two.task})
+    assert merged.reports == 2
+    assert await bug_records.reports("udl", one.task) == []
+    assert len(await bug_records.reports("udl", two.task)) == 2
+    from udl.plugins.apps.orch.models import OwnerKind
+
+    links = await LinkRecords(AppRecords(service.db)).for_owner("udl", OwnerKind.TASK, one.task)
+    assert len([one for one in links if one.url.endswith(two.task)]) == 1
 
 
 async def test_merge_checks_both_bugs_before_moving_anything(service: UDLService) -> None:

@@ -21,6 +21,7 @@ __all__ = [
     "higher",
     "priority_after_report",
     "priority_for",
+    "rank",
     "reports_in_window",
 ]
 
@@ -40,10 +41,15 @@ def effective_priority(priority: Priority | None) -> Priority:
     return Priority.NORMAL if priority is None else priority
 
 
+def rank(priority: Priority | None) -> int:
+    """How high a priority is: low 0, normal 1, high 2, urgent 3 (None reads as normal)."""
+    return _PRIORITY_RANK[effective_priority(priority)]
+
+
 def higher(left: Priority | None, right: Priority | None) -> Priority:
     """The higher of two priorities, with None read as normal."""
     one, two = effective_priority(left), effective_priority(right)
-    return one if _PRIORITY_RANK[one] >= _PRIORITY_RANK[two] else two
+    return one if rank(one) >= rank(two) else two
 
 
 def priority_for(count_in_window: int, rules: BugRules) -> Priority:
@@ -76,5 +82,4 @@ def priority_after_report(
     if priority_by == "person":
         return priority
     raised = priority_for(reports_in_window, rules)
-    current = effective_priority(priority)
-    return raised if _PRIORITY_RANK[raised] > _PRIORITY_RANK[current] else priority
+    return raised if rank(raised) > rank(priority) else priority

@@ -49,7 +49,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlmodel._compat import SQLModelConfig
+from sqlmodel import SQLModel
 
 from udl.clock import Clock
 from udl.config import Duration
@@ -327,7 +327,8 @@ class Task(Record):
     priority: Priority | None = None
     """How urgent it is (None reads as normal; 46.1)."""
     priority_by: PriorityBy = "reports"
-    """Who set its priority: a person (never overwritten by reports), or its reports (46.1)."""
+    """Who set its priority: by hand (a person, or an agent with the `plan` power; never
+    overwritten by reports), or its reports (46.1)."""
     tags: list[Tag] = Field(default_factory=list[Tag])
     """What it is, for finding it again (29.15): lowercase slugs, sorted, without repeats (a set
     in meaning, a list in storage: every database plugin keeps a record as JSON)."""
@@ -366,7 +367,7 @@ class BugReport(Record):
     kind = "orch_bug_report"
     indexed = ("project", "task", "source", "external_id", "fingerprint", "received_at")
     unique = (("project", "source", "external_id"),)
-    model_config = SQLModelConfig(hide_input_in_errors=True)
+    model_config = SQLModel.model_config | {"hide_input_in_errors": True}
 
     project: Name
     """The project the bug is in."""
@@ -1631,6 +1632,11 @@ class TaskRecords:
         await self._published(tasks, changes)
         return [one for one in saved[: len(tasks)] if isinstance(one, Task)]
 
+    async def followed(self, tasks: Sequence[Task]) -> list[Feature]:
+        """The features whose status `tasks` change, ready to be written in the same batch as a
+        move that was swapped in (46.1's merge): `save_all` follows its own tasks itself."""
+        return await self._follow_all(tasks)
+
     async def _published(self, tasks: Sequence[Task], changes: Sequence[StateChange]) -> None:
         """Publish each change in `changes` as it happened (28.5): the task's move, and what only
         that move is — `blocked` on what it waits on, `merged`.
@@ -2608,11 +2614,6 @@ class BugRecords:
     def __init__(self, records: AppRecords) -> None:
         self._records = records
 
-    async def save(self, report: BugReport) -> BugReport:
-        """Store `report` (raises DuplicateKey when its project, source and external id are
-        already stored)."""
-        return await self._records.save(report)
-
     async def report(
         self, project: str, source: BugSource, external_id: str | None
     ) -> BugReport | None:
@@ -2635,10 +2636,6 @@ class BugRecords:
         )
         return max(found, key=lambda one: one.round) if found else None
 
-    async def save_fingerprint(self, found: BugFingerprint) -> BugFingerprint:
-        """Store a fingerprint record (raises DuplicateKey when another has the same one)."""
-        return await self._records.save(found)
-
     async def by_id(self, project: str, report_id: UUID) -> BugReport | None:
         """The report of `project` with this id, or None."""
         found = await self._records.get(BugReport, report_id)
@@ -2655,7 +2652,3 @@ class BugRecords:
         """Every report of a project, oldest first."""
         found = await self._records.list(BugReport, RecordQuery(where={"project": project}))
         return sorted(found, key=lambda one: (one.received_at, one.created_at))
-
-    async def move(self, report: BugReport, task: str) -> BugReport:
-        """Move `report` to the bug called `task`."""
-        return await self._records.save(report.model_copy(update={"task": task}))
