@@ -139,34 +139,28 @@ def _resource_overlap(first: str, second: str) -> bool:
         return first == _HUB and second == _HUB
     if first == EVERY or second == EVERY:
         return True
+    # (A statement on `workspace` covers the workspace and every project, so it overlaps any
+    # pattern that can match either. Check this before the glob cases.)
+    if first == WORKSPACE or second == WORKSPACE:
+        other = second if first == WORKSPACE else first
+        if other in (WORKSPACE, EVERY):
+            return True
+        if not _has_glob(other):
+            return other.startswith("project:")
+        other_prefix = _prefix(other)
+        return (
+            _resource_matches(other, WORKSPACE)
+            or other_prefix.startswith("project:")
+            or "project:".startswith(other_prefix)
+        )
     first_glob = _has_glob(first)
     second_glob = _has_glob(second)
     if not first_glob and not second_glob:
-        if first == second:
-            return True
-        if first == WORKSPACE:
-            return second.startswith("project:")
-        if second == WORKSPACE:
-            return first.startswith("project:")
-        return False
+        return first == second
     if not first_glob:
         return _resource_matches(second, first)
     if not second_glob:
         return _resource_matches(first, second)
-    if first == WORKSPACE:
-        return (
-            second == WORKSPACE
-            or second.startswith("project:")
-            or _resource_matches(second, "workspace")
-            or _resource_matches(second, "project:x")
-        )
-    if second == WORKSPACE:
-        return (
-            first == WORKSPACE
-            or first.startswith("project:")
-            or _resource_matches(first, "workspace")
-            or _resource_matches(first, "project:x")
-        )
     first_prefix = _prefix(first)
     second_prefix = _prefix(second)
     if first_prefix and second_prefix:

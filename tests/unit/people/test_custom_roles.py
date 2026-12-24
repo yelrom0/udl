@@ -731,3 +731,12 @@ async def test_a_disabled_owner_does_not_count_as_another_owner(tmp_path: Path) 
             await memberships.remove("alice", "acme")
         with pytest.raises(NotAllowed, match="owner"):
             await memberships.set("alice", "acme", Role.ADMIN)
+
+
+def test_resource_overlap_knows_workspace_covers_projects_in_both_orders() -> None:
+    from udl.people.roles import _resource_overlap
+
+    assert _resource_overlap("workspace", "project:*")
+    assert _resource_overlap("project:*", "workspace")
+    assert _resource_overlap("workspace", "project:secret*")
+    assert _resource_overlap("project:secret*", "workspace")
