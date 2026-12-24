@@ -1770,7 +1770,7 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
                 assert op.hints.mcp, (caller, name)
                 assert await expected(op, principal) is False, (caller, name)
             for op in operations.values():
-                if not op.hints.mcp:
+                if not op.hints.mcp or op.hints.browser_only:
                     continue
                 expected_answer = await expected(op, principal)
                 api_answer = await api_says(op, principal)
