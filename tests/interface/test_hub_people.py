@@ -2106,3 +2106,149 @@ async def test_generated_ui_has_no_hub_pages_without_a_hub(tmp_path: Path) -> No
     service = harness.service()
     found = generated(service.operations, harness.registry)
     assert not any(plugin.name.startswith("hub-") for plugin in found.plugins)
+
+
+async def _bob_only_people_admin(client: httpx.AsyncClient, c: httpx.AsyncClient) -> dict[str, str]:
+    token = await c.post(
+        "/hub/tokens",
+        json={"name": "t", "scopes": ["admin"], "user": "bob", "workspaces": ["a"]},
+    )
+    assert token.status_code == 201, token.text
+    bob = {"X-UDL-Workspace": "a", "Authorization": f"Bearer {token.json()['token']}"}
+
+    def st(effect: str, *perms: str, res: str = "workspace") -> dict[str, object]:
+        return {"effect": effect, "permissions": list(perms), "resources": [res]}
+
+    a = {"X-UDL-Workspace": "a"}
+    assert (
+        await c.put(
+            "/roles/people",
+            json={"statements": [st("allow", "people.admin", "people.read")]},
+            headers=a,
+        )
+    ).status_code == 200
+    assert (
+        await c.post(
+            "/bindings",
+            json={"subject": "user:bob", "role": "people", "resource": "workspace"},
+            headers=a,
+        )
+    ).status_code == 200
+    assert (
+        await c.put("/roles/merger", json={"statements": [st("allow", "decide.merge")]}, headers=a)
+    ).status_code == 200
+    assert (await c.put("/groups/mergers", json={}, headers=a)).status_code == 200
+    assert (
+        await c.post(
+            "/bindings",
+            json={"subject": "group:mergers", "role": "merger", "resource": "workspace"},
+            headers=a,
+        )
+    ).status_code == 200
+    return bob
+
+
+async def test_a_person_cannot_join_a_group_that_gives_what_they_lack(hub: Hub) -> None:
+    async with hub.client() as c:
+        a = {"X-UDL-Workspace": "a"}
+        bob = await _bob_only_people_admin(c, c)
+        key = c.headers.pop("X-API-Key")
+        try:
+            joined = await c.post(
+                "/groups/mergers/members", json={"member": "user:bob"}, headers=bob
+            )
+            assert joined.status_code == 403, joined.text
+        finally:
+            c.headers["X-API-Key"] = key
+        members = await c.get("/groups/mergers", headers=a)
+        assert "user:bob" not in [m["member"] for m in members.json().get("members", [])]
+
+
+async def test_a_person_cannot_lift_a_deny_on_themselves_or_leave_a_group_carrying_one(
+    hub: Hub,
+) -> None:
+    async with hub.client() as c:
+        a = {"X-UDL-Workspace": "a"}
+        bob = await _bob_only_people_admin(c, c)
+        st = {"effect": "deny", "permissions": ["ai.write"], "resources": ["workspace"]}
+        rule = await c.put(
+            "/rules", json={"subject": "user:bob", "statement": st, "reason": "no"}, headers=a
+        )
+        assert rule.status_code == 200, rule.text
+        rid = rule.json()["id"]
+        assert (await c.put("/groups/deniers", json={}, headers=a)).status_code == 200
+        deny_role = await c.put(
+            "/roles/denier",
+            json={
+                "statements": [
+                    {
+                        "effect": "deny",
+                        "permissions": ["ai.write"],
+                        "resources": ["workspace"],
+                    }
+                ]
+            },
+            headers=a,
+        )
+        assert deny_role.status_code == 200, deny_role.text
+        assert (
+            await c.post(
+                "/bindings",
+                json={"subject": "group:deniers", "role": "denier", "resource": "workspace"},
+                headers=a,
+            )
+        ).status_code == 200
+        assert (
+            await c.post("/groups/deniers/members", json={"member": "user:bob"}, headers=a)
+        ).status_code == 200
+        key = c.headers.pop("X-API-Key")
+        try:
+            lifted = await c.delete(f"/rules/{rid}", headers=bob)
+            assert lifted.status_code == 403, lifted.text
+            left = await c.delete("/groups/deniers/members/user:bob", headers=bob)
+            assert left.status_code == 403, left.text
+        finally:
+            c.headers["X-API-Key"] = key
+
+
+async def test_a_person_cannot_raise_their_own_base_role_or_invite_a_role_they_lack(
+    hub: Hub,
+) -> None:
+    async with hub.client() as c:
+        a = {"X-UDL-Workspace": "a"}
+        bob = await _bob_only_people_admin(c, c)
+        key = c.headers.pop("X-API-Key")
+        try:
+            raised = await c.put(
+                "/hub/members/bob", json={"workspace": "a", "role": "admin"}, headers=bob
+            )
+            assert raised.status_code == 403, raised.text
+            invited = await c.post(
+                "/hub/invites",
+                json={"email": "new@example.com", "workspace": "a", "role": "admin"},
+                headers=bob,
+            )
+            assert invited.status_code == 403, invited.text
+        finally:
+            c.headers["X-API-Key"] = key
+
+
+async def test_nobody_but_an_owner_may_bring_a_deny_to_an_owner(hub: Hub) -> None:
+    async with hub.client() as c:
+        a = {"X-UDL-Workspace": "a"}
+        bob = await _bob_only_people_admin(c, c)
+        made = await c.put(
+            "/hub/members/alice", json={"workspace": "a", "role": "owner"}, headers=a
+        )
+        assert made.status_code == 200, made.text
+        deny = {"effect": "deny", "permissions": ["*"], "resources": ["workspace"]}
+        key = c.headers.pop("X-API-Key")
+        try:
+            rule = await c.put(
+                "/rules",
+                json={"subject": "user:alice", "statement": deny, "reason": "x"},
+                headers=bob,
+            )
+            assert rule.status_code == 403, rule.text
+        finally:
+            c.headers["X-API-Key"] = key
