@@ -6083,6 +6083,130 @@
         "title": "FoundTasks",
         "type": "object"
       },
+      "FoundTestSummary": {
+        "additionalProperties": false,
+        "description": "A test an agent of udl started that udl found (63.8).",
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The agent whose session started it."
+          },
+          "command": {
+            "description": "The command it runs.",
+            "title": "Command",
+            "type": "string"
+          },
+          "ended": {
+            "default": false,
+            "description": "Whether stopping it ended the run (False: it was already gone).",
+            "title": "Ended",
+            "type": "boolean"
+          },
+          "first_seen": {
+            "description": "When udl first saw it.",
+            "format": "date-time",
+            "title": "First Seen",
+            "type": "string"
+          },
+          "host": {
+            "description": "The host it runs on.",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Host",
+            "type": "string"
+          },
+          "id": {
+            "description": "udl's own id for it.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "description": "The repo test's name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project the task is in."
+          },
+          "task": {
+            "description": "The task whose worktree it runs in.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "host",
+          "agent",
+          "project",
+          "task",
+          "name",
+          "command",
+          "first_seen"
+        ],
+        "title": "FoundTestSummary",
+        "type": "object"
+      },
+      "FoundTests": {
+        "additionalProperties": false,
+        "description": "Found tests, newest first (63.8).",
+        "properties": {
+          "items": {
+            "description": "The found tests.",
+            "items": {
+              "$ref": "#/components/schemas/FoundTestSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "FoundTests",
+        "type": "object"
+      },
+      "FoundTestsRequest": {
+        "additionalProperties": false,
+        "description": "The found tests to list (63.8).",
+        "properties": {
+          "limit": {
+            "default": 50,
+            "description": "How many to list at most.",
+            "exclusiveMinimum": 0.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project whose found tests are listed."
+          },
+          "task": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only this task's found tests.",
+            "title": "Task"
+          }
+        },
+        "title": "FoundTestsRequest",
+        "type": "object"
+      },
       "FreeUsage": {
         "additionalProperties": false,
         "description": "A free model's allowance: what the account has, what this agent has sent, and when the\nallowance resets.",
@@ -17387,6 +17511,29 @@
           "session"
         ],
         "title": "StopSessionRequest",
+        "type": "object"
+      },
+      "StopTestRequest": {
+        "additionalProperties": false,
+        "description": "Stop a found test (63.8).",
+        "properties": {
+          "reason": {
+            "default": "",
+            "description": "Why it was stopped.",
+            "title": "Reason",
+            "type": "string"
+          },
+          "test": {
+            "description": "udl's id for it.",
+            "format": "uuid",
+            "title": "Test",
+            "type": "string"
+          }
+        },
+        "required": [
+          "test"
+        ],
+        "title": "StopTestRequest",
         "type": "object"
       },
       "Strategy": {
@@ -32737,6 +32884,103 @@
         ]
       }
     },
+    "/plugins/orch/list_tests": {
+      "post": {
+        "description": "Tests an agent of udl started in its own terminal that udl found (63.8).",
+        "operationId": "orch_list_tests",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FoundTestsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoundTests"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Tests an agent of udl started in its own terminal that udl found (63.8).",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/merge": {
       "post": {
         "description": "Merge the pull of the task `key` (28.3), once more against its current head: it must be\nready, `confirm` must say which pull it is (`owner/repo#number`), and the head that was\nchecked is the commit merged, so a pull that changed since is not merged blind.\n\nA person merges, or \u2014 where the project's `merge` is `agent` \u2014 the task's own assignee.\nAfter it the task is `merged` (and `done` at once when a person merged and nothing follows\nthe base), and each task stacked on it is told to rebase and push again. Its worktree is\ntaken away by 27.5's `remove()`, which this PR does not reach (it is in #52, not in\n`main`).",
@@ -36321,6 +36565,103 @@
           }
         ],
         "summary": "Stop a session: its runner is told to stop it, and it is ended, so nothing more is",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/stop_test": {
+      "post": {
+        "description": "End a found test, through its pidfds, after checking it is still the same run.",
+        "operationId": "orch_stop_test",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoundTestSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "End a found test, through its pidfds, after checking it is still the same run.",
         "tags": [
           "orch"
         ]
