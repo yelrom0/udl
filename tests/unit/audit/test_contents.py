@@ -368,3 +368,105 @@ async def test_an_entry_that_fails_for_its_content_is_written_once_more_without_
         assert service.audit_state.pending == []
     finally:
         await service.close()
+
+
+async def test_contents_and_entry_go_through_the_same_attempts_and_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.interfaces import Harness
+    from udl.audit import contents as audit_contents
+    from udl.audit.writer import audit_call, check_audit
+    from udl.core.operations import Caller, current_caller
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    from pydantic import JsonValue
+
+    from udl.audit.contents import ContentStored
+
+    real_store = audit_contents.store_content
+    failing = True
+
+    async def store(db: DBManager, log: str, content: JsonValue) -> ContentStored:
+        if failing:
+            raise DatabaseError("the database is down")
+        return await real_store(db, log, content)
+
+    monkeypatch.setattr(audit_contents, "store_content", store)
+    try:
+        op = service.operations.get("connect_account")
+        who = Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+        token = current_caller.set(Caller.MCP)
+        try:
+            await audit_call(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                op=op,
+                who=who,
+                request={"note": "something"},
+                result=None,
+                error=None,
+            )
+        finally:
+            current_caller.reset(token)
+        assert len(service.audit_state.pending) == 1
+        assert service.audit_state.pending_contents
+        failing = False
+        await check_audit(service.audit_state, service.db, "hub", read_only=False, enabled=True)
+        entries = [
+            entry
+            for entry in await AuditLog(service.db, "hub").entries()
+            if entry.action == "connect_account"
+        ]
+        assert len(entries) == 1
+        assert entries[0].asked
+        assert await load_content(service.db, "hub", entries[0].asked) is not None
+    finally:
+        await service.close()
+
+
+async def test_an_ai_request_with_a_float_is_stored_as_a_string(tmp_path: Path) -> None:
+    from support.interfaces import Harness
+    from udl.audit.writer import audit_call
+    from udl.core.operations import Caller, current_caller
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    try:
+        op = service.operations.get("connect_account")
+        who = Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+        token = current_caller.set(Caller.MCP)
+        try:
+            await audit_call(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                op=op,
+                who=who,
+                request={"note": 1.5},
+                result=None,
+                error=None,
+            )
+        finally:
+            current_caller.reset(token)
+        entries = [
+            entry
+            for entry in await AuditLog(service.db, "hub").entries()
+            if entry.action == "connect_account"
+        ]
+        assert len(entries) == 1
+        assert entries[0].request["note"] == "1.5"
+        assert await load_content(service.db, "hub", entries[0].asked) is not None
+    finally:
+        await service.close()
