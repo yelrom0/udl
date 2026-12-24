@@ -437,6 +437,9 @@ class Agents(_Model):
 
     items: list[AgentInfo] = Field(default_factory=list[AgentInfo])
     """The agents, by name."""
+    note: str = Field(default="", exclude=True)
+    """A hint for the CLI, never part of the API's answer: when more than two gate jobs wait,
+    it says so and points at `gates_per_host` (63.6)."""
 
 
 class GetAgentRequest(_Model):

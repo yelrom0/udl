@@ -1707,7 +1707,14 @@ class Orch(AppPlugin[OrchSettings]):
                 statements=statements,
                 session_projects=session_projects,
             )
-        return Agents(items=items)
+        waiting = await stored.GateJobRecords(self.records).jobs(state=GateState.WAITING)
+        note = (
+            f"{len(waiting)} gate jobs are waiting: raise gates_per_host to let a host run "
+            "more than one at a time."
+            if len(waiting) > 2
+            else ""
+        )
+        return Agents(items=items, note=note)
 
     async def get_agent(self, request: GetAgentRequest) -> AgentInfo:
         """One agent, with its queue, its current session and the agents that report to it.
