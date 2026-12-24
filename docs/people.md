@@ -67,8 +67,8 @@ passkey this browser signed in with signs that browser out; removing another pas
 signed in. If you were signed out by removing that passkey, the sign-in page says so and asks you
 to sign in another way.
 
-`udl login https://hub.example.com` signs a client in through the browser; `udl me` shows who you
-are on this hub.
+`udl login https://hub.example.com` signs a client in through the browser; `udl --hub <name> me`
+shows who you are on this hub.
 
 ## When somebody cannot get in
 
@@ -114,12 +114,12 @@ udl users hub-admin bob --no-hub-admin
 
 You cannot change your own hub admin rights either.
 
-Every change to somebody's access leaves a notice for that person. The next time they open udl,
-the **Account** page (or the notice badge) shows what changed, in which workspace, by whom and
-when: a membership added or removed, a role changed, hub admin given or taken, their sign-in
-reset, or a passkey removed. If the change was made by an agent, a device or the server's key
-rather than a person, the notice says which kind it was. `udl notices` lists them and
-`udl notices seen` marks them seen.
+Changes you make yourself leave no notice; what somebody else changes about your access does.
+The next time you open udl, the **Account** page (or the notice badge) shows what changed, in
+which workspace, by whom and when: a membership added or removed, a role changed, hub admin given
+or taken, a sign-in reset, or a passkey added or removed. If the change was made by an agent, a
+device or the server's key rather than a person, the notice says which kind it was.
+`udl --hub <name> notices` lists them and `udl --hub <name> notices seen` marks them seen.
 
 ## Personal tokens and connected programs
 

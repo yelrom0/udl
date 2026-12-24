@@ -887,6 +887,24 @@ async def test_a_gate_that_passes_then_finishes_push_uses_the_tested_commit(
     assert git("rev-parse", "HEAD", cwd=worktree) != check.sha
 
 
+async def test_stopping_a_job_from_the_cli_without_serving_publishes_ended(
+    service: UDLService,
+) -> None:
+    waiting = _job(service)
+    await GateJobRecords(AppRecords(service.db)).save(waiting)
+    cli = Orch(OrchSettings(), clock=service.clock, records=AppRecords(service.db))
+    cli.service = service
+    token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+    try:
+        stopped = await cli.stop_gate(StopGateRequest(job=waiting.id, reason="not now"))
+        listed = await service.call("list_events", {"type": "orch.gate.*"})
+    finally:
+        current_principal.reset(token)
+    assert stopped.state is GateState.STOPPED
+    kinds = [one.type for one in getattr(listed, "events", [])]
+    assert "orch.gate.ended" in kinds
+
+
 async def test_secrets_in_gate_output_and_stop_reason_are_masked(
     service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
 ) -> None:

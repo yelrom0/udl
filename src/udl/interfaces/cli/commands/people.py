@@ -416,7 +416,8 @@ mark(revoke_token, "revoke_token")
 def _notices_need_a_person(ctx: typer.Context) -> None:
     if Runtime.of(ctx).hub is None:
         usage_error(
-            "Notices are for your own sign-in: use `udl --hub <name> notices` with your own sign-in"
+            "Notices are your own: run this through a running hub with your own sign-in "
+            "(`udl --hub <name> …`)"
         )
 
 
