@@ -1819,7 +1819,8 @@ async def test_every_changing_account_route_is_guarded_or_exempt(tmp_path: Path)
         seen: set[str] = set()
         for route in app.router.routes:
             path = getattr(route, "path", "")
-            methods = getattr(route, "methods", set()) or set()
+            raw_methods = getattr(route, "methods", None)
+            methods = {str(one) for one in raw_methods} if raw_methods else set()
             if not (path.startswith("/auth/account") or path.startswith("/auth/passkeys")):
                 continue
             if methods <= {"GET", "HEAD"}:
