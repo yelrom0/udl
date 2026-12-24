@@ -95,7 +95,9 @@ def _host(home: Path) -> Host:
 
 async def _task(records: AppRecords, key: str, **updates: object) -> Task:
     tasks = TaskRecords(records)
-    task = Task(project="udl", feature="F-1", key=key, title=key, repo="udl", **updates)
+    task = Task(project="udl", feature="F-1", key=key, title=key, repo="udl").model_copy(
+        update=updates
+    )
     await tasks.save_task(task)
     return task
 
@@ -341,6 +343,7 @@ async def test_a_merged_pull_below_uses_the_base_branch_before_its_state_moves(
         url="https://github.com/yelrom0/udl/pull/9",
         state=PullState(state="merged"),
     )
+    assert below.branch is not None
     checkout = home / "checkout"
     git("merge", "--squash", f"origin/{below.branch}", cwd=checkout)
     git("commit", "-m", "squash F-1.1", cwd=checkout)
@@ -355,14 +358,18 @@ async def test_a_merged_pull_below_uses_the_base_branch_before_its_state_moves(
 
 
 async def test_a_task_above_is_not_ready_to_merge_while_below_is_unmerged() -> None:
-    from types import SimpleNamespace
-
     from udl.plugins.apps.orch.readiness import Pull, readiness
 
     found = readiness(
         Pull(mergeable=True, mergeable_state="clean"),
         bot=None,
-        task=SimpleNamespace(needs=["F-1.1"], hold=None),
+        task=Task(
+            project="udl",
+            feature="F-1",
+            key="F-1.2",
+            title="two",
+            needs=["F-1.1"],
+        ),
         tasks={"F-1.1": READY},
     )
     assert not found.ready
@@ -420,6 +427,7 @@ async def test_a_merged_pull_needed_uses_the_base_branch_before_its_state_moves(
         url="https://github.com/yelrom0/udl/pull/9",
         state=PullState(state="merged"),
     )
+    assert below.branch is not None
     checkout = home / "checkout"
     git("merge", "--squash", f"origin/{below.branch}", cwd=checkout)
     git("commit", "-m", "squash F-1.1", cwd=checkout)
