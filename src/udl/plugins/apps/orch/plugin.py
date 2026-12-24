@@ -4811,6 +4811,11 @@ class Orch(AppPlugin[OrchSettings]):
                 f"The gate job {job.id} is gone",
                 hint="List the gate jobs with `udl orch gates`.",
             )
+        if ended.state in (GateState.WAITING, GateState.RUNNING):
+            raise NotAllowed(
+                f"The gate job {job.id} has not ended yet",
+                hint="List the gate jobs with `udl orch gates`.",
+            )
         if ended.state is not GateState.PASSED:
             raise NotAllowed(
                 ended.why or f"the gate job {ended.state.value}",
