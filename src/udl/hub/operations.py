@@ -571,19 +571,20 @@ class HubOperations:
         missing_hint: str,
         conflict: str,
         conflict_hint: str,
-    ) -> R:
-        """Swap a changed record, retrying when another request changed it first."""
+    ) -> tuple[R, R]:
+        """Swap a changed record, retrying when another request changed it first.
+        Returns the record before the swap and the one stored after it."""
         for _ in range(5):
             updated = change(record)
             if await self.services.hub.swap_record(record, updated):
-                return updated
+                return record, updated
             fresh = await self.hub.get_record(kind, record.id)
             if fresh is None:
                 raise DoesNotExist(missing, hint=missing_hint)
             record = fresh
         raise AlreadyExists(conflict, hint=conflict_hint)
 
-    async def _swap_user(self, user: User, **fields: object) -> User:
+    async def _swap_user(self, user: User, **fields: object) -> tuple[User, User]:
         """Change a user's record with swap_record, retrying a lost race."""
         return await self._swap_retrying(
             user,
@@ -792,6 +793,7 @@ class HubOperations:
             user_id=user.id,
             what=AccessNoticeKind.SIGN_IN_RESET,
             by=who,
+            at=self.services.clock.now(),
         )
         created = await self.services.hub.upsert_records(
             [
@@ -892,6 +894,7 @@ class HubOperations:
                 user_id=user.id,
                 what=AccessNoticeKind.MEMBER_ADDED,
                 workspace=request.workspace,
+                at=self.services.clock.now(),
             )
         elif existing.role is not request.role:
             notice = make_access_notice(
@@ -899,6 +902,7 @@ class HubOperations:
                 user_id=user.id,
                 what=AccessNoticeKind.ROLE_CHANGED,
                 workspace=request.workspace,
+                at=self.services.clock.now(),
             )
         return await memberships.set(
             request.user,
@@ -918,9 +922,9 @@ class HubOperations:
             return MemberRemoved(removed=False)
         if who is not None and existing.role is Role.OWNER:
             await self._require_on_workspace(who, request.workspace, "workspace.owners")
+        user = await self._user(request.user)
         removed = await memberships.remove(request.user, request.workspace)
         if removed:
-            user = await self._user(request.user)
             try:
                 await record_access_notice(
                     self.services.hub,
@@ -928,6 +932,7 @@ class HubOperations:
                     user_id=user.id,
                     what=AccessNoticeKind.MEMBER_REMOVED,
                     workspace=request.workspace,
+                    at=self.services.clock.now(),
                 )
             except Exception:
                 log.exception("Writing an access notice for %r failed", user.handle)
@@ -943,7 +948,7 @@ class HubOperations:
                 hint="Ask another hub admin to disable it.",
             )
         user = await self._user(request.user)
-        updated = await self._swap_user(user, status=UserStatus.DISABLED)
+        _, updated = await self._swap_user(user, status=UserStatus.DISABLED)
         await PersonSessions(self.services.hub, clock=self.services.clock).sign_out_everywhere(
             user.id
         )
@@ -967,7 +972,7 @@ class HubOperations:
 
     async def enable_user(self, request: EnableUserRequest) -> UserSummary:
         user = await self._user(request.user)
-        updated = await self._swap_user(user, status=UserStatus.ACTIVE)
+        _, updated = await self._swap_user(user, status=UserStatus.ACTIVE)
         return self._user_summary(updated, admin=True)
 
     async def set_hub_admin(self, request: SetHubAdminRequest) -> UserSummary:
@@ -980,23 +985,23 @@ class HubOperations:
                 hint="Ask another hub admin to change them.",
             )
         user = await self._user(request.user)
-        notice: AccessNotice | None = None
-        if user.hub_admin != request.hub_admin:
+        before, updated = await self._swap_user(user, hub_admin=request.hub_admin)
+        if before.hub_admin != updated.hub_admin:
             notice = make_access_notice(
                 user=user.handle,
                 user_id=user.id,
                 what=(
                     AccessNoticeKind.HUB_ADMIN_GIVEN
-                    if request.hub_admin
+                    if updated.hub_admin
                     else AccessNoticeKind.HUB_ADMIN_TAKEN
                 ),
+                at=self.services.clock.now(),
             )
-        updated = await self._swap_user(user, hub_admin=request.hub_admin)
-        if notice is not None:
-            try:
-                await self.services.hub.upsert_record(notice)
-            except Exception:
-                log.exception("Writing an access notice for %r failed", user.handle)
+            if notice is not None:
+                try:
+                    await self.services.hub.upsert_record(notice)
+                except Exception:
+                    log.exception("Writing an access notice for %r failed", user.handle)
         notify_access_changed(user_id=user.id)
         return self._user_summary(updated, admin=True)
 
@@ -1268,7 +1273,7 @@ class HubOperations:
         if request.approved:
             # (An approval is a use: it keeps the client from the unused-client sweep.)
             changes["last_used_at"] = self.services.clock.now()
-        client = await self._swap_retrying(
+        _, client = await self._swap_retrying(
             client,
             OAuthClient,
             lambda current: current.model_copy(update=changes),

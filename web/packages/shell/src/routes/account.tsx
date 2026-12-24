@@ -557,9 +557,7 @@ function NoticesSection() {
 		void (async () => {
 			try {
 				const marked = await usePeople.getState().markNoticesSeen();
-				setNotices((current) =>
-					current === null ? null : current.map((one) => ({ ...one, seen: true })),
-				);
+				await load();
 				setNotice(marked === 1 ? "1 change marked as seen." : `${marked} changes marked as seen.`);
 			} catch (error) {
 				setProblem(said(error));

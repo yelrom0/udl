@@ -413,10 +413,18 @@ def revoke_token(
 mark(revoke_token, "revoke_token")
 
 
+def _notices_need_a_person(ctx: typer.Context) -> None:
+    if Runtime.of(ctx).hub is None:
+        usage_error(
+            "Notices are for your own sign-in: use `udl --hub <name> notices` with your own sign-in"
+        )
+
+
 @notices.callback(invoke_without_command=True)
 def list_access_notices(ctx: typer.Context, as_json: JsonOption = False) -> None:
     """List changes other people made to your access."""
     if ctx.invoked_subcommand is None:
+        _notices_need_a_person(ctx)
         _call(ctx, "list_access_notices", {}, as_json)
 
 
@@ -426,6 +434,7 @@ mark(list_access_notices, "list_access_notices")
 @notices.command("seen")
 def mark_access_notices_seen(ctx: typer.Context, as_json: JsonOption = False) -> None:
     """Mark every unseen change to your access as seen."""
+    _notices_need_a_person(ctx)
     _call(ctx, "mark_access_notices_seen", {}, as_json)
 
 

@@ -458,6 +458,7 @@ class Passkeys:
             user=user,
             user_id=found.id,
             what=AccessNoticeKind.PASSKEY_ADDED,
+            at=self._clock.now(),
         )
         stored = await self._hub.upsert_records([record, *([notice] if notice is not None else [])])
         created = stored[0]
@@ -734,6 +735,7 @@ class Passkeys:
                         user=user,
                         user_id=owner.id,
                         what=AccessNoticeKind.PASSKEY_REMOVED,
+                        at=self._clock.now(),
                     )
                 except Exception:
                     log.exception("Writing an access notice for %r failed", user)

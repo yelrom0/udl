@@ -53,6 +53,7 @@ def make_access_notice(
     what: AccessNoticeKind,
     workspace: str | None = None,
     by: Principal | None = None,
+    at: datetime | None = None,
 ) -> AccessNotice | None:
     """The notice for `user` when somebody else made the change (None when they did)."""
     from udl.people.principals import current_principal
@@ -70,6 +71,7 @@ def make_access_notice(
         what=what,
         workspace=workspace,
         by=actor,
+        at=at if at is not None else utcnow(),
     )
 
 
@@ -81,9 +83,12 @@ async def record_access_notice(
     what: AccessNoticeKind,
     workspace: str | None = None,
     by: Principal | None = None,
+    at: datetime | None = None,
 ) -> AccessNotice | None:
     """Write a notice for `user` when somebody else made the change (None when they did)."""
-    notice = make_access_notice(user=user, user_id=user_id, what=what, workspace=workspace, by=by)
+    notice = make_access_notice(
+        user=user, user_id=user_id, what=what, workspace=workspace, by=by, at=at
+    )
     if notice is None:
         return None
     return await hub.upsert_record(notice)
