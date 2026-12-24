@@ -241,7 +241,9 @@ async def test_two_new_keys_at_once_at_the_limit_leave_only_one(
         original = hub.list_records
         barrier = asyncio.Barrier(2)
 
-        async def synced(kind: type[PersonPreference], query: RecordQuery) -> list[PersonPreference]:
+        async def synced(
+            kind: type[PersonPreference], query: RecordQuery
+        ) -> list[PersonPreference]:
             found = await original(kind, query)
             if kind is PersonPreference and "key" not in query.where and len(found) == MAX_KEYS - 1:
                 await barrier.wait()
