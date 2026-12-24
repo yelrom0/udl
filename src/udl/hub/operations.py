@@ -32,8 +32,10 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
-# Local Imports
 from udl.audit.log import move_log
+
+# Local Imports
+from udl.audit.operations import audit_operations
 from udl.automations.runtime import WorkspaceRuntimeStatus
 from udl.config import DBConnectionConfig, Settings, data_dir, expand_path
 from udl.core.operations import (
@@ -1795,30 +1797,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             hub_rule="hub",
             hints=OperationHints(read_only=True, idempotent=True, admin=True),
         ),
-        Operation(
-            name="get_audit_status",
-            title="Show the audit log's state",
-            request=GetAuditStatusRequest,
-            response=AuditStatus,
-            summary="Show the audit log's state",
-            description="Whether the audit log is on, and whether the config file decides it.",
-            method=HubOperations.get_audit_status,
-            api=APISpec("GET", "/hub/audit", status=200),
-            hub_rule="hub",
-            hints=OperationHints(read_only=True, idempotent=True, admin=True),
-        ),
-        Operation(
-            name="set_audit_enabled",
-            title="Turn the audit log on or off",
-            request=SetAuditEnabledRequest,
-            response=AuditEnabledChanged,
-            summary="Turn the audit log on or off",
-            description="Turn the audit log on or off, recording the change in the log.",
-            method=HubOperations.set_audit_enabled,
-            api=APISpec("POST", "/hub/audit", status=200),
-            hub_rule="hub",
-            hints=OperationHints(idempotent=True, admin=True, mcp=False),
-        ),
+        *audit_operations(HubOperations.get_audit_status, HubOperations.set_audit_enabled),
         Operation(
             name="get_workspace",
             title="Show one of the hub's workspaces",

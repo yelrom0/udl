@@ -206,6 +206,12 @@ from udl.integrations.models import (
 )
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
+from udl.people.operations import (
+    AuditEnabledChanged,
+    AuditStatus,
+    GetAuditStatusRequest,
+    SetAuditEnabledRequest,
+)
 from udl.people.policy import Statement
 from udl.people.principals import Principal, current_principal
 from udl.plugins.ai.models import (
@@ -461,19 +467,15 @@ class UDLService:
             finally:
                 self._lock.share()
 
-    async def audit_status(self, request: BaseModel) -> BaseModel:
+    async def audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status as status
-        from udl.people.operations import AuditStatus
 
         enabled, configured = await status(self._audit_state, self.settings)
         return AuditStatus(enabled=enabled, configured=configured)
 
-    async def set_audit_enabled(self, request: BaseModel) -> BaseModel:
+    async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
         from udl.audit.switch import switch_audit
-        from udl.people.operations import AuditEnabledChanged, SetAuditEnabledRequest
 
-        if not isinstance(request, SetAuditEnabledRequest):
-            raise TypeError("set_audit_enabled takes SetAuditEnabledRequest")
         recorded = await switch_audit(
             self._audit_state.switch_db or self.db,
             self.audit_log,

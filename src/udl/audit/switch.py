@@ -1,20 +1,15 @@
 """The audit log's switch: one place for both a hub and a single udl."""
 
-from udl.audit.writer import audit_enabled, audit_switch_change, set_audit_switch
+from udl.audit.writer import AuditState, audit_enabled, audit_switch_change, set_audit_switch
 from udl.clock import Clock
-from udl.config import AuditSettings
+from udl.config import AuditSettings, Settings
 from udl.db.manager import DBManager
 from udl.errors import ConfigError, DatabaseError
 from udl.people.principals import Principal
 
 
-async def audit_status(state: object, settings: object) -> tuple[bool, bool | None]:
+async def audit_status(state: AuditState, settings: Settings) -> tuple[bool, bool | None]:
     """Return (enabled, configured) for the current switch."""
-    from udl.audit.writer import AuditState
-    from udl.config import Settings
-
-    if not isinstance(state, AuditState) or not isinstance(settings, Settings):
-        raise TypeError("audit_status takes the audit state and the settings")
     configured = settings.audit.enabled
     enabled = configured if configured is not None else await audit_enabled(state, settings.audit)
     return enabled, configured
@@ -24,17 +19,13 @@ async def switch_audit(
     db: DBManager,
     log_name: str,
     *,
-    state: object,
+    state: AuditState,
     who: Principal | None,
     clock: Clock,
     audit: AuditSettings,
     enabled: bool,
 ) -> bool:
     """Turn the audit log on or off. Returns whether the switch entry was recorded."""
-    from udl.audit.writer import AuditState
-
-    if not isinstance(state, AuditState):
-        raise TypeError("switch_audit takes the audit state")
     if audit.enabled is not None:
         raise ConfigError(
             "The audit log's switch is set in the config file",

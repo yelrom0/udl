@@ -278,40 +278,10 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)
     if not settings.hub.enabled:
-        from udl.core.operations import APISpec, Operation, OperationHints
-        from udl.people.operations import (
-            AuditEnabledChanged,
-            AuditStatus,
-            GetAuditStatusRequest,
-            SetAuditEnabledRequest,
-        )
+        from udl.audit.operations import audit_operations
 
-        service.operations.add(
-            Operation(
-                name="get_audit_status",
-                title="Show the audit log's state",
-                request=GetAuditStatusRequest,
-                response=AuditStatus,
-                summary="Show the audit log's state",
-                description="Whether the audit log is on, and whether the config file decides it.",
-                method=UDLService.audit_status,
-                api=APISpec("GET", "/hub/audit", status=200),
-                hints=OperationHints(read_only=True, idempotent=True, admin=True),
-            )
-        )
-        service.operations.add(
-            Operation(
-                name="set_audit_enabled",
-                title="Turn the audit log on or off",
-                request=SetAuditEnabledRequest,
-                response=AuditEnabledChanged,
-                summary="Turn the audit log on or off",
-                description="Turn the audit log on or off, recording the change in the log.",
-                method=UDLService.set_audit_enabled,
-                api=APISpec("POST", "/hub/audit", status=200),
-                hints=OperationHints(idempotent=True, admin=True, mcp=False),
-            )
-        )
+        for op in audit_operations(UDLService.audit_status, UDLService.set_audit_enabled):
+            service.operations.add(op)
     add_routes(app, service.operations)  # (the operations plugins add)
     if settings.hub.enabled:
         add_hub_routes(app, hub_operations())  # (the hub's workspace operations)
