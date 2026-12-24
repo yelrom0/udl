@@ -6,9 +6,10 @@ import json
 from typing import TYPE_CHECKING
 
 # Local Imports
+from udl.audit.chain import AuditGenesis, verify_entries
 from udl.audit.models import AuditEntry
 from udl.db.records import RecordQuery
-from udl.errors import Conflict, DatabaseError, DuplicateKey
+from udl.errors import Conflict, DuplicateKey
 
 if TYPE_CHECKING:
     from udl.db.manager import DBManager
@@ -28,31 +29,27 @@ def entry_hash(entry: AuditEntry) -> str:
     return hashlib.sha256(canonical(entry)).hexdigest()
 
 
-def verify_entries(entries: list[AuditEntry], log: str | None = None) -> None:
-    """Refuse a log whose entries do not form one whole chain, naming the first bad entry."""
-    previous = ""
-    for number, entry in enumerate(entries, start=1):
-        if log is not None and entry.log != log:
-            raise DatabaseError(f"Audit entry {number} belongs to log {entry.log!r}, not {log!r}")
-        if entry.seq != number:
-            raise DatabaseError(f"Audit entry {number} has sequence number {entry.seq}")
-        if entry.prev_hash != previous:
-            raise DatabaseError(f"Audit entry {number} does not follow the previous entry")
-        if entry.hash != entry_hash(entry):
-            raise DatabaseError(f"Audit entry {number} has been changed")
-        previous = entry.hash
-
-
 async def move_log(source: DBManager, target: DBManager, log: str) -> int:
     """Move one log whole and verified from `source` to `target`; returns how many entries."""
-    entries = await AuditLog(source, log).entries()
+    source_log = AuditLog(source, log)
+    entries = await source_log.entries()
     if not entries:
         return 0
-    verify_entries(entries, log)
+    genesis = (await source_log.genesis()).digest()
+    verify_entries(entries, log, genesis)
     existing = sorted(
         await target.list_records(AuditEntry, RecordQuery(where={"log": log})),
         key=lambda entry: entry.seq,
     )
+    source_genesis = await source_log.genesis()
+    target_genesis = await target.list_records(
+        AuditGenesis, RecordQuery(where={"log": log}, limit=1)
+    )
+    if target_genesis and target_genesis[0].digest() != source_genesis.digest():
+        raise Conflict(
+            f"Audit log {log!r} already exists in the target database with another start",
+            hint="Keep one copy of the log.",
+        )
     if existing:
         if existing != entries[: len(existing)]:
             raise Conflict(
@@ -62,19 +59,37 @@ async def move_log(source: DBManager, target: DBManager, log: str) -> int:
         rest = entries[len(existing) :]
         if rest:
             await target.upsert_records(rest)
+        if not target_genesis:
+            await target.upsert_record(source_genesis)
         return len(entries)
     await target.upsert_records(entries)
+    if not target_genesis:
+        await target.upsert_record(source_genesis)
     return len(entries)
 
 
 class AuditLog:
     """The entries of one log name, appended in order and chained by hash."""
 
-    def __init__(self, db: DBManager, log: str) -> None:
+    def __init__(self, db: DBManager, log: str, *, hub_key: str = "") -> None:
         if not log:
             raise ValueError("An audit log needs a name")
         self.db = db
         self.log = log
+        self.hub_key = hub_key
+
+    async def genesis(self) -> AuditGenesis:
+        """This log's genesis, made on first use."""
+        found = await self.db.list_records(AuditGenesis, RecordQuery(where={"log": self.log}))
+        if found:
+            return found[0]
+
+        made = AuditGenesis(log=self.log, hub_key=self.hub_key)
+        try:
+            return await self.db.upsert_record(made)
+        except Conflict, DuplicateKey:
+            found = await self.db.list_records(AuditGenesis, RecordQuery(where={"log": self.log}))
+            return found[0]
 
     async def entries(self) -> list[AuditEntry]:
         """Every entry of this log, oldest first."""
@@ -95,11 +110,13 @@ class AuditLog:
             raise ValueError(f"The entry belongs to log {entry.log!r}, not {self.log!r}")
         for _ in range(_MAX_APPEND_ATTEMPTS):
             head = await self.head()
+            genesis = await self.genesis() if head is None else None
+            prev_hash = head.hash if head is not None else (genesis.digest() if genesis else "")
             candidate = entry.model_copy(
                 update={
                     "log": self.log,
                     "seq": (head.seq if head is not None else 0) + 1,
-                    "prev_hash": head.hash if head is not None else "",
+                    "prev_hash": prev_hash,
                 }
             )
             candidate = candidate.model_copy(update={"hash": entry_hash(candidate)})

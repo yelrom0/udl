@@ -62,7 +62,8 @@ async def test_append_numbers_entries_and_chains_them(plugin: str, tmp_path: Pat
         first = await log.append(an_entry())
         second = await log.append(an_entry(action="orch_get_task"))
 
-        assert (first.log, first.seq, first.prev_hash) == ("hub", 1, "")
+        genesis = await log.genesis()
+        assert (first.log, first.seq, first.prev_hash) == ("hub", 1, genesis.digest())
         assert (first.asked, first.answered) == ("", "")
         assert first.hash == entry_hash(first)
         assert (second.log, second.seq, second.prev_hash) == ("hub", 2, first.hash)
@@ -76,13 +77,13 @@ async def test_verify_entries_names_the_first_bad_entry(plugin: str, tmp_path: P
         first = await log.append(an_entry())
         second = await log.append(an_entry(action="orch_get_task"))
         stored = await log.entries()
-        verify_entries(stored, "hub")
+        verify_entries(stored, "hub", (await log.genesis()).digest())
         assert first.hash == stored[0].hash
         assert second.prev_hash == first.hash
 
         broken = [stored[0], stored[1].model_copy(update={"action": "changed"})]
         with pytest.raises(DatabaseError, match="entry 2"):
-            verify_entries(broken, "hub")
+            verify_entries(broken, "hub", (await log.genesis()).digest())
 
 
 def test_the_hash_covers_asked_and_answered() -> None:

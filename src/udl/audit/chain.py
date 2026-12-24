@@ -16,10 +16,16 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 # Local Imports
 from udl.audit.jcs import jcs
-from udl.audit.log import verify_entries
 from udl.audit.models import AuditEntry
 from udl.db.records import Record, RecordScope, SyncRule
 from udl.errors import DatabaseError
+
+
+def entry_hash(entry: AuditEntry) -> str:
+    from udl.audit.log import entry_hash as compute
+
+    return compute(entry)
+
 
 CHECKPOINT_PREFIX = "udl-audit-checkpoint"
 
@@ -52,6 +58,28 @@ class AuditCheckpoint(Record):
         )
 
 
+class AuditGenesis(Record):
+    """The start of one log: its name, when it began and the hub key it began under."""
+
+    kind = "audit_genesis"
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+    append_only = True
+    indexed = ("log",)
+    unique = (("log",),)
+
+    log: str = Field(min_length=1)
+    hub_key: str = ""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(log="hub", hub_key="")
+
+    def digest(self) -> str:
+        """The hash of this genesis."""
+        return genesis_hash(self.log, self.created_at, self.hub_key)
+
+
 class AuditPublicKey(BaseModel):
     """One of the hub's audit signing keys, with when it was used."""
 
@@ -75,6 +103,23 @@ def genesis_hash(log: str, created_at: datetime, hub_key: str) -> str:
     """The hash of a log's genesis: `{log, created_at, hub_key}` in canonical JSON."""
     data = {"log": log, "created_at": created_at.isoformat(), "hub_key": hub_key}
     return hashlib.sha256(jcs(data)).hexdigest()
+
+
+def verify_entries(
+    entries: list[AuditEntry], log: str | None = None, genesis: str | None = None
+) -> None:
+    """Refuse a log whose entries do not form one whole chain, naming the first bad entry."""
+    previous = genesis if genesis is not None else ""
+    for number, entry in enumerate(entries, start=1):
+        if log is not None and entry.log != log:
+            raise DatabaseError(f"Audit entry {number} belongs to log {entry.log!r}, not {log!r}")
+        if entry.seq != number:
+            raise DatabaseError(f"Audit entry {number} has sequence number {entry.seq}")
+        if entry.prev_hash != previous:
+            raise DatabaseError(f"Audit entry {number} does not follow the previous entry")
+        if entry.hash != entry_hash(entry):
+            raise DatabaseError(f"Audit entry {number} has been changed")
+        previous = entry.hash
 
 
 def checkpoint_message(log: str, seq: int, hash_: str) -> bytes:
