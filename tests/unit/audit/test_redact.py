@@ -98,3 +98,22 @@ def test_every_request_model_masks_its_secret_fields_and_bounds_long_text(text: 
                     assert mapping["head"] == long[:256], (op.name, name)
                 else:
                     assert value == long, (op.name, name)
+
+
+def test_every_response_model_masks_its_secret_fields() -> None:
+    raw = "hunter2-secret-value"
+    checked = 0
+    for op in _all_operations():
+        response = op.response
+        if not (isinstance(response, type) and issubclass(response, BaseModel)):
+            continue
+        for name, info in response.model_fields.items():
+            if not _secret_field(info.annotation, info) and name not in {"token", "link"}:
+                continue
+            model = response.model_construct()
+            object.__setattr__(model, name, raw)
+            out = redact(model)
+            assert out[name] == MASK, (op.name, name)
+            assert raw not in str(out), (op.name, name)
+            checked += 1
+    assert checked > 0

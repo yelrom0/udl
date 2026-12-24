@@ -12,6 +12,7 @@ from pydantic import BaseModel, JsonValue, SecretStr
 from udl.plugins.secrets.base import SecretRef
 
 MASK: Final = "<secret>"
+_ONE_TIME: Final = frozenset({"token", "link"})
 HEAD: Final = 256
 
 
@@ -76,7 +77,11 @@ def _model(model: BaseModel, *, max_field: int) -> dict[str, JsonValue]:
     out: dict[str, JsonValue] = {}
     for name, info in type(model).model_fields.items():
         value = getattr(model, name, None)
-        if _is_secret(info.annotation) or _is_password(info):
+        if (
+            _is_secret(info.annotation)
+            or _is_password(info)
+            or (name in _ONE_TIME and isinstance(value, str) and value)
+        ):
             out[name] = MASK
         else:
             out[name] = _value(value, max_field=max_field)
