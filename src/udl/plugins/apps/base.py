@@ -47,6 +47,7 @@ from udl.core.operations import APISpec, CLISpec, Operation, OperationHints, UIS
 from udl.db.models import JsonObject
 from udl.db.records import Record, RecordQuery
 from udl.errors import PluginError
+from udl.people.access_changes import notify_access_changed
 from udl.people.policy import Statement
 from udl.plugins.requirements import Requirement
 from udl.plugins.secrets.base import SecretStore
@@ -77,6 +78,17 @@ __all__ = [
     "AppSettings",
     "AppSubscription",
 ]
+
+
+def _is_project_member(kind: type[object]) -> bool:
+    return getattr(kind, "kind", None) == "orch_project_member"
+
+
+def _notify_project_member(record: object) -> None:
+    if getattr(record, "kind", None) == "orch_project_member":
+        user = getattr(record, "user", None)
+        if isinstance(user, str):
+            notify_access_changed(handle=user)
 
 
 async def _ended(waiter: asyncio.Future[AppEvent]) -> AppEvent | None:
@@ -138,18 +150,26 @@ class AppRecords:
     async def save[R: Record](self, record: R) -> R:
         """Store `record` (by its id, so storing one again replaces it) and give it back, stamped
         with when it was made and last changed."""
-        return await self._db.upsert_record(record)
+        saved = await self._db.upsert_record(record)
+        _notify_project_member(saved)
+        return saved
 
     async def save_all[R: Record](self, records: Sequence[R]) -> list[R]:
         """Store records as one write — all of them, or none — and give them back, stamped with
         when they were made and last changed. A queue's positions are written this way (27.3a):
         half of one is a queue with two tasks in one place."""
-        return await self._db.upsert_records(records)
+        saved = await self._db.upsert_records(records)
+        for one in saved:
+            _notify_project_member(one)
+        return saved
 
     async def swap[R: Record](self, old: R, new: R) -> bool:
         """Replace `old` with `new` only if the stored record is still `old` (the same id,
         created_at and updated_at); returns whether it did."""
-        return await self._db.swap_record(old, new)
+        swapped = await self._db.swap_record(old, new)
+        if swapped:
+            _notify_project_member(new)
+        return swapped
 
     async def get[R: Record](self, kind: type[R], record_id: UUID) -> R | None:
         """The record of `kind` with that id, or None when there is none."""
@@ -161,7 +181,11 @@ class AppRecords:
 
     async def delete[R: Record](self, kind: type[R], record_id: UUID) -> bool:
         """Delete the record of `kind` with that id. Returns whether there was one."""
-        return await self._db.delete_record(kind, record_id)
+        old = await self._db.get_record(kind, record_id) if _is_project_member(kind) else None
+        deleted = await self._db.delete_record(kind, record_id)
+        if deleted and old is not None:
+            _notify_project_member(old)
+        return deleted
 
     async def prune[R: Record](self, kind: type[R], before: datetime) -> int:
         """Delete the records of `kind` created before `before` (an app's history, kept as long

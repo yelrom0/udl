@@ -60,6 +60,7 @@ from udl.interfaces.security import (
     api_key_of,
     workspace_in_path,
 )
+from udl.interfaces.streams import STREAM_RECHECK_SECONDS
 from udl.interfaces.web.app import add_web_routes
 from udl.interfaces.web.oauth import add_oauth_routes
 from udl.interfaces.web.passkeys import add_passkey_routes
@@ -71,7 +72,7 @@ from udl.interfaces.web.sessions import (
     caller_known,
     renew_session_cookie,
 )
-from udl.people.access_changes import watch_access_changes
+from udl.people.access_changes import wait_for_access, watch_access_changes
 from udl.people.oauth_server import OAuthServer
 from udl.people.permissions import connect_refused, may_connect
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -453,10 +454,27 @@ class KeyRequired:
         error = 'error="invalid_token", ' if invalid_token else ""
         return f'Bearer {error}resource_metadata="{metadata}", scope="read write"'
 
+    async def _refuse(
+        self, scope: Scope, receive: Receive, send: Send, error: Unauthorized | NotAllowed
+    ) -> None:
+        if isinstance(error, Unauthorized):
+            sent = api_key_of(Request(scope).headers) or ""
+            refused = JSONResponse(
+                error.to_info().model_dump(mode="json"),
+                401,
+                {
+                    "WWW-Authenticate": self._challenge(
+                        scope, invalid_token=sent.startswith(OAUTH_ACCESS_PREFIX)
+                    )
+                },
+            )
+        else:
+            # (A write from another origin: answered here, as the API's own handler would.)
+            refused = JSONResponse(error.to_info().model_dump(mode="json"), 403)
+        await refused(scope, receive, send)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            # (The key, a token or the owner: no page speaks MCP with a cookie. A write's origin
-            # is still checked, as everywhere.)
+        async def current_principal_for_mcp() -> Principal:
             request = Request(scope)
             principal = await authenticate(
                 self.settings,
@@ -470,23 +488,14 @@ class KeyRequired:
                 principal.role, hub_admin=principal.hub_admin
             ):
                 raise connect_refused(current_workspace.get() or "default")
-        except Unauthorized as e:
-            sent = api_key_of(Request(scope).headers) or ""
-            refused = JSONResponse(
-                e.to_info().model_dump(mode="json"),
-                401,
-                {
-                    "WWW-Authenticate": self._challenge(
-                        scope, invalid_token=sent.startswith(OAUTH_ACCESS_PREFIX)
-                    )
-                },
-            )
-            await refused(scope, receive, send)
-            return
-        except NotAllowed as e:
-            # (A write from another origin: answered here, as the API's own handler would.)
-            refused = JSONResponse(e.to_info().model_dump(mode="json"), 403)
-            await refused(scope, receive, send)
+            return principal
+
+        try:
+            # (The key, a token or the owner: no page speaks MCP with a cookie. A write's origin
+            # is still checked, as everywhere.)
+            principal = await current_principal_for_mcp()
+        except (Unauthorized, NotAllowed) as e:
+            await self._refuse(scope, receive, send, e)
             return
         name = current_workspace.get() or "default"
         if (
@@ -506,11 +515,52 @@ class KeyRequired:
             state["workspace"] = name
         called = current_principal.set(principal)
         watcher = watch_access_changes(principal)
+        method = scope.get("method", "GET")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + STREAM_RECHECK_SECONDS
         started = False
         finished = False
+        ended = False
+        refusal: Unauthorized | NotAllowed | None = None
+
+        async def recheck() -> Principal | Unauthorized | NotAllowed:
+            watcher.reset()
+            try:
+                return await current_principal_for_mcp()
+            except (Unauthorized, NotAllowed) as error:
+                return error
+
+        class _AccessEnded(Exception):
+            pass
+
+        async def finish_end() -> None:
+            nonlocal finished
+            if started and not finished:
+                finished = True
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+            elif not started and refusal is not None:
+                await self._refuse(scope, receive, send, refusal)
+
+        async def end_access(error: Unauthorized | NotAllowed, *, now: bool) -> None:
+            nonlocal ended, refusal
+            ended = True
+            refusal = error
+            if now:
+                await finish_end()
 
         async def tracked_send(message: Message) -> None:
-            nonlocal started, finished
+            nonlocal started, finished, deadline
+            if ended:
+                return
+            while watcher.changed:
+                fresh = await recheck()
+                if not isinstance(fresh, Principal):
+                    if method == "GET" or started:
+                        raise _AccessEnded(fresh)
+                    await end_access(fresh, now=False)
+                    return
+                current_principal.set(fresh)
+                deadline = loop.time() + STREAM_RECHECK_SECONDS
             if message["type"] == "http.response.start":
                 started = True
             elif message["type"] == "http.response.body" and not message.get("more_body", False):
@@ -520,33 +570,44 @@ class KeyRequired:
         async def run_app() -> None:
             await self.app(scope, receive, tracked_send)
 
-        app_task = asyncio.create_task(run_app())
-        access_task = asyncio.create_task(watcher.event.wait())
+        app_task: asyncio.Task[None] | None = None
         try:
-            done, _ = await asyncio.wait(
-                {app_task, access_task}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if app_task in done:
-                await app_task
-                return
-            app_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await app_task
-            if started and not finished:
-                await send({"type": "http.response.body", "body": b"", "more_body": False})
-            elif not started:
-                refused = JSONResponse(
-                    Unauthorized("This credential is no longer valid")
-                    .to_info()
-                    .model_dump(mode="json"),
-                    401,
-                )
-                await refused(scope, receive, send)
+            if method == "GET":
+                fresh = await recheck()
+                if not isinstance(fresh, Principal):
+                    await self._refuse(scope, receive, send, fresh)
+                    return
+                current_principal.set(fresh)
+                deadline = loop.time() + STREAM_RECHECK_SECONDS
+            app_task = asyncio.create_task(run_app())
+            while True:
+                other_done, changed = await wait_for_access(watcher, deadline, app_task)
+                if changed:
+                    fresh = await recheck()
+                    if not isinstance(fresh, Principal):
+                        if method == "GET" or started:
+                            app_task.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await app_task
+                            await end_access(fresh, now=True)
+                            return
+                        await end_access(fresh, now=False)
+                        with suppress(Exception):
+                            await app_task
+                        await finish_end()
+                        return
+                    current_principal.set(fresh)
+                    deadline = loop.time() + STREAM_RECHECK_SECONDS
+                if other_done:
+                    try:
+                        await app_task
+                    except _AccessEnded as error:
+                        await end_access(error.args[0], now=True)
+                    if ended and not finished and not started:
+                        await finish_end()
+                    return
         finally:
-            access_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await access_task
-            if not app_task.done():
+            if app_task is not None and not app_task.done():
                 app_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await app_task

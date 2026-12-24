@@ -119,7 +119,8 @@ async def test_an_open_stream_ends_at_once_when_its_credential_is_revoked(
     async def require(_service: Any, _permission: str, _resource: str) -> None:
         nonlocal calls
         calls += 1
-        raise NotAllowed("no longer allowed")
+        if calls >= 2:
+            raise NotAllowed("no longer allowed")
 
     monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
     monkeypatch.setattr(streams, "require_permission", require)
@@ -196,11 +197,15 @@ async def test_a_signal_for_another_credential_does_not_end_a_stream(
         current_principal.reset(token)
 
 
-async def test_an_open_mcp_stream_ends_at_once_when_access_changes() -> None:
+async def test_an_open_mcp_stream_ends_at_once_when_access_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from pydantic import SecretStr
     from starlette.types import Message, Receive, Scope, Send
 
     from udl.config import APISettings, Settings
+    from udl.errors import Unauthorized
+    from udl.interfaces.api import app as api_app
     from udl.interfaces.api.app import KeyRequired
     from udl.interfaces.security import API_KEY_HEADER
 
@@ -241,6 +246,11 @@ async def test_an_open_mcp_stream_ends_at_once_when_access_changes() -> None:
     }
     serving = asyncio.create_task(guarded(scope, receive, send))
     await asyncio.wait_for(started.wait(), 2)
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise Unauthorized("This credential is no longer valid")
+
+    monkeypatch.setattr(api_app, "authenticate", refuse)
     notify_access_changed()
     await asyncio.wait_for(serving, 2)
     assert finished.is_set()

@@ -31,6 +31,7 @@ class AccessChanged:
 
     user_id: UUID | None = None
     credential: str | None = None
+    handle: str | None = None
 
 
 class AccessWatcher:
@@ -44,19 +45,26 @@ class AccessWatcher:
         self._loop = loop
         self._predicate = predicate
         self.event = asyncio.Event()
+        self.changed = False
+        self._lock: Final = threading.Lock()
 
     def matches(self, change: AccessChanged) -> bool:
         return self._predicate(change)
 
     def wake(self) -> None:
+        with self._lock:
+            self.changed = True
         with contextlib.suppress(RuntimeError):
             self._loop.call_soon_threadsafe(self.event.set)
 
     def reset(self) -> None:
+        with self._lock:
+            self.changed = False
         self.event.clear()
 
     def close(self) -> None:
-        _watchers.discard(self)
+        with _lock:
+            _watchers.discard(self)
 
 
 _watchers: weakref.WeakSet[AccessWatcher] = weakref.WeakSet()
@@ -78,9 +86,19 @@ def watch_access_changes(principal: Principal | None) -> AccessWatcher:
     """Watch access changes that end `principal`'s credential or access."""
     ids = _principal_ids(principal)
     credential = principal.credential if principal is not None else None
+    names: set[str] = set()
+    if principal is not None:
+        names.add(principal.name)
+        names.add(f"user:{principal.name}")
+        names.add(f"human:{principal.name}")
+        if principal.on_behalf_of is not None:
+            names.add(principal.on_behalf_of.name)
+            names.add(f"user:{principal.on_behalf_of.name}")
 
     def predicate(change: AccessChanged) -> bool:
         if change.user_id is not None and change.user_id not in ids:
+            return False
+        if change.handle is not None and change.handle not in names:
             return False
         return not (change.credential is not None and change.credential != credential)
 
@@ -90,11 +108,38 @@ def watch_access_changes(principal: Principal | None) -> AccessWatcher:
     return watcher
 
 
-def notify_access_changed(*, user_id: UUID | None = None, credential: str | None = None) -> None:
+def notify_access_changed(
+    *, user_id: UUID | None = None, credential: str | None = None, handle: str | None = None
+) -> None:
     """Tell waiting streams that an access change has been stored."""
-    change = AccessChanged(user_id=user_id, credential=credential)
+    change = AccessChanged(user_id=user_id, credential=credential, handle=handle)
     with _lock:
         watchers = list(_watchers)
     for watcher in watchers:
         if watcher.matches(change):
             watcher.wake()
+
+
+async def wait_for_access[T](
+    watcher: AccessWatcher, deadline: float, other: asyncio.Task[T]
+) -> tuple[bool, bool]:
+    """Wait for `other` to finish, the watcher to wake, or `deadline`; returns whether `other`
+    finished and whether the caller must check access again. The flag is looked at first, so a
+    signal that arrived while the caller was busy is not lost."""
+    if watcher.changed:
+        return other.done(), True
+    loop = asyncio.get_running_loop()
+    timeout = max(0.0, deadline - loop.time())
+    wait_task = asyncio.create_task(asyncio.sleep(timeout))
+    access_task = asyncio.create_task(watcher.event.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {other, wait_task, access_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+        return other in done, access_task in done or wait_task in done
+    finally:
+        for task in (wait_task, access_task):
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task

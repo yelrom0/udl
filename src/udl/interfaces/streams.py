@@ -20,7 +20,7 @@ from fastapi import Request
 from udl.core.contracts import PermissionService
 from udl.errors import UDLError
 from udl.interfaces.api.deps import ServiceDep
-from udl.people.access_changes import watch_access_changes
+from udl.people.access_changes import wait_for_access, watch_access_changes
 from udl.people.grants import require_permission
 from udl.people.policy import WORKSPACE
 from udl.people.principals import current_principal
@@ -85,46 +85,43 @@ async def guarded_stream[T](
     async def next_item() -> T:
         return await anext(iterator)
 
+    async def allowed() -> bool:
+        watcher.reset()
+        try:
+            await _check_stream(
+                request, service, permission, resource=resource, resource_for=resource_for
+            )
+        except UDLError:
+            return False
+        return True
+
     next_task: asyncio.Task[T] | None = None
     try:
         loop = asyncio.get_running_loop()
+        if not await allowed():
+            return
         deadline = loop.time() + STREAM_RECHECK_SECONDS
         next_task = asyncio.create_task(next_item())
         while True:
-            timeout = max(0.0, deadline - loop.time())
-            wait_task = asyncio.create_task(asyncio.sleep(timeout))
-            access_task = asyncio.create_task(watcher.event.wait())
-            done, _ = await asyncio.wait(
-                {next_task, wait_task, access_task}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if access_task in done:
-                try:
-                    await _check_stream(
-                        request, service, permission, resource=resource, resource_for=resource_for
-                    )
-                except UDLError:
-                    return
-                watcher.reset()
-                deadline = loop.time() + STREAM_RECHECK_SECONDS
-            elif wait_task in done:
-                try:
-                    await _check_stream(
-                        request, service, permission, resource=resource, resource_for=resource_for
-                    )
-                except UDLError:
+            other_done, recheck = await wait_for_access(watcher, deadline, next_task)
+            if recheck:
+                if not await allowed():
                     return
                 deadline = loop.time() + STREAM_RECHECK_SECONDS
-            for task in (wait_task, access_task):
-                if not task.done():
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
-            if next_task not in done:
+            if not other_done:
                 continue
+            if watcher.changed:
+                if not await allowed():
+                    return
+                deadline = loop.time() + STREAM_RECHECK_SECONDS
             try:
                 item = next_task.result()
             except StopAsyncIteration:
                 return
+            if watcher.changed:
+                if not await allowed():
+                    return
+                deadline = loop.time() + STREAM_RECHECK_SECONDS
             yield item
             next_task = asyncio.create_task(next_item())
     finally:
