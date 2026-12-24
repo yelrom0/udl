@@ -177,3 +177,52 @@ test.describe("touch", () => {
 		await expect(page.locator('.udl-plugin-slot section[aria-label^="Merged on "]')).toBeVisible();
 	});
 });
+async function seedLong(page: Page, run: string): Promise<void> {
+	await page.goto("/ui/");
+	const feature = `e2e-long-${run}`;
+	await call(page, "set_project", { name: "udl", title: "udl" });
+	await call(page, "set_feature", {
+		project: "udl",
+		key: feature,
+		title: "A feature with a long task",
+	});
+	const key = `${feature}.1`;
+	await call(page, "set_task", {
+		project: "udl",
+		key,
+		feature,
+		title:
+			"A merged task whose title is long enough to wrap onto more than one line in the table",
+		size: "M",
+	});
+	await call(page, "move_task", { project: "udl", key, to: "merged" });
+}
+
+test("the hours stay on one line at every width, light and dark (45.5)", async ({
+	page,
+}, testInfo) => {
+	await seedLong(page, `${testInfo.project.name}-hours`);
+	for (const width of [1280, 1440, 1728, 390]) {
+		await page.setViewportSize({ width, height: 900 });
+		await page.goto("/ui/p/orch/progress?project=udl");
+		await expect(named(page, "Recently merged")).toBeVisible();
+		const cells = named(page, "Recently merged").locator("tbody td").filter({ hasText: /h$/ });
+		expect(await cells.count()).toBeGreaterThan(0);
+		for (const cell of await cells.all()) {
+			const rects = await cell.evaluate((node) => {
+				const range = document.createRange();
+				range.selectNodeContents(node);
+				return Array.from(range.getClientRects()).map((rect) => ({
+					top: Math.round(rect.top),
+					text: node.textContent,
+				}));
+			});
+			expect(new Set(rects.map((one) => one.top)).size, JSON.stringify(rects)).toBe(1);
+		}
+		const noSideScroll = await page.evaluate(
+			() => document.documentElement.scrollWidth <= window.innerWidth,
+		);
+		expect(noSideScroll, `width ${width}`).toBe(true);
+	}
+});
+
