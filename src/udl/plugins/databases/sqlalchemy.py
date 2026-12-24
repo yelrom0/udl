@@ -672,7 +672,12 @@ class SQLAlchemyDatabase(DatabasePlugin):
             if found is None:
                 return False
             source = conn.execute(
-                sa.text("SELECT prosrc FROM pg_proc WHERE proname = 'udl_append_only_guard'")
+                sa.text(
+                    "SELECT p.prosrc FROM pg_proc p "
+                    "JOIN pg_namespace n ON n.oid = p.pronamespace "
+                    "WHERE p.proname = 'udl_append_only_guard' AND n.nspname = :schema"
+                ),
+                {"schema": schema},
             ).scalar_one_or_none()
             return isinstance(source, str) and "to_jsonb" in source
         if name == "sqlite":
