@@ -405,6 +405,41 @@ async def test_checkpoint_due_is_false_when_nothing_was_written_since_the_last(
         assert await checkpoint_due(db, "hub", clock) is False
 
 
+async def test_a_checkpoint_that_cannot_be_signed_warns_once_not_every_check(
+    plugin: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import contextlib
+    import logging
+
+    from udl.audit import writer
+    from udl.audit.chain import AuditCheckpoint
+    from udl.config import SecretsSettings
+    from udl.plugins.secrets.memory import MemorySecretStore
+
+    class Unusable(MemorySecretStore):
+        def unavailable(self) -> str | None:
+            return "no keyring here"
+
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        await log.append(an_entry(action="one"))
+        clock = FakeClock()
+        store = Unusable(SecretsSettings())
+        monkeypatch.setattr(writer, "CHECKPOINT_CHECK_SECONDS", 0.01)
+        stop = asyncio.Event()
+        task = asyncio.create_task(writer.checkpoint_loop(db, "hub", store, clock, stop))
+        try:
+            with caplog.at_level(logging.WARNING):
+                await asyncio.sleep(0.15)
+            assert await db.list_records(AuditCheckpoint, RecordQuery()) == []
+        finally:
+            stop.set()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+    said = [one for one in caplog.records if "Could not write an audit checkpoint" in one.message]
+    assert len(said) == 1, [one.message for one in said]
+
+
 async def test_the_checkpoint_job_does_nothing_while_the_log_is_off(
     plugin: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

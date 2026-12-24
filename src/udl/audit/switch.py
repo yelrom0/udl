@@ -23,7 +23,7 @@ async def audit_status(
     state: AuditState, settings: Settings, *, key_store: SecretStore | None = None
 ) -> tuple[bool, bool | None, bool | None]:
     """Return (enabled, configured, signed) for the current switch. `signed` is None while the
-    log is off, and False when the secret store cannot be used, so checkpoints go unsigned."""
+    log is off, and False when the secret store cannot be used, so no checkpoints are written."""
     configured = settings.audit.enabled
     enabled = configured if configured is not None else await audit_enabled(state, settings.audit)
     signed = await checkpoints_signed(key_store) if enabled else None

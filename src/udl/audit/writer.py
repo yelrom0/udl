@@ -71,6 +71,8 @@ class AuditState:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     switch_db: DBManager | None = field(default=None, repr=False, compare=False)
     last_enabled: bool | None = field(default=None, repr=False, compare=False)
+    checkpoint_warning: str | None = field(default=None, repr=False, compare=False)
+    """The last checkpoint failure already warned about, so it is not warned on every check."""
 
 
 async def audit_enabled(state: AuditState, audit: AuditSettings) -> bool:
@@ -117,12 +119,13 @@ async def checkpoint_loop(
     While the log is off, or nothing new was written, the loop does nothing."""
     from udl.audit.chain import checkpoint_due
 
+    warned = state if state is not None else AuditState()
     while not stop.is_set():
         try:
             if state is not None and audit is not None and not await audit_enabled(state, audit):
                 pass
             elif await checkpoint_due(db, log_name, clock):
-                await _checkpoint(db, log_name, key_store, clock)
+                await _checkpoint(db, log_name, key_store, clock, state=warned)
         except Exception as error:  # noqa: BLE001 - a checkpoint check failure does not stop udl
             log.warning(
                 "Could not check whether an audit checkpoint is due for %s: %s", log_name, error
@@ -131,8 +134,18 @@ async def checkpoint_loop(
             await asyncio.wait_for(stop.wait(), timeout=CHECKPOINT_CHECK_SECONDS)
 
 
-async def _checkpoint(db: DBManager, log_name: str, key_store: SecretStore, clock: Clock) -> None:
-    """Sign a checkpoint at the log's head when the log reaches a checkpoint every 1,000 entries."""
+async def _checkpoint(
+    db: DBManager,
+    log_name: str,
+    key_store: SecretStore,
+    clock: Clock,
+    *,
+    state: AuditState | None = None,
+) -> None:
+    """Sign a checkpoint at the log's head when the log reaches a checkpoint every 1,000 entries.
+
+    The same failure is warned about once, not on every check (an unusable secret store is
+    tried again each minute, and its warning once is enough)."""
     from udl.audit.chain import write_checkpoint
     from udl.audit.keys import load_signing_key
 
@@ -140,7 +153,14 @@ async def _checkpoint(db: DBManager, log_name: str, key_store: SecretStore, cloc
         key = await load_signing_key(key_store)
         await write_checkpoint(db, log_name, key, clock)
     except Exception as error:  # noqa: BLE001 - a checkpoint failure does not undo the call
-        log.warning("Could not write an audit checkpoint for %s: %s", log_name, error)
+        said = str(error)
+        if state is None or state.checkpoint_warning != said:
+            if state is not None:
+                state.checkpoint_warning = said
+            log.warning("Could not write an audit checkpoint for %s: %s", log_name, error)
+    else:
+        if state is not None:
+            state.checkpoint_warning = None
 
 
 def _clean_optional(text: str | None) -> str | None:
@@ -861,7 +881,7 @@ async def audit_call(
                 await store_content(db, log_name, answered_raw)
             await _append_shielded(db, log_name, entry, hub_key=hub_key)
             if key_store is not None and await _checkpoint_due(db, log_name, clock):
-                await _checkpoint(db, log_name, key_store, clock)
+                await _checkpoint(db, log_name, key_store, clock, state=state)
             if not state.pending:
                 state.blocked = None
             return

@@ -590,7 +590,7 @@ class AuditStatus(_Frozen):
     configured: bool | None = None
     signed: bool | None = None
     """Whether checkpoints can be signed: None while the log is off; False when the secret
-    store cannot be used, so checkpoints are written unsigned."""
+    store cannot be used, so no checkpoints are written."""
 
 
 class SetAuditEnabledRequest(_Frozen):
