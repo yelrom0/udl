@@ -494,16 +494,17 @@ class UDLService:
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
         who = principal()
-        if (
-            who is not None
-            and who.workspace is not None
-            and self.workspace is not None
-            and who.workspace != self.workspace
-        ):
-            raise NotAllowed(
-                f"This service is for workspace {self.workspace!r}, not {who.workspace!r}",
-                hint="Use the service for the workspace you are working in.",
-            )
+        if who is not None and self.workspace is not None:
+            if who.workspace is not None and who.workspace != self.workspace:
+                raise NotAllowed(
+                    f"This service is for workspace {self.workspace!r}, not {who.workspace!r}",
+                    hint="Use the service for the workspace you are working in.",
+                )
+            if who.workspaces is not None and self.workspace not in who.workspaces:
+                raise NotAllowed(
+                    f"This principal is not allowed for workspace {self.workspace!r}",
+                    hint="Use a token or session that includes this workspace.",
+                )
         await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
         statements = await _call_statements(self, who)
         if isinstance(request, Mapping):

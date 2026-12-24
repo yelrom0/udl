@@ -118,8 +118,8 @@ async def _resolved(service: ServiceProvider) -> ServiceLike:
 
 def _request_workspace(ctx: Context) -> str | None:
     """The workspace this MCP message asks for: what the request's own authentication decided
-    (`KeyRequired` puts it in `scope["state"]`), or the path's workspace when there is none.
-    A transport with no request leaves whatever the caller of the server set."""
+    (`KeyRequired` puts it in `scope["state"]`). A transport with no request leaves whatever
+    the caller of the server set."""
     try:
         request = ctx.request_context.request
     except ValueError:
@@ -127,13 +127,13 @@ def _request_workspace(ctx: Context) -> str | None:
     if not isinstance(request, Request):
         return None
     state: dict[str, object] | None = request.scope.get("state")
-    if state is not None:
-        chosen = state.get("workspace")
-        if isinstance(chosen, str) and chosen:
-            return chosen
-    from udl.interfaces.security import workspace_in_path
-
-    return workspace_in_path(request.url.path)
+    chosen = state.get("workspace") if state is not None else None
+    if isinstance(chosen, str) and chosen:
+        return chosen
+    raise NotAllowed(
+        "This MCP request has no workspace chosen",
+        hint="Send it through a workspace's MCP endpoint, signed in for that workspace.",
+    )
 
 
 def create_server(

@@ -1268,7 +1268,8 @@ def test_the_mcp_tool_reads_the_workspace_from_its_own_message_request() -> None
         )
 
     assert _request_workspace(context("/w/alpha/mcp", {"workspace": "beta"})) == "beta"
-    assert _request_workspace(context("/w/alpha/mcp", {})) == "alpha"
+    with pytest.raises(NotAllowed, match="no workspace chosen"):
+        _request_workspace(context("/w/alpha/mcp", {}))
 
 
 async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> None:

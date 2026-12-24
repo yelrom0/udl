@@ -340,6 +340,25 @@ async def test_a_call_by_name_refuses_a_principal_of_another_workspace(
         current_principal.reset(other)
 
 
+async def test_a_call_by_name_refuses_a_principal_limited_to_other_workspaces(
+    tmp_path: Path, make: Make
+) -> None:
+    service = await make(media_settings(tmp_path), workspace="alpha")
+    other = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name="bob",
+            role="member",
+            workspaces=frozenset({"beta"}),
+        )
+    )
+    try:
+        with pytest.raises(NotAllowed, match="workspace 'alpha'"):
+            await service.call("get_config", GetConfigRequest())
+    finally:
+        current_principal.reset(other)
+
+
 async def test_a_call_by_name_passes_a_method_s_keyword_extras(tmp_path: Path, make: Make) -> None:
     service = await make(media_settings(tmp_path))
     seen: list[JobEventType] = []
