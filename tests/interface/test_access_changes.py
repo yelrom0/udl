@@ -29,6 +29,7 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import script
 from support.interfaces import SLOW, A, Harness
+from support.oauth import sign_in_client
 from udl.automations.bus import NewEvent
 from udl.config import APISettings, DBConnectionConfig, DBSettings, WebSettings
 from udl.db.manager import DBManager
@@ -39,7 +40,13 @@ from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import SESSION_COOKIE
 from udl.people.access_changes import notify_access_changed
-from udl.people.operations import DisableUserRequest, RemoveMemberRequest, SetMembershipRequest
+from udl.people.operations import (
+    DeleteOAuthClientRequest,
+    DisableUserRequest,
+    RemoveMemberRequest,
+    RevokeOAuthGrantRequest,
+    SetMembershipRequest,
+)
 from udl.people.records import AccessToken, Membership, Role, User, UserStatus
 from udl.people.tokens import AccessTokens, hash_token
 from udl.plugins.apps.base import AppRecords
@@ -87,6 +94,7 @@ def hub_settings(tmp_path: Path) -> HubSettings:
             ],
             "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
             "public_url": ORIGIN,
+            "oauth": {"enabled": True, "registration": "open"},
         }
     )
 
@@ -573,9 +581,63 @@ async def _end_chat_token(hub: DBManager, app: FastAPI, user: User, credential: 
         assert await ChatTokenRecords(records).delete_for(chat.id)
 
 
+async def _oauth_grant(hub: DBManager, app: FastAPI, user: User) -> tuple[str, str]:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=BASE_URL
+    ) as client:
+        granted = await sign_in_client(client, app, user, workspace="default")
+    app.state.oauth_test = granted
+    return "bearer", granted.access_token
+
+
+async def _end_oauth_grant(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    ops = HubOperations(app.state.workspace_services)
+    granted = app.state.oauth_test
+    await ops.revoke_oauth_grant(RevokeOAuthGrantRequest(grant_id=granted.grant.id))
+
+
+async def _end_oauth_revoke(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=BASE_URL
+    ) as client:
+        answer = await client.post("/oauth/revoke", data={"token": credential})
+        assert answer.status_code == 200, answer.text
+
+
+async def _end_oauth_refresh_twice(
+    hub: DBManager, app: FastAPI, user: User, credential: str
+) -> None:
+    granted = app.state.oauth_test
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=BASE_URL
+    ) as client:
+        data = {
+            "grant_type": "refresh_token",
+            "refresh_token": granted.refresh_token,
+            "client_id": granted.client_id,
+            "resource": f"{str(app.state.settings.hub.public_url).rstrip('/')}/mcp",
+        }
+        first = await client.post("/oauth/token", data=data)
+        assert first.status_code == 200, first.text
+        second = await client.post("/oauth/token", data=data)
+        assert second.status_code in (400, 401), second.text
+
+
+async def _end_oauth_client_deleted(
+    hub: DBManager, app: FastAPI, user: User, credential: str
+) -> None:
+    ops = HubOperations(app.state.workspace_services)
+    granted = app.state.oauth_test
+    await ops.delete_oauth_client(DeleteOAuthClientRequest(client_id=granted.client_id))
+
+
 MCP_ONLY_WAYS: Final[list[tuple[str, Opener, Ender]]] = [
     ("agent token", _agent_token, _end_agent_token),
     ("chat token", _chat_token, _end_chat_token),
+    ("OAuth grant revoked", _oauth_grant, _end_oauth_grant),
+    ("OAuth token revoked", _oauth_grant, _end_oauth_revoke),
+    ("OAuth refresh reused", _oauth_grant, _end_oauth_refresh_twice),
+    ("OAuth client deleted", _oauth_grant, _end_oauth_client_deleted),
 ]
 
 

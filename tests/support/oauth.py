@@ -1,191 +1,112 @@
-"""
-------------
-- oauth.py -
-------------
-
-FakeAuthorizationServer: an OAuth 2.0 authorization server (an ASGI app) for udl's OAuth client
-to run against: its authorization page redirects at once (or refuses, when told to), and its
-token endpoint checks what a real one does (the client, the code, the PKCE verifier, the
-redirect URI, refresh tokens), so the tests see what udl sends
-"""
+"""OAuth sign-in helpers shared by interface tests: a client is registered, approved and its
+code exchanged for an access token and a refresh token."""
 
 # System Imports
 import base64
 import hashlib
 import secrets
-from dataclasses import dataclass, field
-from typing import Final
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from dataclasses import dataclass
+from urllib.parse import parse_qs, urlsplit
 
 # Package Imports
 import httpx
-from starlette.applications import Starlette
-from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
-from starlette.routing import Route
+from fastapi import FastAPI
 
 # Local Imports
-from udl.integrations.oauth import OAuthProvider
+from support.api import BASE_URL
+from udl.db.records import RecordQuery
+from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
+from udl.people.records import OAuthGrant, User
 
-BASE: Final = "https://auth.example"
-CLIENT_ID: Final = "udl-client"
-CLIENT_SECRET: Final = "client-secret"  # noqa: S105 - (the fake's)
+ORIGIN = BASE_URL
 
 
-@dataclass
-class _Grant:
-    """A code the authorization page gave, and what it was given for."""
+@dataclass(frozen=True)
+class OAuthGranted:
+    """An OAuth client signed in for a person: its tokens, client and grant."""
 
     client_id: str
-    redirect_uri: str
-    challenge: str
-    scope: str
+    access_token: str
+    refresh_token: str
+    grant: OAuthGrant
 
 
-@dataclass
-class FakeAuthorizationServer:
-    """The fake server. Its fields say how it answers, and what it was asked."""
-
-    expires_in: int = 3600
-    deny: bool = False  # the user refuses on the authorization page
-    rotate_refresh_tokens: bool = False  # a refresh gives a new refresh token
-    fail_token_endpoint: bool = False  # the token endpoint answers 500
-    fail_revoke: bool = False  # the revocation endpoint answers 500
-    grants: dict[str, _Grant] = field(default_factory=dict[str, _Grant])
-    refresh_tokens: dict[str, str] = field(default_factory=dict[str, str])  # token: scope
-    access_tokens: set[str] = field(default_factory=set[str])
-    revoked: list[str] = field(default_factory=list[str])
-    authorized: list[dict[str, str]] = field(default_factory=list[dict[str, str]])  # queries
-    refreshed: int = 0
-
-    def provider(self, **fields: object) -> OAuthProvider:
-        """udl's client of this server."""
-        return OAuthProvider.model_validate(
-            {
-                "name": "fake",
-                "authorize_url": f"{BASE}/authorize",
-                "token_url": f"{BASE}/token",
-                "revoke_url": f"{BASE}/revoke",
-                "userinfo_url": f"{BASE}/userinfo",
-                "client_id": CLIENT_ID,
-                "client_secret": CLIENT_SECRET,
-                **fields,
-            }
-        )
-
-    def client(self) -> httpx.AsyncClient:
-        """An HTTP client that reaches this server in-process."""
-        return httpx.AsyncClient(transport=httpx.ASGITransport(self.app()))
-
-    def app(self) -> Starlette:
-        return Starlette(
-            routes=[
-                Route("/authorize", self._authorize),
-                Route("/token", self._token, methods=["POST"]),
-                Route("/revoke", self._revoke, methods=["POST"]),
-                Route("/userinfo", self._userinfo),
-            ]
-        )
-
-    def revoke_refresh_tokens(self) -> None:
-        """The user took udl's access back (on the provider's site)."""
-        self.revoked.extend(self.refresh_tokens)
-        self.refresh_tokens.clear()
-
-    # -- the endpoints -------------------------------------------------------------------------
-
-    def approve(self, url: str) -> str:
-        """What the authorization page at `url` does when the user answers it (signing in, or
-        refusing when `deny`): the URL it sends the browser back to."""
-        return self._answer(dict(parse_qsl(urlsplit(url).query)))
-
-    async def _authorize(self, request: Request) -> Response:
-        return RedirectResponse(self._answer(dict(request.query_params)), status_code=302)
-
-    def _answer(self, query: dict[str, str]) -> str:
-        self.authorized.append(query)
-        redirect = query["redirect_uri"]
-        if self.deny:
-            answer = {"error": "access_denied", "state": query.get("state", "")}
-        else:
-            code = secrets.token_urlsafe(16)
-            self.grants[code] = _Grant(
-                client_id=query["client_id"],
-                redirect_uri=redirect,
-                challenge=query.get("code_challenge", ""),
-                scope=query.get("scope", ""),
-            )
-            answer = {"code": code, "state": query.get("state", "")}
-        return f"{redirect}?{urlencode(answer)}"
-
-    async def _token(self, request: Request) -> Response:
-        if self.fail_token_endpoint:
-            return Response("upstream trouble", status_code=500)
-        form = {key: str(value) for key, value in (await request.form()).items()}
-        if (form.get("client_id"), form.get("client_secret")) != (CLIENT_ID, CLIENT_SECRET):
-            return _error("invalid_client", 401)
-        if form.get("grant_type") == "authorization_code":
-            grant = self.grants.pop(form.get("code", ""), None)
-            if grant is None or grant.redirect_uri != form.get("redirect_uri"):
-                return _error("invalid_grant")
-            if _challenge(form.get("code_verifier", "")) != grant.challenge:
-                return _error("invalid_grant", description="the code verifier does not match")
-            refresh = secrets.token_urlsafe(16)
-            self.refresh_tokens[refresh] = grant.scope
-            return self._tokens(grant.scope, refresh)
-        if form.get("grant_type") == "refresh_token":
-            refresh = form.get("refresh_token", "")
-            scope = self.refresh_tokens.get(refresh)
-            if scope is None:
-                return _error("invalid_grant", description="Token has been expired or revoked.")
-            self.refreshed += 1
-            if self.rotate_refresh_tokens:
-                del self.refresh_tokens[refresh]
-                rotated = secrets.token_urlsafe(16)
-                self.refresh_tokens[rotated] = scope
-                return self._tokens(scope, rotated)
-            return self._tokens(scope, None)
-        return _error("unsupported_grant_type")
-
-    async def _revoke(self, request: Request) -> Response:
-        if self.fail_revoke:
-            return Response("upstream trouble", status_code=500)
-        token = str((await request.form()).get("token", ""))
-        if token in self.refresh_tokens:
-            del self.refresh_tokens[token]
-        elif token in self.access_tokens:
-            self.access_tokens.discard(token)
-        else:
-            return _error("invalid_token")
-        self.revoked.append(token)
-        return Response(status_code=200)
-
-    async def _userinfo(self, request: Request) -> Response:
-        token = request.headers.get("authorization", "").removeprefix("Bearer ")
-        if token not in self.access_tokens:
-            return _error("invalid_token", 401)
-        return JSONResponse({"sub": "1234", "email": "me@example.com"})
-
-    def _tokens(self, scope: str, refresh: str | None) -> Response:
-        access = secrets.token_urlsafe(16)
-        self.access_tokens.add(access)
-        answer: dict[str, object] = {
-            "access_token": access,
-            "token_type": "Bearer",
-            "expires_in": self.expires_in,
-            "scope": scope,
-        }
-        if refresh is not None:
-            answer["refresh_token"] = refresh
-        return JSONResponse(answer)
-
-
-def _error(error: str, status: int = 400, description: str | None = None) -> Response:
-    answer = {"error": error} | ({"error_description": description} if description else {})
-    return JSONResponse(answer, status_code=status)
-
-
-def _challenge(verifier: str) -> str:
-    """The S256 PKCE challenge of `verifier`."""
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+async def sign_in_client(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    user: User,
+    *,
+    workspace: str = "default",
+    scopes: list[str] | None = None,
+) -> OAuthGranted:
+    """Register a client, approve it for `user` in `workspace`, and exchange the code."""
+    redirect_uri = "http://localhost:12345/callback"
+    registered = await client.post(
+        "/oauth/register",
+        json={
+            "client_name": "Test app",
+            "redirect_uris": [redirect_uri],
+            "token_endpoint_auth_method": "none",
+        },
+    )
+    assert registered.status_code == 201, registered.text
+    client_id = str(registered.json()["client_id"])
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    )
+    public = str(app.state.settings.hub.public_url or ORIGIN).rstrip("/")
+    resource = f"{public}/mcp"
+    chosen = scopes or ["read", "write"]
+    started = await client.get(
+        "/oauth/authorize",
+        params={
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "state": "abc",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": resource,
+            "scope": " ".join(chosen),
+        },
+        follow_redirects=False,
+    )
+    assert started.status_code == 302, started.text
+    location = started.headers["location"]
+    assert location.startswith("/ui/authorize#"), location
+    request_id = location.split("#", 1)[1]
+    session = await app.state.person_sessions.sign_in(user)
+    answered = await client.post(
+        f"/auth/oauth/requests/{request_id}",
+        json={"allow": True, "workspace": workspace, "scopes": chosen},
+        headers={
+            "Cookie": f"{SESSION_COOKIE}={session}",
+            "Origin": ORIGIN,
+            CSRF_HEADER: "1",
+        },
+    )
+    assert answered.status_code == 200, answered.text
+    redirect = str(answered.json()["redirect_to"])
+    code = str(parse_qs(urlsplit(redirect).query)["code"][0])
+    exchanged = await client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "code_verifier": verifier,
+            "resource": resource,
+        },
+    )
+    assert exchanged.status_code == 200, exchanged.text
+    body = exchanged.json()
+    hub = app.state.workspace_services.hub
+    grants = await hub.list_records(OAuthGrant, RecordQuery(where={"client_id": client_id}))
+    return OAuthGranted(
+        client_id=client_id,
+        access_token=str(body["access_token"]),
+        refresh_token=str(body["refresh_token"]),
+        grant=grants[-1],
+    )
