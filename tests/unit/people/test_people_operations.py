@@ -586,10 +586,10 @@ async def test_reset_sign_in_makes_a_one_use_link_that_replaces_the_previous(
         await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), session_who)
     ).user == "alice"
 
-    # (The operation is not an MCP tool.)
+    # (The operation is done in a browser only, so it is no MCP tool.)
     from udl.hub.operations import hub_operations
 
-    assert hub_operations()["reset_sign_in"].hints.mcp is False
+    assert hub_operations()["reset_sign_in"].hints.browser_only is True
 
 
 async def test_disabling_a_user_deletes_their_open_reset_links(hub: Hub) -> None:
@@ -745,7 +745,10 @@ async def test_browser_only_operations_allow_only_a_session_or_the_server_key(hu
                 request = SetHubAdminRequest(user="bob", hub_admin=False)
             else:
                 request = EnableUserRequest(user="bob")
-            if allowed:
+            if allowed and name == "revoke_oauth_grant" and caller == "server_key":
+                with pytest.raises(DoesNotExist):
+                    await call(hub, name, request, who)
+            elif allowed:
                 result = await call(hub, name, request, who)
                 assert result is not None, (name, caller)
             else:
