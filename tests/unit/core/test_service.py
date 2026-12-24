@@ -1591,6 +1591,35 @@ async def test_the_caller_waits_for_the_audit_entry_to_be_stored(
     assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == ["download"]
 
 
+@pytest.mark.parametrize("times", [1, 2])
+async def test_a_plain_task_cancellation_still_writes_the_audit_entry(
+    make: Make, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+
+    service = await make()
+    original = AuditLog.append
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        started.set()
+        await release.wait()
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", hold)
+    task = asyncio.create_task(service.call("download", DownloadRequest(urls=[A])))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    for _ in range(times):
+        task.cancel()
+        await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=5)
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == ["download"]
+
+
 async def test_a_transient_audit_failure_is_retried(
     make: Make, monkeypatch: pytest.MonkeyPatch
 ) -> None:

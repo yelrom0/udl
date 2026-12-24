@@ -9,8 +9,6 @@ from enum import Enum
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-import anyio
-
 # Package Imports
 from pydantic import BaseModel, ValidationError
 
@@ -69,12 +67,31 @@ def _audit_via(who: Principal | None, caller: Caller | None) -> AuditVia:
 
 
 async def _append_shielded(db: DBManager, log_name: str, entry: AuditEntry) -> None:
-    """Write one entry without letting a cancelled caller stop it, within a time limit."""
-    with anyio.CancelScope(shield=True):
-        with anyio.move_on_after(AUDIT_WRITE_SECONDS) as limit:
+    """Write one entry in a task of its own so a cancelled caller cannot stop it, within a
+    time limit; a cancellation that arrives meanwhile is raised once the entry is stored."""
+
+    async def write() -> None:
+        async with asyncio.timeout(AUDIT_WRITE_SECONDS):
             await AuditLog(db, log_name).append(entry)
-        if limit.cancelled_caught:
-            raise TimeoutError("the audit log write took too long")
+
+    task = asyncio.ensure_future(write())
+    cancelled: asyncio.CancelledError | None = None
+    while True:
+        try:
+            await asyncio.shield(task)
+            break
+        except asyncio.CancelledError as error:
+            cancelled = error
+            if task.done():
+                break
+        except BaseException:
+            if cancelled is not None:
+                raise cancelled from None
+            raise
+    if cancelled is not None:
+        if task.done() and not task.cancelled():
+            task.exception()
+        raise cancelled
 
 
 _KIND_BY_OP: dict[str, str] = {

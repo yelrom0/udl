@@ -383,6 +383,38 @@ async def test_a_hub_operation_whose_audit_cannot_be_written_refuses_changes_unt
         assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
 
 
+@pytest.mark.parametrize("times", [1, 2])
+async def test_a_plain_task_cancellation_still_writes_the_hub_audit_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        original = AuditLog.append
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+            started.set()
+            await release.wait()
+            return await original(self, entry)
+
+        monkeypatch.setattr(AuditLog, "append", hold)
+        task = asyncio.create_task(
+            ops.call("create_workspace", CreateWorkspaceRequest(name="cancelled"))
+        )
+        await asyncio.wait_for(started.wait(), timeout=5)
+        for _ in range(times):
+            task.cancel()
+            await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+        entries = await AuditLog(services.hub, "hub").entries()
+        assert [entry.action for entry in entries] == ["create_workspace"]
+
+
 async def test_deleting_a_workspace_moves_its_log_and_a_new_one_starts_its_own(
     tmp_path: Path,
 ) -> None:
