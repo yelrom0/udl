@@ -16,6 +16,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 # Package Imports
 import httpx
@@ -31,18 +32,20 @@ from support.webauthn import SoftAuthenticator
 from udl.auth.passwords import PasswordCheck, hash_password, verify_password
 from udl.auth.recovery import hash_recovery_code
 from udl.auth.totp import totp
-from udl.config import APISettings, WebSettings
+from udl.config import APISettings, Settings, WebSettings
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
-from udl.errors import DuplicateKey
+from udl.errors import DuplicateKey, NotAllowed, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
-from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
+from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE, require_confirmed
 from udl.people.credentials import consume_totp as real_consume_totp
+from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import (
     Invite,
     Membership,
+    PasskeyCredential,
     PasswordCredential,
     PersonSession,
     Role,
@@ -1990,3 +1993,125 @@ async def test_removing_the_passkey_one_signed_in_with_ends_that_session(tmp_pat
         assert removed.json() == {"removed": True, "signed_out": True}
         after = await client.get("/auth/account", headers=write_headers(cookie))
         assert after.status_code == 401
+
+
+async def test_only_the_owner_key_passes_require_confirmed_without_a_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from starlette.requests import Request
+
+    import udl.interfaces.web.sessions as sessions_module
+
+    for kind in PrincipalKind:
+        principal = Principal(kind=kind, name="x", via=None, workspace=None)
+
+        async def authenticated(
+            *_args: object, _principal: Principal = principal, **_kwargs: object
+        ) -> Principal:
+            return _principal
+
+        monkeypatch.setattr(sessions_module, "authenticate", authenticated)
+        app = SimpleNamespace(state=SimpleNamespace(workspace_services=None))
+        request = Request(
+            {"type": "http", "method": "POST", "path": "/", "headers": [], "app": app}
+        )
+        if kind is PrincipalKind.OWNER:
+            assert await require_confirmed(Settings(), request, allow_key=True) == (None, None)
+        else:
+            with pytest.raises((NotAllowed, Unauthorized)):
+                await require_confirmed(Settings(), request, allow_key=True)
+
+
+async def test_removing_another_passkey_keeps_the_session_and_other_ways_continue(
+    tmp_path: Path,
+) -> None:
+    first_auth = authenticator()
+    second_auth = authenticator()
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        client.cookies.clear()
+        await _register(client, first_auth, "First")
+        second = await _register(client, second_auth, "Second")
+        passkey_session = session_cookie(await _passkey_sign_in(client, first_auth))
+        password_session = session_cookie(await sign_in(client, clock))
+        removed = await client.request(
+            "DELETE",
+            f"/auth/account/passkeys/{second}",
+            headers=write_headers(passkey_session),
+        )
+        assert removed.status_code == 200, removed.text
+        assert removed.json() == {"removed": True, "signed_out": False}
+        assert (
+            await client.get("/auth/account", headers=write_headers(passkey_session))
+        ).status_code == 200
+        assert (
+            await client.get("/auth/account", headers=write_headers(password_session))
+        ).status_code == 200
+
+
+async def test_removing_the_last_passkey_without_a_password_is_refused(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        client.cookies.clear()
+        stored = await hub.list_records(PasswordCredential, RecordQuery())
+        for credential in stored:
+            await hub.delete_record(PasswordCredential, credential.id)
+        passkey = await _register(client, auth, "Only")
+        passkey_session = session_cookie(await _passkey_sign_in(client, auth))
+        refused = await client.request(
+            "DELETE",
+            f"/auth/account/passkeys/{passkey}",
+            headers=write_headers(passkey_session),
+        )
+        assert refused.status_code == 403, refused.text
+        assert await hub.list_records(PasskeyCredential, RecordQuery())
+
+
+async def test_two_passkey_removals_at_once_leave_one(tmp_path: Path) -> None:
+    first_auth = authenticator()
+    second_auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        client.cookies.clear()
+        stored = await hub.list_records(PasswordCredential, RecordQuery())
+        for credential in stored:
+            await hub.delete_record(PasswordCredential, credential.id)
+        first = await _register(client, first_auth, "First")
+        second = await _register(client, second_auth, "Second")
+        first_session = session_cookie(await _passkey_sign_in(client, first_auth))
+        second_session = session_cookie(await _passkey_sign_in(client, second_auth))
+        first_answer, second_answer = await asyncio.gather(
+            client.request(
+                "DELETE",
+                f"/auth/account/passkeys/{first}",
+                headers=write_headers(first_session),
+            ),
+            client.request(
+                "DELETE",
+                f"/auth/account/passkeys/{second}",
+                headers=write_headers(second_session),
+            ),
+        )
+        assert sorted([first_answer.status_code, second_answer.status_code]) == [200, 403]
+        assert len(await hub.list_records(PasskeyCredential, RecordQuery())) == 1
+
+
+async def _register(client: httpx.AsyncClient, auth: SoftAuthenticator, name: str) -> str:
+    options = await client.post(
+        "/auth/passkeys/register/options", json={"user": "alice"}, headers=HEADERS
+    )
+    assert options.status_code == 200, options.text
+    verified = await client.post(
+        "/auth/passkeys/register/verify",
+        json={"user": "alice", "credential": auth.register(options.json()), "name": name},
+        headers=HEADERS,
+    )
+    assert verified.status_code == 200, verified.text
+    return str(verified.json()["credential_id"])
+
+
+async def _passkey_sign_in(client: httpx.AsyncClient, auth: SoftAuthenticator) -> httpx.Response:
+    options = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
+    assert options.status_code == 200, options.text
+    return await client.post(
+        "/auth/passkeys/sign-in/verify",
+        json={"credential": auth.authenticate(options.json())},
+    )

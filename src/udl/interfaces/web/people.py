@@ -1065,6 +1065,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                     if workspace_service is not None
                     else app.state.service.operations,
                 ),
+                "signed_in_with": session.signed_in_with,
                 "manages": manageable_areas(
                     statements,
                     workspace_service.operations
@@ -1085,10 +1086,12 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             if credentials
             else None
         )
+        totp = await totp_credential(user)
         return answer(
             request,
             {
                 "password": has_password,
+                "totp": bool(totp and totp.confirmed),
                 "passkeys": [_passkey_json(item) for item in credentials],
                 "passkey": passkey_options,
             },

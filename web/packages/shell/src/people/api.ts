@@ -4,6 +4,8 @@
  * `PeopleError` carries the server's own words, and nothing here stores a secret.
  */
 
+import { askConfirmation } from "../stores/confirmation";
+
 export class PeopleError extends Error {
 	readonly status: number;
 	readonly retryAfter: number | null;
@@ -90,6 +92,7 @@ export interface Account {
 	readonly tokens: readonly TokenInfo[];
 	readonly reads: readonly string[];
 	readonly manages: readonly string[];
+	readonly signed_in_with: string | null;
 }
 
 export interface TokenIssued {
@@ -222,7 +225,7 @@ function refusal(
 
 async function request(
 	path: string,
-	options: { method?: string; body?: unknown } = {},
+	options: { method?: string; body?: unknown; confirm?: boolean } = {},
 ): Promise<unknown> {
 	const method = options.method ?? "GET";
 	const headers: Record<string, string> = {};
@@ -251,7 +254,13 @@ async function request(
 	}
 	if (!answer.ok) {
 		const { message, retryAfter, code, hint } = refusal(body, answer.status);
-		throw new PeopleError(message, answer.status, retryAfter, code, hint);
+		const error = new PeopleError(message, answer.status, retryAfter, code, hint);
+		if (error.code === "confirmation_required" && options.confirm !== false) {
+			if (await askConfirmation()) {
+				return request(path, { ...options, confirm: false });
+			}
+		}
+		throw error;
 	}
 	return body;
 }
@@ -486,6 +495,7 @@ function parseToken(value: unknown): TokenInfo {
 
 export interface ConfirmOptions {
 	readonly password: boolean;
+	readonly totp: boolean;
 	readonly passkeys: readonly PasskeyInfo[];
 	readonly passkey: unknown;
 }
@@ -498,6 +508,7 @@ export async function getConfirmOptions(): Promise<ConfirmOptions> {
 	const passkey = body.passkey;
 	return {
 		password: flag(body.password, "password"),
+		totp: flag(body.totp, "totp"),
 		passkeys: list(body.passkeys, "passkeys").map(parsePasskey),
 		passkey: passkey === null || passkey === undefined ? null : passkey,
 	};
@@ -507,6 +518,7 @@ export async function confirmWithPassword(password: string, code: string): Promi
 	await request("/auth/account/confirm", {
 		method: "POST",
 		body: { password, code: code === "" ? null : code },
+		confirm: false,
 	});
 }
 
@@ -514,6 +526,7 @@ export async function confirmWithPasskey(credential: unknown): Promise<void> {
 	await request("/auth/account/confirm", {
 		method: "POST",
 		body: { credential },
+		confirm: false,
 	});
 }
 
@@ -540,6 +553,7 @@ export async function getAccount(): Promise<Account> {
 		tokens: list(body.tokens, "tokens").map(parseToken),
 		reads: strings(body.reads, "reads"),
 		manages: strings(body.manages, "manages"),
+		signed_in_with: optionalText(body.signed_in_with, "signed_in_with"),
 	};
 }
 
@@ -561,27 +575,25 @@ export async function verifyPasskeyRegistration(
 	});
 }
 
-export async function changePassword(
-	currentPassword: string,
-	newPassword: string,
-): Promise<number> {
+export async function changePassword(newPassword: string): Promise<number> {
 	const body = object(
 		await request("/auth/account/password", {
 			method: "POST",
-			body: { current_password: currentPassword, new_password: newPassword },
+			body: { new_password: newPassword },
 		}),
 		"password change",
 	);
 	return number(body.ended_sessions, "ended_sessions");
 }
 
-export async function startTotpSetup(
-	code: string | null,
-): Promise<{ secret: string; recovery_codes: readonly string[] }> {
+export async function startTotpSetup(): Promise<{
+	secret: string;
+	recovery_codes: readonly string[];
+}> {
 	const body = object(
 		await request("/auth/account/totp/setup", {
 			method: "POST",
-			body: code === null ? {} : { code },
+			body: {},
 		}),
 		"second factor setup",
 	);
@@ -627,10 +639,14 @@ export async function revokeToken(id: string): Promise<void> {
 	await request(`/auth/account/tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-export async function removePasskey(credentialId: string): Promise<void> {
-	await request(`/auth/account/passkeys/${encodeURIComponent(credentialId)}`, {
-		method: "DELETE",
-	});
+export async function removePasskey(credentialId: string): Promise<boolean> {
+	const body = object(
+		await request(`/auth/account/passkeys/${encodeURIComponent(credentialId)}`, {
+			method: "DELETE",
+		}),
+		"passkey removal",
+	);
+	return flag(body.signed_out, "signed_out");
 }
 
 export async function getOAuthGrants(): Promise<OAuthGrantInfo[]> {

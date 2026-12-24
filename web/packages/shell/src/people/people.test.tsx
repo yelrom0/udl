@@ -118,6 +118,7 @@ function account(overrides: Partial<Account> = {}): Account {
 			"orch",
 		],
 		manages: [],
+		signed_in_with: null,
 		...overrides,
 	};
 }
@@ -1801,16 +1802,12 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		fireEvent.change(await screen.findByLabelText("Current password"), {
-			target: { value: "old password" },
-		});
-		fireEvent.change(screen.getByLabelText("New password"), {
+		fireEvent.change(await screen.findByLabelText("New password"), {
 			target: { value: "new password" },
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Change password" }));
 		expect(await screen.findByText("Password changed. 2 other sessions ended.")).toBeTruthy();
 		expect(calls.find((call) => call.path === "/auth/account/password")?.body).toEqual({
-			current_password: "old password",
 			new_password: "new password",
 		});
 	});
@@ -1859,7 +1856,7 @@ describe("the account page", () => {
 		});
 	});
 
-	it("replaces a confirmed second factor only with its current code", async () => {
+	it("replaces a confirmed second factor after confirmation", async () => {
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -1877,15 +1874,10 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		const replace = await screen.findByRole("button", { name: "Replace second factor" });
-		expect((replace as HTMLButtonElement).disabled).toBe(true);
-		fireEvent.change(screen.getByLabelText("Current code"), { target: { value: "654321" } });
-		fireEvent.click(screen.getByRole("button", { name: "Replace second factor" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Replace second factor" }));
 		expect(await screen.findByText("NEWSECRET")).toBeTruthy();
 		expect(screen.queryByText("NEW-CODE-1")).toBeNull();
-		expect(calls.find((call) => call.path === "/auth/account/totp/setup")?.body).toEqual({
-			code: "654321",
-		});
+		expect(calls.find((call) => call.path === "/auth/account/totp/setup")?.body).toEqual({});
 	});
 
 	it("ends one session and all others, and signing out this session goes to login", async () => {
@@ -2164,10 +2156,9 @@ describe("the account page", () => {
 		draw("/ui/account");
 		await screen.findByText("Alice");
 		fireEvent.click(screen.getByRole("button", { name: "Change password" }));
-		expect(await screen.findByText("Enter your current password and a new password.")).toBeTruthy();
+		expect(await screen.findByText("Enter a new password.")).toBeTruthy();
 		expect(calls.some((call) => call.path === "/auth/account/password")).toBe(false);
 
-		fireEvent.change(screen.getByLabelText("Current password"), { target: { value: "old" } });
 		fireEvent.change(screen.getByLabelText("New password"), { target: { value: "new" } });
 		fireEvent.click(screen.getByRole("button", { name: "Change password" }));
 		expect(await screen.findByText("Password changed. 1 other session ended.")).toBeTruthy();

@@ -474,7 +474,7 @@ async def require_confirmed(
             hint="Sign in with a hub account.",
         )
     if not principal.is_user or principal.user_id is None:
-        if allow_key:
+        if allow_key and principal.kind is PrincipalKind.OWNER:
             return None, None
         raise Unauthorized(
             "Sign in with a hub account",
