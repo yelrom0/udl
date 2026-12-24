@@ -5,10 +5,15 @@ invocation udl started. No process id, unit name or command from a caller is acc
 """
 
 # System Imports
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Final, Literal, Protocol
+from typing import TYPE_CHECKING, Final, Literal, Protocol
 from uuid import UUID
 
 # Package Imports
@@ -16,7 +21,23 @@ from udl.errors import NotAllowed
 from udl.hosts.shell import HostShell, scope_of, unit_name
 from udl.plugins.apps.orch.models import GatePurpose, GateState
 
-__all__ = ["JobLike", "Measures", "Reason", "due", "end_run", "unit_for"]
+log = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from udl.clock import Clock
+    from udl.core.service import UDLService
+    from udl.plugins.apps.base import AppRecords
+    from udl.plugins.apps.orch.gate_jobs import GateJobs
+
+
+class SettingsLike(Protocol):
+    """The two settings the reaper reads."""
+
+    gate_minutes: int
+    test_quiet_minutes: int
+
+
+__all__ = ["JobLike", "Measures", "Reaper", "Reason", "due", "end_run", "end_unit", "unit_for"]
 
 type Reason = Literal["time", "quiet", "left", "task", "memory"]
 
@@ -28,16 +49,35 @@ _BAD_UNIT_CHARS: Final = frozenset(" \t\r\n*?[]{}")
 class JobLike(Protocol):
     """What `due` and `end_run` need of a job record."""
 
-    id: UUID
-    project: str
-    task: str
-    agent: str
-    purpose: GatePurpose
-    unit: str
-    invocation: str
-    started_at: datetime | None
-    state: GateState
-    minutes: int
+    @property
+    def id(self) -> UUID: ...
+
+    @property
+    def project(self) -> str: ...
+
+    @property
+    def task(self) -> str: ...
+
+    @property
+    def agent(self) -> str: ...
+
+    @property
+    def purpose(self) -> GatePurpose: ...
+
+    @property
+    def unit(self) -> str: ...
+
+    @property
+    def invocation(self) -> str: ...
+
+    @property
+    def started_at(self) -> datetime | None: ...
+
+    @property
+    def state(self) -> GateState: ...
+
+    @property
+    def minutes(self) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -146,3 +186,129 @@ async def end_run(shell: HostShell, job: JobLike) -> bool:
         check=False,
     )
     return True
+
+
+async def end_unit(shell: HostShell, unit: str) -> bool:
+    """End a unit udl made for a job whose record is at hand, by its unit name.
+
+    The name is checked first; the invocation is read from systemd and passed through the same
+    `end_run` check, so a unit that is not udl's or has been replaced is never stopped."""
+    suffix = unit.rsplit("-", 1)[-1]
+    if not suffix or any(char in _BAD_UNIT_CHARS for char in unit):
+        raise NotAllowed("refusing to end a run with an invalid unit name")
+    if not _UNIT_PATTERN.fullmatch(unit):
+        raise NotAllowed(f"refusing to end a run of {unit!r}: it is not a udl test or gate unit")
+    shown = await shell.run(
+        ["systemctl", "--user", "show", "--property=InvocationID", "--value", scope_of(unit)],
+        within=timedelta(seconds=30),
+        check=False,
+    )
+    invocation = (shown.stdout or "").strip()
+    if not invocation:
+        return False
+    fake_id = UUID(int=int(suffix, 16) << (128 - 4 * len(suffix)))
+    job = _UnitJob(
+        id=fake_id,
+        project="",
+        task="",
+        agent="",
+        purpose=GatePurpose.TEST if unit.startswith("udl-test-") else GatePurpose.PUSH,
+        unit=unit,
+        invocation=invocation,
+        started_at=None,
+        state=GateState.RUNNING,
+        minutes=10,
+    )
+    return await end_run(shell, job)
+
+
+@dataclass(frozen=True)
+class _UnitJob:
+    id: UUID
+    project: str
+    task: str
+    agent: str
+    purpose: GatePurpose
+    unit: str
+    invocation: str
+    started_at: datetime | None
+    state: GateState
+    minutes: int
+
+
+class Reaper:
+    """Ends running gate and test jobs that are due (63.7): time, quiet, left, task or memory.
+
+    It runs beside GateJobs, reads each running job's unit every minute, and calls `end_run`
+    for one that is due. A run that udl did not start is never ended."""
+
+    def __init__(
+        self,
+        *,
+        records: AppRecords,
+        clock: Clock,
+        settings: SettingsLike,
+        service: UDLService,
+        gates: GateJobs,
+    ) -> None:
+        self._records = records
+        self._clock = clock
+        self._settings = settings
+        self._service = service
+        self._gates = gates
+
+    async def run(self, stop: asyncio.Event) -> None:
+        """Check running jobs once a minute until `stop` is set."""
+        while not stop.is_set():
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.warning("reaping gate jobs", exc_info=True)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=60.0)
+
+    async def tick(self) -> None:
+        """Check every running job once and end those that are due."""
+        from udl.plugins.apps.orch import records as stored
+
+        job_records = stored.GateJobRecords(self._records)
+        tasks = stored.TaskRecords(self._records)
+        now = self._clock.now()
+        for job in await job_records.running():
+            unit = unit_for(job)
+            shell = await self._service.hosts.shell(job.host)
+            shown = await shell.run(
+                [
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "--property=CPUUsageNSec",
+                    "--value",
+                    scope_of(unit),
+                ],
+                within=timedelta(seconds=30),
+                check=False,
+            )
+            try:
+                cpu_ns = int((shown.stdout or "0").strip() or 0)
+            except ValueError:
+                cpu_ns = 0
+            task = await tasks.task(job.project, job.task)
+            measures = Measures(
+                cpu_ns=cpu_ns,
+                quiet_minutes=self._settings.test_quiet_minutes,
+                waited=job.waited,
+                task_state=None if task is None else str(task.state),
+                task_assignee=None if task is None else task.assignee,
+                gate_minutes=self._settings.gate_minutes,
+            )
+            reason = due(job, measures, now)
+            if reason is None:
+                continue
+            ended = await end_run(shell, job)
+            if not ended:
+                continue
+            with contextlib.suppress(Exception):
+                await self._gates.stop(job.id, reason)

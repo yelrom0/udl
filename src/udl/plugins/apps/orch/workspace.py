@@ -32,7 +32,7 @@ from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
 from udl.hosts import Host, HostName, HostShell, HostTransport
-from udl.hosts.shell import ResourceLimits, enforces, scope_of, unit_name
+from udl.hosts.shell import ResourceLimits, enforces, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.links import pull_ref
@@ -843,9 +843,9 @@ async def _stopped_gate(
     said = ""
     if unit is not None and limits is not None and await enforces(shell):
         try:
-            await shell.run(
-                ["systemctl", "--user", "stop", scope_of(unit)], within=STOP_GRACE, check=False
-            )
+            from udl.plugins.apps.orch import reaper
+
+            await reaper.end_unit(shell, unit)
         except (PluginFailed, ToolUnavailable, TimeoutError) as failed:
             said = f"stopping it: {failed}"
     if cleanup is None:

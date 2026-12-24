@@ -19,6 +19,7 @@ from udl.core.service import UDLService
 from udl.errors import NotAllowed, PluginFailed, ToolUnavailable, UDLError
 from udl.hosts.shell import HostShell, ResourceLimits, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
+from udl.plugins.apps.orch import reaper as reaper_module
 from udl.plugins.apps.orch import workspace
 from udl.plugins.apps.orch.events import GATE_ENDED, GATE_STARTED, GateEnded, GateStarted
 from udl.plugins.apps.orch.models import (
@@ -38,6 +39,7 @@ from udl.plugins.apps.orch.records import (
     Task,
     TaskRecords,
 )
+from udl.process import ProcessResult
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +91,9 @@ class GateJobs:
         self._task_purposes: dict[UUID, GatePurpose] = {}
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._lock_waiters: dict[tuple[str, str], int] = {}
+        self._reaper = reaper_module.Reaper(
+            records=records, clock=clock, settings=settings, service=service, gates=self
+        )
 
     def wake(self) -> None:
         """Tell the worker to look for queued jobs now."""
@@ -344,6 +349,7 @@ class GateJobs:
         watcher: asyncio.Task[None] | None = None
         if self._events is not None:
             watcher = asyncio.create_task(self._watch_tasks())
+        reaper_task = asyncio.create_task(self._reaper.run(stop))
         recovered = False
         try:
             while not stop.is_set():
@@ -383,6 +389,8 @@ class GateJobs:
             if watcher is not None:
                 watcher.cancel()
                 await asyncio.gather(watcher, return_exceptions=True)
+            reaper_task.cancel()
+            await asyncio.gather(reaper_task, return_exceptions=True)
             for task in list(self._tasks.values()):
                 task.cancel()
             if self._tasks:
@@ -696,16 +704,41 @@ class GateJobs:
             if self._settings.gate_memory
             else None
         )
-        try:
-            result = await shell.run(
+        unit = unit_name("udl-test", running.project, running.task, running.id.hex[:8])
+        run_task: asyncio.Future[ProcessResult] = asyncio.ensure_future(
+            shell.run(
                 argv,
                 cwd=task.worktree,
                 within=timedelta(minutes=running.minutes),
                 check=False,
                 tail=True,
                 limits=limits,
-                unit=unit_name("udl-test", running.project, running.task, running.id.hex[:8]),
+                unit=unit,
             )
+        )
+        with contextlib.suppress(Exception):
+            await asyncio.sleep(0)
+            shown = await shell.run(
+                [
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "--property=InvocationID",
+                    "--value",
+                    unit + ".scope",
+                ],
+                within=timedelta(seconds=10),
+                check=False,
+            )
+            invocation = (shown.stdout or "").strip()
+            if invocation:
+                fresh = await self._jobs.job(running.id)
+                if fresh is not None and fresh.state is GateState.RUNNING:
+                    await self._jobs.save(
+                        fresh.model_copy(update={"unit": unit, "invocation": invocation})
+                    )
+        try:
+            result = await run_task
         except TimeoutError:
             await self._end(
                 running,
@@ -720,6 +753,9 @@ class GateJobs:
                 state=GateState.FAILED,
                 why=f"{type(error).__name__}: {error}",
             )
+            return
+        current = await self._jobs.job(running.id)
+        if current is not None and current.state is not GateState.RUNNING:
             return
         output = (result.stdout or "") + (result.stderr or "")
         if result.returncode == 0:
