@@ -266,5 +266,7 @@ async def test_every_operation_has_its_mcp_tool() -> None:
 
     hub_server = create_server(no_service, hub_operations=lambda: None)
     assert {tool.name for tool in await hub_server.list_tools()} == {
-        op.name for op in [*operations().values(), *hub_operations().values()] if op.hints.mcp
+        op.name
+        for op in [*operations().values(), *hub_operations().values()]
+        if op.hints.mcp and not op.hints.browser_only
     }
