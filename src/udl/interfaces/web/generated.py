@@ -261,6 +261,15 @@ _HUB_PAGES: Final[
 their operation groups with the operations in order."""
 
 
+def page_for_operation(name: str) -> str | None:
+    """The generated hub page that holds operation `name`, or None."""
+    for page, _title, _summary, _area, _needs, groups in _HUB_PAGES:
+        for _group, names in groups:
+            if name in names:
+                return page
+    return None
+
+
 def _hub_pages(hub_ops: Mapping[str, Operation]) -> list[GeneratedPlugin]:
     """The four hub pages: members, invitations, tokens and hub administration."""
     pages: list[GeneratedPlugin] = []

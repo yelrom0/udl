@@ -9,11 +9,13 @@ users and invitations, memberships, sessions and personal tokens.
 
 # System Imports
 import asyncio
+import hashlib
 import json
 import logging
 import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, TypedDict
 from unittest.mock import patch
@@ -36,13 +38,13 @@ from udl.core.operations import Operation, OperationRegistry
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
-from udl.hub.operations import hub_operations
+from udl.hub.operations import browser_hint, hub_operations
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
 from udl.interfaces.remote import RemoteHub, RemoteService
-from udl.interfaces.web.generated import generated
+from udl.interfaces.web.generated import generated, page_for_operation
 from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE_HTTPS
 from udl.people.lockout import Lockout
 from udl.people.operations import InviteLink, SignInResetLink, TokenIssued
@@ -50,6 +52,7 @@ from udl.people.records import (
     Membership,
     OAuthClient,
     OAuthClientSource,
+    PersonSession,
     Role,
     User,
     UserStatus,
@@ -246,6 +249,83 @@ async def test_the_api_serves_me_users_invites_and_tokens(hub: Hub) -> None:
         assert removed.status_code == 200, removed.text
 
 
+async def test_a_browser_only_operation_needs_a_recent_confirmation(hub: Hub) -> None:
+    services = await hub.services()
+    alice = (
+        await services.hub.list_records(User, RecordQuery(where={"handle": "alice"}, limit=1))
+    )[0]
+    token = await PersonSessions(services.hub, clock=hub.clock).sign_in(
+        alice, signed_in_with="password"
+    )
+    await hub.clock.advance(timedelta(minutes=11))
+    headers = {
+        "Cookie": f"{SESSION_COOKIE_HTTPS}={token}",
+        CSRF_HEADER: CSRF_VALUE,
+        "Origin": "https://hub.example",
+    }
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        refused = await client.post(
+            "/hub/tokens",
+            json={"name": "browser", "scopes": ["read"]},
+            headers=headers,
+        )
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["code"] == "confirmation_required", refused.text
+        stored = (
+            await services.hub.list_records(
+                PersonSession,
+                RecordQuery(
+                    where={"token_hash": hashlib.sha256(token.encode()).hexdigest()},
+                    limit=1,
+                ),
+            )
+        )[0]
+        stored.confirmed_at = hub.clock.now()
+        await services.hub.upsert_record(stored)
+        allowed = await client.post(
+            "/hub/tokens",
+            json={"name": "browser", "scopes": ["read"]},
+            headers=headers,
+        )
+        assert allowed.status_code == 201, allowed.text
+    await services.close_all()
+    await services.hub.close()
+
+
+async def test_a_browser_only_operation_checks_permission_before_confirmation(hub: Hub) -> None:
+    services = await hub.services()
+    bob = (await services.hub.list_records(User, RecordQuery(where={"handle": "bob"}, limit=1)))[0]
+    token = await PersonSessions(services.hub, clock=hub.clock).sign_in(
+        bob, signed_in_with="password"
+    )
+    stored = (
+        await services.hub.list_records(
+            PersonSession,
+            RecordQuery(where={"token_hash": hashlib.sha256(token.encode()).hexdigest()}, limit=1),
+        )
+    )[0]
+    stored.confirmed_at = None
+    await services.hub.upsert_record(stored)
+    headers = {
+        "Cookie": f"{SESSION_COOKIE_HTTPS}={token}",
+        CSRF_HEADER: CSRF_VALUE,
+        "Origin": "https://hub.example",
+    }
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        refused = await client.post(
+            "/hub/invites",
+            json={"workspace": "a", "email": "new@example.com", "role": "member"},
+            headers=headers,
+        )
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["code"] == "not_allowed"
+        assert refused.json()["code"] != "confirmation_required"
+    await services.close_all()
+    await services.hub.close()
+
+
 async def test_a_workspace_admin_token_reaches_their_workspace_but_not_another(
     hub: Hub,
 ) -> None:
@@ -305,11 +385,12 @@ async def test_the_mcp_server_offers_none_of_the_browser_only_people_operations(
             assert f'"{name}"' not in listed.text, name
 
 
-def test_every_browser_only_operation_has_its_hint_and_is_no_mcp_tool() -> None:
+def test_every_browser_only_operation_has_its_page_and_is_no_mcp_tool() -> None:
     found = {name for name, op in hub_operations().items() if op.hints.browser_only}
     assert found == set(BROWSER_ONLY_OPERATIONS)
     for name in BROWSER_ONLY_OPERATIONS:
-        assert hub_operations()[name].hints.mcp is False, name
+        assert page_for_operation(name) is not None, name
+        assert hub_operations()[name].hints.mcp is True, name
 
 
 NOT_BROWSER_ONLY = {
@@ -347,7 +428,6 @@ def test_every_operation_that_makes_a_credential_or_a_link_is_browser_only() -> 
     assert candidates == set(BROWSER_ONLY_OPERATIONS) | set(NOT_BROWSER_ONLY)
     for name in BROWSER_ONLY_OPERATIONS:
         assert all_ops[name].hints.browser_only, name
-        assert all_ops[name].hints.mcp is False, name
     for name, reason in NOT_BROWSER_ONLY.items():
         assert not all_ops[name].hints.browser_only, (name, reason)
 
@@ -376,6 +456,17 @@ def test_the_cli_with_a_personal_token_is_sent_to_the_browser_page(tmp_path: Pat
     assert refused.exit_code == 1, refused.output
     assert "browser" in refused.output.lower(), refused.output
     assert "https://hub.example/ui/p/hub-invitations/" in refused.output, refused.output
+
+
+def test_the_browser_hint_names_the_page_path_without_a_public_url(tmp_path: Path) -> None:
+    config = hub_config(tmp_path).model_copy(
+        update={"hub": hub_config(tmp_path).hub.model_copy(update={"public_url": None})}
+    )
+    hint = browser_hint(config, "invite_user")
+    assert "/ui/p/hub-invitations/" in hint
+    assert "https://" not in hint
+    with_public = browser_hint(hub_config(tmp_path), "invite_user")
+    assert "https://hub.example/ui/p/hub-invitations/" in with_public
 
 
 async def test_the_mcp_server_lists_and_calls_the_people_tools(hub: Hub) -> None:
@@ -904,12 +995,12 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
                 "X-UDL-Workspace": workspace,
             }
 
-        hank_session = session_headers(await sessions.sign_in(hank))
-        carol_session = session_headers(await sessions.sign_in(carol))
-        alice_session = session_headers(await sessions.sign_in(alice))
-        erin_session = session_headers(await sessions.sign_in(erin))
-        frank_session = session_headers(await sessions.sign_in(frank))
-        gina_session = session_headers(await sessions.sign_in(gina), "b")
+        hank_session = session_headers(await sessions.sign_in(hank, signed_in_with="password"))
+        carol_session = session_headers(await sessions.sign_in(carol, signed_in_with="password"))
+        alice_session = session_headers(await sessions.sign_in(alice, signed_in_with="password"))
+        erin_session = session_headers(await sessions.sign_in(erin, signed_in_with="password"))
+        frank_session = session_headers(await sessions.sign_in(frank, signed_in_with="password"))
+        gina_session = session_headers(await sessions.sign_in(gina, signed_in_with="password"), "b")
         alice_read = (
             await tokens.issue("alice", "matrix-read", scopes=["read"], workspaces=["a"])
         ).token
@@ -1074,7 +1165,7 @@ async def test_an_admin_lists_and_resets_sign_in_locks(hub: Hub) -> None:
         # (One of each: neither, or both, is refused.)
         for body in ({}, {"user": "bob", "address": "198.51.100.7"}):
             bad = await client.post("/hub/sign-in-locks/reset", headers=admin, json=body)
-            assert bad.status_code == 422, bad.text
+            assert bad.status_code == 400, bad.text
         cleared_user = await client.post(
             "/hub/sign-in-locks/reset", headers=admin, json={"user": "bob"}
         )
@@ -1102,7 +1193,9 @@ async def test_reset_sign_in_lock_logs_the_person_and_the_target(
         services = hub.app.state.workspace_services
         alice = (await services.hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
         alice = await services.hub.upsert_record(alice.model_copy(update={"hub_admin": True}))
-        session = await PersonSessions(services.hub, clock=hub.clock).sign_in(alice)
+        session = await PersonSessions(services.hub, clock=hub.clock).sign_in(
+            alice, signed_in_with="password"
+        )
         headers = {
             "Cookie": f"{SESSION_COOKIE_HTTPS}={session}",
             CSRF_HEADER: CSRF_VALUE,
@@ -1183,7 +1276,9 @@ async def test_an_ipv6_lock_is_listed_as_its_64_and_reset_by_its_listed_or_other
 async def hub_session(hub: Hub, handle: str) -> str:
     services = hub.app.state.workspace_services
     found = await services.hub.list_records(User, RecordQuery(where={"handle": handle}))
-    return await PersonSessions(services.hub, clock=hub.clock).sign_in(found[0])
+    return await PersonSessions(services.hub, clock=hub.clock).sign_in(
+        found[0], signed_in_with="password"
+    )
 
 
 async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
@@ -1333,7 +1428,7 @@ async def test_a_member_of_acme_only_reaches_their_account_me_and_workspaces(hub
         User(handle="dana", email="dana@example.com", status=UserStatus.ACTIVE)
     )
     await db.upsert_record(Membership(user="dana", workspace="acme", role=Role.MEMBER))
-    session = await PersonSessions(db, clock=hub.clock).sign_in(dana)
+    session = await PersonSessions(db, clock=hub.clock).sign_in(dana, signed_in_with="password")
     await services.close_all()
     await db.close()
     async with hub.client() as client:
@@ -1356,7 +1451,7 @@ async def test_workspaces_you_cannot_see_answer_alike_by_header_path_and_users(
     await db.upsert_record(Workspace(name="outs"))
     await db.upsert_record(Workspace(name="susp", status=WorkspaceStatus.SUSPENDED))
     alice = (await db.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
-    session = await PersonSessions(db, clock=hub.clock).sign_in(alice)
+    session = await PersonSessions(db, clock=hub.clock).sign_in(alice, signed_in_with="password")
     token = (
         await AccessTokens(db, clock=hub.clock).issue(
             "alice", "everywhere", scopes=["admin"], workspaces=None

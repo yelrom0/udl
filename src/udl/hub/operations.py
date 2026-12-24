@@ -50,6 +50,7 @@ from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
     ConfigError,
+    ConfirmationRequired,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
@@ -123,13 +124,14 @@ from udl.people.records import (
     Membership,
     OAuthClient,
     OAuthGrant,
+    PersonSession,
     Role,
     SignInReset,
     User,
     UserHandle,
     UserStatus,
 )
-from udl.people.sessions import PersonSessions
+from udl.people.sessions import PersonSessions, is_confirmed
 from udl.people.tokens import AccessTokens
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import DATABASES
@@ -255,15 +257,12 @@ class _Counts:
 # Operations
 # ---------------------------------------------------------------------------------------------
 
-_BROWSER_PAGES: Final = {
-    "invite_user": "hub-invitations",
-    "reset_sign_in": "hub-members",
-    "set_hub_admin": "hub-admin",
-    "enable_user": "hub-admin",
-    "create_token": "hub-tokens",
-    "revoke_token": "hub-tokens",
-    "revoke_oauth_grant": "hub-tokens",
-}
+
+def _browser_page(name: str) -> str | None:
+    """The generated hub page that holds operation `name`, or None (from the one page table)."""
+    from udl.interfaces.web.generated import page_for_operation  # (avoids the import circle)
+
+    return page_for_operation(name)
 
 
 def _browser_caller(who: Principal | None) -> bool:
@@ -273,12 +272,13 @@ def _browser_caller(who: Principal | None) -> bool:
     return who.kind is PrincipalKind.USER and who.scopes is None
 
 
-def _browser_hint(settings: Settings, name: str) -> str:
+def browser_hint(settings: Settings, name: str) -> str:
     """Where in a browser the operation `name` is done."""
-    page = _BROWSER_PAGES.get(name)
+    page = _browser_page(name)
     base = str(settings.hub.public_url or "").rstrip("/")
-    if page and base:
-        return f"Open {base}/ui/p/{page}/ in a browser and sign in to do this."
+    if page:
+        where = f"{base}/ui/p/{page}/" if base else f"/ui/p/{page}/"
+        return f"Open {where} in a browser and sign in to do this."
     return "Sign in to the hub in a browser to do this."
 
 
@@ -341,7 +341,7 @@ class HubOperations:
         if op.hints.browser_only and not _browser_caller(who):
             raise NotAllowed(
                 f"{name} is done in a browser",
-                hint=_browser_hint(self.settings, name),
+                hint=browser_hint(self.settings, name),
             )
         if who is not None:
             refuse_scopes(who, name, op.hints)
@@ -387,18 +387,15 @@ class HubOperations:
                 workspace = getattr(request, "workspace", None)
                 if isinstance(workspace, str) and workspace:
                     if who.kind is PrincipalKind.USER and not who.is_hub_admin:
-                        if workspace == who.workspace:
-                            member = who.role is not None
-                        else:
-                            member = bool(
-                                await self.hub.list_records(
-                                    Membership,
-                                    RecordQuery(
-                                        where={"user": who.name, "workspace": workspace},
-                                        limit=1,
-                                    ),
-                                )
+                        member = bool(
+                            await self.hub.list_records(
+                                Membership,
+                                RecordQuery(
+                                    where={"user": who.name, "workspace": workspace},
+                                    limit=1,
+                                ),
                             )
+                        )
                         if not member:
                             raise workspace_not_found(workspace)
                     await self._require_on_workspace(who, workspace, required_permission(op))
@@ -418,6 +415,20 @@ class HubOperations:
                         f"{', '.join(sorted(who.workspaces))}",
                         hint="Use a session or a token that is not limited to a workspace.",
                     )
+        if op.hints.browser_only and who is not None and who.kind is PrincipalKind.USER:
+            session = None
+            if who.credential is not None:
+                try:
+                    session = await self.services.hub.get_record(
+                        PersonSession, UUID(who.credential)
+                    )
+                except ValueError:
+                    session = None
+            if session is None or not is_confirmed(session, self.services.clock.now()):
+                raise ConfirmationRequired(
+                    "Confirm it's you first",
+                    hint="Confirm with your password or a passkey.",
+                )
         if not isinstance(request, op.request):
             request = op.request.model_validate(request.model_dump())
         return await op.method(self, request)
@@ -795,17 +806,18 @@ class HubOperations:
         )
 
     async def reset_sign_in_lock(self, request: ResetSignInLockRequest) -> SignInLockCleared:
-        lockout = self._sign_in_lockout()
         who = current_principal.get() or OWNER
-        if request.user is not None:
-            lockout.reset_user(request.user)
-            log.info("%s cleared the sign-in lock for account %s", who.name, request.user)
-            return SignInLockCleared(user=request.user)
-        if request.address is None:
-            raise ConfigError("Name an account or an address")
-        lockout.reset_address(request.address)
-        log.info("%s cleared the sign-in lock for address %s", who.name, request.address)
-        return SignInLockCleared(address=request.address)
+        match (request.user, request.address):
+            case (None, str(address)):
+                self._sign_in_lockout().reset_address(address)
+                log.info("%s cleared the sign-in lock for address %s", who.name, address)
+                return SignInLockCleared(address=address)
+            case (str(user), None):
+                self._sign_in_lockout().reset_user(user)
+                log.info("%s cleared the sign-in lock for account %s", who.name, user)
+                return SignInLockCleared(user=user)
+            case _:
+                raise ConfigError("Name an account or an address, not both")
 
     async def list_invites(self, request: ListInvitesRequest) -> InviteList:
         await self._workspace(request.workspace)
@@ -1091,8 +1103,11 @@ class HubOperations:
 
         who = current_principal.get() or OWNER
         grant = await self.hub.get_record(OAuthGrant, request.grant_id)
-        if grant is None or (
-            who.kind is PrincipalKind.USER and (who.user_id is None or grant.user_id != who.user_id)
+        if (
+            grant is None
+            or who.kind is not PrincipalKind.USER
+            or who.user_id is None
+            or grant.user_id != who.user_id
         ):
             raise DoesNotExist(
                 "No such OAuth grant",
@@ -1944,7 +1959,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Invite an email address to a workspace; answers with the link to send.",
             method=HubOperations.invite_user,
             api=APISpec("POST", "/hub/invites", status=201),
-            hints=OperationHints(admin=True, mcp=False, browser_only=True),
+            hints=OperationHints(admin=True, browser_only=True),
             hub_rule="workspace",
         ),
         Operation(
@@ -1983,7 +1998,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             ),
             method=HubOperations.reset_sign_in,
             api=APISpec("POST", "/hub/users/{user}/reset-sign-in", status=201),
-            hints=OperationHints(admin=True, mcp=False, browser_only=True, permission="hub.admin"),
+            hints=OperationHints(admin=True, browser_only=True, permission="hub.admin"),
             hub_rule="hub",
         ),
         Operation(
@@ -2009,7 +2024,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Clear one account's or one client address's sign-in failures and lock.",
             method=HubOperations.reset_sign_in_lock,
             api=APISpec("POST", "/hub/sign-in-locks/reset", status=200),
-            hints=OperationHints(admin=True, permission="hub.admin"),
+            hints=OperationHints(admin=True, permission="hub.admin", mcp=False),
             hub_rule="hub",
             ui=UISpec(hidden=True),
         ),
@@ -2059,7 +2074,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             method=HubOperations.enable_user,
             api=APISpec("POST", "/hub/users/{user}/enable", status=200),
             hints=OperationHints(
-                idempotent=True, admin=True, mcp=False, browser_only=True, permission="hub.admin"
+                idempotent=True, admin=True, browser_only=True, permission="hub.admin"
             ),
             hub_rule="hub",
         ),
@@ -2073,7 +2088,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             method=HubOperations.set_hub_admin,
             api=APISpec("PUT", "/hub/users/{user}/hub-admin", status=200),
             hints=OperationHints(
-                idempotent=True, admin=True, mcp=False, browser_only=True, permission="hub.admin"
+                idempotent=True, admin=True, browser_only=True, permission="hub.admin"
             ),
             hub_rule="hub",
         ),
@@ -2128,7 +2143,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             ),
             method=HubOperations.create_token,
             api=APISpec("POST", "/hub/tokens", status=201),
-            hints=OperationHints(mcp=False, browser_only=True),
+            hints=OperationHints(browser_only=True),
             hub_rule="own",
         ),
         Operation(
@@ -2140,7 +2155,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Revoke a personal access token so it stops working at once.",
             method=HubOperations.revoke_token,
             api=APISpec("DELETE", "/hub/tokens/{token_id}", status=200),
-            hints=OperationHints(destructive=True, mcp=False, browser_only=True),
+            hints=OperationHints(destructive=True, browser_only=True),
             hub_rule="own",
         ),
         Operation(
@@ -2164,7 +2179,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Revoke one of your OAuth grants so its tokens stop working.",
             method=HubOperations.revoke_oauth_grant,
             api=APISpec("DELETE", "/hub/oauth/grants/{grant_id}", status=200),
-            hints=OperationHints(destructive=True, mcp=False, browser_only=True),
+            hints=OperationHints(destructive=True, browser_only=True),
             hub_rule="own",
         ),
         Operation(

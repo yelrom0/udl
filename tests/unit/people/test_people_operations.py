@@ -31,7 +31,7 @@ from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
-from udl.errors import AlreadyExists, ConfigError, DoesNotExist, NotAllowed
+from udl.errors import AlreadyExists, ConfigError, ConfirmationRequired, DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.operations import DeleteWorkspaceRequest, HubOperations
 from udl.hub.records import Workspace
@@ -365,9 +365,36 @@ async def call(
 ) -> BaseModel: ...
 
 
+async def _confirmed_session(hub: Hub, who: Principal) -> Principal:
+    """Give a synthetic browser caller a confirmed session, as a real browser has (32.27)."""
+    now = hub.clock.now()
+    session = await hub.db.upsert_record(
+        PersonSession(
+            user=who.name,
+            user_id=who.user_id or uuid4(),
+            token_hash=hashlib.sha256(str(uuid4()).encode()).hexdigest(),
+            expires_at=now + timedelta(hours=12),
+            last_seen_at=now,
+            confirmed_at=now,
+            signed_in_with="password",
+        )
+    )
+    return who.model_copy(update={"credential": str(session.id)})
+
+
 async def call(hub: Hub, name: str, request: BaseModel, who: Principal | None = None) -> BaseModel:
     assert hub.ops is not None
-    with as_who(who or OWNER):
+    caller = who or OWNER
+    from udl.hub.operations import hub_operations
+
+    if (
+        hub_operations()[name].hints.browser_only
+        and caller.kind is PrincipalKind.USER
+        and caller.scopes is None
+        and caller.credential is None
+    ):
+        caller = await _confirmed_session(hub, caller)
+    with as_who(caller):
         return await hub.ops.call(name, request)
 
 
@@ -399,8 +426,8 @@ async def test_a_workspace_admin_manages_users_and_invites_in_their_workspace_on
     with pytest.raises(NotAllowed):
         await call(hub, "get_user", GetUserRequest(user="carol"), alice)
 
-    # (Alice is only a member in b, so managing b is refused.)
-    with pytest.raises(NotAllowed):
+    # (Alice is not a member of b, so b is a workspace she cannot see.)
+    with pytest.raises(DoesNotExist):
         await call(
             hub,
             "invite_user",
@@ -586,10 +613,10 @@ async def test_reset_sign_in_makes_a_one_use_link_that_replaces_the_previous(
         await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), session_who)
     ).user == "alice"
 
-    # (The operation is not an MCP tool.)
+    # (The operation is done in a browser only, so it is no MCP tool.)
     from udl.hub.operations import hub_operations
 
-    assert hub_operations()["reset_sign_in"].hints.mcp is False
+    assert hub_operations()["reset_sign_in"].hints.browser_only is True
 
 
 async def test_disabling_a_user_deletes_their_open_reset_links(hub: Hub) -> None:
@@ -712,6 +739,19 @@ async def test_browser_only_operations_allow_only_a_session_or_the_server_key(hu
         "server_key": (OWNER, True),
     }
     names = BROWSER_ONLY_OPERATIONS
+    now = hub.clock.now()
+    unconfirmed = await hub.db.upsert_record(
+        PersonSession(
+            user="alice",
+            user_id=alice.id,
+            token_hash=hashlib.sha256(b"unconfirmed-session").hexdigest(),
+            expires_at=now + timedelta(hours=12),
+            last_seen_at=now,
+            confirmed_at=None,
+            signed_in_with="password",
+        )
+    )
+    unconfirmed_who = session.model_copy(update={"credential": str(unconfirmed.id)})
     await hub.db.upsert_record(
         OAuthClient(
             client_id="https://app.example/client.json",
@@ -745,7 +785,13 @@ async def test_browser_only_operations_allow_only_a_session_or_the_server_key(hu
                 request = SetHubAdminRequest(user="bob", hub_admin=False)
             else:
                 request = EnableUserRequest(user="bob")
-            if allowed:
+            if caller == "session":
+                with pytest.raises(ConfirmationRequired):
+                    await call(hub, name, request, unconfirmed_who)
+            if allowed and name == "revoke_oauth_grant" and caller == "server_key":
+                with pytest.raises(DoesNotExist):
+                    await call(hub, name, request, who)
+            elif allowed:
                 result = await call(hub, name, request, who)
                 assert result is not None, (name, caller)
             else:
@@ -871,9 +917,15 @@ async def test_sessions_list_and_revoke_only_the_callers_own(hub: Hub) -> None:
     bob = await add_user(hub, "bob", Role.MEMBER)
     assert hub.ops is not None
     sessions = PersonSessions(hub.db, clock=hub.clock)
-    first_token = await sessions.sign_in(alice, ip="203.0.113.1", user_agent="Firefox")
-    second_token = await sessions.sign_in(alice, ip="203.0.113.2", user_agent="Chrome")
-    other_token = await sessions.sign_in(bob, ip="203.0.113.3", user_agent="Safari")
+    first_token = await sessions.sign_in(
+        alice, ip="203.0.113.1", user_agent="Firefox", signed_in_with="password"
+    )
+    second_token = await sessions.sign_in(
+        alice, ip="203.0.113.2", user_agent="Chrome", signed_in_with="password"
+    )
+    other_token = await sessions.sign_in(
+        bob, ip="203.0.113.3", user_agent="Safari", signed_in_with="password"
+    )
     first = await sessions.check(first_token, slide=False)
     second = await sessions.check(second_token, slide=False)
     other = await sessions.check(other_token, slide=False)
@@ -1056,7 +1108,7 @@ async def test_disabling_a_user_ends_their_sessions_and_tokens_and_cannot_be_sel
     bob = await add_user(hub, "bob", Role.MEMBER)
     assert hub.ops is not None
     sessions = PersonSessions(hub.db, clock=hub.clock)
-    session_token = await sessions.sign_in(bob)
+    session_token = await sessions.sign_in(bob, signed_in_with="password")
     issued = await AccessTokens(hub.db, clock=hub.clock).issue("bob", "laptop", scopes=["read"])
     root = user_who("alice", "a", hub_admin=True, user_id=alice.id)
     with pytest.raises(NotAllowed):

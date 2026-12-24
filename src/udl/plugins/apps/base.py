@@ -47,7 +47,6 @@ from udl.core.operations import APISpec, CLISpec, Operation, OperationHints, UIS
 from udl.db.models import JsonObject
 from udl.db.records import Record, RecordQuery
 from udl.errors import PluginError
-from udl.people.access_changes import notify_access_changed
 from udl.people.policy import Statement
 from udl.plugins.requirements import Requirement
 from udl.plugins.secrets.base import SecretStore
@@ -80,15 +79,31 @@ __all__ = [
 ]
 
 
-def _is_project_member(kind: type[object]) -> bool:
-    return getattr(kind, "kind", None) == "orch_project_member"
+_record_hooks: dict[str, Callable[[Record], None]] = {}
 
 
-def _notify_project_member(record: object) -> None:
-    if getattr(record, "kind", None) == "orch_project_member":
-        user = getattr(record, "user", None)
-        if isinstance(user, str):
-            notify_access_changed(handle=user)
+def watch_records[R: Record](kind: type[R], hook: Callable[[R], None]) -> None:
+    """Call `hook(record)` after a record of `kind` is saved, swapped or deleted."""
+    name = kind.kind
+
+    def apply(record: Record) -> None:
+        if isinstance(record, kind):
+            hook(record)
+
+    if name in _record_hooks:
+        raise PluginError(f"a record hook is already watching {name!r}")
+    _record_hooks[name] = apply
+
+
+def unwatch_records[R: Record](kind: type[R]) -> None:
+    """Forget the hook watching records of `kind`, if one is set."""
+    _record_hooks.pop(kind.kind, None)
+
+
+def notify_record_changed(record: Record) -> None:
+    hook = _record_hooks.get(record.kind)
+    if hook is not None:
+        hook(record)
 
 
 async def _ended(waiter: asyncio.Future[AppEvent]) -> AppEvent | None:
@@ -151,7 +166,7 @@ class AppRecords:
         """Store `record` (by its id, so storing one again replaces it) and give it back, stamped
         with when it was made and last changed."""
         saved = await self._db.upsert_record(record)
-        _notify_project_member(saved)
+        notify_record_changed(saved)
         return saved
 
     async def save_all[R: Record](self, records: Sequence[R]) -> list[R]:
@@ -160,7 +175,7 @@ class AppRecords:
         half of one is a queue with two tasks in one place."""
         saved = await self._db.upsert_records(records)
         for one in saved:
-            _notify_project_member(one)
+            notify_record_changed(one)
         return saved
 
     async def swap[R: Record](self, old: R, new: R) -> bool:
@@ -168,7 +183,7 @@ class AppRecords:
         created_at and updated_at); returns whether it did."""
         swapped = await self._db.swap_record(old, new)
         if swapped:
-            _notify_project_member(new)
+            notify_record_changed(new)
         return swapped
 
     async def get[R: Record](self, kind: type[R], record_id: UUID) -> R | None:
@@ -181,10 +196,10 @@ class AppRecords:
 
     async def delete[R: Record](self, kind: type[R], record_id: UUID) -> bool:
         """Delete the record of `kind` with that id. Returns whether there was one."""
-        old = await self._db.get_record(kind, record_id) if _is_project_member(kind) else None
+        old = await self._db.get_record(kind, record_id) if kind.kind in _record_hooks else None
         deleted = await self._db.delete_record(kind, record_id)
         if deleted and old is not None:
-            _notify_project_member(old)
+            notify_record_changed(old)
         return deleted
 
     async def prune[R: Record](self, kind: type[R], before: datetime) -> int:

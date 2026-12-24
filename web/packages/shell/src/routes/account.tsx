@@ -101,7 +101,7 @@ function AccountPage() {
 					session.setState({ state: "signed-out" });
 					return;
 				}
-				setProblem(said(error));
+				setProblem(said(error) || null);
 			});
 		const loadGrants =
 			oauthAvailable !== false
@@ -111,7 +111,7 @@ function AccountPage() {
 							setGrantsProblem(null);
 						})
 						.catch((error: unknown) => {
-							setGrantsProblem(said(error));
+							setGrantsProblem(said(error) || null);
 						})
 				: Promise.resolve().then(() => {
 						setGrants([]);
@@ -210,6 +210,7 @@ function AccountPage() {
 				reload={reload}
 				onProblem={setProblem}
 				onNotice={setNotice}
+				navigate={navigate}
 			/>
 			<PasswordSection
 				account={account}
@@ -256,11 +257,13 @@ function PasskeysSection({
 	reload,
 	onProblem,
 	onNotice,
+	navigate,
 }: {
 	account: Account;
 	reload: () => Promise<void>;
 	onProblem: (text: string | null) => void;
 	onNotice: (text: string | null) => void;
+	navigate: ReturnType<typeof useNavigate>;
 }) {
 	const [name, setName] = useState("Passkey");
 	const [busy, setBusy] = useState<string | null>(null);
@@ -294,12 +297,16 @@ function PasskeysSection({
 			await reload();
 			onNotice("Passkey added.");
 		})()
-			.catch((error: unknown) => onProblem(said(error)))
+			.catch((error: unknown) => onProblem(said(error) || null))
 			.finally(() => setBusy(null));
 	};
 
 	const remove = (credentialId: string, passkeyName: string) => {
-		void ask(`Remove the passkey "${passkeyName}"? You won't be able to sign in with it again.`, {
+		const signsOut = account.signed_in_with === `passkey:${credentialId}`;
+		const question = signsOut
+			? `Remove the passkey "${passkeyName}"? You won't be able to sign in with it again, and removing it signs you out of this browser.`
+			: `Remove the passkey "${passkeyName}"? You won't be able to sign in with it again.`;
+		void ask(question, {
 			ok: "Remove passkey",
 		}).then(async (yes) => {
 			if (!yes) {
@@ -309,11 +316,17 @@ function PasskeysSection({
 			onProblem(null);
 			onNotice(null);
 			try {
-				await removePasskey(credentialId);
+				const signedOut = await removePasskey(credentialId);
+				if (signedOut) {
+					usePeople.getState().resetViewer();
+					session.setState({ state: "signed-out" });
+					void navigate({ to: "/login", search: { notice: "passkey-removed" } });
+					return;
+				}
 				await reload();
 				onNotice("Passkey removed.");
 			} catch (error) {
-				onProblem(said(error));
+				onProblem(said(error) || null);
 			} finally {
 				setBusy(null);
 			}
@@ -388,7 +401,6 @@ function PasswordSection({
 	onProblem: (text: string | null) => void;
 	onNotice: (text: string | null) => void;
 }) {
-	const [current, setCurrent] = useState("");
 	const [next, setNext] = useState("");
 	const [busy, setBusy] = useState(false);
 
@@ -401,16 +413,15 @@ function PasswordSection({
 	}
 
 	const submit = () => {
-		if (current === "" || next === "") {
-			onProblem("Enter your current password and a new password.");
+		if (next === "") {
+			onProblem("Enter a new password.");
 			return;
 		}
 		setBusy(true);
 		onProblem(null);
 		onNotice(null);
-		void changePassword(current, next)
+		void changePassword(next)
 			.then(async (ended) => {
-				setCurrent("");
 				setNext("");
 				await reload();
 				onNotice(
@@ -419,7 +430,7 @@ function PasswordSection({
 						: `Password changed. ${ended} other sessions ended.`,
 				);
 			})
-			.catch((error: unknown) => onProblem(said(error)))
+			.catch((error: unknown) => onProblem(said(error) || null))
 			.finally(() => setBusy(false));
 	};
 
@@ -432,19 +443,6 @@ function PasswordSection({
 					submit();
 				}}
 			>
-				<div>
-					<label className="label" htmlFor="account-current-password">
-						Current password
-					</label>
-					<input
-						id="account-current-password"
-						className="input w-full"
-						type="password"
-						autoComplete="current-password"
-						value={current}
-						onChange={(event) => setCurrent(event.target.value)}
-					/>
-				</div>
 				<div>
 					<label className="label" htmlFor="account-new-password">
 						New password
@@ -478,7 +476,6 @@ function SecondFactorSection({
 	onProblem: (text: string | null) => void;
 	onNotice: (text: string | null) => void;
 }) {
-	const [currentCode, setCurrentCode] = useState("");
 	const [pending, setPending] = useState<{
 		secret: string;
 		recovery_codes: readonly string[];
@@ -487,18 +484,17 @@ function SecondFactorSection({
 	const [newCodes, setNewCodes] = useState<readonly string[] | null>(null);
 	const [busy, setBusy] = useState(false);
 
-	const start = (code: string | null) => {
+	const start = () => {
 		setBusy(true);
 		onProblem(null);
 		onNotice(null);
 		setNewCodes(null);
-		void startTotpSetup(code)
+		void startTotpSetup()
 			.then((answer) => {
 				setPending(answer);
-				setCurrentCode("");
 				setNewCode("");
 			})
-			.catch((error: unknown) => onProblem(said(error)))
+			.catch((error: unknown) => onProblem(said(error) || null))
 			.finally(() => setBusy(false));
 	};
 
@@ -517,7 +513,7 @@ function SecondFactorSection({
 				await reload();
 				onNotice("Second factor confirmed.");
 			})
-			.catch((error: unknown) => onProblem(said(error)))
+			.catch((error: unknown) => onProblem(said(error) || null))
 			.finally(() => setBusy(false));
 	};
 
@@ -540,34 +536,20 @@ function SecondFactorSection({
 			)}
 			{pending === null ? (
 				account.totp.confirmed ? (
-					<div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-						<div className="min-w-0 flex-1">
-							<label className="label" htmlFor="account-current-code">
-								Current code
-							</label>
-							<input
-								id="account-current-code"
-								className="input w-full"
-								autoComplete="one-time-code"
-								value={currentCode}
-								onChange={(event) => setCurrentCode(event.target.value)}
-							/>
-						</div>
-						<button
-							type="button"
-							className="btn btn-outline"
-							disabled={busy || currentCode === ""}
-							onClick={() => start(currentCode)}
-						>
-							Replace second factor
-						</button>
-					</div>
+					<button
+						type="button"
+						className="btn btn-outline self-start"
+						disabled={busy}
+						onClick={start}
+					>
+						Replace second factor
+					</button>
 				) : (
 					<button
 						type="button"
 						className="btn btn-primary self-start"
 						disabled={busy}
-						onClick={() => start(null)}
+						onClick={start}
 					>
 						Set up second factor
 					</button>
@@ -666,7 +648,7 @@ function SessionsSection({
 				await reload();
 				onNotice("Session ended.");
 			} catch (error) {
-				onProblem(said(error));
+				onProblem(said(error) || null);
 			} finally {
 				setBusy(null);
 			}
@@ -688,7 +670,7 @@ function SessionsSection({
 				await reload();
 				onNotice(ended === 1 ? "Ended 1 other session." : `Ended ${ended} other sessions.`);
 			} catch (error) {
-				onProblem(said(error));
+				onProblem(said(error) || null);
 			} finally {
 				setBusy(null);
 			}
@@ -765,7 +747,7 @@ function ConnectedProgramsSection({
 				await reload();
 				onNotice("Program disconnected.");
 			} catch (error) {
-				onProblem(said(error));
+				onProblem(said(error) || null);
 			} finally {
 				setBusy(null);
 			}
@@ -900,7 +882,7 @@ function TokensSection({
 				await reload();
 				onNotice("Token created.");
 			})
-			.catch((error: unknown) => onProblem(said(error)))
+			.catch((error: unknown) => onProblem(said(error) || null))
 			.finally(() => setBusy(null));
 	};
 
@@ -919,7 +901,7 @@ function TokensSection({
 				await reload();
 				onNotice("Token revoked.");
 			} catch (error) {
-				onProblem(said(error));
+				onProblem(said(error) || null);
 			} finally {
 				setBusy(null);
 			}

@@ -157,6 +157,7 @@ def create_server(
     core = list(operations if operations is not None else OperationRegistry.core())
     hub = list(hub_operation_table().values()) if hub_operations is not None else []
     for op in [*core, *hub]:
+        # (browser_only alone hides an operation from MCP, as it is done only in a browser.)
         if not op.hints.mcp or op.hints.browser_only:
             continue  # (a merge, a power command: the person's own, never a tool)
         if op.name == "download" and op.namespace is None:

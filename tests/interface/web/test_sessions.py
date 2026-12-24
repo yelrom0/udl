@@ -716,7 +716,10 @@ async def test_over_https_the_session_cookie_is_host_prefixed_and_cleared_by_nam
     assert signed_out.status_code == 204, signed_out.text
     cleared = signed_out.headers.get_list("set-cookie")
     assert any(
-        one.startswith("__Host-udl_session=") and "max-age=0" in one.lower() for one in cleared
+        one.startswith("__Host-udl_session=")
+        and "max-age=0" in one.lower()
+        and "secure" in one.lower()
+        for one in cleared
     ), cleared
 
 
@@ -726,8 +729,17 @@ async def test_on_plain_http_localhost_the_session_cookie_keeps_its_plain_name(
     harness = secured(tmp_path, public_url="http://localhost:8765")
     async with client_for(harness) as client:
         answer = await sign_in(client)
+        token = session_cookie(answer)
+        keep(client, token)
+        signed_out = await client.delete("/session", headers={"Origin": own_origin(client)})
 
     assert answer.status_code == 204
     header = answer.headers["set-cookie"]
     assert header.startswith("udl_session="), header
     assert "secure" not in header.lower()
+    assert signed_out.status_code == 204, signed_out.text
+    cleared = signed_out.headers.get_list("set-cookie")
+    assert any(one.startswith("udl_session=") and "max-age=0" in one.lower() for one in cleared), (
+        cleared
+    )
+    assert all("secure" not in one.lower() for one in cleared), cleared

@@ -381,7 +381,10 @@ async def test_an_expired_name_pushed_out_of_the_cap_takes_nothing_else_with_it(
 
 async def test_ipv4_and_its_mapped_form_share_a_count() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings().auth, clock)
+    lockout = Lockout(
+        auth(max_failures=10, max_address_failures=10),
+        clock,
+    )
     for _ in range(9):
         assert await failed(lockout, "alice", "192.0.2.10") is None
     assert await failed(lockout, "alice", "::ffff:192.0.2.10") is not None
@@ -577,3 +580,64 @@ async def test_reset_of_an_address_holds_for_attempts_in_progress() -> None:
     third.succeeded()
     async with lockout.attempt("dave", "203.0.113.1") as again:
         again.succeeded()
+
+
+async def test_a_failure_from_before_a_reset_does_not_count() -> None:
+    clock = FakeClock()
+    lockout = Lockout(auth(max_failures=1), clock)
+    attempt = lockout.attempt("alice", "203.0.113.1")
+    await attempt.__aenter__()
+    lockout.reset_user("alice")
+    attempt.failed()
+    assert not lockout.is_locked("alice", "203.0.113.1")
+    async with lockout.attempt("alice", "203.0.113.1") as again:
+        assert again.failed() is not None
+
+
+async def test_a_cancelled_attempt_from_before_a_reset_does_not_count() -> None:
+    clock = FakeClock()
+    lockout = Lockout(auth(max_failures=1), clock)
+    attempt = lockout.attempt("alice", "203.0.113.1")
+    await attempt.__aenter__()
+    lockout.reset_user("alice")
+    await attempt.__aexit__(asyncio.CancelledError, asyncio.CancelledError(), None)
+    assert not lockout.is_locked("alice", "203.0.113.1")
+
+
+def test_many_resets_of_unknown_names_leave_nothing() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+    for index in range(1000):
+        lockout.reset_user(f"nobody{index}")
+    state = vars(lockout)
+    for name in ("_failures", "_locked", "_in_progress", "_generation"):
+        assert state[name] == {}
+
+
+async def test_a_reset_leaves_nothing_behind_when_old_attempts_end() -> None:
+    for how in ("failed", "succeeded", "cancelled"):
+        lockout = Lockout(auth(max_failures=1), FakeClock())
+        attempt = lockout.attempt("alice", "203.0.113.1")
+        await attempt.__aenter__()
+        lockout.reset_user("alice")
+        if how == "failed":
+            attempt.failed()
+        elif how == "succeeded":
+            attempt.succeeded()
+        else:
+            await attempt.__aexit__(asyncio.CancelledError, asyncio.CancelledError(), None)
+        state = vars(lockout)
+        for name in ("_generation", "_in_progress", "_failures"):
+            assert ("user", "alice") not in state[name], (how, name)
+
+    lockout = Lockout(auth(max_failures=2), FakeClock())
+    old = lockout.attempt("alice", "203.0.113.1")
+    await old.__aenter__()
+    lockout.reset_user("alice")
+    fresh = lockout.attempt("alice", "203.0.113.1")
+    await fresh.__aenter__()
+    assert vars(lockout)["_in_progress"][("user", "alice")] == 1
+    fresh.succeeded()
+    assert ("user", "alice") not in vars(lockout)["_in_progress"]
+    old.failed()
+    assert ("user", "alice") not in vars(lockout)["_failures"]
