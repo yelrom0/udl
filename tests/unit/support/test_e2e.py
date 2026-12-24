@@ -54,6 +54,7 @@ from support.e2e import (
     wait_until,
     write_config,
 )
+from support.fixture_site import STOP_TIMEOUT as FIXTURE_SITE_STOP_TIMEOUT
 from support.fixture_site import FixtureSite, Page
 from support.git import git
 from udl.config import APISettings, Settings
@@ -976,6 +977,7 @@ def test_a_process_that_does_not_end_shows_its_stack() -> None:
     script = (
         "import faulthandler, signal, time\n"
         "faulthandler.register(signal.SIGUSR1, all_threads=True)\n"
+        "print('ready', flush=True)\n"
         "def stuck():\n"
         "    time.sleep(60)\n"
         "stuck()\n"
@@ -987,6 +989,8 @@ def test_a_process_that_does_not_end_shows_its_stack() -> None:
         text=True,
     )
     try:
+        assert started.stdout is not None
+        assert started.stdout.readline().strip() == "ready"
         with pytest.raises(AssertionError) as caught:
             _wait_for_exit(started, 0.3)
         said = str(caught.value)
@@ -1034,7 +1038,8 @@ def test_main_ends_when_the_fixture_site_stop_hangs() -> None:
         line = started.stdout.readline()
         assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
         started.send_signal(signal.SIGTERM)
-        assert _wait_for_exit(started, 8) == 0
+        bound = HARNESS_STOP_TIMEOUT + KILL_TIMEOUT + FIXTURE_SITE_STOP_TIMEOUT + 4 * JOIN_TIMEOUT
+        assert _wait_for_exit(started, bound + 3) == 0
     finally:
         if started.stdout is not None:
             started.stdout.close()
@@ -1058,7 +1063,8 @@ def test_main_ends_when_the_control_server_stop_hangs() -> None:
         line = started.stdout.readline()
         assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
         started.send_signal(signal.SIGTERM)
-        assert _wait_for_exit(started, 8) == 0
+        bound = HARNESS_STOP_TIMEOUT + KILL_TIMEOUT + FIXTURE_SITE_STOP_TIMEOUT + 4 * JOIN_TIMEOUT
+        assert _wait_for_exit(started, bound + 3) == 0
     finally:
         if started.stdout is not None:
             started.stdout.close()
@@ -1073,7 +1079,6 @@ def _harness_script(extra: str = "", *, tail: str = "raise SystemExit(e2e.main()
         "import pathlib\n"
         "import signal\n"
         "import support.e2e as e2e\n"
-        "faulthandler.dump_traceback_later(20, repeat=False)\n"
         "faulthandler.register(signal.SIGUSR1, all_threads=True)\n"
         + extra
         + "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"

@@ -111,8 +111,8 @@ class Stopping:
     def is_set(self) -> bool:
         return self._set
 
-    def wait(self, timeout: float | None = None) -> bool:
-        time.sleep(timeout or 0)
+    def wait(self, timeout: float) -> bool:
+        time.sleep(timeout)
         return self._set
 
 
