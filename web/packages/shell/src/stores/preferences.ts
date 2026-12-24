@@ -137,8 +137,9 @@ async function perform(key: string, op: PendingOp, queue: KeyQueue): Promise<boo
 			preferences.setState({ error: message });
 		} else {
 			const current = { ...preferences.getState().values };
-			if (Object.hasOwn(accepted, key)) {
-				current[key] = accepted[key];
+			const previous = accepted[key];
+			if (previous !== undefined) {
+				current[key] = previous;
 			} else {
 				delete current[key];
 			}
