@@ -197,6 +197,8 @@ async def end_run(shell: HostShell, job: JobLike) -> bool:
         check=False,
     )
     current = (shown.stdout or "").strip()
+    if not current:
+        return True
     if current != invocation:
         return False
     await shell.run(

@@ -367,26 +367,42 @@ class GateJobs:
             with contextlib.suppress(asyncio.CancelledError):
                 await running
         self._finished(job_id)
-        return stopped
+        fresh = await self._jobs.job(job_id)
+        return fresh if fresh is not None else stopped
 
-    async def _stop_unit_for(self, job: GateJob) -> None:
+    async def _stop_unit_for(self, job: GateJob) -> str:
         """Stop the unit of a running job and run its repo's clean-up (best effort)."""
         if job.started_at is None:
-            return
+            return ""
         try:
             task = await TaskRecords(self._records).task(job.project, job.task)
             if task is None:
-                return
+                return ""
             repo = await self._repo_of(task)
             shell = await self._service.hosts.shell(job.host)
-            await workspace.stop_gate_unit(
+            said = await workspace.stop_gate_unit(
                 shell,
                 job=job,
                 cleanup=repo.gate_cleanup,
                 path=task.worktree or "",
             )
+            if said.strip():
+                await self._note_output(job.id, said)
+            return said
         except Exception:
             log.warning("stopping gate job %s's unit", job.id, exc_info=True)
+            return ""
+
+    async def _note_output(self, job_id: UUID, said: str) -> None:
+        """Add what a stop found to the job's output, once."""
+        for _ in range(5):
+            fresh = await self._jobs.job(job_id)
+            if fresh is None or said in fresh.output:
+                return
+            text = f"{fresh.output}\n{said}" if fresh.output.strip() else said
+            updated = fresh.model_copy(update={"output": self._service.mask_secrets(text)})
+            if await self._records.swap(fresh, updated):
+                return
 
     async def _remember_invocation(self, job_id: UUID, unit: str, invocation: str) -> None:
         """Store the unit's InvocationID on the running job (so only that run can be ended)."""

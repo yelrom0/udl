@@ -621,6 +621,25 @@ async def test_submit_stops_an_older_different_head_and_resolves_duplicates(
     assert third.id == older.id
 
 
+async def test_a_stop_that_cannot_end_the_unit_says_so_in_the_job_s_output(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gates = _gates(service)
+    job = _job(service, state=GateState.RUNNING, started_at=datetime.now(UTC))
+    records = GateJobRecords(AppRecords(service.db))
+    await records.save(job)
+    said = "the run was not ended: its unit is no longer the same"
+
+    async def not_ended(*args: object, **kwargs: object) -> str:
+        return said
+
+    monkeypatch.setattr(workspace, "stop_gate_unit", not_ended)
+    stopped = await gates.stop(job.id, "stopped by a person")
+    assert stopped is not None
+    assert stopped.state is GateState.STOPPED
+    assert said in stopped.output
+
+
 async def test_stopping_a_missing_task_and_a_bad_unit_is_safe(
     service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

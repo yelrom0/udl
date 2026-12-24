@@ -183,6 +183,41 @@ async def test_end_run_without_an_invocation_runs_nothing() -> None:
     assert shell.commands == []
 
 
+async def test_end_run_answers_true_when_the_unit_is_gone() -> None:
+    shell = _Shell(shown="")
+    found = job()
+    assert await reaper.end_run(shell, found)
+    assert all("stop" not in command for command in shell.commands)
+
+
+async def test_watch_invocation_keeps_asking_until_it_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from udl.plugins.apps.orch import workspace
+
+    class SlowShell(_Shell):
+        calls = 0
+
+        async def run(self, argv: Sequence[str], **kwargs: object) -> ProcessResult:
+            SlowShell.calls += 1
+            self.commands.append(list(argv))
+            return ProcessResult(
+                returncode=0, stdout="inv-1" if SlowShell.calls > 55 else "", stderr=""
+            )
+
+    async def no_wait(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(workspace.asyncio, "sleep", no_wait)
+    seen: list[str] = []
+
+    async def remember(value: str) -> None:
+        seen.append(value)
+
+    await workspace.watch_invocation(SlowShell(), "udl-test-udl-1.1-aaaaaaaa", remember)
+    assert seen == ["inv-1"]
+
+
 def _stop_calls(tree: ast.AST) -> list[str | None]:
     found: list[str | None] = []
 
