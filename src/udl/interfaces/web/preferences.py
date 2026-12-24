@@ -26,7 +26,7 @@ from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import DatabaseError, DuplicateKey, NotAllowed
-from udl.interfaces.security import token_credential
+from udl.interfaces.security import no_tokens
 from udl.interfaces.web.records import UIPreference
 from udl.interfaces.web.sessions import authenticate, tokens_for_request
 from udl.people.principals import PrincipalKind, current_principal
@@ -162,11 +162,6 @@ def add_preference_routes(app: FastAPI, settings: Settings) -> None:
     writes. No operation, CLI command or MCP tool."""
 
     async def signed_in(request: Request) -> None:
-        if token_credential(request.headers) is not None:
-            raise NotAllowed(
-                "Preferences are only for a signed-in browser",
-                hint="Sign in to the web UI, or use the owner's API key.",
-            )
         principal = await authenticate(settings, request, tokens=tokens_for_request(request))
         if principal.kind not in (PrincipalKind.OWNER, PrincipalKind.USER):
             raise NotAllowed(
@@ -201,8 +196,8 @@ def add_preference_routes(app: FastAPI, settings: Settings) -> None:
         return Response(status_code=204)
 
     for route in (
-        Route("/session/preferences", list_preferences, methods=["GET"]),
-        Route("/session/preferences/{key}", set_preference, methods=["PUT"]),
-        Route("/session/preferences/{key}", forget_preference, methods=["DELETE"]),
+        Route("/session/preferences", no_tokens(list_preferences), methods=["GET"]),
+        Route("/session/preferences/{key}", no_tokens(set_preference), methods=["PUT"]),
+        Route("/session/preferences/{key}", no_tokens(forget_preference), methods=["DELETE"]),
     ):
         app.router.routes.insert(0, route)
