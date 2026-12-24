@@ -315,6 +315,9 @@ async def test_a_read_token_cannot_reach_preferences(tmp_path: Path) -> None:
     assert read.status_code == 403
     assert write.status_code == 403
     assert delete.status_code == 403
+    assert read.json()["message"] == "A token may only call operations and their streams"
+    assert write.json()["message"] == "A token may only call operations and their streams"
+    assert delete.json()["message"] == "A token may only call operations and their streams"
 
 
 async def test_a_token_reaches_mcp_at_the_hub_and_a_workspace_but_not_preferences(
