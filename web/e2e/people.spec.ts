@@ -529,7 +529,8 @@ test("an admin invites a person and makes a token from the hub's generated pages
 test("a member opens Members and sees their workspace's people without a refusal", async ({
 	page,
 }) => {
-	const handle = unique("miles");
+	// The members table shows 25 a page, sorted by handle; this handle sorts first.
+	const handle = unique("aamiles");
 	await acceptPasswordInvite(page, handle, "correct horse battery", { name: "Miles" });
 	await page.getByRole("link", { name: "Members", exact: true }).click();
 	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
