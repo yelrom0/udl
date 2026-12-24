@@ -2,6 +2,7 @@
 
 # System Imports
 from pathlib import Path
+from uuid import UUID
 
 # Package Imports
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -45,3 +46,4 @@ async def test_ensure_keys_records_the_current_key(tmp_path: Path) -> None:
         assert len(keys.keys) == 1
         stored = await db.list_records(AuditSigningKeys, RecordQuery())
         assert len(stored) == 1
+        assert stored[0].id == UUID(int=0)

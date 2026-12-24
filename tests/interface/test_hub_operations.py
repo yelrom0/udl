@@ -2142,3 +2142,48 @@ async def test_only_the_owner_and_a_hub_admin_may_switch_the_audit_log(
                         await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
             finally:
                 current_principal.reset(token)
+
+
+async def test_a_workspaces_audit_log_uses_the_hubs_signing_key_and_survives_deletion(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.chain import AuditCheckpoint, AuditGenesis, verify_checkpoint, verify_database
+    from udl.audit.contents import entry_view
+    from udl.audit.keys import AuditSigningKeys, load_signing_key
+    from udl.people.operations import SetAuditEnabledRequest
+
+    hub = Hub(tmp_path)
+    hub.settings = hub.settings.model_copy(
+        update={"audit": hub.settings.audit.model_copy(update={"reads": True})}
+    )
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        hub_keys = await services.hub.list_records(AuditSigningKeys, RecordQuery())
+        assert len(hub_keys) == 1
+        assert hub_keys[0].id == UUID(int=0)
+        workspace = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        service = await services.get("a")
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            await service.call("get_config", {})
+        finally:
+            current_principal.reset(token)
+        log_name = str(workspace.id)
+        assert await service.db.list_records(AuditSigningKeys, RecordQuery()) == []
+        genesis = await service.db.list_records(AuditGenesis, RecordQuery(where={"log": log_name}))
+        assert genesis
+        assert genesis[0].hub_key == hub_keys[0].current
+        checkpoints = await service.db.list_records(AuditCheckpoint, RecordQuery())
+        assert checkpoints
+        hub_key = await load_signing_key(services.base_store())
+        assert all(verify_checkpoint(hub_key.public_key(), one) for one in checkpoints)
+        await ops.call("delete_workspace", DeleteWorkspaceRequest(name="a", confirm="a"))
+        verification = await verify_database(services.hub, log_name)
+        assert verification.ok
+        shown = await entry_view(services.hub, log_name, 1)
+        assert shown is not None
+        assert shown.action == "get_config"
