@@ -1902,8 +1902,8 @@ class Orch(AppPlugin[OrchSettings]):
         found = await agents.agent(request.name)
         if found is not None:
             await self._may_control_agent(found)
-        deleted = await agents.delete_agent(request.name)
         await self._remove_agent_from_groups(request.name)
+        deleted = await agents.delete_agent(request.name)
         if deleted:
             await self._agent_changed(request.name)
         return Deleted(deleted=deleted)
