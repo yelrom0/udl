@@ -49,8 +49,10 @@ from udl.errors import (
 )
 from udl.hosts import LOCAL, Host
 from udl.people import principals
+from udl.people.groups import Groups, publish_group_changed
 from udl.people.permissions import project_statements
 from udl.people.policy import ANYWHERE, WORKSPACE, Statement, evaluate
+from udl.people.records import Group as PeopleGroup
 from udl.plugins.ai.base import AIProviderConnection, ProviderHealth
 from udl.plugins.apps.base import (
     AppContext,
@@ -1904,8 +1906,27 @@ class Orch(AppPlugin[OrchSettings]):
             await self._may_control_agent(found)
         deleted = await agents.delete_agent(request.name)
         if deleted:
+            await self._remove_agent_from_groups(request.name)
             await self._agent_changed(request.name)
         return Deleted(deleted=deleted)
+
+    async def _remove_agent_from_groups(self, name: str) -> None:
+        """Take a deleted agent out of its workspace's groups (57.1), as part of its deletion."""
+        service = self.service
+        if service is None:
+            return
+        db = service.hub_db if service.hub_db is not None else service.db
+        workspace = service.workspace or "default"
+
+        async def changed(group: PeopleGroup, added: list[str], removed: list[str]) -> None:
+            await publish_group_changed(service.bus, workspace, group.slug, added, removed)
+
+        await Groups(
+            db,
+            hub=service.hub_db is not None,
+            workspace=workspace,
+            on_changed=changed,
+        ).remove_member_everywhere(f"agent:{name}")
 
     async def pause_agent(self, request: PauseAgentRequest) -> Agent:
         """Pause an agent: nothing is dispatched to it until it is resumed, and its running

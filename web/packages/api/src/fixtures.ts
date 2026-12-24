@@ -150,6 +150,18 @@ export const fixtures = {
 			}
 		]
 	} satisfies components["schemas"]["FetchBatchList"],
+	list_groups: {
+		"groups": [
+			{
+				"description": "",
+				"id": "text",
+				"managed_by": "text",
+				"slug": "text",
+				"title": "",
+				"workspace": "text"
+			}
+		]
+	} satisfies components["schemas"]["GroupList"],
 	list_hosts: {
 		"hosts": [
 			{

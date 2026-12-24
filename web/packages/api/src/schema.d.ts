@@ -879,6 +879,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a workspace's groups
+         * @description The groups of a workspace, with their members (names only).
+         */
+        get: operations["list_groups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/groups/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show a group
+         * @description One group of a workspace and its members.
+         */
+        get: operations["get_group"];
+        /**
+         * Save a group
+         * @description Create a group of people and agents, or change its title and description.
+         */
+        put: operations["set_group"];
+        post?: never;
+        /**
+         * Delete a group
+         * @description Delete a group and its memberships; refused while a role binding names it, unless force is set.
+         */
+        delete: operations["delete_group"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/groups/{slug}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add a person or agent to a group
+         * @description Add an existing workspace member or agent to a group.
+         */
+        post: operations["add_to_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/groups/{slug}/members/{member}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a person or agent from a group
+         * @description Remove a person or agent from a group.
+         */
+        delete: operations["remove_from_group"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/invites": {
         parameters: {
             query?: never;
@@ -4362,6 +4450,13 @@ export interface components {
              */
             text: string;
         };
+        /** AddToGroupRequestBody */
+        AddToGroupRequestBody: {
+            /** @description The member to add: user:<handle> or agent:<name>. */
+            member: components["schemas"]["_GroupMemberInput"];
+            /** @description The workspace the group is in. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
         /**
          * Agent
          * @description An agent: the harness it runs, where and how, its role and its place in the hierarchy.
@@ -7480,6 +7575,106 @@ export interface components {
             repo: string;
         };
         Glob: string;
+        /**
+         * GroupDeleted
+         * @description Whether a group was deleted, and the bindings removed with it.
+         */
+        GroupDeleted: {
+            /**
+             * Bindings Removed
+             * @description The role bindings removed because force was set.
+             */
+            bindings_removed?: string[];
+            /**
+             * Deleted
+             * @description True when the group existed and was deleted.
+             */
+            deleted: boolean;
+        };
+        /**
+         * GroupList
+         * @description A workspace's groups.
+         */
+        GroupList: {
+            /**
+             * Groups
+             * @description The groups, by slug.
+             */
+            groups: components["schemas"]["GroupSummary"][];
+        };
+        /**
+         * GroupMember
+         * @description A person or agent in a group (57.1), named `user:<handle>` or `agent:<name>`.
+         */
+        GroupMember: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+            group: components["schemas"]["GroupSlug"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id?: string;
+            member: components["schemas"]["GroupMemberName"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at?: string;
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        GroupMemberName: string;
+        /**
+         * GroupMemberRemoved
+         * @description Whether a member was removed from a group.
+         */
+        GroupMemberRemoved: {
+            /**
+             * Removed
+             * @description True when they were in the group and were removed.
+             */
+            removed: boolean;
+        };
+        GroupProvider: string;
+        GroupSlug: string;
+        /**
+         * GroupSummary
+         * @description A group of people and agents in a workspace.
+         */
+        GroupSummary: {
+            /**
+             * Description
+             * @description What it is for.
+             * @default
+             */
+            description: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The group's id.
+             */
+            id: string;
+            /** @description Who manages it: people or provider:<name>. */
+            managed_by: components["schemas"]["GroupProvider"];
+            /**
+             * Members
+             * @description Its members: user:<handle> or agent:<name>.
+             */
+            members?: components["schemas"]["GroupMemberName"][];
+            /** @description Its slug, unique in the workspace. */
+            slug: components["schemas"]["GroupSlug"];
+            /**
+             * Title
+             * @description Its title.
+             * @default
+             */
+            title: string;
+            /** @description The workspace it belongs to. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -12354,6 +12549,26 @@ export interface components {
              */
             title?: string | null;
         };
+        /** SetGroupRequestBody */
+        SetGroupRequestBody: {
+            /**
+             * Description
+             * @description What it is for.
+             */
+            description?: string | null;
+            /**
+             * @description Who manages it: people or provider:<name>.
+             * @default people
+             */
+            managed_by: components["schemas"]["GroupProvider"];
+            /**
+             * Title
+             * @description Its title.
+             */
+            title?: string | null;
+            /** @description The workspace the group is in. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
         /**
          * SetHostRequest
          * @description Add or change a host.
@@ -14378,6 +14593,7 @@ export interface components {
          */
         WritePolicy: "primary" | "all";
         ZoneName: string | null;
+        _GroupMemberInput: string;
     };
     responses: never;
     parameters: never;
@@ -17605,6 +17821,489 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostCheck"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_groups: {
+        parameters: {
+            query: {
+                /** @description The workspace whose groups to list. */
+                workspace: components["schemas"]["WorkspaceName"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    get_group: {
+        parameters: {
+            query: {
+                /** @description The workspace the group is in. */
+                workspace: components["schemas"]["WorkspaceName"];
+            };
+            header?: never;
+            path: {
+                /** @description The group's slug. */
+                slug: components["schemas"]["GroupSlug"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group's slug. */
+                slug: components["schemas"]["GroupSlug"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetGroupRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    delete_group: {
+        parameters: {
+            query: {
+                /** @description The workspace the group is in. */
+                workspace: components["schemas"]["WorkspaceName"];
+                /** @description Remove the role bindings that name the group too. */
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The group's slug. */
+                slug: components["schemas"]["GroupSlug"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDeleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    add_to_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group's slug. */
+                slug: components["schemas"]["GroupSlug"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddToGroupRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupMember"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    remove_from_group: {
+        parameters: {
+            query: {
+                /** @description The workspace the group is in. */
+                workspace: components["schemas"]["WorkspaceName"];
+            };
+            header?: never;
+            path: {
+                /** @description The group's slug. */
+                slug: components["schemas"]["GroupSlug"];
+                /** @description The member to remove: user:<handle> or agent:<name>. */
+                member: components["schemas"]["_GroupMemberInput"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupMemberRemoved"];
                 };
             };
             /** @description Bad Request */

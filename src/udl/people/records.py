@@ -137,6 +137,67 @@ class User(Record):
         )
 
 
+GROUP_SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,62}$"
+"""A group's slug: lowercase letters, digits, `_` and `-`, up to 63 characters."""
+
+type GroupSlug = Annotated[str, StringConstraints(pattern=GROUP_SLUG_PATTERN)]
+"""What a group is called in its workspace (lowercase, and unique there)."""
+
+GROUP_PROVIDER_PATTERN = r"^(people|provider:[a-z0-9][a-z0-9_-]*)$"
+"""Who manages a group: people, or a provider (which makes it read-only by hand)."""
+
+type GroupProvider = Annotated[str, StringConstraints(pattern=GROUP_PROVIDER_PATTERN)]
+"""A group's manager: `people` or `provider:<name>`."""
+
+GROUP_MEMBER_PATTERN = r"^(user|agent):\S+$"
+"""A group member's name: `user:<handle>` or `agent:<name>`."""
+
+type GroupMemberName = Annotated[str, StringConstraints(pattern=GROUP_MEMBER_PATTERN)]
+"""A person or agent in a group."""
+
+
+class Group(Record):
+    """A named group of people and agents in a workspace (57.1). A group never holds another
+    group; its members are named `user:<handle>` and `agent:<name>`."""
+
+    kind = "group"
+    indexed = ("workspace", "slug", "managed_by")
+    unique = (("workspace", "slug"),)
+    scope = RecordScope.HUB
+
+    workspace: WorkspaceName
+    slug: GroupSlug
+    title: str = ""
+    description: str = ""
+    managed_by: GroupProvider = "people"
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            workspace="acme",
+            slug="editors",
+            title="Editors",
+            description="People who may edit the workspace's content.",
+        )
+
+
+class GroupMember(Record):
+    """A person or agent in a group (57.1), named `user:<handle>` or `agent:<name>`."""
+
+    kind = "group_member"
+    indexed = ("workspace", "group", "member")
+    unique = (("workspace", "group", "member"),)
+    scope = RecordScope.HUB
+
+    workspace: WorkspaceName
+    group: GroupSlug
+    member: GroupMemberName
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(workspace="acme", group="editors", member="user:alice")
+
+
 class Membership(Record):
     """A user's role in a workspace. A workspace always keeps at least one owner."""
 

@@ -557,6 +557,29 @@ def _account_error(data: AccountEventData) -> str:
     return f"{data.account}: {data.error.message if data.error else 'it failed'}"
 
 
+class GroupChangedData(_Data):
+    """A workspace group changed: people.group.changed (57.1). The names only."""
+
+    workspace: str
+    """The workspace the group is in."""
+    group: str
+    """The group's slug."""
+    added: list[str] = Field(default_factory=list[str])
+    """The members added: `user:<handle>` or `agent:<name>`."""
+    removed: list[str] = Field(default_factory=list[str])
+    """The members removed: `user:<handle>` or `agent:<name>`."""
+
+
+def _group_changed(data: GroupChangedData) -> str:
+    parts: list[str] = []
+    if data.added:
+        parts.append("added " + ", ".join(data.added))
+    if data.removed:
+        parts.append("removed " + ", ".join(data.removed))
+    what = "; ".join(parts) or "changed"
+    return f"The {data.group} group in {data.workspace} changed: {what}"
+
+
 class ScheduleFiredData(_Data):
     """A schedule that came due: schedule.fired."""
 
@@ -758,6 +781,18 @@ UDL_TYPES: Final[tuple[EventType[Any], ...]] = (
             ],
         ),
         subject=_fetch_finished,
+    ),
+    EventType(
+        name="people.group.changed",
+        data=GroupChangedData,
+        summary="A workspace group changed: the members added and removed, by name.",
+        example=GroupChangedData(
+            workspace="acme",
+            group="editors",
+            added=["user:alice"],
+            removed=["agent:old-bot"],
+        ),
+        subject=_group_changed,
     ),
     EventType(
         name="schedule.fired",
