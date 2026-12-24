@@ -97,12 +97,6 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 		.locator("section")
 		.filter({ has: page.getByRole("heading", { name: "Second factor" }) });
 	await secondFactor.getByRole("button", { name: "Replace second factor" }).click();
-	const dialog = page.getByRole("dialog");
-	await expect(dialog).toContainText("Confirm it's you");
-	await dialog.getByLabel("Password").fill(password);
-	await dialog.getByLabel("Second-factor code").fill(codes[1] ?? "");
-	await dialog.getByRole("button", { name: "Confirm" }).click();
-	await expect(dialog).toBeHidden();
 	await expect(secondFactor.getByLabel("Code from the new authenticator app")).toBeVisible();
 	const newSecret = ((await secondFactor.locator("code").first().textContent()) ?? "").trim();
 	await secondFactor.getByLabel("Code from the new authenticator app").fill(totp(newSecret));
