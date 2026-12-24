@@ -2,6 +2,7 @@
 
 # System Imports
 import asyncio
+import contextlib
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 AUDIT_WRITE_SECONDS = 30.0
+CHECKPOINT_CHECK_SECONDS = 60.0
 
 
 @dataclass
@@ -87,6 +89,28 @@ async def _checkpoint_due(db: DBManager, log_name: str, clock: Clock) -> bool:
     except Exception as error:  # noqa: BLE001 - a checkpoint check failure does not undo the call
         log.warning("Could not tell whether an audit checkpoint is due for %s: %s", log_name, error)
         return False
+
+
+async def checkpoint_loop(
+    db: DBManager,
+    log_name: str,
+    key_store: SecretStore,
+    clock: Clock,
+    stop: asyncio.Event,
+) -> None:
+    """Write a checkpoint when one is due, at least hourly even when nothing more is written."""
+    from udl.audit.chain import checkpoint_due
+
+    while not stop.is_set():
+        try:
+            if await checkpoint_due(db, log_name, clock):
+                await _checkpoint(db, log_name, key_store, clock)
+        except Exception as error:  # noqa: BLE001 - a checkpoint check failure does not stop udl
+            log.warning(
+                "Could not check whether an audit checkpoint is due for %s: %s", log_name, error
+            )
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=CHECKPOINT_CHECK_SECONDS)
 
 
 async def _checkpoint(db: DBManager, log_name: str, key_store: SecretStore, clock: Clock) -> None:

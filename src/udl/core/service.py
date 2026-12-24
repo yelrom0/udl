@@ -320,6 +320,8 @@ class UDLService:
         self.audit_keys_db = audit_keys_db
         """The hub's database where the audit signing keys record is kept (None: this one's)."""
         self._audit_hub_key_text: str | None = None
+        self._checkpoint_stop = asyncio.Event()
+        self._checkpoint_task: asyncio.Task[None] | None = None
         self.clock: Clock = clock or SystemClock()
         if registry is None:
             registry = PluginRegistry.discover(settings.plugin_dirs)
@@ -461,6 +463,21 @@ class UDLService:
                 key_store=self.secrets,
                 keys_db=self.db,
             )
+        if (self.hub_db is None and self.workspace is None and not self.settings.hub.enabled) or (
+            self.hub_db is not None and self.workspace is not None
+        ):
+            from udl.audit.writer import checkpoint_loop
+
+            self._checkpoint_stop.clear()
+            self._checkpoint_task = asyncio.create_task(
+                checkpoint_loop(
+                    self.db,
+                    self.audit_log,
+                    self.audit_key_store or self.secrets,
+                    self.clock,
+                    self._checkpoint_stop,
+                )
+            )
         try:
             alone = await asyncio.to_thread(self._lock.acquire)
         except OSError as e:
@@ -541,6 +558,10 @@ class UDLService:
     async def close(self) -> None:
         """Cancel the downloads and runs still running (the fetches are left interrupted),
         then close the databases."""
+        self._checkpoint_stop.set()
+        if self._checkpoint_task is not None:
+            await self._checkpoint_task
+            self._checkpoint_task = None
         await self.jobs.shutdown()
         await self.runner.shutdown()
         await self.fetches.close(closing=True)

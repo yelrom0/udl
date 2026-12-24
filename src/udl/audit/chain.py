@@ -209,15 +209,16 @@ async def checkpoint_due(
     head = await AuditLog(db, log).head()
     if head is None:
         return False
-    if head.seq % 1_000 == 0:
-        return True
     found = await db.list_records(
         AuditCheckpoint,
         RecordQuery(where={"log": log}, order_by="seq", limit=1),
     )
     if not found:
         return head.seq >= 1
-    return (clock.now() - found[0].at) >= interval
+    last = found[0]
+    if head.seq - last.seq >= 1_000:
+        return True
+    return (clock.now() - last.at) >= interval
 
 
 class AuditVerification(BaseModel):

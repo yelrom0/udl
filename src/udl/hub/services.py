@@ -186,6 +186,8 @@ class WorkspaceServices:
         self._connected = False
         self.audit_state = AuditState()
         self.audit_state.switch_db = self._hub
+        self._checkpoint_stop = asyncio.Event()
+        self._checkpoint_task: asyncio.Task[None] | None = None
 
     def _lock_for(self, name: str) -> asyncio.Lock:
         lock = self._locks.get(name)
@@ -226,6 +228,14 @@ class WorkspaceServices:
                 state=self.audit_state,
                 key_store=self._base_store(),
                 keys_db=self._hub,
+            )
+            from udl.audit.writer import checkpoint_loop
+
+            self._checkpoint_stop.clear()
+            self._checkpoint_task = asyncio.create_task(
+                checkpoint_loop(
+                    self._hub, "hub", self._base_store(), self.clock, self._checkpoint_stop
+                )
             )
             self._connected = True
 
@@ -482,6 +492,10 @@ class WorkspaceServices:
 
     async def close_all(self) -> None:
         """Close every workspace's service."""
+        self._checkpoint_stop.set()
+        if self._checkpoint_task is not None:
+            await self._checkpoint_task
+            self._checkpoint_task = None
         for name in sorted(set(self._services) | set(self._locks)):
             async with self._lock_for(name):
                 service = self._services.pop(name, None)
