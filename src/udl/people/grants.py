@@ -240,6 +240,12 @@ async def statements_for(
             now=now,
         )
         return _without_hub(owner)
+    if principal.kind is PrincipalKind.OWNER and principal.roles is not None:
+        # (an automation saved by the server's key: the owner's rights, under its access roles)
+        own_statements = []
+        for name in principal.roles:
+            own_statements.extend(workspace_statements(name))
+        return _without_hub(own_statements)
     if principal.kind is PrincipalKind.OWNER or principal.is_hub_admin:
         return _everything()
     if principal.kind is not PrincipalKind.USER:

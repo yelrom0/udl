@@ -127,3 +127,26 @@ def test_the_new_agent_roles_match_the_old_table_operation_by_operation() -> Non
                 new = agent_allowed(role, op.name, admin=op.hints.admin, powers=powers)
                 assert new == old, (role, powers, op.name, op.hints.admin)
     assert "agent-assigns" in POWERS
+
+
+def test_automation_basic_allows_every_operation_an_operation_action_may_call() -> None:
+    from udl.core.operations import OperationRegistry
+    from udl.people.permissions import required_permission
+    from udl.plugins.registry import PluginRegistry
+
+    statements = workspace_statements("automation-basic")
+    ops = list(OperationRegistry.discover(PluginRegistry.discover(builtin_only=True)))
+    for op in ops:
+        allowed = evaluate(statements, required_permission(op), "workspace").allowed
+        if not op.hints.admin and op.hints.mcp:
+            assert allowed, op.name
+    for permission in (
+        "settings.admin",
+        "people.admin",
+        "hub.admin",
+        "workspace.delete",
+        "workspace.owners",
+        "automations.admin",
+        "decide.grant",
+    ):
+        assert not evaluate(statements, permission, "workspace").allowed, permission

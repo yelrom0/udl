@@ -555,3 +555,75 @@ async def test_an_old_run_without_a_subscription_is_the_owner_without_a_hub(
             "on_behalf_of": None,
             "on_behalf_of_kind": None,
         }
+
+
+async def test_an_automation_runs_under_its_access_roles_beside_the_person_who_saved_it(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    admin = await add_user(hub, "admin", Role.ADMIN)
+    options = {
+        "operation": "orch_move_task",
+        "arguments": {"project": "udl", "key": "26.2", "to": "done"},
+    }
+    await call(
+        service,
+        admin,
+        "set_action",
+        {"name": "move-done", "plugin": "operation", "options": options},
+    )
+    assert (await stored_action(service, "move-done")).access == ["automation-basic"]
+    result = await call(service, admin, "run_action", {"name": "move-done"})
+    assert result.run.status is RunStatus.SUCCEEDED
+
+    # With no access roles, the same action (still saved by an admin) may call nothing.
+    await call(
+        service,
+        admin,
+        "set_action",
+        {
+            "name": "move-done",
+            "plugin": "operation",
+            "options": {
+                "operation": "orch_move_task",
+                "arguments": {"project": "udl", "key": "26.3", "to": "done"},
+            },
+            "access": [],
+        },
+    )
+    assert (await stored_action(service, "move-done")).access == []
+    result = await call(service, None, "run_action", {"name": "move-done"})
+    assert result.run.status is RunStatus.FAILED
+    assert result.run.error is not None
+    assert "orch_move_task" in result.run.error.message
+    task = await TaskRecords(AppRecords(service.db)).task("udl", "26.3")
+    assert task is not None
+    assert task.state == "in_progress"
+
+
+async def test_an_automation_never_gets_more_than_the_person_who_saved_it(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", Role.MEMBER)
+    await save_action(
+        service,
+        alice,
+        {
+            "name": "move-done",
+            "plugin": "operation",
+            "options": {
+                "operation": "orch_move_task",
+                "arguments": {"project": "udl", "key": "26.1", "to": "done"},
+            },
+            "access": ["agent-admin", "admin"],
+        },
+    )
+    assert (await stored_action(service, "move-done")).access == ["agent-admin", "admin"]
+    result = await call(service, None, "run_action", {"name": "move-done"})
+    assert result.run.status is RunStatus.FAILED
+    assert result.run.error is not None
+    assert "decide.done" in result.run.error.message
+    task = await TaskRecords(AppRecords(service.db)).task("udl", "26.1")
+    assert task is not None
+    assert task.state == "in_progress"

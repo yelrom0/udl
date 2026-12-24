@@ -375,7 +375,7 @@ class ActionRunner:
             subscription=run.subscription,
             depth=run.depth,
         )
-        who = await self._principal_for(await self._saved_by_for(run, action))
+        who = await self._principal_for(await self._saved_by_for(run, action), action.access)
         running = current_run.set(
             CurrentRun(
                 id=run.id, depth=run.depth, action=action.name, subscription=run.subscription
@@ -417,12 +417,18 @@ class ActionRunner:
             )
         return subscription.saved_by
 
-    async def _principal_for(self, saved_by: UUID | None) -> Principal:
+    async def _principal_for(self, saved_by: UUID | None, access: list[str]) -> Principal:
         """The principal an automation runs as: the owner for one saved by the server's key (or
         before there were people); otherwise a system caller acting for the person who last
-        saved it, whose account must still be active and in this workspace."""
+        saved it, whose account must still be active and in this workspace. Either way its
+        `access` roles (57.4) decide what it may do, beside the person's own rights."""
         if saved_by is None:
-            return Principal(kind=OWNER.kind, name=OWNER.name, via=Caller.AUTOMATION)
+            return Principal(
+                kind=OWNER.kind,
+                name=OWNER.name,
+                via=Caller.AUTOMATION,
+                roles=tuple(access),
+            )
         from udl.people.records import Membership, User, UserStatus
 
         service = self.service
@@ -452,6 +458,7 @@ class ActionRunner:
             kind=PrincipalKind.SYSTEM,
             name="automation",
             via=Caller.AUTOMATION,
+            roles=tuple(access),
             on_behalf_of=person,
         )
 
