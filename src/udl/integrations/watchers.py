@@ -402,7 +402,9 @@ class WatcherSupervisor:
         accounts = self._service.accounts
         current = await accounts.find(account.integration, account.name)
         if current is not None:
-            await accounts.save(current.model_copy(update={"last_error": error.to_info()}))
+            await accounts.save_if_present(
+                current.model_copy(update={"last_error": error.to_info()})
+            )
         await accounts.tell("udl.account.error", account, error)
 
 
