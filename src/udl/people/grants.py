@@ -19,10 +19,10 @@ from udl.core.operations import OperationRegistry
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
-from udl.people.permissions import AREAS, BUILT_IN_ROLES, area_of
+from udl.people.permissions import AREAS, area_of, workspace_statements
 from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import Membership, Role
+from udl.people.records import Membership
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 
@@ -101,9 +101,7 @@ async def statements_for(
     if not found:
         return ()
     membership = found[0]
-    if membership.role is Role.OWNER:
-        return (_workspace_everything(),)
-    statements: list[Statement] = list(BUILT_IN_ROLES.get(membership.role.value, ()))
+    statements: list[Statement] = list(workspace_statements(membership.role.value))
     if registry is not None:
         records = AppRecords(db)
         for info, cls in registry.entries():
