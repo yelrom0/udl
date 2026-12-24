@@ -493,3 +493,61 @@ async def test_a_stream_writes_one_entry_when_it_opens_and_one_when_it_closes(
         assert closed.request["digest"] == streams.stream_digest(items)
     finally:
         await service.close()
+
+
+@pytest.mark.parametrize("caller", ["agent", "oauth"])
+async def test_every_operation_an_ai_calls_records_what_was_asked_and_answered(
+    tmp_path: Path, caller: str
+) -> None:
+    from udl.audit.contents import content_digest, load_content
+    from udl.audit.models import DecidedBy
+    from udl.audit.redact import redact
+    from udl.core.operations import Caller
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    if caller == "agent":
+        who = Principal(kind=PrincipalKind.AGENT, name="bot")
+    else:
+        who = Principal(kind=PrincipalKind.USER, name="alice", via=Caller.MCP)
+    token = current_principal.set(who)
+    try:
+        for op in list(service.operations):
+            original = op.method
+
+            async def stub(_service: UDLService, request: BaseModel) -> BaseModel:
+                return Dummy()
+
+            object.__setattr__(op, "method", stub)
+            try:
+                before = len(await _entries(service))
+                request = op.request.model_construct()
+                try:
+                    result: BaseModel | None = await service.call(op.name, request)
+                    error: BaseException | None = None
+                except BaseException as caught:  # noqa: BLE001
+                    result = None
+                    error = caught
+                after = await _entries(service)
+                assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
+                entry = after[-1]
+                assert entry.action == op.name
+                if error is None:
+                    assert entry.outcome is AuditOutcome.OK
+                    answered = await load_content(service.db, "hub", entry.answered)
+                    assert answered == redact(result)
+                else:
+                    assert entry.outcome in (AuditOutcome.REFUSED, AuditOutcome.FAILED)
+                    answered = await load_content(service.db, "hub", entry.answered)
+                    assert answered is not None
+                asked = await load_content(service.db, "hub", entry.asked)
+                assert content_digest(asked) == entry.asked
+                assert asked == redact(request)
+                assert entry.by is DecidedBy.AI
+            finally:
+                object.__setattr__(op, "method", original)
+    finally:
+        current_principal.reset(token)
+        await service.close()
