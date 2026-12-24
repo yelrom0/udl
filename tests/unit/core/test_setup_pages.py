@@ -46,6 +46,12 @@ def test_the_secrets_are_one_group_and_the_token_says_what_it_is() -> None:
     assert said["widget"] == "password"
 
 
+def test_a_repos_named_checks_are_a_json_field() -> None:
+    said = hints(SetRepoRequest, "checks")
+    assert said["label"] == "Checks"
+    assert said["widget"] == "json"
+
+
 def test_the_projects_and_repos_are_two_groups() -> None:
     from udl.plugins.apps.orch.plugin import Orch
 

@@ -362,6 +362,7 @@ describe("an agent's page (29.6)", () => {
 			projects: ["udl"],
 			brief: "You build udl.",
 			max_nudges: 4,
+			max_open_tasks: 3,
 			enabled: true,
 			paused: false,
 		},

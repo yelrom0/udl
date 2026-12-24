@@ -28,6 +28,7 @@ const NEW: AgentDetail = {
 	projects: [],
 	brief: "",
 	max_nudges: 3,
+	max_open_tasks: 3,
 	enabled: true,
 	paused: false,
 };
@@ -65,6 +66,9 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 	const [fallbacks, setFallbacks] = useState<readonly string[]>(agent?.fallbacks ?? NEW.fallbacks);
 	const [role, setRole] = useState(agent?.role ?? NEW.role);
 	const [brief, setBrief] = useState(agent?.brief ?? NEW.brief);
+	const [maxOpen, setMaxOpen] = useState(
+		agent?.max_open_tasks && agent.max_open_tasks >= 1 ? agent.max_open_tasks : NEW.max_open_tasks,
+	);
 	const [powers, setPowers] = useState<Powers>(agent?.manages ?? NEW.manages);
 	const [saving, setSaving] = useState(false);
 	// (The agent's own host is offered even when no host answered: a page does not rename where
@@ -86,6 +90,7 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 				fallbacks: fallbacks.filter((one) => one !== model),
 				role,
 				brief,
+				max_open_tasks: maxOpen,
 				manages: {
 					assign: powers.assign,
 					answer: powers.answer,
@@ -252,6 +257,21 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 					</select>
 				</label>
 			</div>
+			<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-open`}>
+				Open tasks
+				<input
+					aria-label="Open tasks"
+					className="input input-bordered input-sm w-24"
+					id={`${id}-open`}
+					max={10}
+					min={1}
+					onChange={(event) => {
+						setMaxOpen(Number(event.target.value));
+					}}
+					type="number"
+					value={maxOpen}
+				/>
+			</label>
 			<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-brief`}>
 				Brief
 				<textarea

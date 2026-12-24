@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Protocol, Self, get_args
+from uuid import UUID
 
 # Package Imports
 from pydantic import (
@@ -30,6 +31,7 @@ from pydantic import (
     PositiveInt,
     StringConstraints,
     computed_field,
+    field_validator,
 )
 
 # Local Imports
@@ -97,8 +99,15 @@ __all__ = [
     "ForecastInfo",
     "Gate",
     "GateArg",
+    "GateInfo",
+    "GatePurpose",
     "GateRun",
+    "GateState",
+    "GateSummary",
+    "Gates",
+    "GatesRequest",
     "GetFeatureRequest",
+    "GetGateRequest",
     "GetProjectRequest",
     "GetQuestionRequest",
     "GetTaskRequest",
@@ -173,6 +182,7 @@ __all__ = [
     "Split",
     "SplitTaskRequest",
     "State",
+    "StopGateRequest",
     "SuggestRequest",
     "Suggestion",
     "Suggestions",
@@ -323,9 +333,29 @@ type ManagerVerdict = Literal["approve", "changes"]
 """A manager's verdict on a report's pull (27.8): `approve` is its OK for that head, `changes`
 is what the report must do before it may be ready."""
 
-type WaitKind = Literal["ci", "bot", "limit"]
-"""Why a task's agent held no turn (27.10): its PR's checks, the review bot, or its harness's
-quota (`limit`)."""
+type WaitKind = Literal["ci", "bot", "limit", "tests", "other"]
+"""Why a task's agent held no turn (27.10): its PR's checks, the review bot, its harness's
+quota (`limit`), a gate job still running (`tests`, 63.1), or another of its own tasks that
+the agent is working (63.3)."""
+
+
+class GatePurpose(StrEnum):
+    """What a gate job is for (63.1): a push's gate, or a check named by 63.2."""
+
+    PUSH = "push"
+    CHECKS = "checks"
+
+
+class GateState(StrEnum):
+    """Where a gate job is (63.1): waiting for a slot, running, or ended one of these ways."""
+
+    WAITING = "waiting"
+    RUNNING = "running"
+    PASSED = "passed"
+    FAILED = "failed"
+    STOPPED = "stopped"
+    VOID = "void"
+
 
 type FeatureStatus = Literal["planned", "active", "done", "parked"]
 """Where a feature is: its own setting, or what its tasks make it (orch.records)."""
@@ -584,6 +614,9 @@ class Repo(_Model):
     """The branch PRs go into."""
     gate: Gate = Field(default_factory=lambda: list(DEFAULT_GATE))
     """The argv that is its gate (e.g. ["make", "check"]), run before a push."""
+    checks: dict[Name, Gate] = Field(default_factory=dict)
+    """Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
+    `gate` is refused: it is the repo's own gate."""
     gate_cleanup: Gate | None = None
     """An argv run in the worktree after a gate that was stopped (by its memory cap or its time,
     27.12): what such a run leaves behind is cleared before the agent is told. None: nothing."""
@@ -597,6 +630,13 @@ class Repo(_Model):
 
         The slug is slugified (lower case, dashes), so a task's title is a branch's tail."""
         return render_branch(self.branch_pattern, type=type, key=key, slug=slug)
+
+    @field_validator("checks")
+    @classmethod
+    def _checks_not_named_gate(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        if "gate" in value:
+            raise ValueError("`gate` is taken: it is the repo's own gate, set in `gate`")
+        return value
 
 
 class Principal(_Model):
@@ -1131,6 +1171,22 @@ class PushRequest(_Model):
     """What the pull says, as markdown (the task's key is added to it)."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
+    wait: bool = False
+    """Hold until the gate job has ended (63.1: without it, the call answers at once with the
+    queued job; a udl that does not serve runs the job itself)."""
+
+
+class RunChecksRequest(_Model):
+    """Run a repo check (63.2): the repo's gate, or a named check, in the task's worktree."""
+
+    key: Key
+    """The task whose worktree it runs in."""
+    check: Name = "gate"
+    """The check to run: `gate` (the repo's gate), or a name from the repo's `checks`."""
+    project: Name | None = None
+    """The project it is in (None: the only one, while udl has one)."""
+    wait: bool = False
+    """Hold until the check's gate job has ended (else answer at once with the queued job)."""
 
 
 class GateRun(_Model):
@@ -1142,11 +1198,95 @@ class GateRun(_Model):
     """The last of its output (the end, which is where a failure says why)."""
     seconds: float
     """How long it took, in seconds."""
+    ended_at: AwareDatetime | None = None
+    """When it ended (None: not recorded); a push reusing a passed gate says from when."""
+
+
+class GateSummary(_Model):
+    """One gate job in a list (63.1): what it is for and where it is."""
+
+    id: UUID
+    """The job's id."""
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose gate this is."""
+    agent: Name
+    """The agent whose push or check it is."""
+    host: HostName
+    """The host whose lane runs it."""
+    purpose: GatePurpose
+    """Whether it is a push's gate or a named check."""
+    check: str
+    """The gate, or the name of a check."""
+    sha: str
+    """The commit the job runs on."""
+    origin_sha: str
+    """Origin's tip of the branch when we looked."""
+    state: GateState
+    """Where it is."""
+    queued_at: AwareDatetime
+    """When it was queued."""
+    started_at: AwareDatetime | None = None
+    """When it began running."""
+    ended_at: AwareDatetime | None = None
+    """When it ended."""
+    exit_code: int | None = None
+    """The gate's exit code, when it ran to one."""
+    why: str = ""
+    """Why it ended as it did."""
+    pull: str = ""
+    """The pull request's URL, when the push opened or updated one."""
+    attempts: NonNegativeInt = 0
+    """How many times it has started."""
+
+
+class GateInfo(GateSummary):
+    """One gate job, with the end of what it printed."""
+
+    output: str = ""
+    """The end of what it printed, through the service's secret masker."""
+
+
+class GatesRequest(_Model):
+    """The gate jobs to list (63.1), newest first."""
+
+    project: Name | None = None
+    """The project whose jobs are listed; name one when the caller may read several."""
+    task: Key | None = None
+    """Only this task's jobs."""
+    host: HostName | None = None
+    """Only this host's jobs."""
+    limit: PositiveInt = 50
+    """How many to list at most."""
+
+
+class Gates(_Model):
+    """Gate jobs, newest first (63.1)."""
+
+    items: list[GateSummary] = Field(default_factory=list[GateSummary])
+    """The jobs, newest first."""
+
+
+class GetGateRequest(_Model):
+    """One gate job, with its output (63.1)."""
+
+    job: UUID
+    """The job's id."""
+
+
+class StopGateRequest(_Model):
+    """Stop a waiting or running gate job (63.1)."""
+
+    job: UUID
+    """The job's id."""
+    reason: str = ""
+    """Why it was stopped (kept in the job's `why`)."""
 
 
 class PushResult(_Model):
     """What a push did: the branch it pushed, the gate it passed, and the pull it opened (or
-    updated)."""
+    updated). Without waiting (63.1), the gate and pull may still be in the queued job."""
 
     project: Name
     """The project the task is of."""
@@ -1154,10 +1294,16 @@ class PushResult(_Model):
     """The task whose work it is."""
     branch: BranchName
     """The branch it pushed."""
-    gate: GateRun
-    """The gate it passed first."""
-    pull: str
-    """The pull request's URL."""
+    gate: GateRun | None = None
+    """The gate it passed first (None: a job is still queued or running)."""
+    pull: str | None = None
+    """The pull request's URL (None: not opened yet)."""
+    job: UUID | None = None
+    """The gate job's id (63.1)."""
+    state: GateState | None = None
+    """The job's state when the call answered."""
+    ahead: int | None = None
+    """How many gate jobs are before it on its host (63.1)."""
 
 
 class TaskQueue(_Model):
@@ -1945,10 +2091,31 @@ class SetRepoRequest(_Model):
     """The branch PRs go into."""
     gate: Gate | None = None
     """The argv that is its gate (e.g. ["make", "check"]), run before a push."""
+    checks: dict[Name, Gate] | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="Checks",
+            widget="json",
+            help=(
+                'Named checks beside the gate: name → argv (e.g. {"e2e": ["make", "e2e"]}).'
+                " `gate` is the repo's own gate."
+            ),
+        ),
+    )
+    """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
     checkouts: dict[HostName, str] | None = None
     """Host name → the main checkout's path there."""
     branch_pattern: CheckedBranchPattern | None = None
     """How its task branches are named: {type}/{key}-{slug} (23.1)."""
+
+    @field_validator("checks")
+    @classmethod
+    def _checks_not_named_gate(
+        cls, value: dict[str, list[str]] | None
+    ) -> dict[str, list[str]] | None:
+        if value is not None and "gate" in value:
+            raise ValueError("`gate` is taken: it is the repo's own gate, set in `gate`")
+        return value
 
 
 class DeleteRepoRequest(_Model):

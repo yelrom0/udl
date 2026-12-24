@@ -32,6 +32,7 @@ from udl.clock import Clock, SystemClock
 from udl.db.records import Name
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError, Unauthorized
 from udl.interfaces.security import AGENT_PREFIX, credentialless_is_owner
+from udl.people.access_changes import notify_access_changed
 from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.people.records import UserStatus
 from udl.plugins.apps.base import AppRecords
@@ -93,7 +94,11 @@ _IMPLEMENTER: Final = frozenset(
         "orch_list_questions",
         "orch_get_question",
         "orch_push",
+        "orch_run_checks",
         "orch_pr_status",
+        "orch_gates",
+        "orch_get_gate",
+        "orch_stop_gate",
         "orch_ready",
         # (A merge is a person's, or — where the project's `merge` is `agent` — the task's own
         # assignee's: the operation refuses anyone else (28.3).)
@@ -323,6 +328,7 @@ class OrchTokens:
             chat = await self._chat_records.by_id(kept.chat)
             if chat is None:
                 await self._records.delete(ChatToken, kept.id)  # (the chat went: so does it)
+                notify_access_changed(credential=str(kept.id))
                 return None
             idle = await self._chat_idle()
             if self._clock.now() - chat.updated_at > idle:
@@ -341,6 +347,7 @@ class OrchTokens:
                     )
                 )
                 await self._records.delete(ChatToken, kept.id)
+                notify_access_changed(credential=str(kept.id))
                 if self._service is not None:
                     with contextlib.suppress(UDLError, PluginError):
                         await self._service.secrets.delete(chat_secret_ref(chat.id))

@@ -10,6 +10,7 @@
 
 import { operations, type UdlApi } from "@udl/api";
 import type { JsonObject, JsonValue } from "@udl/ui-sdk";
+import { askConfirmation, ConfirmationCancelled } from "../stores/confirmation";
 import type { GeneratedOperation } from "./spec";
 
 /** The names of an operation's path parameters (`/accounts/{account}/check` → `account`). A
@@ -41,8 +42,21 @@ export function requestFor(
 	return { params, body: Object.keys(body).length === 0 ? undefined : body };
 }
 
+function needsConfirmation(error: unknown): boolean {
+	if (typeof error !== "object" || error === null || !("info" in error)) {
+		return false;
+	}
+	const info = error.info;
+	return (
+		typeof info === "object" &&
+		info !== null &&
+		"code" in info &&
+		info.code === "confirmation_required"
+	);
+}
+
 /** Run `operation` with `values` (its form's), and answer what udl said. */
-export async function runOperation(
+async function runOnce(
 	api: UdlApi,
 	operation: GeneratedOperation,
 	values: JsonObject,
@@ -56,6 +70,25 @@ export async function runOperation(
 		return api.callAt(operation.method, operation.path, body ?? {}, params);
 	}
 	return api.callNamed(operation.name, body, params);
+}
+
+/** Run `operation`, asking the signed-in person to confirm it's them when udl asks. */
+export async function runOperation(
+	api: UdlApi,
+	operation: GeneratedOperation,
+	values: JsonObject,
+): Promise<unknown> {
+	try {
+		return await runOnce(api, operation, values);
+	} catch (error) {
+		if (needsConfirmation(error)) {
+			if (await askConfirmation()) {
+				return runOnce(api, operation, values);
+			}
+			throw new ConfirmationCancelled();
+		}
+		throw error;
+	}
 }
 
 /** `value` as JSON (`null` for anything JSON cannot hold): what a page draws a result from. */
