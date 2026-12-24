@@ -12,6 +12,7 @@ replacing, and the challenge/credential JSON is WebAuthn's own shape, not udl's 
 """
 
 # System Imports
+from datetime import timedelta
 from typing import Final
 
 # Package Imports
@@ -25,7 +26,7 @@ from starlette.routing import Route
 from udl.auth.passkeys import Passkeys
 from udl.config import Settings
 from udl.db.models import JsonObject
-from udl.errors import NotAllowed
+from udl.errors import ConfirmationRequired, NotAllowed
 from udl.interfaces.security import no_tokens
 from udl.interfaces.web.sessions import (
     authenticate,
@@ -96,6 +97,17 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
                 "Only a signed-in person may manage passkeys",
                 hint="Sign in with the hub's API key or an account session.",
             )
+        if principal.is_user:
+            session = getattr(request.state, "person_session", None)
+            if (
+                session is None
+                or session.confirmed_at is None
+                or app.state.service.clock.now() - session.confirmed_at > timedelta(minutes=10)
+            ):
+                raise ConfirmationRequired(
+                    "Confirm it's you before changing how you sign in",
+                    hint="Confirm with your password or a passkey.",
+                )
         if (
             principal.is_user
             and not principal.hub_admin
@@ -108,6 +120,7 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
             )
 
     async def register_options(request: Request) -> Response:
+        await require_signed_in(request)
         try:
             body = RegisterOptionsRequest.model_validate_json(await request.body())
         except ValueError:
@@ -117,6 +130,7 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
         return JSONResponse(options, headers=_NO_STORE)
 
     async def register_verify(request: Request) -> Response:
+        await require_signed_in(request)
         try:
             body = RegisterVerifyRequest.model_validate_json(await request.body())
         except ValueError:

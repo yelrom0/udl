@@ -50,6 +50,7 @@ from udl.people.records import (
     User,
     UserStatus,
 )
+from udl.people.sessions import hash_session_token
 from udl.plugins.secrets.base import SecretRef
 
 KEY = "s3cret"
@@ -1169,14 +1170,14 @@ async def test_change_password_uses_the_sign_in_lockout(tmp_path: Path) -> None:
         headers = write_headers(cookie)
         for _ in range(2):
             failed = await client.post(
-                "/auth/account/password",
-                json={"current_password": "wrong", "new_password": "a brand new password"},
+                "/auth/account/confirm",
+                json={"password": "wrong"},
                 headers=headers,
             )
             assert failed.status_code == 401
         locked = await client.post(
-            "/auth/account/password",
-            json={"current_password": PASSWORD, "new_password": "a brand new password"},
+            "/auth/account/confirm",
+            json={"password": PASSWORD, "code": totp(SECRET, at=clock.now())},
             headers=headers,
         )
     assert locked.status_code == 429
@@ -1692,11 +1693,137 @@ async def test_at_most_the_limit_of_account_page_checks_run_at_once(
 
     await run_place(
         0,
-        "password change",
-        "/auth/account/password",
-        {"current_password": "wrong password", "new_password": "a brand new password"},
+        "confirmation",
+        "/auth/account/confirm",
+        {"password": "wrong password"},
     )
     await run_place(1, "second-factor setup", "/auth/account/totp/setup", {"code": "000000"})
     await run_place(
         2, "second-factor confirmation", "/auth/account/totp/confirm", {"code": "000000"}
     )
+
+
+async def test_a_guarded_change_needs_a_recent_confirmation(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        headers = write_headers(cookie)
+        assert (
+            await client.post(
+                "/auth/account/tokens",
+                json={"name": "mine", "scopes": ["read"]},
+                headers=headers,
+            )
+        ).status_code == 201
+        await clock.advance(timedelta(minutes=11))
+        refused = await client.post(
+            "/auth/account/tokens",
+            json={"name": "again", "scopes": ["read"]},
+            headers=headers,
+        )
+        assert refused.status_code == 403
+        assert refused.json()["code"] == "confirmation_required"
+        options = await client.post("/auth/account/confirm/options", headers=headers)
+        assert options.status_code == 200
+        assert options.json()["password"] is True
+        confirmed = await client.post(
+            "/auth/account/confirm",
+            json={"password": PASSWORD, "code": totp(SECRET, at=clock.now())},
+            headers=headers,
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        assert (
+            await client.post(
+                "/auth/account/tokens",
+                json={"name": "again", "scopes": ["read"]},
+                headers=headers,
+            )
+        ).status_code == 201
+
+
+async def test_a_session_from_before_has_no_way_or_confirmation_and_still_works(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        user = await hub.list_records(User, RecordQuery(where={"handle": "alice"}, limit=1))
+        assert user
+        token = "older-session-token"  # noqa: S105
+        await hub.upsert_record(
+            PersonSession(
+                user="alice",
+                user_id=user[0].id,
+                token_hash=hash_session_token(token),
+                expires_at=clock.now() + timedelta(hours=12),
+                last_seen_at=clock.now(),
+            )
+        )
+        headers = write_headers(token)
+        refused = await client.post(
+            "/auth/account/tokens",
+            json={"name": "mine", "scopes": ["read"]},
+            headers=headers,
+        )
+        assert refused.status_code == 403
+        assert refused.json()["code"] == "confirmation_required"
+        confirmed = await client.post(
+            "/auth/account/confirm",
+            json={"password": PASSWORD, "code": totp(SECRET, at=clock.now())},
+            headers=headers,
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        sessions = await hub.list_records(PersonSession, RecordQuery())
+        assert sessions[0].signed_in_with == "password"
+        assert sessions[0].confirmed_at is not None
+
+
+async def test_one_sessions_confirmation_does_not_count_for_another(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        first = session_cookie(await sign_in(client, clock))
+        second = session_cookie(await sign_in(client, clock))
+        await clock.advance(timedelta(minutes=11))
+        confirmed = await client.post(
+            "/auth/account/confirm",
+            json={"password": PASSWORD, "code": totp(SECRET, at=clock.now())},
+            headers=write_headers(first),
+        )
+        assert confirmed.status_code == 200
+        refused = await client.post(
+            "/auth/account/tokens",
+            json={"name": "mine", "scopes": ["read"]},
+            headers=write_headers(second),
+        )
+        assert refused.status_code == 403
+
+
+async def test_every_changing_account_route_is_guarded_or_exempt(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, _hub, _harness, _clock, app):
+        guarded = {
+            "/auth/account/confirm/options",
+            "/auth/account/confirm",
+            "/auth/account/password",
+            "/auth/account/totp/setup",
+            "/auth/account/totp/confirm",
+            "/auth/account/tokens",
+            "/auth/account/tokens/{token_id}",
+            "/auth/account/oauth/grants/{grant_id}",
+            "/auth/account/passkeys/{credential_id}",
+            "/auth/passkeys/register/options",
+            "/auth/passkeys/register/verify",
+        }
+        exempt = {
+            "/auth/account/sessions/sign-out-others",
+            "/auth/account/sessions/{session_id}",
+            "/auth/passkeys/sign-in/options",
+            "/auth/passkeys/sign-in/verify",
+        }
+        seen: set[str] = set()
+        for route in app.router.routes:
+            path = getattr(route, "path", "")
+            methods = getattr(route, "methods", set()) or set()
+            if not (path.startswith("/auth/account") or path.startswith("/auth/passkeys")):
+                continue
+            if methods <= {"GET", "HEAD"}:
+                continue
+            seen.add(path)
+            assert path in guarded or path in exempt, path
+        assert guarded <= seen
