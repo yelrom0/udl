@@ -174,3 +174,31 @@ async def test_an_ai_read_gets_no_answer_when_its_entry_cannot_be_written(
             current_caller.reset(token)
     finally:
         await service.close()
+
+
+async def test_verify_database_names_the_entry_with_a_changed_content(tmp_path: Path) -> None:
+    from udl.audit.chain import verify_database
+    from udl.audit.log import AuditLog
+
+    async with await _manager(tmp_path) as db:
+        log = AuditLog(db, "hub")
+        stored = await store_content(db, "hub", {"answer": "yes"})
+        await log.append(
+            AuditEntry(
+                log="hub",
+                actor="agent:a",
+                via=AuditVia.MCP,
+                action="list_projects",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.AI,
+                answered=stored.digest,
+            )
+        )
+        await verify_database(db, "hub")
+        [content] = await db.list_records(AuditContent, RecordQuery(where={"log": "hub"}))
+        changed = content.model_copy(update={"body": "AAAA"})
+        async with db.database(db.primary) as plugin:
+            await plugin.delete_record(AuditContent, changed.id)
+        await db.upsert_record(changed)
+        with pytest.raises(DatabaseError, match="entry 1"):
+            await verify_database(db, "hub")

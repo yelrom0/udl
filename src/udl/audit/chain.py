@@ -240,6 +240,9 @@ async def verify_database(db: DBManager, log: str) -> AuditVerification:
     genesis_found = await db.list_records(AuditGenesis, RecordQuery(where={"log": log}, limit=1))
     genesis = genesis_found[0].digest() if genesis_found else None
     verify_entries(entries, log, genesis)
+    from udl.audit.contents import check_contents
+
+    await check_contents(db, log, entries)
     checkpoints = sorted(
         await db.list_records(AuditCheckpoint, RecordQuery(where={"log": log})),
         key=lambda one: one.seq,
