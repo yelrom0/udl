@@ -30,6 +30,7 @@ from support.interfaces import Harness
 from udl.automations.bus import NewEvent
 from udl.config import APISettings, DBConnectionConfig, DBSettings, WebSettings
 from udl.db.manager import DBManager
+from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations
 from udl.hub.records import Workspace
@@ -521,3 +522,42 @@ async def test_every_way_of_ending_access_ends_an_mcp_get_stream_at_once(
         await asyncio.sleep(0.1)
         await ender(hub, app, user, credential)
         await end_stream(task, stream)
+
+
+async def test_a_running_mcp_write_finishes_but_its_answer_is_not_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original = HubOperations.create_workspace
+
+    async def slow(self: HubOperations, request: Any) -> Any:
+        entered.set()
+        await release.wait()
+        return await original(self, request)
+
+    monkeypatch.setattr(HubOperations, "create_workspace", slow)
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        user = await add_user(hub, "alice", role=Role.ADMIN)
+        await hub.upsert_record(user.model_copy(update={"hub_admin": True}))
+        token = await token_for(hub, "alice", scopes=("read", "write", "admin"))
+        headers = await _mcp_headers_for(client, token=token)
+        body = (
+            b'{"jsonrpc":"2.0","id":2,"method":"tools/call",'
+            b'"params":{"name":"create_workspace","arguments":{"name":"made"}}}'
+        )
+        task, stream = await open_stream(
+            app,
+            "/mcp",
+            token,
+            method="POST",
+            body=body,
+            extra_headers={**headers, "Accept": "application/json, text/event-stream"},
+        )
+        await asyncio.wait_for(entered.wait(), 2)
+        records = await AccessTokens(hub).list("alice")
+        await AccessTokens(hub).revoke(records[0].id)
+        release.set()
+        await end_stream(task, stream)
+        assert "made" in [one.name for one in await hub.list_records(Workspace, RecordQuery())]
+        assert "result" not in stream.text()
