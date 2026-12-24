@@ -132,6 +132,40 @@ async def test_an_append_never_overwrites_or_deletes_an_entry(plugin: str, tmp_p
         assert await log.entries() == [first]
 
 
+async def test_a_table_without_keep_until_refuses_every_delete_and_a_migration_still_runs(
+    tmp_path: Path,
+) -> None:
+    """Contents and checkpoints have no keep_until: their trigger never names a column they
+    lack (SQLite would fail the next migration with "error in trigger"), and a delete is
+    always refused."""
+    import sqlalchemy as sa
+
+    from udl.audit.chain import AuditCheckpoint
+    from udl.audit.models import AuditContent
+    from udl.plugins.databases.sqlalchemy import SQLAlchemyDatabase, record_table
+
+    async with await a_manager("sqlite", tmp_path) as db:
+        plugin = db.database(db.primary)
+        assert isinstance(plugin, SQLAlchemyDatabase)
+        await db.upsert_record(AuditContent(log="hub", digest="a" * 64, size=2, body=""))
+        await db.upsert_record(
+            AuditCheckpoint(log="hub", seq=1, hash="b" * 64, at=T0, signature="sig")
+        )
+        for statement in (
+            sa.text("DELETE FROM record_audit_content"),
+            sa.text("DELETE FROM record_audit_checkpoint"),
+        ):
+            with pytest.raises(Exception, match="audit record is kept"):
+                async with plugin.engine.begin() as conn:
+                    await conn.execute(statement)
+        # (A migration after the trigger: the same trigger is made again without an error.)
+        async with plugin.engine.begin() as conn:
+            await conn.run_sync(
+                plugin._ensure_append_only_triggers,  # pyright: ignore[reportPrivateUsage]
+                record_table(AuditContent),
+            )
+
+
 async def test_a_duplicate_key_from_the_plugin_is_a_conflict(plugin: str, tmp_path: Path) -> None:
     async with await a_manager(plugin, tmp_path) as db:
         log = AuditLog(db, "hub")

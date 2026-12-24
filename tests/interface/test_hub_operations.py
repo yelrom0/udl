@@ -465,7 +465,7 @@ async def test_a_workspace_with_a_broken_log_is_not_deleted(tmp_path: Path) -> N
             await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
         )[0]
         service = await services.get("a")
-        entry = await AuditLog(service.db, str(workspace.id)).append(
+        await AuditLog(service.db, str(workspace.id)).append(
             AuditEntry(
                 log=str(workspace.id),
                 at=hub.clock.now(),
@@ -476,8 +476,22 @@ async def test_a_workspace_with_a_broken_log_is_not_deleted(tmp_path: Path) -> N
                 by=DecidedBy.HUMAN,
             )
         )
-        tampered = entry.model_copy(update={"action": "changed"})
-        await service.db.database(service.db.primary).upsert_record(tampered)
+        # (Broken below the trigger: the append-only trigger refuses an update, so it is
+        # dropped for the tampering.)
+        import sqlalchemy as sa
+
+        from udl.plugins.databases.sqlalchemy import SQLAlchemyDatabase
+
+        plugin = service.db.database(service.db.primary)
+        assert isinstance(plugin, SQLAlchemyDatabase)
+        async with plugin.engine.begin() as conn:
+            await conn.execute(sa.text("DROP TRIGGER udl_record_audit_entry_append_only"))
+            await conn.execute(
+                sa.text(
+                    "UPDATE record_audit_entry "
+                    "SET data = json_set(data, '$.action', 'changed') WHERE seq = 1"
+                )
+            )
         await service.close()
 
         with pytest.raises(DatabaseError):

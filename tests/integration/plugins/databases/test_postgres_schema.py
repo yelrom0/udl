@@ -204,3 +204,31 @@ async def test_drop_storage_drops_udl_tables_in_a_database_without_a_schema(
         raw.execute("DROP TABLE IF EXISTS other_app")
     assert ours == (None,)
     assert other == ("other_app",)
+
+
+async def test_a_delete_from_audit_contents_is_refused_and_drop_storage_removes_the_guard(
+    postgres_url: str,
+) -> None:
+    """Contents have no keep_until: the guard refuses a delete always. Dropping udl's storage
+    leaves no guard function behind (the schema would not be empty)."""
+    from sqlalchemy import text
+
+    from udl.audit.models import AuditContent
+    from udl.plugins.databases.postgres import PostgresPlugin
+
+    db = PostgresPlugin(connection(with_schema(postgres_url, "ws_audit")))
+    async with db:
+        await db.upsert_record(AuditContent(log="hub", digest="a" * 64, size=2, body=""))
+        with pytest.raises(DBAPIError, match="audit record is kept"):
+            async with db.engine.begin() as conn:
+                await conn.execute(text('DELETE FROM "record_audit_content"'))
+        await db.drop_storage()
+    plain_db = PostgresPlugin(connection(postgres_url))
+    async with plain_db:
+        await plain_db.upsert_record(HubNote(name="gone"))
+        await plain_db.drop_storage()
+    with psycopg.connect(plain(postgres_url), autocommit=True) as raw:
+        left = raw.execute(
+            "SELECT 1 FROM pg_proc WHERE proname = 'udl_append_only_guard'"
+        ).fetchone()
+    assert left is None

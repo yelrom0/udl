@@ -658,6 +658,7 @@ class SQLAlchemyDatabase(DatabasePlugin):
         name = conn.dialect.name
         schema = _current_schema(conn)
         trigger = _trigger_name(table)
+        has_keep_until = "keep_until" in table.columns
         if name == "postgresql":
             found = conn.execute(
                 sa.text(
@@ -668,20 +669,24 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 ),
                 {"table": table.name, "schema": schema, "trigger": trigger},
             ).first()
-            return found is not None
+            if found is None:
+                return False
+            source = conn.execute(
+                sa.text("SELECT prosrc FROM pg_proc WHERE proname = 'udl_append_only_guard'")
+            ).scalar_one_or_none()
+            return isinstance(source, str) and "to_jsonb" in source
         if name == "sqlite":
-            rows = (
-                conn.execute(
-                    sa.text(
-                        "SELECT name FROM sqlite_master WHERE type = 'trigger' "
-                        "AND name IN (:update_name, :delete_name)"
-                    ),
-                    {"update_name": trigger, "delete_name": f"{trigger}_delete"},
-                )
-                .scalars()
-                .all()
-            )
-            return set(rows) == {trigger, f"{trigger}_delete"}
+            rows = conn.execute(
+                sa.text(
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' "
+                    "AND name IN (:update_name, :delete_name)"
+                ),
+                {"update_name": trigger, "delete_name": f"{trigger}_delete"},
+            ).all()
+            found = {row[0]: (row[1] or "") for row in rows}
+            if set(found) != {trigger, f"{trigger}_delete"}:
+                return False
+            return ("keep_until" in found[f"{trigger}_delete"]) == has_keep_until
         return True
 
     def _ensure_append_only_triggers(self, conn: Connection, table: Table) -> None:
@@ -700,12 +705,16 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 """
                 CREATE OR REPLACE FUNCTION udl_append_only_guard() RETURNS trigger
                 LANGUAGE plpgsql AS $$
+                DECLARE
+                    kept text;
                 BEGIN
                     IF TG_OP = 'UPDATE' THEN
                         RAISE EXCEPTION 'audit records are append-only'
                             USING ERRCODE = 'check_violation';
                     END IF;
-                    IF OLD.keep_until IS NULL OR OLD.keep_until > now() THEN
+                    -- (A table without keep_until, such as contents or checkpoints: kept always.)
+                    kept := to_jsonb(OLD) ->> 'keep_until';
+                    IF kept IS NULL OR kept::timestamptz > now() THEN
                         RAISE EXCEPTION 'audit record is kept'
                             USING ERRCODE = 'check_violation';
                     END IF;
@@ -726,10 +735,15 @@ class SQLAlchemyDatabase(DatabasePlugin):
             "BEGIN SELECT RAISE(ABORT, 'audit records are append-only'); END"
         )
         conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {delete_trigger_sql}")
+        has_keep_until = "keep_until" in table.columns
+        when = (
+            "WHEN OLD.keep_until IS NULL OR julianday(OLD.keep_until) > julianday('now') "
+            if has_keep_until
+            else ""
+        )
         conn.exec_driver_sql(
             f"CREATE TRIGGER {delete_trigger_sql} BEFORE DELETE ON {table_sql} FOR EACH ROW "
-            "WHEN OLD.keep_until IS NULL OR julianday(OLD.keep_until) > julianday('now') "
-            "BEGIN SELECT RAISE(ABORT, 'audit record is kept'); END"
+            f"{when}BEGIN SELECT RAISE(ABORT, 'audit record is kept'); END"
         )
 
     def _index_present(
