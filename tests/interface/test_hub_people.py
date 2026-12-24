@@ -389,6 +389,35 @@ def test_the_browser_hint_names_the_page_path_without_a_public_url(tmp_path: Pat
     assert "https://hub.example/ui/p/hub-invitations/" in with_public
 
 
+def test_the_cli_adds_the_hub_address_when_the_hub_has_no_public_url(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    seeded.settings = seeded.settings.model_copy(
+        update={"hub": seeded.settings.hub.model_copy(update={"public_url": None})}
+    )
+    asyncio.run(seeded.seed())
+    with patch("udl.interfaces.remote.open_remote", remote_as(seeded, seeded.alice_token)):
+        refused = runner.invoke(
+            cli_app,
+            [
+                "--config",
+                str(config),
+                "-W",
+                "a",
+                "--hub",
+                "hub",
+                "users",
+                "invite",
+                "new@example.com",
+                "--json",
+            ],
+        )
+    assert refused.exit_code == 1, refused.output
+    assert f"{BASE_URL}/ui/p/hub-invitations/" in refused.output, refused.output
+    assert "//ui/" not in refused.output, refused.output
+
+
 async def test_the_mcp_server_lists_and_calls_the_people_tools(hub: Hub) -> None:
     async with hub.client() as client:
         started = await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
