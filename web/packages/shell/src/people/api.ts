@@ -266,9 +266,9 @@ async function request(
 	return body;
 }
 
-export function said(error: unknown): string {
+export function said(error: unknown): string | null {
 	if (error instanceof ConfirmationCancelled) {
-		return "";
+		return null;
 	}
 	if (error instanceof PeopleError) {
 		let text = error.message;

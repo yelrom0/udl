@@ -101,7 +101,7 @@ function AccountPage() {
 					session.setState({ state: "signed-out" });
 					return;
 				}
-				setProblem(said(error) || null);
+				setProblem(said(error));
 			});
 		const loadGrants =
 			oauthAvailable !== false
@@ -111,7 +111,7 @@ function AccountPage() {
 							setGrantsProblem(null);
 						})
 						.catch((error: unknown) => {
-							setGrantsProblem(said(error) || null);
+							setGrantsProblem(said(error));
 						})
 				: Promise.resolve().then(() => {
 						setGrants([]);
@@ -297,7 +297,7 @@ function PasskeysSection({
 			await reload();
 			onNotice("Passkey added.");
 		})()
-			.catch((error: unknown) => onProblem(said(error) || null))
+			.catch((error: unknown) => onProblem(said(error)))
 			.finally(() => setBusy(null));
 	};
 
@@ -326,7 +326,7 @@ function PasskeysSection({
 				await reload();
 				onNotice("Passkey removed.");
 			} catch (error) {
-				onProblem(said(error) || null);
+				onProblem(said(error));
 			} finally {
 				setBusy(null);
 			}
@@ -430,7 +430,7 @@ function PasswordSection({
 						: `Password changed. ${ended} other sessions ended.`,
 				);
 			})
-			.catch((error: unknown) => onProblem(said(error) || null))
+			.catch((error: unknown) => onProblem(said(error)))
 			.finally(() => setBusy(false));
 	};
 
@@ -494,7 +494,7 @@ function SecondFactorSection({
 				setPending(answer);
 				setNewCode("");
 			})
-			.catch((error: unknown) => onProblem(said(error) || null))
+			.catch((error: unknown) => onProblem(said(error)))
 			.finally(() => setBusy(false));
 	};
 
@@ -513,7 +513,7 @@ function SecondFactorSection({
 				await reload();
 				onNotice("Second factor confirmed.");
 			})
-			.catch((error: unknown) => onProblem(said(error) || null))
+			.catch((error: unknown) => onProblem(said(error)))
 			.finally(() => setBusy(false));
 	};
 
@@ -648,7 +648,7 @@ function SessionsSection({
 				await reload();
 				onNotice("Session ended.");
 			} catch (error) {
-				onProblem(said(error) || null);
+				onProblem(said(error));
 			} finally {
 				setBusy(null);
 			}
@@ -670,7 +670,7 @@ function SessionsSection({
 				await reload();
 				onNotice(ended === 1 ? "Ended 1 other session." : `Ended ${ended} other sessions.`);
 			} catch (error) {
-				onProblem(said(error) || null);
+				onProblem(said(error));
 			} finally {
 				setBusy(null);
 			}
@@ -747,7 +747,7 @@ function ConnectedProgramsSection({
 				await reload();
 				onNotice("Program disconnected.");
 			} catch (error) {
-				onProblem(said(error) || null);
+				onProblem(said(error));
 			} finally {
 				setBusy(null);
 			}
@@ -882,7 +882,7 @@ function TokensSection({
 				await reload();
 				onNotice("Token created.");
 			})
-			.catch((error: unknown) => onProblem(said(error) || null))
+			.catch((error: unknown) => onProblem(said(error)))
 			.finally(() => setBusy(null));
 	};
 
@@ -901,7 +901,7 @@ function TokensSection({
 				await reload();
 				onNotice("Token revoked.");
 			} catch (error) {
-				onProblem(said(error) || null);
+				onProblem(said(error));
 			} finally {
 				setBusy(null);
 			}
