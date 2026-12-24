@@ -822,3 +822,103 @@ async def test_a_request_refused_before_validation_still_masks_its_secrets(
             assert secret not in str(loaded)
     finally:
         await service.close()
+
+
+async def test_get_audit_entry_hides_contents_the_caller_could_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.interfaces import Harness
+    from udl.audit.models import AuditEntryView
+    from udl.audit.operations import audit_operations
+    from udl.people.permissions import required_permission
+    from udl.people.policy import Statement
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    for op in audit_operations(
+        type(service).audit_status, type(service).set_audit_enabled, type(service).get_audit_entry
+    ):
+        if op.name not in service.operations:
+            service.operations.add(op)
+    await service.start()
+    try:
+        log = AuditLog(service.db, "hub")
+        secrets_asked = await store_content(service.db, "hub", {"note": "secret question"})
+        secrets_answered = await store_content(service.db, "hub", {"note": "secret answer"})
+        known = await log.append(
+            AuditEntry(
+                log="hub",
+                actor="agent:a",
+                via=AuditVia.MCP,
+                action="connect_account",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.AI,
+                asked=secrets_asked.digest,
+                answered=secrets_answered.digest,
+            )
+        )
+        own = await log.append(
+            AuditEntry(
+                log="hub",
+                actor="agent:a",
+                via=AuditVia.MCP,
+                action="mcp.connected",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.AI,
+                asked=secrets_asked.digest,
+                answered=secrets_answered.digest,
+            )
+        )
+        gone = await log.append(
+            AuditEntry(
+                log="hub",
+                actor="agent:a",
+                via=AuditVia.MCP,
+                action="a_plugin_that_is_gone",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.AI,
+                asked=secrets_asked.digest,
+                answered=secrets_answered.digest,
+            )
+        )
+        statements = (
+            Statement(effect="allow", permissions=("audit.read",), resources=("workspace",)),
+        )
+
+        async def allowed(*_args: object, **_kwargs: object) -> tuple[Statement, ...]:
+            return statements
+
+        monkeypatch.setattr("udl.people.grants.statements_for", allowed)
+        original_required = required_permission
+
+        def audit_required(op: object) -> str:
+            if getattr(op, "name", "") == "get_audit_entry":
+                return "audit.read"
+            return original_required(op)  # type: ignore[arg-type]
+
+        monkeypatch.setattr("udl.people.permissions.required_permission", audit_required)
+        token = current_principal.set(Principal(kind=PrincipalKind.USER, name="bob"))
+        try:
+            hidden = await service.call("get_audit_entry", {"seq": known.seq})
+            assert isinstance(hidden, AuditEntryView)
+            assert hidden.asked is None
+            assert hidden.answered is None
+            assert hidden.asked_content is None
+            assert hidden.answered_content is None
+            assert hidden.asked_size == secrets_asked.size
+            assert hidden.answered_size == secrets_answered.size
+
+            shown = await service.call("get_audit_entry", {"seq": own.seq})
+            assert isinstance(shown, AuditEntryView)
+            assert shown.asked_content == {"note": "secret question"}
+            assert shown.answered_content == {"note": "secret answer"}
+
+            unknown = await service.call("get_audit_entry", {"seq": gone.seq})
+            assert isinstance(unknown, AuditEntryView)
+            assert unknown.asked is None
+            assert unknown.asked_content is None
+        finally:
+            current_principal.reset(token)
+    finally:
+        await service.close()

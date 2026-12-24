@@ -7,7 +7,7 @@ import hashlib
 import json
 import zlib
 from collections.abc import Awaitable, Callable
-from typing import TypeIs
+from typing import Final, TypeIs
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict, JsonValue, NonNegativeInt
@@ -19,7 +19,7 @@ from udl.core.contracts import PermissionService
 from udl.core.operations import Operation
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import Conflict, DatabaseError
+from udl.errors import Conflict, DatabaseError, DoesNotExist
 
 
 class ContentStored(BaseModel):
@@ -160,12 +160,16 @@ async def entry_view(
     )
 
 
+_OWN_ACTIONS: Final = frozenset({"mcp.connected", "audit.turned_on", "audit.turned_off"})
+
+
 def _is_operations(value: object) -> TypeIs[dict[object, object]]:
     return isinstance(value, dict)
 
 
 def _operation_for(service: object, name: str) -> Operation | None:
     from udl.audit.operations import STREAM_CLOSED, STREAM_OPENED
+    from udl.core.operations import OperationRegistry
     from udl.hub.operations import hub_operations
 
     if name == STREAM_OPENED.name:
@@ -173,14 +177,21 @@ def _operation_for(service: object, name: str) -> Operation | None:
     if name == STREAM_CLOSED.name:
         return STREAM_CLOSED
     found = getattr(service, "operations", None)
+    if isinstance(found, OperationRegistry):
+        try:
+            return found.get(name)
+        except DoesNotExist:
+            return None
     if _is_operations(found):
         op = found.get(name)
         if isinstance(op, Operation):
             return op
-    try:
-        return hub_operations().get(name)
-    except Exception:  # noqa: BLE001 - an unknown operation's contents need no extra check
-        return None
+    if service is None:
+        try:
+            return hub_operations().get(name)
+        except DoesNotExist:
+            return None
+    return None
 
 
 def _request_for(op: Operation, entry: AuditEntry) -> BaseModel | None:
@@ -210,7 +221,6 @@ async def may_see_entry_contents(
     who = current_principal.get()
     if who is None or not needs_permission_check(who):
         return True
-    op = _operation_for(service, entry.action)
     statements = await statements_for(
         who,
         workspace,
@@ -218,13 +228,16 @@ async def may_see_entry_contents(
         db=db,
         registry=registry if isinstance(registry, PluginRegistry) else None,
     )
-    if op is None:
+    if entry.action in _OWN_ACTIONS:
         return True
     if entry.action.startswith("stream."):
         permission = entry.request.get("permission")
         if not isinstance(permission, str) or not permission:
             return True
         return evaluate(statements, permission, WORKSPACE).allowed
+    op = _operation_for(service, entry.action)
+    if op is None:
+        return False
     permission = required_permission(op)
     request = _request_for(op, entry)
     if request is None:
