@@ -15,12 +15,14 @@ plugin someone writes) is left to its page's prose.
 """
 
 # System Imports
+import asyncio
 import re
 import shlex
 import tomllib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Final
+from uuid import UUID
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -29,6 +31,7 @@ from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
 # Local Imports
 from udl.config import Settings
 from udl.core.service import UDLService
+from udl.people.permissions import BUILT_IN_ROLES
 from udl.plugins.registry import (
     APPS,
     DOWNLOADERS,
@@ -43,13 +46,14 @@ ROOT: Final = Path(__file__).resolve().parents[2]
 
 README: Final = ROOT / "README.md"
 ORCHESTRATOR: Final = ROOT / "docs" / "orchestrator.md"
+PEOPLE: Final = ROOT / "docs" / "people.md"
 
 PAGES: Final[tuple[Path, ...]] = (README, *sorted((ROOT / "docs").glob("*.md")))
 """Every page whose config examples are checked: the README and the docs."""
 
-COMMAND_PAGES: Final[tuple[Path, ...]] = (README, ORCHESTRATOR)
-"""The pages whose commands are checked: the README's, and the orchestrator's (which is written
-for this task, and says what every part of it runs)."""
+COMMAND_PAGES: Final[tuple[Path, ...]] = (README, ORCHESTRATOR, PEOPLE)
+"""The pages whose commands are checked: the README's, the orchestrator's (which is written
+for this task, and says what every part of it runs), and the people guide."""
 
 BLOCK: Final = re.compile(r"^```(?P<lang>[\w-]*)\n(?P<body>.*?)^```$", re.M | re.S)
 """A fenced code block: its language, and its body."""
@@ -295,6 +299,7 @@ def _named(
 
 def test_every_command_shown_is_one_udl_has() -> None:
     assert ORCHESTRATOR.exists(), "docs/orchestrator.md is the page this task writes"
+    assert PEOPLE.exists(), "docs/people.md is the people guide"
     commands = _commands()
     problems: list[str] = []
     for page in COMMAND_PAGES:
@@ -328,6 +333,120 @@ def test_every_command_shown_is_one_udl_has() -> None:
                     f"{where}:{line}: `udl {' '.join(tokens)}` is not a command udl has"
                 )
     assert not problems, "\n".join(problems)
+
+
+ROLE_ROW: Final = re.compile(
+    r"^\|\s*`(?P<role>owner|admin|member|guest)`\s*\|\s*(?P<what>[^|]*?)\s*\|$", re.M
+)
+"""One row of the people guide's built-in role table: the role, and what it may do."""
+
+
+def _role_table(page: Path) -> dict[str, list[str]]:
+    """The role table in `page`, by role: the backticked permissions it says each role has."""
+    return {
+        match["role"]: re.findall(r"`([^`]+)`", match["what"])
+        for match in ROLE_ROW.finditer(page.read_text(encoding="utf-8"))
+    }
+
+
+def test_the_people_guide_role_table_equals_built_in_roles() -> None:
+    expected = {
+        role: [permission for statement in statements for permission in statement.permissions]
+        for role, statements in BUILT_IN_ROLES.items()
+    }
+    assert _role_table(PEOPLE) == expected
+
+
+LINK: Final = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+HEADING: Final = re.compile(r"^#{1,6}\s+(.+?)\s*$", re.M)
+
+
+def _anchor(text: str) -> str:
+    return re.sub(r"[^a-z0-9 -]", "", text.lower()).strip().replace(" ", "-")
+
+
+def test_every_link_in_the_people_guide_leads_somewhere() -> None:
+    text = PEOPLE.read_text(encoding="utf-8")
+    problems: list[str] = []
+    for target in LINK.findall(text):
+        if "://" in target:
+            problems.append(f"{target}: external links are not checked")
+            continue
+        file_part, _, anchor = target.partition("#")
+        path = (PEOPLE.parent / file_part).resolve() if file_part else PEOPLE
+        if not path.exists():
+            problems.append(f"{target}: no such file {path}")
+            continue
+        if anchor and path.suffix == ".md":
+            anchors = {
+                _anchor(found) for found in HEADING.findall(path.read_text(encoding="utf-8"))
+            }
+            if anchor not in anchors:
+                problems.append(f"{target}: no such heading in {path.name}")
+    assert not problems, "\n".join(problems)
+
+
+def test_every_command_in_the_people_guide_runs(tmp_path: Path) -> None:
+    """Each command in the guide's code blocks runs against a hub in a temporary folder."""
+    from typer.testing import CliRunner
+
+    from udl.hub.records import Workspace
+    from udl.hub.services import WorkspaceServices
+    from udl.interfaces.cli.app import app as cli_app
+    from udl.people.records import Membership, Role, User, UserStatus
+    from udl.people.tokens import AccessTokens
+
+    async def seed(config: Path) -> UUID:
+        services = WorkspaceServices(Settings.load(config))
+        await services.hub.connect()
+        try:
+            await services.hub.upsert_record(Workspace(name="default"))
+            await services.hub.upsert_record(
+                User(handle="bob", email="bob.old@example.com", status=UserStatus.ACTIVE)
+            )
+            await services.hub.upsert_record(
+                Membership(user="bob", workspace="default", role=Role.MEMBER)
+            )
+            issued = await AccessTokens(services.hub, clock=services.clock).issue(
+                "bob", "old", scopes=["read"], workspaces=["default"]
+            )
+            return issued.access_token.id
+        finally:
+            await services.hub.close()
+
+    def hub(name: str) -> tuple[Path, UUID]:
+        folder = tmp_path / name
+        folder.mkdir()
+        config = folder / "config.toml"
+        config.write_text(
+            "[hub]\n"
+            "enabled = true\n"
+            'public_url = "https://hub.example"\n'
+            f'workspace_db = "sqlite:///{folder / "workspaces" / "{workspace}.db"}"\n'
+            "[[hub.db]]\n"
+            'name = "hub"\n'
+            'plugin = "sqlite"\n'
+            f'url = "sqlite:///{folder / "hub.db"}"\n'
+            "primary = true\n"
+        )
+        return config, asyncio.run(seed(config))
+
+    runner = CliRunner()
+    ran = 0
+    for _, body in _blocks(PEOPLE):
+        joined = body.replace("\\\n", " ")
+        for found in COMMAND.finditer(joined):
+            tokens = shlex.split(COMMENT.sub("", found["rest"]))
+            config, token_id = hub(f"cmd-{ran}")
+            tokens = [str(token_id) if word == "<token-id>" else word for word in tokens]
+            result = runner.invoke(
+                cli_app,
+                ["--config", str(config), *tokens],
+                env={"COLUMNS": "200"},
+            )
+            assert result.exit_code == 0, f"`udl {' '.join(tokens)}`: {result.output}"
+            ran += 1
+    assert ran >= 10
 
 
 # ---------------------------------------------------------------------------------------------
