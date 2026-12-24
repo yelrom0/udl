@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, NonNegativeInt
 
 # Local Imports
 from udl.audit.jcs import jcs
-from udl.audit.models import AuditContent, AuditEntry, Hash
+from udl.audit.models import AuditContent, AuditEntry, AuditEntryView, Hash
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import Conflict, DatabaseError
@@ -94,3 +94,37 @@ async def check_contents(db: DBManager, log: str, entries: list[AuditEntry]) -> 
                     f"Audit entry {entry.seq}'s {label} content is missing",
                     hint="The content the entry names is not in the log.",
                 )
+
+
+async def entry_view(db: DBManager, log: str, seq: int) -> AuditEntryView | None:
+    """One entry of `log` with what was asked and answered, or None when there is no such
+    entry."""
+    from udl.audit.log import AuditLog
+
+    entries = await AuditLog(db, log).entries()
+    found = next((one for one in entries if one.seq == seq), None)
+    if found is None:
+        return None
+    asked_content = await load_content(db, log, found.asked) if found.asked else None
+    answered_content = await load_content(db, log, found.answered) if found.answered else None
+    return AuditEntryView(
+        log=found.log,
+        seq=found.seq,
+        at=found.at,
+        actor=found.actor,
+        on_behalf_of=found.on_behalf_of,
+        via=found.via,
+        credential=found.credential,
+        origin=found.origin,
+        action=found.action,
+        target=found.target,
+        outcome=found.outcome,
+        error=found.error,
+        request=found.request,
+        by=found.by,
+        correlation=found.correlation,
+        asked=found.asked or None,
+        answered=found.answered or None,
+        asked_content=asked_content,
+        answered_content=answered_content,
+    )

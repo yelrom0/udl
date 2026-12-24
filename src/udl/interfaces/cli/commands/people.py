@@ -81,16 +81,20 @@ def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: boo
         response = await ops.call(name, request)
         show(response, as_json, render.model)
 
-    if name in ("get_audit_status", "set_audit_enabled"):
+    if name in ("get_audit_status", "set_audit_enabled", "get_audit_entry"):
         runtime = Runtime.of(ctx)
         if runtime.hub is None and not runtime.settings.hub.enabled:
             request = parse(hub_operations()[name].request, **fields)
 
             async def local(service: UDLService) -> None:
+                from udl.audit.models import GetAuditEntryRequest
                 from udl.people.operations import GetAuditStatusRequest, SetAuditEnabledRequest
 
                 if isinstance(request, SetAuditEnabledRequest):
                     show(await service.set_audit_enabled(request), as_json, render.model)
+                elif isinstance(request, GetAuditEntryRequest):
+                    view = await service.get_audit_entry(request)
+                    show(view, as_json, render.model)
                 else:
                     status = await service.audit_status(GetAuditStatusRequest())
                     show(status, as_json, render.model)
@@ -501,6 +505,17 @@ def audit_off(ctx: typer.Context, as_json: JsonOption = False) -> None:
 
 
 mark(audit_off, "set_audit_enabled")
+
+
+@audit.command("show")
+def audit_show(
+    ctx: typer.Context, seq: int = typer.Argument(..., min=1), as_json: JsonOption = False
+) -> None:
+    """Show one audit entry: who, through what, for whom, what was asked and what came back."""
+    _call(ctx, "get_audit_entry", {"seq": seq}, as_json)
+
+
+mark(audit_show, "get_audit_entry")
 
 
 @audit.command("verify")

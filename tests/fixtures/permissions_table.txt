@@ -26,6 +26,8 @@ owner	fetch_pages	downloads.read	workspace	True
 owner	forget_browser	hub.admin	hub	False
 owner	get_account	accounts.read	workspace	True
 owner	get_action	automations.read	workspace	True
+owner	get_audit_entry	audit.read	hub	False
+owner	get_audit_status	people.admin	hub	False
 owner	get_config	settings.read	workspace	True
 owner	get_download	downloads.read	workspace	True
 owner	get_event	events.read	workspace	True
@@ -221,6 +223,7 @@ owner	run_schedule	automations.admin	workspace	True
 owner	set_account	accounts.admin	workspace	True
 owner	set_action	automations.admin	workspace	True
 owner	set_ai_provider	ai.admin	workspace	True
+owner	set_audit_enabled	people.admin	hub	False
 owner	set_host	hosts.admin	workspace	True
 owner	set_hub_admin	hub.admin	hub	False
 owner	set_membership	people.admin	workspace	True
@@ -266,6 +269,8 @@ admin	fetch_pages	downloads.read	workspace	True
 admin	forget_browser	hub.admin	hub	False
 admin	get_account	accounts.read	workspace	True
 admin	get_action	automations.read	workspace	True
+admin	get_audit_entry	audit.read	hub	False
+admin	get_audit_status	people.admin	hub	False
 admin	get_config	settings.read	workspace	True
 admin	get_download	downloads.read	workspace	True
 admin	get_event	events.read	workspace	True
@@ -461,6 +466,7 @@ admin	run_schedule	automations.admin	workspace	True
 admin	set_account	accounts.admin	workspace	True
 admin	set_action	automations.admin	workspace	True
 admin	set_ai_provider	ai.admin	workspace	True
+admin	set_audit_enabled	people.admin	hub	False
 admin	set_host	hosts.admin	workspace	True
 admin	set_hub_admin	hub.admin	hub	False
 admin	set_membership	people.admin	workspace	True
@@ -506,6 +512,8 @@ member	fetch_pages	downloads.read	workspace	True
 member	forget_browser	hub.admin	hub	False
 member	get_account	accounts.read	workspace	True
 member	get_action	automations.read	workspace	True
+member	get_audit_entry	audit.read	hub	False
+member	get_audit_status	people.admin	hub	False
 member	get_config	settings.read	workspace	True
 member	get_download	downloads.read	workspace	True
 member	get_event	events.read	workspace	True
@@ -701,6 +709,7 @@ member	run_schedule	automations.admin	workspace	False
 member	set_account	accounts.admin	workspace	False
 member	set_action	automations.admin	workspace	False
 member	set_ai_provider	ai.admin	workspace	False
+member	set_audit_enabled	people.admin	hub	False
 member	set_host	hosts.admin	workspace	False
 member	set_hub_admin	hub.admin	hub	False
 member	set_membership	people.admin	workspace	False
@@ -746,6 +755,8 @@ guest	fetch_pages	downloads.read	workspace	False
 guest	forget_browser	hub.admin	hub	False
 guest	get_account	accounts.read	workspace	False
 guest	get_action	automations.read	workspace	False
+guest	get_audit_entry	audit.read	hub	False
+guest	get_audit_status	people.admin	hub	False
 guest	get_config	settings.read	workspace	False
 guest	get_download	downloads.read	workspace	False
 guest	get_event	events.read	workspace	False
@@ -941,6 +952,7 @@ guest	run_schedule	automations.admin	workspace	False
 guest	set_account	accounts.admin	workspace	False
 guest	set_action	automations.admin	workspace	False
 guest	set_ai_provider	ai.admin	workspace	False
+guest	set_audit_enabled	people.admin	hub	False
 guest	set_host	hosts.admin	workspace	False
 guest	set_hub_admin	hub.admin	hub	False
 guest	set_membership	people.admin	workspace	False
@@ -986,6 +998,8 @@ guest (project demo)	fetch_pages	downloads.read	workspace	False
 guest (project demo)	forget_browser	hub.admin	hub	False
 guest (project demo)	get_account	accounts.read	workspace	False
 guest (project demo)	get_action	automations.read	workspace	False
+guest (project demo)	get_audit_entry	audit.read	hub	False
+guest (project demo)	get_audit_status	people.admin	hub	False
 guest (project demo)	get_config	settings.read	workspace	False
 guest (project demo)	get_download	downloads.read	workspace	False
 guest (project demo)	get_event	events.read	workspace	False
@@ -1181,6 +1195,7 @@ guest (project demo)	run_schedule	automations.admin	workspace	False
 guest (project demo)	set_account	accounts.admin	workspace	False
 guest (project demo)	set_action	automations.admin	workspace	False
 guest (project demo)	set_ai_provider	ai.admin	workspace	False
+guest (project demo)	set_audit_enabled	people.admin	hub	False
 guest (project demo)	set_host	hosts.admin	workspace	False
 guest (project demo)	set_hub_admin	hub.admin	hub	False
 guest (project demo)	set_membership	people.admin	workspace	False
@@ -1226,6 +1241,8 @@ maintainer (project demo)	fetch_pages	downloads.read	workspace	False
 maintainer (project demo)	forget_browser	hub.admin	hub	False
 maintainer (project demo)	get_account	accounts.read	workspace	False
 maintainer (project demo)	get_action	automations.read	workspace	False
+maintainer (project demo)	get_audit_entry	audit.read	hub	False
+maintainer (project demo)	get_audit_status	people.admin	hub	False
 maintainer (project demo)	get_config	settings.read	workspace	False
 maintainer (project demo)	get_download	downloads.read	workspace	False
 maintainer (project demo)	get_event	events.read	workspace	False
@@ -1421,6 +1438,7 @@ maintainer (project demo)	run_schedule	automations.admin	workspace	False
 maintainer (project demo)	set_account	accounts.admin	workspace	False
 maintainer (project demo)	set_action	automations.admin	workspace	False
 maintainer (project demo)	set_ai_provider	ai.admin	workspace	False
+maintainer (project demo)	set_audit_enabled	people.admin	hub	False
 maintainer (project demo)	set_host	hosts.admin	workspace	False
 maintainer (project demo)	set_hub_admin	hub.admin	hub	False
 maintainer (project demo)	set_membership	people.admin	workspace	False
@@ -1466,6 +1484,8 @@ contributor (project demo)	fetch_pages	downloads.read	workspace	False
 contributor (project demo)	forget_browser	hub.admin	hub	False
 contributor (project demo)	get_account	accounts.read	workspace	False
 contributor (project demo)	get_action	automations.read	workspace	False
+contributor (project demo)	get_audit_entry	audit.read	hub	False
+contributor (project demo)	get_audit_status	people.admin	hub	False
 contributor (project demo)	get_config	settings.read	workspace	False
 contributor (project demo)	get_download	downloads.read	workspace	False
 contributor (project demo)	get_event	events.read	workspace	False
@@ -1661,6 +1681,7 @@ contributor (project demo)	run_schedule	automations.admin	workspace	False
 contributor (project demo)	set_account	accounts.admin	workspace	False
 contributor (project demo)	set_action	automations.admin	workspace	False
 contributor (project demo)	set_ai_provider	ai.admin	workspace	False
+contributor (project demo)	set_audit_enabled	people.admin	hub	False
 contributor (project demo)	set_host	hosts.admin	workspace	False
 contributor (project demo)	set_hub_admin	hub.admin	hub	False
 contributor (project demo)	set_membership	people.admin	workspace	False
@@ -1706,6 +1727,8 @@ viewer (project demo)	fetch_pages	downloads.read	workspace	False
 viewer (project demo)	forget_browser	hub.admin	hub	False
 viewer (project demo)	get_account	accounts.read	workspace	False
 viewer (project demo)	get_action	automations.read	workspace	False
+viewer (project demo)	get_audit_entry	audit.read	hub	False
+viewer (project demo)	get_audit_status	people.admin	hub	False
 viewer (project demo)	get_config	settings.read	workspace	False
 viewer (project demo)	get_download	downloads.read	workspace	False
 viewer (project demo)	get_event	events.read	workspace	False
@@ -1901,6 +1924,7 @@ viewer (project demo)	run_schedule	automations.admin	workspace	False
 viewer (project demo)	set_account	accounts.admin	workspace	False
 viewer (project demo)	set_action	automations.admin	workspace	False
 viewer (project demo)	set_ai_provider	ai.admin	workspace	False
+viewer (project demo)	set_audit_enabled	people.admin	hub	False
 viewer (project demo)	set_host	hosts.admin	workspace	False
 viewer (project demo)	set_hub_admin	hub.admin	hub	False
 viewer (project demo)	set_membership	people.admin	workspace	False

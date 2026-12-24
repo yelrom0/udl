@@ -27,6 +27,7 @@ from uuid import UUID
 from pydantic import BaseModel, JsonValue
 
 # Local Imports
+from udl.audit.models import AuditEntryView, GetAuditEntryRequest
 from udl.audit.writer import AuditState, audit_call, audit_enabled, check_audit, sync_audit_config
 from udl.automations.apps import AppSupervisor
 from udl.automations.bus import EventBus, NewEvent
@@ -496,6 +497,17 @@ class UDLService:
             enabled=request.enabled,
         )
         return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
+
+    async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
+        from udl.audit.contents import entry_view
+
+        found = await entry_view(self.db, self.audit_log, request.seq)
+        if found is None:
+            raise DoesNotExist(
+                f"There is no audit entry {request.seq}",
+                hint="The audit log's entries are numbered from 1.",
+            )
+        return found
 
     async def _recover_runs(self) -> None:
         try:

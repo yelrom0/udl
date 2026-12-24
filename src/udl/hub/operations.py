@@ -35,6 +35,7 @@ from sqlalchemy.exc import ArgumentError
 from udl.audit.log import move_log
 
 # Local Imports
+from udl.audit.models import AuditEntryView, GetAuditEntryRequest
 from udl.audit.operations import audit_operations
 from udl.automations.runtime import WorkspaceRuntimeStatus
 from udl.config import DBConnectionConfig, Settings, data_dir, expand_path
@@ -409,6 +410,17 @@ class HubOperations:
 
         enabled, configured = await audit_status(self.services.audit_state, self.settings)
         return AuditStatus(enabled=enabled, configured=configured)
+
+    async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
+        from udl.audit.contents import entry_view
+
+        found = await entry_view(self.services.hub, "hub", request.seq)
+        if found is None:
+            raise DoesNotExist(
+                f"There is no audit entry {request.seq}",
+                hint="The audit log's entries are numbered from 1.",
+            )
+        return found
 
     async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
         from udl.audit.switch import switch_audit
@@ -1798,7 +1810,11 @@ def _make_hub_operations() -> dict[str, Operation]:
             hub_rule="hub",
             hints=OperationHints(read_only=True, idempotent=True, admin=True),
         ),
-        *audit_operations(HubOperations.get_audit_status, HubOperations.set_audit_enabled),
+        *audit_operations(
+            HubOperations.get_audit_status,
+            HubOperations.set_audit_enabled,
+            HubOperations.get_audit_entry,
+        ),
         Operation(
             name="get_workspace",
             title="Show one of the hub's workspaces",

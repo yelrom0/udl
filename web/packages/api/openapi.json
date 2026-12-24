@@ -1923,10 +1923,272 @@
         "pattern": "^[A-Za-z_:][\\w:.-]*$",
         "type": "string"
       },
+      "AuditEnabledChanged": {
+        "additionalProperties": false,
+        "description": "The audit log's new state, and whether the change was recorded in it.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "recorded": {
+            "default": true,
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "AuditEnabledChanged",
+        "type": "object"
+      },
+      "AuditEntryView": {
+        "additionalProperties": false,
+        "description": "One audit entry as `show` gives it: who, through what, for whom, what was asked and\nwhat came back.",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "answered": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered"
+          },
+          "answered_content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asked"
+          },
+          "asked_content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "$ref": "#/components/schemas/DecidedBy"
+          },
+          "correlation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correlation"
+          },
+          "credential": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "log": {
+            "title": "Log",
+            "type": "string"
+          },
+          "on_behalf_of": {
+            "items": {
+              "type": "string"
+            },
+            "title": "On Behalf Of",
+            "type": "array"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/AuditOrigin"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AuditOutcome"
+          },
+          "request": {
+            "$ref": "#/components/schemas/JsonObject"
+          },
+          "seq": {
+            "minimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AuditTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "via": {
+            "$ref": "#/components/schemas/AuditVia"
+          }
+        },
+        "required": [
+          "log",
+          "seq",
+          "at",
+          "actor",
+          "via",
+          "origin",
+          "action",
+          "outcome",
+          "by"
+        ],
+        "title": "AuditEntryView",
+        "type": "object"
+      },
+      "AuditOrigin": {
+        "additionalProperties": false,
+        "description": "Where the call came from: the client address, user agent and device (when known).",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "device": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device"
+          },
+          "interface": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AuditVia"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "node": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "user_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Agent"
+          }
+        },
+        "title": "AuditOrigin",
+        "type": "object"
+      },
+      "AuditOutcome": {
+        "description": "What came of the call.",
+        "enum": [
+          "ok",
+          "refused",
+          "failed"
+        ],
+        "title": "AuditOutcome",
+        "type": "string"
+      },
       "AuditSettings": {
         "additionalProperties": false,
         "description": "The [audit] table: what the audit log records and how long it keeps entries.",
         "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "fileOnly": true,
+            "title": "Enabled"
+          },
           "max_field": {
             "default": 4096,
             "exclusiveMinimum": 0.0,
@@ -1955,6 +2217,77 @@
         },
         "title": "AuditSettings",
         "type": "object"
+      },
+      "AuditStatus": {
+        "additionalProperties": false,
+        "description": "Whether the audit log is on, and whether the config file decides it.",
+        "properties": {
+          "configured": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configured"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "AuditStatus",
+        "type": "object"
+      },
+      "AuditTarget": {
+        "additionalProperties": false,
+        "description": "What the call acted on: a kind and key, e.g. `task:udl/22.4`, and a URL when there is one.",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "kind",
+          "key"
+        ],
+        "title": "AuditTarget",
+        "type": "object"
+      },
+      "AuditVia": {
+        "description": "How a change reached udl.",
+        "enum": [
+          "cli",
+          "api",
+          "mcp",
+          "web",
+          "automation",
+          "device",
+          "system"
+        ],
+        "title": "AuditVia",
+        "type": "string"
       },
       "AuthSettings": {
         "additionalProperties": false,
@@ -3527,6 +3860,16 @@
         ],
         "title": "DatabaseList",
         "type": "object"
+      },
+      "DecidedBy": {
+        "description": "Who made the decision: a person, an AI, or udl's own rule.",
+        "enum": [
+          "human",
+          "ai",
+          "rule"
+        ],
+        "title": "DecidedBy",
+        "type": "string"
       },
       "DeleteAgentRequest": {
         "additionalProperties": false,
@@ -14936,6 +15279,21 @@
         "title": "SetAgentRequest",
         "type": "object"
       },
+      "SetAuditEnabledRequest": {
+        "additionalProperties": false,
+        "description": "Turn the audit log on or off.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "SetAuditEnabledRequest",
+        "type": "object"
+      },
       "SetAutoMergeRequest": {
         "additionalProperties": false,
         "description": "Turning auto merge on or off, and naming its merger (28.7): the owner's alone.",
@@ -23448,6 +23806,276 @@
         "summary": "Check a host: run `uname -a` there, and look for the tools the runners need (git,",
         "tags": [
           "udl"
+        ]
+      }
+    },
+    "/hub/audit": {
+      "get": {
+        "description": "Whether the audit log is on, and whether the config file decides it.",
+        "operationId": "get_audit_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Show the audit log's state",
+        "tags": [
+          "hub"
+        ]
+      },
+      "post": {
+        "description": "Turn the audit log on or off, recording the change in the log.",
+        "operationId": "set_audit_enabled",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAuditEnabledRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEnabledChanged"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Turn the audit log on or off",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/audit/entries/{seq}": {
+      "get": {
+        "description": "Show who asked, through which client and for whom, what was asked and what came back, for one entry of the audit log.",
+        "operationId": "get_audit_entry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "seq",
+            "required": true,
+            "schema": {
+              "title": "Seq",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEntryView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Show one audit entry",
+        "tags": [
+          "hub"
         ]
       }
     },

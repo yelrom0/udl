@@ -11,6 +11,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     NonNegativeInt,
     StringConstraints,
     field_validator,
@@ -196,3 +197,38 @@ class AuditEntry(Record):
             prev_hash="",
             hash="",
         )
+
+
+class GetAuditEntryRequest(BaseModel):
+    """Which audit entry to show."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    seq: NonNegativeInt
+
+
+class AuditEntryView(BaseModel):
+    """One audit entry as `show` gives it: who, through what, for whom, what was asked and
+    what came back."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    log: str
+    seq: NonNegativeInt
+    at: AwareDatetime
+    actor: str
+    on_behalf_of: list[str] = Field(default_factory=list[str])
+    via: AuditVia
+    credential: str | None = None
+    origin: AuditOrigin
+    action: str
+    target: AuditTarget | None = None
+    outcome: AuditOutcome
+    error: ErrorCode | None = None
+    request: JsonObject = Field(default_factory=dict[str, JsonValue])
+    by: DecidedBy
+    correlation: str | None = None
+    asked: str | None = None
+    answered: str | None = None
+    asked_content: JsonValue | None = None
+    answered_content: JsonValue | None = None

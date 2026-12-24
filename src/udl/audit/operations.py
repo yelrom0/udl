@@ -1,5 +1,9 @@
 """The audit log's two operations, shared by a hub and a single udl."""
 
+from udl.audit.models import (
+    AuditEntryView,
+    GetAuditEntryRequest,
+)
 from udl.core.operations import APISpec, Operation, OperationHints, OperationMethod
 from udl.people.operations import (
     AuditEnabledChanged,
@@ -12,7 +16,8 @@ from udl.people.operations import (
 def audit_operations(
     status_method: OperationMethod,
     set_method: OperationMethod,
-) -> tuple[Operation, Operation]:
+    entry_method: OperationMethod,
+) -> tuple[Operation, Operation, Operation]:
     """The operations that show and change the audit log's switch."""
     return (
         Operation(
@@ -38,5 +43,26 @@ def audit_operations(
             api=APISpec("POST", "/hub/audit", status=200),
             hub_rule="hub",
             hints=OperationHints(idempotent=True, admin=True, mcp=False),
+        ),
+        Operation(
+            name="get_audit_entry",
+            title="Show one audit entry",
+            request=GetAuditEntryRequest,
+            response=AuditEntryView,
+            summary="Show one audit entry",
+            description=(
+                "Show who asked, through which client and for whom, what was asked and what "
+                "came back, for one entry of the audit log."
+            ),
+            method=entry_method,
+            api=APISpec("GET", "/hub/audit/entries/{seq}", status=200),
+            hub_rule="hub",
+            hints=OperationHints(
+                read_only=True,
+                idempotent=True,
+                admin=True,
+                sensitive=True,
+                permission="audit.read",
+            ),
         ),
     )
