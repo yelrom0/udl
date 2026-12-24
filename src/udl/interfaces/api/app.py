@@ -280,6 +280,23 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     add_routes(app, service.operations)  # (the operations plugins add)
     if settings.hub.enabled:
         add_hub_routes(app, hub_operations())  # (the hub's workspace operations)
+    else:
+        from udl.people.operations import AuditEnabledChanged, AuditStatus, SetAuditEnabledRequest
+
+        @app.get("/hub/audit", response_model=AuditStatus, tags=["hub"])
+        async def standalone_audit_status() -> AuditStatus:
+            result = await service.audit_status()
+            if not isinstance(result, AuditStatus):
+                raise TypeError("audit_status returned the wrong model")
+            return result
+
+        @app.post("/hub/audit", response_model=AuditEnabledChanged, tags=["hub"])
+        async def standalone_set_audit(body: SetAuditEnabledRequest) -> AuditEnabledChanged:
+            result = await service.set_audit_enabled(body)
+            if not isinstance(result, AuditEnabledChanged):
+                raise TypeError("set_audit_enabled returned the wrong model")
+            return result
+
     # (A route rather than a mount, which would answer only /mcp/...)
     tokens = _WorkspaceTokens(service, workspace_services)
     people = app.state.people

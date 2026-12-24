@@ -154,6 +154,7 @@ from udl.db.models import DownloadQuery, JobStatus, Site, SiteQuery, Strategy, S
 from udl.db.sync import sync
 from udl.errors import (
     AuthRequired,
+    ConfigError,
     DatabaseError,
     DoesNotExist,
     DownloadError,
@@ -436,13 +437,14 @@ class UDLService:
         fetches that a udl which stopped left unfinished are marked as interrupted (and fetches
         older than [fetch] keep go)."""
         await self.db.connect()
-        await sync_audit_config(
-            self._audit_state.switch_db or self.db,
-            self.audit_log,
-            clock=self.clock,
-            audit=self.settings.audit,
-            state=self._audit_state,
-        )
+        if self.hub_db is None and self.workspace is None:
+            await sync_audit_config(
+                self.db,
+                self.audit_log,
+                clock=self.clock,
+                audit=self.settings.audit,
+                state=self._audit_state,
+            )
         try:
             alone = await asyncio.to_thread(self._lock.acquire)
         except OSError as e:
@@ -459,6 +461,72 @@ class UDLService:
                 await self._recover_fetches()
             finally:
                 self._lock.share()
+
+    async def audit_status(self) -> BaseModel:
+        from udl.audit.writer import audit_enabled
+        from udl.people.operations import AuditStatus
+
+        configured = self.settings.audit.enabled
+        enabled = (
+            configured
+            if configured is not None
+            else await audit_enabled(self._audit_state, self.settings.audit)
+        )
+        return AuditStatus(enabled=enabled, configured=configured)
+
+    async def set_audit_enabled(self, request: BaseModel) -> BaseModel:
+        from udl.audit.writer import audit_enabled, audit_switch_change, set_audit_switch
+        from udl.people.operations import AuditEnabledChanged, SetAuditEnabledRequest
+
+        if not isinstance(request, SetAuditEnabledRequest):
+            raise TypeError("set_audit_enabled takes SetAuditEnabledRequest")
+        if self.settings.audit.enabled is not None:
+            raise ConfigError(
+                "The audit log's switch is set in the config file",
+                hint="Change [audit] enabled in the config file.",
+            )
+        who = current_principal.get()
+        state = self._audit_state
+        db = state.switch_db or self.db
+        currently = await audit_enabled(state, self.settings.audit)
+        if currently == request.enabled:
+            return AuditEnabledChanged(enabled=currently, recorded=False)
+        if request.enabled:
+            try:
+                await audit_switch_change(
+                    db,
+                    self.audit_log,
+                    action="audit.turned_on",
+                    who=who,
+                    clock=self.clock,
+                    audit=self.settings.audit,
+                )
+            except Exception as error:
+                raise DatabaseError(
+                    f"The audit log could not be written, so it stays off: {error}",
+                    hint="Fix the audit log's database and try again.",
+                ) from error
+            await set_audit_switch(db, True)
+            state.last_enabled = True
+            return AuditEnabledChanged(enabled=True, recorded=True)
+        await set_audit_switch(db, False)
+        state.last_enabled = False
+        recorded = False
+        try:
+            await audit_switch_change(
+                db,
+                self.audit_log,
+                action="audit.turned_off",
+                who=who,
+                clock=self.clock,
+                audit=self.settings.audit,
+            )
+            recorded = True
+        except Exception:  # noqa: BLE001 - (a broken log can still be turned off)
+            recorded = False
+        state.blocked = None
+        state.pending.clear()
+        return AuditEnabledChanged(enabled=False, recorded=recorded)
 
     async def _recover_runs(self) -> None:
         try:

@@ -427,18 +427,10 @@ async def audit_switch_change(
     await _append_shielded(db, log_name, entry)
 
 
-async def audit_config_change(
-    db: DBManager,
-    log_name: str,
-    *,
-    action: str,
-    clock: Clock,
-    audit: AuditSettings,
-) -> None:
-    """Append one switch entry made by the config file."""
+def _config_entry(log_name: str, *, action: str, clock: Clock, audit: AuditSettings) -> AuditEntry:
     at = clock.now()
     retention = audit.retention
-    entry = AuditEntry(
+    return AuditEntry(
         log=log_name,
         at=at,
         actor="config:udl",
@@ -450,7 +442,6 @@ async def audit_config_change(
         by=DecidedBy.RULE,
         keep_until=None if retention is None else at + retention,
     )
-    await _append_shielded(db, log_name, entry)
 
 
 async def sync_audit_config(
@@ -469,13 +460,23 @@ async def sync_audit_config(
     if stored == audit.enabled:
         state.last_enabled = stored
         return
-    if audit.enabled:
-        await audit_config_change(db, log_name, action="audit.turned_on", clock=clock, audit=audit)
-        await set_audit_switch(db, True)
-    else:
-        await set_audit_switch(db, False)
-        await audit_config_change(db, log_name, action="audit.turned_off", clock=clock, audit=audit)
+    action = "audit.turned_on" if audit.enabled else "audit.turned_off"
+    entry = _config_entry(log_name, action=action, clock=clock, audit=audit)
+    await set_audit_switch(db, audit.enabled)
     state.last_enabled = audit.enabled
+    try:
+        await _append_shielded(db, log_name, entry)
+    except Exception as error:  # noqa: BLE001 - (startup goes on; turning on blocks changes)
+        if audit.enabled:
+            log.error(
+                "Could not write the audit config entry; changes are refused until it can be "
+                "written: %s",
+                error,
+            )
+            state.blocked = str(error)
+            state.pending.append(entry)
+        else:
+            log.warning("Could not write the audit turned-off entry: %s", error)
 
 
 async def set_audit_switch(db: DBManager, enabled: bool) -> None:

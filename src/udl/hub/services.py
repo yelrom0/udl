@@ -216,6 +216,15 @@ class WorkspaceServices:
     async def _connect(self) -> None:
         if not self._connected:
             await self._hub.connect()
+            from udl.audit.writer import sync_audit_config
+
+            await sync_audit_config(
+                self._hub,
+                "hub",
+                clock=self.clock,
+                audit=self.settings.audit,
+                state=self.audit_state,
+            )
             self._connected = True
 
     async def workspaces(self) -> list[Workspace]:

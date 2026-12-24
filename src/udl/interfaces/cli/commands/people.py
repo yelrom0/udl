@@ -14,6 +14,8 @@ from typing import Annotated
 # Package Imports
 import typer
 
+from udl.core.service import UDLService
+
 # Local Imports
 from udl.hub.operations import HubOperations, hub_operations
 from udl.interfaces.cli import render
@@ -22,6 +24,7 @@ from udl.interfaces.cli.common import (
     Runtime,
     mark,
     parse,
+    run,
     run_hub,
     show,
     usage_error,
@@ -77,6 +80,20 @@ def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: boo
         response = await ops.call(name, request)
         show(response, as_json, render.model)
 
+    if name in ("get_audit_status", "set_audit_enabled"):
+        runtime = Runtime.of(ctx)
+        if runtime.hub is None and not runtime.settings.hub.enabled:
+            request = parse(hub_operations()[name].request, **fields)
+
+            async def local(service: UDLService) -> None:
+                if name == "get_audit_status":
+                    response = await service.audit_status()
+                else:
+                    response = await service.set_audit_enabled(request)
+                show(response, as_json, render.model)
+
+            run(ctx, local, local=True)
+            return
     run_hub(ctx, work)
 
 
