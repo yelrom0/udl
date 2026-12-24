@@ -362,6 +362,12 @@ def _job(
     origin_sha: str = "b" * 40,
     queued_at: datetime | None = None,
     started_at: datetime | None = None,
+    base: str = "",
+    purpose: GatePurpose = GatePurpose.PUSH,
+    check: str = "gate",
+    ended_at: datetime | None = None,
+    exit_code: int | None = None,
+    output: str = "",
 ) -> GateJob:
     now = datetime.now(UTC)
     return GateJob(
@@ -370,15 +376,19 @@ def _job(
         task=task,
         agent=agent,
         host=host,
-        purpose=GatePurpose.PUSH,
-        check="gate",
+        purpose=purpose,
+        check=check,
         sha=sha,
         origin_sha=origin_sha,
+        base=base,
         state=state,
         title="It",
         body="",
         queued_at=now if queued_at is None else queued_at,
         started_at=started_at,
+        ended_at=ended_at,
+        exit_code=exit_code,
+        output=output,
     )
 
 
@@ -1052,6 +1062,7 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
         unit: str | None = None,
         holder: str | None = None,
         lane: workspace.GateLane | None = None,
+        argv: Sequence[str] | None = None,
     ) -> GateRun:
         result = await original(
             task,
@@ -1066,6 +1077,7 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
             unit=unit,
             holder=holder,
             lane=lane,
+            argv=argv,
         )
         current = await GateJobRecords(AppRecords(service.db)).job(job.id)
         assert current is not None
