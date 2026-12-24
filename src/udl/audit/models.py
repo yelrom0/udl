@@ -98,6 +98,26 @@ class AuditSwitch(Record):
         return cls(key="global", enabled=True)
 
 
+class AuditContent(Record):
+    """What was asked or answered, whole and compressed, append-only like the entries."""
+
+    kind = "audit_content"
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+    append_only = True
+    indexed = ("log", "digest")
+    unique = (("log", "digest"),)
+
+    log: str = Field(min_length=1)
+    digest: Hash
+    size: NonNegativeInt = 0
+    body: str = ""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(log="hub", digest="a" * 64, size=2, body="")
+
+
 class AuditEntry(Record):
     """One audit entry: append-only, kept until its time, and chained to the one before it."""
 
