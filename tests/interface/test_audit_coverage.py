@@ -345,7 +345,6 @@ def test_an_old_config_without_audit_defaults_to_off(tmp_path: Path) -> None:
 
 
 async def test_a_second_service_follows_the_switch(tmp_path: Path) -> None:
-    from udl.audit.writer import audit_enabled
     from udl.people.operations import SetAuditEnabledRequest
     from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 
@@ -360,7 +359,49 @@ async def test_a_second_service_follows_the_switch(tmp_path: Path) -> None:
             await first.set_audit_enabled(SetAuditEnabledRequest(enabled=True))
         finally:
             current_principal.reset(token)
-        assert await audit_enabled(second._audit_state, second.settings.audit) is True
+        from udl.people.operations import GetAuditStatusRequest
+
+        status = await second.audit_status(GetAuditStatusRequest())
+        assert getattr(status, "enabled", None) is True
     finally:
         await second.close()
         await first.close()
+
+
+async def test_a_single_udl_switches_the_audit_log_as_its_owner(tmp_path: Path) -> None:
+    import httpx
+
+    from udl.interfaces.api.app import create_app
+    from udl.plugins.databases.sqlite import SQLitePlugin
+    from udl.plugins.registry import DATABASES
+
+    harness = Harness(tmp_path, api={"api_key": "s3cret"})
+    harness.registry.register(DATABASES, SQLitePlugin)
+    app = create_app(harness.settings, make_service=harness.service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://localhost:8765") as client,
+    ):
+        owner = {"X-API-Key": "s3cret"}
+        off = await client.get("/hub/audit", headers=owner)
+        assert off.status_code == 200, off.text
+        assert off.json()["enabled"] is False
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=owner)
+        assert turned_on.status_code == 200, turned_on.text
+        assert turned_on.json()["enabled"] is True
+        turned_off = await client.post("/hub/audit", json={"enabled": False}, headers=owner)
+        assert turned_off.status_code == 200, turned_off.text
+        assert (await client.post("/hub/audit", json={"enabled": True})).status_code == 401
+        listed = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            headers={
+                **owner,
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+        )
+        if listed.status_code == 200 and listed.text.startswith("{"):
+            names = [tool["name"] for tool in listed.json()["result"]["tools"]]
+            assert "set_audit_enabled" not in names
