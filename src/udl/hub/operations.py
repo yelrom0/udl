@@ -967,14 +967,19 @@ class HubOperations:
     async def mark_access_notices_seen(
         self, request: MarkAccessNoticesSeenRequest
     ) -> AccessNoticesSeen:
+        from udl.people.notices import list_access_notices as list_notices
         from udl.people.notices import mark_access_notices_seen as mark_seen
         from udl.people.principals import current_principal
 
         who = current_principal.get()
         if who is None or who.kind is not PrincipalKind.USER or who.user_id is None:
             return AccessNoticesSeen(marked=0, unseen=0)
-        marked = await mark_seen(self.services.hub, who.user_id, now=self.services.clock.now())
-        return AccessNoticesSeen(marked=marked, unseen=0)
+        now = self.services.clock.now()
+        marked = await mark_seen(self.services.hub, who.user_id, now=now)
+        remaining = await list_notices(self.services.hub, who.user_id, now=now)
+        return AccessNoticesSeen(
+            marked=marked, unseen=sum(1 for notice in remaining if notice.seen_at is None)
+        )
 
     async def revoke_session(self, request: RevokeSessionRequest) -> SessionRevoked:
         from udl.people.account import revoke_own_session

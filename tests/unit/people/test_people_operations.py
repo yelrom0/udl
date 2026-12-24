@@ -13,10 +13,10 @@ import hashlib
 import logging
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal, overload
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 # Package Imports
 import pytest
@@ -1870,3 +1870,38 @@ async def test_a_notice_names_the_kind_of_a_non_person_caller(hub: Hub) -> None:
         )
         is None
     )
+
+
+async def test_marking_seen_counts_a_notice_that_arrived_meanwhile(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import udl.people.notices as notices
+
+    bob = await add_user(hub, "bob", Role.MEMBER)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
+        OWNER,
+    )
+    original = notices.mark_access_notices_seen
+
+    async def mark_and_add(
+        hub_db: DBManager, user_id: UUID, *, now: datetime | None = None
+    ) -> int:
+        marked = await original(hub_db, user_id, now=now)
+        await notices.record_access_notice(
+            hub_db,
+            user="bob",
+            user_id=bob.id,
+            what=AccessNoticeKind.ROLE_CHANGED,
+            workspace="a",
+            by=OWNER,
+        )
+        return marked
+
+    monkeypatch.setattr(notices, "mark_access_notices_seen", mark_and_add)
+    bob_who = user_who("bob", "a", user_id=bob.id)
+    marked = await call(hub, "mark_access_notices_seen", MarkAccessNoticesSeenRequest(), bob_who)
+    assert marked.marked == 1
+    assert marked.unseen == 1
