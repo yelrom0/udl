@@ -270,6 +270,13 @@ class HubOperations:
         if server is not None:
             server.forget_workspace(workspace)
 
+    def _forget_oauth_client(self, client_id: str) -> None:
+        if self.oauth_server is None:
+            return
+        server = self.oauth_server()
+        if server is not None:
+            server.forget_client(client_id)
+
     @property
     def hub(self) -> DatabasePlugin:
         """The hub's own database."""
@@ -1081,7 +1088,9 @@ class HubOperations:
             OAuthGrant, RecordQuery(where={"client_id": request.client_id})
         ):
             await self.hub.delete_record(OAuthGrant, grant.id)
-        return OAuthClientDeleted(deleted=await self.hub.delete_record(OAuthClient, found[0].id))
+        deleted = await self.hub.delete_record(OAuthClient, found[0].id)
+        self._forget_oauth_client(request.client_id)
+        return OAuthClientDeleted(deleted=deleted)
 
     async def set_oauth_client(self, request: SetOAuthClientRequest) -> OAuthClientSummary:
         found = await self.hub.list_records(

@@ -69,11 +69,14 @@ from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
 from udl.people.oauth_server import AuthorizationRequest, OAuthServer
+from udl.people.operations import DeleteOAuthClientRequest
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import (
     AccessToken,
     Invite,
     Membership,
+    OAuthClient,
+    OAuthClientSource,
     OAuthGrant,
     Role,
     User,
@@ -1259,6 +1262,25 @@ async def test_workspace_operations_clear_the_given_oauth_server_memory(tmp_path
         with pytest.raises(DatabaseError):
             await ops.import_workspace(ImportWorkspaceRequest(file=bad, name="bad"))
         assert failed not in server._requests  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_delete_oauth_client_clears_its_oauth_server_memory(tmp_path: Path) -> None:
+    hub = Hub(tmp_path, public_url="https://hub.example")
+    await hub.seed()
+    async with await hub.services() as services:
+        server = OAuthServer(services.hub, hub.settings, clock=hub.clock)
+        ops = HubOperations(services, oauth_server=lambda: server)
+        await services.hub.upsert_record(
+            OAuthClient(
+                client_id="gone-client",
+                name="Gone",
+                redirect_uris=["http://localhost/cb"],
+                source=OAuthClientSource.REGISTERED,
+            )
+        )
+        server._client_addresses["gone-client"] = "198.51.100.1"  # pyright: ignore[reportPrivateUsage]
+        await ops.delete_oauth_client(DeleteOAuthClientRequest(client_id="gone-client"))
+        assert "gone-client" not in server._client_addresses  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_export_refuses_an_existing_file_and_leaves_the_workspace_untouched(

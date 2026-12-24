@@ -23,7 +23,7 @@ from support.interfaces import A, Harness
 from udl.config import APISettings, AutomationsSettings
 from udl.core.models import DownloadList
 from udl.core.operations import current_caller, operations
-from udl.errors import DuplicateKey, ErrorCode, ErrorInfo
+from udl.errors import DuplicateKey, ErrorCode, ErrorInfo, RateLimited
 from udl.interfaces.api.app import CalledThroughTheAPI, LocalHostsOnly, create_app
 
 
@@ -182,6 +182,35 @@ async def test_a_bug_is_a_server_error_without_its_details(
     assert response.status_code == 500
     assert ErrorInfo.model_validate(response.json()).code is ErrorCode.UDL_ERROR
     assert "a secret detail" not in response.text
+
+
+async def test_a_rate_limited_error_sends_its_retry_after_rounded_up(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def throttled(*args: object) -> None:
+        raise RateLimited("The site is throttling requests", retry_after=2.3)
+
+    monkeypatch.setattr(harness.db, "list_sites", throttled)
+    async with client_for(harness) as client:
+        response = await client.get("/sites")
+
+    assert response.status_code == 429
+    assert response.headers.get("retry-after") == "3"
+    assert ErrorInfo.model_validate(response.json()).code is ErrorCode.RATE_LIMITED
+
+
+async def test_a_rate_limited_error_without_retry_after_sends_no_header(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def throttled(*args: object) -> None:
+        raise RateLimited("The site is throttling requests")
+
+    monkeypatch.setattr(harness.db, "list_sites", throttled)
+    async with client_for(harness) as client:
+        response = await client.get("/sites")
+
+    assert response.status_code == 429
+    assert "retry-after" not in response.headers
 
 
 async def test_a_name_another_record_has_is_a_conflict(

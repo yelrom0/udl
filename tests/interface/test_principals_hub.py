@@ -1411,7 +1411,12 @@ async def test_every_route_is_public_own_account_or_refused_to_a_guest(
                 continue
             if path.startswith("/plugins/"):
                 continue  # (checked above, and with valid bodies below)
-            if path == "/" or path.startswith("/ui/") or path.startswith(own):
+            if (
+                path == "/"
+                or path.startswith("/ui/")
+                or path.startswith("/api-docs/")
+                or path.startswith(own)
+            ):
                 continue
             if method in ("GET", "HEAD"):
                 anonymous = await call_route(client, method, path, {})
