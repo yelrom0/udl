@@ -100,3 +100,25 @@ async def test_end_run_refuses_a_changed_invocation() -> None:
     found = found.model_copy(update={"unit": f"udl-test-udl-63.7-{found.id.hex[:8]}"})
     assert not await reaper.end_run(shell, found)  # type: ignore[arg-type]
     assert all("stop" not in command for command in shell.commands)
+
+
+def test_only_end_run_stops_a_unit() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[5] / "src" / "udl" / "plugins" / "apps" / "orch"
+    offenders: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        if path.name == "reaper.py":
+            continue
+        text = path.read_text()
+        for line in text.splitlines():
+            if "systemctl" in line and '"stop"' in line:
+                offenders.append(f"{path.name}: {line.strip()}")
+    assert offenders == []
+
+
+async def test_end_run_without_an_invocation_runs_nothing() -> None:
+    shell = _Shell()
+    found = job(invocation="")
+    assert not await reaper.end_run(shell, found)  # type: ignore[arg-type]
+    assert shell.commands == []
