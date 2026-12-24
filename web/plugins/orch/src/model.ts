@@ -159,6 +159,10 @@ export interface Task {
 	readonly title: string;
 	readonly state: string;
 	readonly assignee: string | null;
+	/** Its place in its assignee's queue, or null when it is on no queue. */
+	readonly position: number | null;
+	/** When it was last changed, from the task itself (the Done column's last 14 days). */
+	readonly updated_at: string;
 	readonly size: Size | null;
 	readonly tags: readonly string[];
 	readonly needs: readonly string[];
@@ -740,6 +744,8 @@ function taskOf(value: JsonValue | undefined): Task {
 		title: asText(one.title),
 		state: asText(one.state),
 		assignee: typeof one.assignee === "string" ? one.assignee : null,
+		position: typeof one.position === "number" ? one.position : null,
+		updated_at: asText(one.updated_at),
 		size: asSize(one.size),
 		tags: asArray(one.tags).map((tag) => asText(tag)),
 		needs: asArray(one.needs).map((need) => asText(need)),

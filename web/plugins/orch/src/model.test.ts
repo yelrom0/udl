@@ -258,6 +258,23 @@ describe("a feature's and a task's pages (29.5)", () => {
 		expect(info.unblocks).toEqual(["29.5"]);
 	});
 
+	it("reads a task's place in its queue and when it was last changed", () => {
+		const info = taskInfoOf(
+			{
+				task: {
+					key: "29.1",
+					title: "One",
+					position: 2,
+					updated_at: "2026-12-23T10:00:00Z",
+				},
+			},
+			[],
+		);
+
+		expect(info.task.position).toBe(2);
+		expect(info.task.updated_at).toBe("2026-12-23T10:00:00Z");
+	});
+
 	it("reads nothing at all from nothing, and no feature from a task without one", () => {
 		const nothing = featureInfoOf(undefined);
 		expect(nothing.feature.key).toBe("");

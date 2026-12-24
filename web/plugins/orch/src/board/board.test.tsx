@@ -155,7 +155,11 @@ function writes(fake: { readonly calls: { name: string }[] }): string[] {
 	return fake.calls
 		.map((one) => one.name)
 		.filter(
-			(name) => name === "orch_assign" || name === "orch_unassign" || name === "orch_reorder_queue",
+			(name) =>
+				name === "orch_assign" ||
+				name === "orch_unassign" ||
+				name === "orch_reorder_queue" ||
+				name === "orch_move_task",
 		);
 }
 
@@ -330,7 +334,7 @@ describe("the board (29.4)", () => {
 		expect(fake.navigations).toEqual([]);
 		fireEvent.keyDown(box, { key: "Enter" });
 
-		expect(fake.navigations).toEqual(["/p/orch/board?state=queued&text=inbox"]);
+		expect(fake.navigations).toEqual(["/p/orch/board?states=queued&text=inbox"]);
 	});
 
 	it("narrows the tasks by text, and says so when nothing is left", async () => {
@@ -675,7 +679,21 @@ describe("the board's other paths (29.4)", () => {
 			target: { value: "merged" },
 		});
 
-		expect(fake.navigations).toEqual(["/p/orch/board?state=merged"]);
+		expect(fake.navigations).toEqual(["/p/orch/board?states=merged"]);
+	});
+
+	it("writes the quick state filters and the view into the URL", async () => {
+		const fake = drawn();
+		await read();
+
+		fireEvent.click(screen.getByRole("button", { name: "Open" }));
+		expect(fake.navigations).toEqual(["/p/orch/board?states=open%2Cqueued"]);
+		fireEvent.click(screen.getByRole("button", { name: "In progress" }));
+		expect(fake.navigations.at(-1)).toBe("/p/orch/board?states=in_progress%2Cblocked%2Cready");
+		fireEvent.click(screen.getByRole("button", { name: "All" }));
+		expect(fake.navigations.at(-1)).toBe("/p/orch/board");
+		fireEvent.click(screen.getByRole("button", { name: "By state" }));
+		expect(fake.navigations.at(-1)).toBe("/p/orch/board?view=states");
 	});
 
 	it("says when there is nothing to suggest, or no agents", async () => {
