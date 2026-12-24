@@ -100,7 +100,7 @@ def hub_served(
                 Membership(user="alice", workspace="default", role=Role.OWNER)
             )
             sessions = PersonSessions(manager, clock=clock)
-            cookie = await sessions.sign_in(user)
+            cookie = await sessions.sign_in(user, signed_in_with="password")
             issued = await AccessTokens(manager, clock=clock).issue(
                 "alice", "script", scopes=["read", "write"], workspaces=["default"]
             )

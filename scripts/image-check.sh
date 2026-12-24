@@ -21,6 +21,15 @@ fail() {
 	exit 1
 }
 
+has() {
+	local needle=$1 haystack=$2 status=0
+	grep -Fq -- "$needle" <<<"$haystack" || status=$?
+	if [ "$status" -gt 1 ]; then
+		fail "grep failed while searching for a secret or setting"
+	fi
+	return "$status"
+}
+
 compose() {
 	docker compose -p "$PROJECT" -f "$TMP/compose.yaml" "$@"
 }
@@ -104,9 +113,9 @@ grep -q 'published: "8765"' <<<"$DEFAULT_CONFIG" || fail "default port is not 87
 OVERRIDE_CONFIG=$(env -u UDL_PORT -u UDL_IMAGE -u UDL_ENV_FILE -u UDL_POSTGRES_ENV_FILE \
 	UDL_CONFIG="$TMP/config.toml" UDL_ENV_FILE="$TMP/env" UDL_POSTGRES_ENV_FILE="$TMP/postgres.env" \
 	docker compose -f "$ROOT/deploy/compose.yaml" config)
-grep -q "$TMP/config.toml" <<<"$OVERRIDE_CONFIG" || fail "UDL_CONFIG did not move the config mount"
-grep -Fq "$API_KEY" <<<"$OVERRIDE_CONFIG" || fail "UDL_ENV_FILE did not move the env file"
-grep -Fq "$PG_PASSWORD" <<<"$OVERRIDE_CONFIG" || fail "UDL_POSTGRES_ENV_FILE did not move the postgres env file"
+has "$TMP/config.toml" "$OVERRIDE_CONFIG" || fail "UDL_CONFIG did not move the config mount"
+has "$API_KEY" "$OVERRIDE_CONFIG" || fail "UDL_ENV_FILE did not move the env file"
+has "$PG_PASSWORD" "$OVERRIDE_CONFIG" || fail "UDL_POSTGRES_ENV_FILE did not move the postgres env file"
 
 if grep -Eq '^UDL_API__API_KEY=.+' deploy/env.example; then
 	fail "deploy/env.example holds a value"
@@ -131,7 +140,7 @@ tar --owner=10001 --group=10001 --mode=600 -cf - -C "$TMP" probe.txt |
 # PostgreSQL starts alone, and its own socket needs no password inside its container.
 compose up -d postgres
 pg_config_env=$(docker inspect --format '{{json .Config.Env}}' "$(compose ps -q postgres)")
-if grep -Fq "$API_KEY" <<<"$pg_config_env" || grep -q 'UDL_API__API_KEY' <<<"$pg_config_env"; then
+if has "$API_KEY" "$pg_config_env" || grep -q 'UDL_API__API_KEY' <<<"$pg_config_env"; then
 	fail "postgres's container config has udl's API key in its environment"
 fi
 for _ in $(seq 1 60); do
@@ -146,7 +155,7 @@ done
 one=$(compose exec -T postgres env -u PGPASSWORD psql -U udl -d udl -Atc 'select 1' | tr -d '\r')
 [ "$one" = "1" ] || fail "postgres socket query answered '$one'"
 pg_exec_env=$(compose exec -T postgres sh -c 'tr "\0" "\n" < /proc/self/environ')
-if grep -Fq "$API_KEY" <<<"$pg_exec_env" || grep -q '^UDL_API__API_KEY=' <<<"$pg_exec_env"; then
+if has "$API_KEY" "$pg_exec_env" || grep -q '^UDL_API__API_KEY=' <<<"$pg_exec_env"; then
 	fail "a docker compose exec postgres process has udl's API key in its environment"
 fi
 pg_env=$(compose exec -T --user postgres postgres sh -c 'tr "\0" "\n" < /proc/1/environ')
@@ -156,7 +165,7 @@ fi
 
 # First run: hub init, then start.
 init_out=$(compose run --rm udl hub init 2>&1)
-if grep -Fq "$API_KEY" <<<"$init_out" || grep -Fq "$PG_PASSWORD" <<<"$init_out"; then
+if has "$API_KEY" "$init_out" || has "$PG_PASSWORD" "$init_out"; then
 	fail "a secret is in hub init's output"
 fi
 compose up -d
@@ -174,7 +183,7 @@ wait_ready() {
 check_logs() {
 	local logs
 	logs=$(compose logs --no-color 2>&1)
-	if grep -Fq "$API_KEY" <<<"$logs" || grep -Fq "$PG_PASSWORD" <<<"$logs"; then
+	if has "$API_KEY" "$logs" || has "$PG_PASSWORD" "$logs"; then
 		fail "a secret is in the logs"
 	fi
 }
@@ -238,12 +247,12 @@ wait_ready
 # Neither secret is in a container's command, the image's history or the logs.
 for container in "$(compose ps -q udl)" "$(compose ps -q postgres)"; do
 	inspect_cmd=$(docker inspect --format '{{json .Config.Cmd}} {{json .Config.Entrypoint}} {{json .Args}} {{json .Path}}' "$container")
-	if grep -Fq "$API_KEY" <<<"$inspect_cmd" || grep -Fq "$PG_PASSWORD" <<<"$inspect_cmd"; then
+	if has "$API_KEY" "$inspect_cmd" || has "$PG_PASSWORD" "$inspect_cmd"; then
 		fail "a secret is in a container command"
 	fi
 done
 history=$(docker history --no-trunc --format '{{.CreatedBy}}' "$IMAGE")
-if grep -Fq "$API_KEY" <<<"$history" || grep -Fq "$PG_PASSWORD" <<<"$history"; then
+if has "$API_KEY" "$history" || has "$PG_PASSWORD" "$history"; then
 	fail "a secret is in the image history"
 fi
 check_logs

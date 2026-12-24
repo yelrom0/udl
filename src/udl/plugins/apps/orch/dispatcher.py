@@ -58,6 +58,7 @@ from udl.db.models import JsonObject
 from udl.errors import DoesNotExist, PluginError, UDLError
 from udl.hosts.models import HostRequest
 from udl.hosts.shell import unit_name
+from udl.interfaces.security import credentialless_is_owner
 from udl.plugins.apps.base import AppContext, AppEvent, AppEvents, AppRecords
 from udl.plugins.apps.orch import choosing, managers, names
 from udl.plugins.apps.orch import fallback as models
@@ -478,24 +479,25 @@ class Dispatcher:
         """Dispatch to every enabled agent until `stop` is set. A loop that ends on its own ends
         that agent's dispatching; the others carry on.
 
-        On a server with no `api.api_key` nothing is dispatched at all: without one every request
-        is the owner's, so a session's token would limit nothing and an agent would have every
-        operation (27.2's rule, which this keeps)."""
+        On a standalone udl with no `api.api_key` nothing is dispatched at all: without one every
+        request is the owner's, so a session's token would limit nothing and an agent would have
+        every operation (27.2's rule, which this keeps)."""
         await self._pruned()
         if self._gates is not None:
             self._spawn(self._gates.run(self._stop))
-        if self._service.settings.api.api_key is None:
+        if credentialless_is_owner(self._service.settings):
             log.warning(
                 "no api.api_key: no agent session is started (its token would limit nothing)"
             )
-        else:
-            # (No agent is enabled yet, or one is made or enabled while this runs: the watcher
-            # reads them, so a person's change needs no restart.)
-            self._spawn(self._watching())
-            self._spawn(self._woken_by_events())
-            self._spawn(self._pruning())
-            self._spawn(self._checking())
-            self._spawn(self._agent_writes())
+            await self._stop.wait()
+            return
+        # (No agent is enabled yet, or one is made or enabled while this runs: the watcher reads
+        # them, so a person's change needs no restart. Nothing at all without an api key, above.)
+        self._spawn(self._watching())
+        self._spawn(self._woken_by_events())
+        self._spawn(self._pruning())
+        self._spawn(self._checking())
+        self._spawn(self._agent_writes())
         try:
             await self._stop.wait()  # (a loop never ends on its own: it logs and carries on)
         finally:

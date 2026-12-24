@@ -971,7 +971,7 @@ class Orch(AppPlugin[OrchSettings]):
         working at once). The token is given here, once, and kept in udl's secret store, so the
         dispatcher can hand it to the agent's runner.
 
-        Raises NotAllowed while the server has no `api.api_key`: without one every request is
+        Raises NotAllowed on a standalone udl with no `api.api_key`: without one every request is
         the owner's, so a token would limit nothing."""
         found = await self._require_agent(request.agent)
         await self._may_control_agent(found)

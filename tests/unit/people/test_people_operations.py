@@ -10,12 +10,13 @@ memberships, your sessions and personal tokens, through HubOperations.call.
 # System Imports
 import asyncio
 import hashlib
+import logging
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal, overload
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 # Package Imports
 import pytest
@@ -23,19 +24,30 @@ from pydantic import BaseModel
 
 # Local Imports
 from support.clock import FakeClock
+from support.databases import BatchRecordingSQLite
 from support.engine import settings
 from support.orch import orch_registry
+from support.people import BROWSER_ONLY_OPERATIONS
 from udl.config import Settings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
-from udl.errors import AlreadyExists, ConfigError, DoesNotExist, NotAllowed
+from udl.errors import (
+    AlreadyExists,
+    ConfigError,
+    ConfirmationRequired,
+    DatabaseError,
+    DoesNotExist,
+    NotAllowed,
+)
 from udl.hub.config import HubSettings
 from udl.hub.operations import DeleteWorkspaceRequest, HubOperations
 from udl.hub.records import Workspace
 from udl.hub.services import WorkspaceServices
 from udl.people.operations import (
+    AccessNoticeList,
+    AccessNoticesSeen,
     CreateTokenRequest,
     DeleteOAuthClientRequest,
     DisableUserRequest,
@@ -46,12 +58,14 @@ from udl.people.operations import (
     InviteList,
     InviteRevoked,
     InviteUserRequest,
+    ListAccessNoticesRequest,
     ListInvitesRequest,
     ListMySessionsRequest,
     ListOAuthClientsRequest,
     ListOAuthGrantsRequest,
     ListTokensRequest,
     ListUsersRequest,
+    MarkAccessNoticesSeenRequest,
     Me,
     MemberRemoved,
     OAuthClientDeleted,
@@ -80,6 +94,8 @@ from udl.people.operations import (
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import (
     RESET_LIFETIME,
+    AccessNotice,
+    AccessNoticeKind,
     AccessToken,
     Invite,
     Membership,
@@ -96,13 +112,12 @@ from udl.people.records import (
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
 from udl.plugins.apps.orch.records import Project, ProjectMember
-from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 
 
 def plugins() -> PluginRegistry:
     found = orch_registry()
-    found.register(DATABASES, SQLitePlugin)
+    found.register(DATABASES, BatchRecordingSQLite)
     return found
 
 
@@ -164,6 +179,12 @@ class Hub:
     def db(self) -> DBManager:
         assert self.services is not None
         return self.services.hub
+
+    @property
+    def plugin(self) -> BatchRecordingSQLite:
+        found = self.db.database(self.db.primary)
+        assert isinstance(found, BatchRecordingSQLite)
+        return found
 
     async def close(self) -> None:
         if self.services is not None:
@@ -325,6 +346,24 @@ async def call(
 @overload
 async def call(
     hub: Hub,
+    name: Literal["list_access_notices"],
+    request: ListAccessNoticesRequest,
+    who: Principal | None = None,
+) -> AccessNoticeList: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["mark_access_notices_seen"],
+    request: MarkAccessNoticesSeenRequest,
+    who: Principal | None = None,
+) -> AccessNoticesSeen: ...
+
+
+@overload
+async def call(
+    hub: Hub,
     name: Literal["revoke_session"],
     request: RevokeSessionRequest,
     who: Principal | None = None,
@@ -364,9 +403,36 @@ async def call(
 ) -> BaseModel: ...
 
 
+async def _confirmed_session(hub: Hub, who: Principal) -> Principal:
+    """Give a synthetic browser caller a confirmed session, as a real browser has (32.27)."""
+    now = hub.clock.now()
+    session = await hub.db.upsert_record(
+        PersonSession(
+            user=who.name,
+            user_id=who.user_id or uuid4(),
+            token_hash=hashlib.sha256(str(uuid4()).encode()).hexdigest(),
+            expires_at=now + timedelta(hours=12),
+            last_seen_at=now,
+            confirmed_at=now,
+            signed_in_with="password",
+        )
+    )
+    return who.model_copy(update={"credential": str(session.id)})
+
+
 async def call(hub: Hub, name: str, request: BaseModel, who: Principal | None = None) -> BaseModel:
     assert hub.ops is not None
-    with as_who(who or OWNER):
+    caller = who or OWNER
+    from udl.hub.operations import hub_operations
+
+    if (
+        hub_operations()[name].hints.browser_only
+        and caller.kind is PrincipalKind.USER
+        and caller.scopes is None
+        and caller.credential is None
+    ):
+        caller = await _confirmed_session(hub, caller)
+    with as_who(caller):
         return await hub.ops.call(name, request)
 
 
@@ -398,8 +464,8 @@ async def test_a_workspace_admin_manages_users_and_invites_in_their_workspace_on
     with pytest.raises(NotAllowed):
         await call(hub, "get_user", GetUserRequest(user="carol"), alice)
 
-    # (Alice is only a member in b, so managing b is refused.)
-    with pytest.raises(NotAllowed):
+    # (Alice is not a member of b, so b is a workspace she cannot see.)
+    with pytest.raises(DoesNotExist):
         await call(
             hub,
             "invite_user",
@@ -578,17 +644,17 @@ async def test_reset_sign_in_makes_a_one_use_link_that_replaces_the_previous(
 
     # (A personal token or connected program cannot make one; a browser session can.)
     token_who = user_who("root", "a", hub_admin=True, scopes=frozenset({"read"}))
-    with pytest.raises(NotAllowed, match="token"):
+    with pytest.raises(NotAllowed, match="browser"):
         await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), token_who)
     session_who = user_who("root", "a", hub_admin=True)
     assert (
         await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), session_who)
     ).user == "alice"
 
-    # (The operation is not an MCP tool.)
+    # (The operation is done in a browser only, so it is no MCP tool.)
     from udl.hub.operations import hub_operations
 
-    assert hub_operations()["reset_sign_in"].hints.mcp is False
+    assert hub_operations()["reset_sign_in"].hints.browser_only is True
 
 
 async def test_disabling_a_user_deletes_their_open_reset_links(hub: Hub) -> None:
@@ -670,6 +736,109 @@ async def test_hub_admin_operations_need_hub_admin(hub: Hub) -> None:
     assert demoted.hub_admin is False
 
 
+async def test_browser_only_operations_allow_only_a_session_or_the_server_key(hub: Hub) -> None:
+    from udl.core.operations import Caller
+
+    alice = await add_user(hub, "alice", Role.ADMIN, hub_admin=True)
+    await add_user(hub, "bob", Role.MEMBER)
+    session = user_who("alice", "a", user_id=alice.id, hub_admin=True)
+    token_who = user_who(
+        "alice",
+        "a",
+        user_id=alice.id,
+        hub_admin=True,
+        scopes=frozenset({"admin"}),
+        credential="udl_pat_test",
+    )
+    callers: dict[str, tuple[Principal, bool]] = {
+        "session": (session, True),
+        "token_read": (
+            user_who("alice", "a", hub_admin=True, scopes=frozenset({"read"})),
+            False,
+        ),
+        "token_write": (
+            user_who("alice", "a", hub_admin=True, scopes=frozenset({"write"})),
+            False,
+        ),
+        "token_admin": (token_who, False),
+        "mcp_client": (
+            user_who(
+                "alice",
+                "a",
+                hub_admin=True,
+                scopes=frozenset({"read"}),
+                via=Caller.MCP,
+            ),
+            False,
+        ),
+        "agent": (Principal(kind=PrincipalKind.AGENT, name="bot", on_behalf_of=OWNER), False),
+        "chat": (Principal(kind=PrincipalKind.CHAT, name="bot", on_behalf_of=OWNER), False),
+        "device": (Principal(kind=PrincipalKind.DEVICE, name="device", on_behalf_of=OWNER), False),
+        "server_key": (OWNER, True),
+    }
+    names = BROWSER_ONLY_OPERATIONS
+    now = hub.clock.now()
+    unconfirmed = await hub.db.upsert_record(
+        PersonSession(
+            user="alice",
+            user_id=alice.id,
+            token_hash=hashlib.sha256(b"unconfirmed-session").hexdigest(),
+            expires_at=now + timedelta(hours=12),
+            last_seen_at=now,
+            confirmed_at=None,
+            signed_in_with="password",
+        )
+    )
+    unconfirmed_who = session.model_copy(update={"credential": str(unconfirmed.id)})
+    await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=True,
+        )
+    )
+    for name in names:
+        for caller, (who, allowed) in callers.items():
+            if name == "create_token":
+                request: BaseModel = CreateTokenRequest(user="alice", name=f"{caller}-token")
+            elif name == "revoke_token":
+                issued = await AccessTokens(hub.db, clock=hub.clock).issue(
+                    "alice", f"victim-{caller}", scopes=["read"], workspaces=["a"]
+                )
+                request = RevokeTokenRequest(token_id=issued.access_token.id)
+            elif name == "reset_sign_in":
+                request = ResetSignInRequest(user="alice")
+            elif name == "revoke_oauth_grant":
+                grant = await hub.db.upsert_record(
+                    _oauth_grant(alice, "https://app.example/client.json")
+                )
+                request = RevokeOAuthGrantRequest(grant_id=grant.id)
+            elif name == "invite_user":
+                request = InviteUserRequest(
+                    workspace="a", email=f"{caller}-{name}@example.com", role=Role.MEMBER
+                )
+            elif name == "set_hub_admin":
+                request = SetHubAdminRequest(user="bob", hub_admin=False)
+            else:
+                request = EnableUserRequest(user="bob")
+            if caller == "session":
+                with pytest.raises(ConfirmationRequired):
+                    await call(hub, name, request, unconfirmed_who)
+            if allowed and name == "revoke_oauth_grant" and caller == "server_key":
+                with pytest.raises(DoesNotExist):
+                    await call(hub, name, request, who)
+            elif allowed:
+                result = await call(hub, name, request, who)
+                assert result is not None, (name, caller)
+            else:
+                with pytest.raises(NotAllowed) as caught:
+                    await call(hub, name, request, who)
+                assert "browser" in (caught.value.hint or "").lower(), (name, caller, caught.value)
+                assert "/ui/p/" in (caught.value.hint or ""), (name, caller, caught.value)
+
+
 async def test_an_agent_or_chat_is_refused_even_for_its_owner(hub: Hub) -> None:
     await add_user(hub, "alice", Role.OWNER)
     for kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
@@ -704,7 +873,7 @@ async def test_a_person_creates_lists_and_revokes_their_own_tokens(hub: Hub) -> 
     )
     with pytest.raises(NotAllowed):
         await call(hub, "create_token", CreateTokenRequest(name="other"), token_who)
-    with pytest.raises(NotAllowed):
+    with pytest.raises(NotAllowed, match="browser"):
         await call(
             hub,
             "revoke_token",
@@ -719,7 +888,7 @@ async def test_a_person_creates_lists_and_revokes_their_own_tokens(hub: Hub) -> 
         hub,
         "revoke_token",
         RevokeTokenRequest(token_id=issued.access_token.id),
-        user_who("alice", "a", user_id=alice.id, scopes=frozenset({"write"})),
+        who,
     )
     assert revoked.revoked is True
     assert hub.ops is not None
@@ -761,7 +930,7 @@ async def test_only_a_hub_admin_manages_another_users_tokens(hub: Hub) -> None:
             hub,
             "revoke_token",
             RevokeTokenRequest(token_id=issued.access_token.id),
-            user_who("alice", "a", user_id=alice.id, scopes=frozenset({"write"})),
+            user_who("alice", "a", user_id=alice.id),
         )
     revoked = await call(
         hub, "revoke_token", RevokeTokenRequest(token_id=issued.access_token.id), root
@@ -786,9 +955,15 @@ async def test_sessions_list_and_revoke_only_the_callers_own(hub: Hub) -> None:
     bob = await add_user(hub, "bob", Role.MEMBER)
     assert hub.ops is not None
     sessions = PersonSessions(hub.db, clock=hub.clock)
-    first_token = await sessions.sign_in(alice, ip="203.0.113.1", user_agent="Firefox")
-    second_token = await sessions.sign_in(alice, ip="203.0.113.2", user_agent="Chrome")
-    other_token = await sessions.sign_in(bob, ip="203.0.113.3", user_agent="Safari")
+    first_token = await sessions.sign_in(
+        alice, ip="203.0.113.1", user_agent="Firefox", signed_in_with="password"
+    )
+    second_token = await sessions.sign_in(
+        alice, ip="203.0.113.2", user_agent="Chrome", signed_in_with="password"
+    )
+    other_token = await sessions.sign_in(
+        bob, ip="203.0.113.3", user_agent="Safari", signed_in_with="password"
+    )
     first = await sessions.check(first_token, slide=False)
     second = await sessions.check(second_token, slide=False)
     other = await sessions.check(other_token, slide=False)
@@ -894,14 +1069,9 @@ async def test_a_workspace_limited_token_cannot_leave_its_workspaces(hub: Hub) -
             limited,
         )
     assert await AccessTokens(hub.db, clock=hub.clock).verify(bob_token.token) is not None
-    # (Unlimited token can invite into b; limited token can still work in a.)
-    allowed = await call(
-        hub,
-        "invite_user",
-        InviteUserRequest(workspace="a", email="ok@example.com"),
-        limited,
-    )
-    assert allowed.workspace == "a"
+    # (A limited token can still work in a.)
+    allowed = await call(hub, "list_users", ListUsersRequest(workspace="a"), limited)
+    assert [one.handle for one in allowed.users] == ["alice", "bob", "root"]
 
 
 async def test_invite_replaces_an_earlier_invite_and_needs_a_public_url(
@@ -976,7 +1146,7 @@ async def test_disabling_a_user_ends_their_sessions_and_tokens_and_cannot_be_sel
     bob = await add_user(hub, "bob", Role.MEMBER)
     assert hub.ops is not None
     sessions = PersonSessions(hub.db, clock=hub.clock)
-    session_token = await sessions.sign_in(bob)
+    session_token = await sessions.sign_in(bob, signed_in_with="password")
     issued = await AccessTokens(hub.db, clock=hub.clock).issue("bob", "laptop", scopes=["read"])
     root = user_who("alice", "a", hub_admin=True, user_id=alice.id)
     with pytest.raises(NotAllowed):
@@ -1473,3 +1643,475 @@ async def test_invite_stands_can_reuse_a_sender_check_within_one_list(hub: Hub) 
     await hub.db.delete_record(Membership, membership.id)
     assert await hub.ops.invite_stands(invites[0]) is False
     assert await hub.ops.invite_stands(invites[1], cache=cache) is True
+
+
+async def test_each_change_by_an_admin_leaves_a_notice_and_own_changes_leave_none(
+    hub: Hub,
+) -> None:
+    from udl.people.notices import record_access_notice
+
+    alice = await add_user(hub, "alice", Role.OWNER, hub_admin=True)
+    bob = await add_user(hub, "bob")
+    carol = await add_user(hub, "carol", Role.MEMBER)
+    owner = OWNER
+
+    # (member_added)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+        owner,
+    )
+    # (role_changed)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
+        owner,
+    )
+    # (hub_admin_given and hub_admin_taken)
+    await call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), owner)
+    await call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=False), owner)
+    # (sign_in_reset)
+    await call(hub, "reset_sign_in", ResetSignInRequest(user="bob"), owner)
+    # (member_removed)
+    await call(hub, "remove_member", RemoveMemberRequest(workspace="a", user="bob"), owner)
+
+    found = await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert sorted(notice.what for notice in found) == sorted(
+        [
+            AccessNoticeKind.MEMBER_ADDED,
+            AccessNoticeKind.ROLE_CHANGED,
+            AccessNoticeKind.HUB_ADMIN_GIVEN,
+            AccessNoticeKind.HUB_ADMIN_TAKEN,
+            AccessNoticeKind.SIGN_IN_RESET,
+            AccessNoticeKind.MEMBER_REMOVED,
+        ]
+    )
+    assert all(notice.by == "owner" for notice in found)
+    by_kind = {notice.what: notice.workspace for notice in found}
+    assert by_kind[AccessNoticeKind.MEMBER_ADDED] == "a"
+    assert by_kind[AccessNoticeKind.MEMBER_REMOVED] == "a"
+    assert by_kind[AccessNoticeKind.HUB_ADMIN_GIVEN] is None
+    assert by_kind[AccessNoticeKind.SIGN_IN_RESET] is None
+
+    # (passkeys: by an admin is a notice, by the person themselves is none)
+    await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.PASSKEY_ADDED,
+        by=user_who("alice", "a", user_id=alice.id),
+    )
+    assert (
+        await record_access_notice(
+            hub.db,
+            user="bob",
+            user_id=bob.id,
+            what=AccessNoticeKind.PASSKEY_REMOVED,
+            by=user_who("bob", "a", user_id=bob.id),
+        )
+        is None
+    )
+    # (the person changing their own access: no notice)
+    carol_who = user_who("carol", "a", user_id=carol.id)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="carol", role=Role.ADMIN),
+        owner,
+    )
+    assert (
+        await record_access_notice(
+            hub.db,
+            user="carol",
+            user_id=carol.id,
+            what=AccessNoticeKind.ROLE_CHANGED,
+            by=carol_who,
+        )
+        is None
+    )
+    assert carol_who.name == "carol"
+    kinds = [
+        notice.what
+        for notice in await hub.db.list_records(
+            AccessNotice, RecordQuery(where={"user_id": bob.id})
+        )
+    ]
+    assert kinds.count(AccessNoticeKind.PASSKEY_ADDED) == 1
+    assert kinds.count(AccessNoticeKind.PASSKEY_REMOVED) == 0
+
+
+async def test_a_person_changing_their_own_role_leaves_no_notice(hub: Hub) -> None:
+    bob = await add_user(hub, "bob", Role.MEMBER, hub_admin=True)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
+        user_who("bob", "a", hub_admin=True, user_id=bob.id),
+    )
+    assert await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id})) == []
+
+
+async def test_a_change_that_fails_leaves_no_notice(hub: Hub) -> None:
+    await add_user(hub, "bob", Role.OWNER)
+    await add_user(hub, "carol", Role.ADMIN)
+    # (carol is not an owner: changing bob's owner role is refused)
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "set_membership",
+            SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+            user_who("carol", "a"),
+        )
+    # (removing the workspace's only owner is refused)
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "remove_member",
+            RemoveMemberRequest(workspace="a", user="bob"),
+            user_who("carol", "a", hub_admin=True),
+        )
+    assert await hub.db.list_records(AccessNotice, RecordQuery()) == []
+
+
+async def test_another_persons_notices_are_neither_listed_nor_marked(hub: Hub) -> None:
+    from udl.people.notices import mark_access_notices_seen, record_access_notice
+
+    bob = await add_user(hub, "bob")
+    alice = await add_user(hub, "alice", hub_admin=True)
+    await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.MEMBER_ADDED,
+        workspace="a",
+        by=OWNER,
+    )
+    listed = await call(
+        hub,
+        "list_access_notices",
+        ListAccessNoticesRequest(),
+        user_who("alice", "a", user_id=alice.id),
+    )
+    assert listed.notices == []
+    assert listed.unseen == 0
+    marked = await call(
+        hub,
+        "mark_access_notices_seen",
+        MarkAccessNoticesSeenRequest(),
+        user_who("alice", "a", user_id=alice.id),
+    )
+    assert marked.marked == 0
+    bob_notices = await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert len(bob_notices) == 1
+    assert bob_notices[0].seen_at is None
+    assert await mark_access_notices_seen(hub.db, alice.id) == 0
+
+
+async def test_two_changes_at_once_both_leave_notices(hub: Hub) -> None:
+    bob = await add_user(hub, "bob")
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+        OWNER,
+    )
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="b", user="bob", role=Role.MEMBER),
+        OWNER,
+    )
+    found = await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert sorted(notice.workspace or "" for notice in found) == ["a", "b"]
+
+
+async def test_the_unseen_count_goes_when_the_notices_are_seen(hub: Hub) -> None:
+    bob = await add_user(hub, "bob", Role.MEMBER)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
+        OWNER,
+    )
+    bob_who = user_who("bob", "a", user_id=bob.id)
+    listed = await call(hub, "list_access_notices", ListAccessNoticesRequest(), bob_who)
+    assert listed.unseen == 1
+    assert [notice.what for notice in listed.notices] == [AccessNoticeKind.ROLE_CHANGED]
+    assert listed.notices[0].seen is False
+    marked = await call(hub, "mark_access_notices_seen", MarkAccessNoticesSeenRequest(), bob_who)
+    assert marked.marked == 1
+    assert marked.unseen == 0
+    again = await call(hub, "list_access_notices", ListAccessNoticesRequest(), bob_who)
+    assert again.unseen == 0
+    assert again.notices[0].seen is True
+    assert (
+        await call(hub, "mark_access_notices_seen", MarkAccessNoticesSeenRequest(), bob_who)
+    ).marked == 0
+
+
+async def test_listing_notices_keeps_old_ones_for_the_hubs_cleanup(hub: Hub) -> None:
+    from udl.people.notices import list_access_notices, record_access_notice
+
+    bob = await add_user(hub, "bob")
+    notice = await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.MEMBER_ADDED,
+        workspace="a",
+        by=OWNER,
+        at=hub.clock.now(),
+    )
+    assert notice is not None
+    await hub.clock.advance(timedelta(days=366))
+    later = hub.clock.now()
+    assert await list_access_notices(hub.db, bob.id, now=later) == []
+    assert len(await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))) == 1
+    assert hub.services is not None
+    await hub.services.clean_up(now=later)
+    assert await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id})) == []
+
+
+async def test_a_notice_is_in_the_same_write_as_the_change(hub: Hub) -> None:
+    await add_user(hub, "bob")
+    hub.plugin.batches.clear()
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+        OWNER,
+    )
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
+        OWNER,
+    )
+    await call(hub, "reset_sign_in", ResetSignInRequest(user="bob"), OWNER)
+
+    assert len(hub.plugin.batches) == 3
+    for batch, kind in zip(hub.plugin.batches, [Membership, Membership, SignInReset], strict=True):
+        assert any(isinstance(record, kind) for record in batch)
+        assert sum(isinstance(record, AccessNotice) for record in batch) == 1
+
+
+async def test_a_failed_batch_write_leaves_neither_the_change_nor_a_notice(hub: Hub) -> None:
+    await add_user(hub, "bob")
+    hub.plugin.batch_error = lambda records: (
+        RuntimeError("disk full")
+        if any(isinstance(record, AccessNotice) for record in records)
+        else None
+    )
+    with pytest.raises(DatabaseError, match="disk full"):
+        await call(
+            hub,
+            "set_membership",
+            SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+            OWNER,
+        )
+    assert await hub.db.list_records(Membership, RecordQuery(where={"user": "bob"})) == []
+    assert await hub.db.list_records(AccessNotice, RecordQuery()) == []
+    with pytest.raises(DatabaseError, match="disk full"):
+        await call(hub, "reset_sign_in", ResetSignInRequest(user="bob"), OWNER)
+    assert await hub.db.list_records(SignInReset, RecordQuery()) == []
+    assert await hub.db.list_records(AccessNotice, RecordQuery()) == []
+
+
+async def test_a_notice_that_cannot_be_written_does_not_undo_a_removal(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await add_user(hub, "bob")
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+        OWNER,
+    )
+    original = hub.db.upsert_record
+
+    async def fail_notice(record: Record) -> Record:
+        if isinstance(record, AccessNotice):
+            raise RuntimeError("disk full")
+        return await original(record)
+
+    monkeypatch.setattr(hub.db, "upsert_record", fail_notice)
+    with caplog.at_level(logging.ERROR):
+        result = await call(
+            hub, "remove_member", RemoveMemberRequest(workspace="a", user="bob"), OWNER
+        )
+    assert result.removed is True
+    assert await hub.db.list_records(Membership, RecordQuery(where={"user": "bob"})) == []
+    assert "notice" in caplog.text.lower()
+
+
+async def test_setting_hub_admin_keeps_another_field_changed_in_between(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bob = await add_user(hub, "bob")
+    plugin = hub.db.database(hub.db.primary)
+    original_list = plugin.list_records
+    original_upsert = hub.db.upsert_record
+    changed = False
+
+    async def list_then_change(kind: type[Record], query: RecordQuery) -> list[Record]:
+        nonlocal changed
+        found = await original_list(kind, query)
+        if kind is User and not changed and found:
+            changed = True
+            await hub.clock.advance(timedelta(seconds=1))
+            await original_upsert(found[0].model_copy(update={"email": "new@example.com"}))
+        return found
+
+    monkeypatch.setattr(plugin, "list_records", list_then_change)
+    result = await call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER)
+    assert result.hub_admin is True
+    stored = await hub.db.list_records(User, RecordQuery(where={"handle": "bob"}))
+    assert stored[0].hub_admin is True
+    assert stored[0].email == "new@example.com"
+    notices = await original_list(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert [notice.what for notice in notices] == [AccessNoticeKind.HUB_ADMIN_GIVEN]
+
+
+async def test_two_hub_admins_at_once_leave_one_notice(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bob = await add_user(hub, "bob")
+    plugin = hub.db.database(hub.db.primary)
+    original = plugin.swap_record
+    arrived = 0
+    both = asyncio.Event()
+
+    async def swap(old: Record, new: Record) -> bool:
+        nonlocal arrived
+        arrived += 1
+        if arrived >= 2:
+            both.set()
+        await asyncio.wait_for(both.wait(), timeout=2)
+        return await original(old, new)
+
+    monkeypatch.setattr(plugin, "swap_record", swap)
+    results = await asyncio.gather(
+        call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER),
+        call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER),
+    )
+    assert all(result.hub_admin is True for result in results)
+    notices = await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert [notice.what for notice in notices] == [AccessNoticeKind.HUB_ADMIN_GIVEN]
+
+
+async def test_removing_a_member_reads_the_user_before_removal(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bob = await add_user(hub, "bob", Role.MEMBER)
+    plugin = hub.db.database(hub.db.primary)
+    original = plugin.delete_record
+
+    async def delete_and_remove_user(kind: type[Record], record_id: UUID) -> bool:
+        removed = await original(kind, record_id)
+        if removed and kind is Membership:
+            await original(User, bob.id)
+        return removed
+
+    monkeypatch.setattr(plugin, "delete_record", delete_and_remove_user)
+    result = await call(hub, "remove_member", RemoveMemberRequest(workspace="a", user="bob"), OWNER)
+    assert result.removed is True
+    notices = await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert [notice.what for notice in notices] == [AccessNoticeKind.MEMBER_REMOVED]
+
+
+async def test_a_hub_admin_notice_that_cannot_be_written_is_logged_and_keeps_the_change(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await add_user(hub, "bob")
+    original = hub.db.upsert_record
+
+    async def fail_notice(record: Record) -> Record:
+        if isinstance(record, AccessNotice):
+            raise RuntimeError("disk full")
+        return await original(record)
+
+    monkeypatch.setattr(hub.db, "upsert_record", fail_notice)
+    with caplog.at_level(logging.ERROR):
+        result = await call(
+            hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER
+        )
+    assert result.hub_admin is True
+    stored = await hub.db.list_records(User, RecordQuery(where={"handle": "bob"}))
+    assert stored[0].hub_admin is True
+    assert "notice" in caplog.text.lower()
+
+
+async def test_a_notice_names_the_kind_of_a_non_person_caller(hub: Hub) -> None:
+    from udl.people.notices import record_access_notice
+
+    bob = await add_user(hub, "bob")
+    for who, expected in [
+        (Principal(kind=PrincipalKind.AGENT, name="bob"), "agent: bob"),
+        (Principal(kind=PrincipalKind.DEVICE, name="bob"), "device: bob"),
+        (OWNER, "owner"),
+    ]:
+        notice = await record_access_notice(
+            hub.db,
+            user="bob",
+            user_id=bob.id,
+            what=AccessNoticeKind.MEMBER_ADDED,
+            by=who,
+        )
+        assert notice is not None
+        assert notice.by == expected
+    other = Principal(kind=PrincipalKind.USER, name="bob", user_id=uuid4())
+    notice = await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.ROLE_CHANGED,
+        by=other,
+    )
+    assert notice is not None
+    assert notice.by == "bob"
+    same = Principal(kind=PrincipalKind.USER, name="somebody-else", user_id=bob.id)
+    assert (
+        await record_access_notice(
+            hub.db,
+            user="bob",
+            user_id=bob.id,
+            what=AccessNoticeKind.ROLE_CHANGED,
+            by=same,
+        )
+        is None
+    )
+
+
+async def test_marking_seen_counts_a_notice_that_arrived_meanwhile(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import udl.people.notices as notices
+
+    bob = await add_user(hub, "bob", Role.MEMBER)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
+        OWNER,
+    )
+    original = notices.mark_access_notices_seen
+
+    async def mark_and_add(hub_db: DBManager, user_id: UUID, *, now: datetime | None = None) -> int:
+        marked = await original(hub_db, user_id, now=now)
+        await notices.record_access_notice(
+            hub_db,
+            user="bob",
+            user_id=bob.id,
+            what=AccessNoticeKind.ROLE_CHANGED,
+            workspace="a",
+            by=OWNER,
+        )
+        return marked
+
+    monkeypatch.setattr(notices, "mark_access_notices_seen", mark_and_add)
+    bob_who = user_who("bob", "a", user_id=bob.id)
+    marked = await call(hub, "mark_access_notices_seen", MarkAccessNoticesSeenRequest(), bob_who)
+    assert marked.marked == 1
+    assert marked.unseen == 1
