@@ -164,3 +164,12 @@ def test_the_settings_choose_the_limit_and_duration() -> None:
 
     assert until == clock.now() + timedelta(seconds=30)
     assert lockout.is_locked("alice", "203.0.113.1")
+
+
+def test_ipv4_and_its_mapped_form_share_a_count() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+    for _ in range(9):
+        assert lockout.fail("alice", "192.0.2.10") is None
+    assert lockout.fail("alice", "::ffff:192.0.2.10") is not None
+    assert lockout.is_locked("alice", "192.0.2.10")

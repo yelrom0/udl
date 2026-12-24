@@ -8,7 +8,7 @@ import json
 import secrets
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 from urllib.parse import parse_qs, quote, urlsplit
@@ -2680,7 +2680,7 @@ async def test_registered_clients_are_capped_and_evict_the_busiest_address(
 
         quiet = await register("198.51.100.1")
         await clock.advance(timedelta(seconds=1))
-        busy = []
+        busy: list[str] = []
         for _ in range(3):
             busy.append(await register("203.0.113.1"))
             await clock.advance(timedelta(seconds=1))
@@ -2760,3 +2760,132 @@ async def test_granted_clients_do_not_count_toward_the_cap(
             if one.source is OAuthClientSource.REGISTERED
         ]
         assert {one.client_id for one in found} == {*granted, fresh}
+
+
+@pytest.mark.parametrize("kind", ["request", "code", "device"])
+async def test_clients_in_progress_stay_when_the_cap_is_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from udl.people.oauth_server import AuthorizationCode, AuthorizationRequest, DevicePending
+
+    async with hub_client(tmp_path) as (_client, clock, app):
+        server = app.state.oauth_server
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 10)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 5)
+
+        async def register(address: str) -> str:
+            answer = await server.register_client(
+                {"client_name": "x", "redirect_uris": ["https://example.com/cb"]},
+                address=address,
+            )
+            return str(answer["client_id"])
+
+        busy = await register("198.51.100.1")
+        other = await register("198.51.100.2")
+        now = clock.now()
+        if kind == "request":
+            server._requests[uuid4()] = AuthorizationRequest(
+                id=uuid4(),
+                client_id=busy,
+                client_name="x",
+                redirect_uri="https://example.com/cb",
+                state=None,
+                code_challenge="c",
+                resource=server.root_resource(),
+                scopes=(),
+                expires_at=now + timedelta(minutes=5),
+            )
+        elif kind == "code":
+            server._codes["h"] = AuthorizationCode(
+                code_hash="h",
+                client_id=busy,
+                redirect_uri="https://example.com/cb",
+                resource=server.root_resource(),
+                scopes=(),
+                workspace="default",
+                user_id=uuid4(),
+                user_handle="alice",
+                code_challenge="c",
+                expires_at=now + timedelta(minutes=5),
+            )
+        else:
+            server._devices["h"] = DevicePending(
+                device_hash="h",
+                user_code="ABCD",
+                client_id=busy,
+                name="x",
+                scopes=(),
+                expires_at=now + timedelta(minutes=5),
+            )
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 2)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 1)
+        fresh = await register("203.0.113.1")
+        hub = _hub(app)
+        found = [
+            one.client_id
+            for one in await hub.list_records(OAuthClient, RecordQuery())
+            if one.source is OAuthClientSource.REGISTERED
+        ]
+        assert busy in found
+        assert fresh in found
+        assert other not in found
+
+
+def test_a_client_document_redirect_uri_has_the_same_length_limit() -> None:
+    from udl.people.oauth_server import _parse_document  # pyright: ignore[reportPrivateUsage]
+
+    base = "https://example.com/"
+    at_limit = base + "a" * (2048 - len(base))
+    url = "https://example.com/client.json"
+
+    def body(uri: str) -> bytes:
+        return json.dumps(
+            {
+                "client_id": url,
+                "client_name": "doc",
+                "redirect_uris": [uri],
+                "token_endpoint_auth_method": "none",
+            }
+        ).encode()
+
+    headers = {"content-type": "application/json"}
+    now = datetime.now(UTC)
+    good = _parse_document(body(at_limit), url, headers, now)
+    assert at_limit in good.redirect_uris
+    with pytest.raises(OAuthFetchError):
+        _parse_document(body(at_limit + "a"), url, headers, now)
+
+
+async def test_after_a_restart_the_oldest_registered_client_is_evicted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.people.oauth_server import OAuthServer
+
+    async with hub_client(tmp_path) as (_client, clock, app):
+        hub = _hub(app)
+        server = app.state.oauth_server
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 10)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 5)
+
+        async def register(on: OAuthServer, address: str) -> str:
+            answer = await on.register_client(
+                {"client_name": "x", "redirect_uris": ["https://example.com/cb"]},
+                address=address,
+            )
+            return str(answer["client_id"])
+
+        old = await register(server, "198.51.100.1")
+        await clock.advance(timedelta(seconds=1))
+        newer = await register(server, "198.51.100.2")
+        restarted = OAuthServer(hub, app.state.settings, clock=clock)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 2)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 2)
+        fresh = await register(restarted, "203.0.113.1")
+        found = [
+            one.client_id
+            for one in await hub.list_records(OAuthClient, RecordQuery())
+            if one.source is OAuthClientSource.REGISTERED
+        ]
+        assert old not in found
+        assert newer in found
+        assert fresh in found
