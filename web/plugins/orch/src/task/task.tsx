@@ -7,8 +7,8 @@ import { KeyLink } from "../keyLink";
 import { specHeadings } from "../markdown";
 import { durationOf, isQuestionKey } from "../model";
 import { Page, Said } from "../page";
+import { Comments, useCommentSource } from "../parts/comments";
 import { Links } from "../parts/links";
-import { Comments, mentionablesOf } from "../parts/comments";
 import { SpecCard } from "../parts/spec";
 import { wrote } from "../parts/writing";
 import { Contents, entryOf, Section, specEntry } from "../sections";
@@ -25,6 +25,7 @@ import { Keys, PullCard, SessionLine, StateBox } from "./parts";
 export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	const key = params.key ?? "";
 	const { info, estimate, readiness, session, agents, error, refresh } = useTask(ctx, key);
+	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const task = info?.task ?? null;
 	// (Every write names the project: the task's feature says which one it is.)
 	const project = info?.feature?.project ?? "";
@@ -33,7 +34,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	const page = `task/${key}`;
 	const entries: readonly Entry[] = [
 		specEntry(specHeadings(task?.spec ?? "")),
-		entryOf("notes", "Notes"),
+		entryOf("notes", "Comments"),
 		entryOf("state", "State"),
 		entryOf("assignee", "Assignee"),
 		entryOf("needs", "Needs"),
@@ -90,9 +91,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 									});
 									await refresh();
 								}}
-								source={async () =>
-									mentionablesOf(await ctx.call("orch_list_mentionable", { project }))
-								}
+								source={commentSource}
 							/>
 						</div>
 						<div className="flex flex-col gap-4">

@@ -124,6 +124,7 @@ export const operations = {
 	orch_list_actions: { method: "post", path: "/plugins/orch/list_actions" },
 	orch_list_agents: { method: "post", path: "/plugins/orch/list_agents" },
 	orch_list_features: { method: "post", path: "/plugins/orch/list_features" },
+	orch_list_mentionable: { method: "post", path: "/plugins/orch/list_mentionable" },
 	orch_list_projects: { method: "post", path: "/plugins/orch/list_projects" },
 	orch_list_questions: { method: "post", path: "/plugins/orch/list_questions" },
 	orch_list_runners: { method: "post", path: "/plugins/orch/list_runners" },

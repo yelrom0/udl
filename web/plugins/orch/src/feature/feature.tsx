@@ -5,8 +5,8 @@ import { featureCrumbs } from "../crumbs";
 import { useFeature } from "../hooks";
 import { specHeadings } from "../markdown";
 import { Page, Said } from "../page";
+import { Comments, useCommentSource } from "../parts/comments";
 import { Links } from "../parts/links";
-import { Comments, mentionablesOf } from "../parts/comments";
 import { SpecCard } from "../parts/spec";
 import { Contents, entryOf, Section, specEntry } from "../sections";
 import { Tasks } from "./tasks";
@@ -32,6 +32,7 @@ function likely(forecast: string | null): string {
 export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	const key = params.key ?? "";
 	const { info, points, pulls, error, refresh } = useFeature(ctx, key);
+	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const feature = info?.feature ?? null;
 	// (Every write names the project: a feature's own answer says which one it is.)
 	const project = feature?.project ?? "";
@@ -41,7 +42,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	const entries: readonly Entry[] = [
 		specEntry(specHeadings(info?.spec ?? "")),
 		entryOf("tasks", "Tasks"),
-		entryOf("notes", "Notes"),
+		entryOf("notes", "Comments"),
 		entryOf("links", "Links"),
 		entryOf("progress", "Progress"),
 	];
@@ -102,9 +103,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 								});
 								await refresh();
 							}}
-							source={async () =>
-								mentionablesOf(await ctx.call("orch_list_mentionable", { project }))
-							}
+							source={commentSource}
 						/>
 					</div>
 					<div className="flex flex-col gap-4">

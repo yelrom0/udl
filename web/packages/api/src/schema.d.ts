@@ -1609,6 +1609,9 @@ export interface paths {
          * Write a note on a feature or a task (appended: a correction is another note), as
          * @description Write a note on a feature or a task (appended: a correction is another note), as
          *     whoever is calling: an agent's note is the agent's, and a system note is udl's own.
+         *     `reply_to` is another note of the same owner, and `mentions` are model names from
+         *     `list_mentionable` (a mention this person cannot use is refused before the note is
+         *     written).
          */
         post: operations["orch_add_note"];
         delete?: never;
@@ -2390,6 +2393,28 @@ export interface paths {
          * @description A project's features, in their order.
          */
         post: operations["orch_list_features"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/list_mentionable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The models this person can use here, from the installed harnesses and AI providers:
+         * @description The models this person can use here, from the installed harnesses and AI providers:
+         *     each with a short name, where it runs and whether it costs money per use. A name that
+         *     two hosts or providers share is told apart by the host (or provider) in it.
+         */
+        post: operations["orch_list_mentionable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3977,6 +4002,11 @@ export interface components {
              * @description The features it names (each one the answer is written on).
              */
             features?: string[];
+            /**
+             * Notes
+             * @description What was said on it, oldest first (66.1).
+             */
+            notes?: components["schemas"]["NoteInfo"][];
             /** @description The question itself. */
             question: components["schemas"]["Question"];
             /**
@@ -4158,6 +4188,11 @@ export interface components {
              * @description Its key within the project (`A-<n>`).
              */
             key: string;
+            /**
+             * Notes
+             * @description What was said on it, oldest first (66.1).
+             */
+            notes?: components["schemas"]["NoteInfo"][];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
             /**
@@ -4343,6 +4378,11 @@ export interface components {
          */
         AddNoteRequest: {
             /**
+             * Mentions
+             * @description The model names this note asks with `@` (from list_mentionable).
+             */
+            mentions?: string[];
+            /**
              * @description What kind of note it is (not `system`: that is udl's own).
              * @default progress
              */
@@ -4356,6 +4396,11 @@ export interface components {
             owner_kind: components["schemas"]["OwnerKind"];
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+            /**
+             * Reply To
+             * @description The note this one replies to (same task or feature; one level deep).
+             */
+            reply_to?: string | null;
             /**
              * Text
              * @description The note, as markdown.
@@ -8498,6 +8543,13 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
         };
         /**
+         * ListMentionableRequest
+         * @description Which models this person can ask with `@`.
+         */
+        ListMentionableRequest: {
+            project?: components["schemas"]["Name"] | null;
+        };
+        /**
          * ListQuestionsRequest
          * @description Asking which questions are waiting, and of whom (28.1).
          */
@@ -8786,6 +8838,59 @@ export interface components {
             updated_at?: string;
             user: components["schemas"]["UserHandle"];
             workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * Mention
+         * @description A model asked in a comment (66.1): a runner's model on its host, or an AI provider's.
+         */
+        Mention: {
+            /** Host */
+            host?: string | null;
+            /** @default model */
+            kind: components["schemas"]["MentionKind"];
+            /** Model */
+            model: string;
+            /** Provider */
+            provider?: string | null;
+            /** Runner */
+            runner?: string | null;
+        };
+        /**
+         * MentionKind
+         * @description What a mention asks: a model (66.1).
+         * @enum {string}
+         */
+        MentionKind: "model";
+        /**
+         * Mentionable
+         * @description A model this person can use here, as `@` offers it (66.1).
+         */
+        Mentionable: {
+            /**
+             * Costs Money
+             * @default false
+             */
+            costs_money: boolean;
+            /** Host */
+            host?: string | null;
+            /** @default model */
+            kind: components["schemas"]["MentionKind"];
+            /** Model */
+            model: string;
+            /** Name */
+            name: string;
+            /** Provider */
+            provider?: string | null;
+            /** Runner */
+            runner?: string | null;
+        };
+        /**
+         * MentionableList
+         * @description The models this person can use here, each with its short name and where it runs.
+         */
+        MentionableList: {
+            /** Models */
+            models?: components["schemas"]["Mentionable"][];
         };
         /**
          * MergeList
@@ -9227,6 +9332,12 @@ export interface components {
          */
         NoteInfo: {
             /**
+             * Asked By
+             * @description Who asked the mentions, when there are any.
+             * @default
+             */
+            asked_by: string;
+            /**
              * At
              * Format: date-time
              * @description When it was written.
@@ -9238,8 +9349,23 @@ export interface components {
              * @default udl
              */
             author: string;
+            /**
+             * Id
+             * @description The note's id (what a reply names).
+             */
+            id?: string | null;
+            /**
+             * Mentions
+             * @description The models this note asked with `@` (a choice, never searched from the text).
+             */
+            mentions?: components["schemas"]["Mention"][];
             /** @description What kind of note it is. */
             note_kind: components["schemas"]["NoteKind"];
+            /**
+             * Reply To
+             * @description The note this one replies to, when it is a reply (one level deep).
+             */
+            reply_to?: string | null;
             /**
              * Text
              * @description What it says, as markdown.
@@ -23463,6 +23589,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Features"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_list_mentionable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListMentionableRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionableList"];
                 };
             };
             /** @description Bad Request */

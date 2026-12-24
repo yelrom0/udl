@@ -5,6 +5,7 @@ import { messageOf } from "../json";
 import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { QuestionThread } from "../model";
+import { Comments, useCommentSource } from "../parts/comments";
 import { useAnswer } from "./useAnswer";
 
 /** What the thread is given: the question with its thread, and what the page does with it. */
@@ -21,8 +22,9 @@ export interface ThreadProps {
  * it was answered with — with the answer, the follow-ups and the outcome in one place.
  */
 export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps) {
-	const { question, thread, tasks, features } = found;
+	const { question, thread, tasks, features, notes } = found;
 	const { answering, refused, answer } = useAnswer(ctx, project, refresh);
+	const commentSource = useCommentSource(ctx, project);
 	const [typing, setTyping] = useState<string | null>(null);
 	const [typed, setTyped] = useState<string | null>(null);
 	const [replyFailed, setReplyFailed] = useState<string | null>(null);
@@ -243,6 +245,23 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 					</form>
 				</>
 			)}
+
+			<Comments
+				id="notes"
+				item={`question:${project}:${question.key}`}
+				notes={notes}
+				onAdd={async (note) => {
+					await ctx.call("orch_add_note", {
+						owner_kind: "question",
+						owner: question.key,
+						project,
+						...note,
+					});
+					await refresh();
+				}}
+				page="qa"
+				source={commentSource}
+			/>
 
 			<footer className="text-xs opacity-60">
 				<a className="link" href="/ui/p/orch/questions">

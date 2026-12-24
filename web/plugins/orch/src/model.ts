@@ -98,6 +98,7 @@ export interface QuestionThread {
 	readonly thread: readonly Message[];
 	readonly tasks: readonly string[];
 	readonly features: readonly string[];
+	readonly notes: readonly Note[];
 }
 
 /** What only a person can do (28.2). */
@@ -110,6 +111,7 @@ export interface Action {
 	readonly task: string | null;
 	readonly agent: string | null;
 	readonly assignee: string;
+	readonly notes: readonly Note[];
 }
 
 /** What an agent is doing, in a line (28.4's inbox strip). */
@@ -672,6 +674,7 @@ export function questionThreadOf(value: JsonValue | undefined): QuestionThread {
 		thread: asArray(one.thread).map(messageOf),
 		tasks: asArray(one.tasks).map((task) => asText(task)),
 		features: asArray(one.features).map((feature) => asText(feature)),
+		notes: asArray(one.notes).map(noteOf),
 	};
 }
 
@@ -693,6 +696,7 @@ function actionOf(value: JsonValue): Action {
 		task: typeof one.task === "string" ? one.task : null,
 		agent: typeof one.agent === "string" ? one.agent : null,
 		assignee: asText(one.assignee),
+		notes: asArray(one.notes).map(noteOf),
 	};
 }
 
@@ -1365,10 +1369,23 @@ export function boardOf(
 function noteOf(value: JsonValue): Note {
 	const one = asObject(value);
 	return {
+		id: typeof one.id === "string" ? one.id : null,
 		at: asText(one.at),
 		author: asText(one.author),
 		note_kind: asText(one.note_kind),
 		text: asText(one.text),
+		reply_to: typeof one.reply_to === "string" ? one.reply_to : null,
+		mentions: asArray(one.mentions).map((raw) => {
+			const mention = asObject(raw);
+			return {
+				kind: asText(mention.kind, "model"),
+				runner: typeof mention.runner === "string" ? mention.runner : null,
+				provider: typeof mention.provider === "string" ? mention.provider : null,
+				host: typeof mention.host === "string" ? mention.host : null,
+				model: asText(mention.model),
+			};
+		}),
+		asked_by: asText(one.asked_by),
 	};
 }
 

@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { Comments } from "./comments";
+import { Comments, type MentionSource, mentionablesOf } from "./comments";
 
 const NOTES = [
 	{
@@ -20,18 +20,36 @@ const NOTES = [
 	},
 ];
 
+const MODEL = {
+	name: "sonnet",
+	kind: "model",
+	runner: "claude-code",
+	provider: null,
+	host: "local",
+	model: "claude-sonnet",
+	costs_money: false,
+};
+
+function sourceOf(models = [MODEL], keys = ["26.1", "F-1"]): () => Promise<MentionSource> {
+	return vi.fn(async () => ({ models, keys }));
+}
+
 describe("<Comments>", () => {
-	it("draws threads one level deep", () => {
+	it("draws threads one level deep and keeps old notes readable", () => {
 		render(<Comments notes={NOTES} />);
 		const list = screen.getByRole("list", { name: "Comments" });
 		expect(list.textContent).toContain("Reviewed.");
 		expect(list.textContent).toContain("A reply.");
+		const replies = screen.getByRole("list", { name: "Replies" });
+		expect(replies.textContent).toContain("A reply.");
 	});
 
 	it("sends a reply", async () => {
 		const add = vi.fn(async () => {});
 		render(<Comments notes={NOTES} onAdd={add} />);
-		fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[0]!);
+		const reply = screen.getAllByRole("button", { name: "Reply" })[0];
+		if (reply === undefined) throw new Error("no Reply button");
+		fireEvent.click(reply);
 		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
 			target: { value: "Thanks" },
 		});
@@ -53,35 +71,95 @@ describe("<Comments>", () => {
 		);
 	});
 
-	it("offers models on @ and turns a pick into a chip", async () => {
+	it("offers models in a group of their own, then keys, on @", async () => {
+		render(<Comments notes={[]} onAdd={async () => {}} item="task:3" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+		const models = await screen.findByRole("region", { name: "Models" });
+		expect(within(models).getByRole("button", { name: /sonnet/ })).toBeTruthy();
+		const keys = screen.getByRole("region", { name: "Keys" });
+		expect(within(keys).getByRole("button", { name: "@26.1" })).toBeTruthy();
+	});
+
+	it("turns a picked model into a chip and sends only what was picked", async () => {
 		const add = vi.fn(async () => {});
-		const source = vi.fn(async () => [
-			{
-				name: "sonnet",
-				kind: "model",
-				runner: "claude-code",
-				host: "local",
-				model: "sonnet",
-				costs_money: false,
-			},
-		]);
-		render(<Comments notes={[]} onAdd={add} source={source} item="task:2" />);
-		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
-			target: { value: "@so" },
-		});
-		expect(await screen.findByRole("button", { name: /sonnet/ })).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: /sonnet/ }));
+		render(<Comments notes={[]} onAdd={add} item="task:4" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 8 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
 		expect(screen.getByText("@sonnet")).toBeTruthy();
-		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
-			target: { value: "hello" },
-		});
+		fireEvent.change(box, { target: { value: "Ask  please", selectionStart: 11 } });
 		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
 		expect(add).toHaveBeenCalledWith({
 			note_kind: "progress",
-			text: "hello",
+			text: "Ask  please",
 			mentions: ["sonnet"],
 		});
+	});
+
+	it("deleting a chip takes the mention away, and undo brings it back", async () => {
+		const add = vi.fn(async () => {});
+		render(<Comments notes={[]} onAdd={add} item="task:5" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@so", selectionStart: 3 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
 		fireEvent.click(screen.getByRole("button", { name: "Remove @sonnet" }));
 		expect(screen.queryByText("@sonnet")).toBeNull();
+		fireEvent.change(box, { target: { value: "hello", selectionStart: 5 } });
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		expect(add).toHaveBeenCalledWith({ note_kind: "progress", text: "hello" });
+		fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+		expect(screen.getByText("@sonnet")).toBeTruthy();
+	});
+
+	it("@name typed or pasted without picking is plain text and gives no mention", async () => {
+		const add = vi.fn(async () => {});
+		render(<Comments notes={[]} onAdd={add} item="task:6" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@sonnet are you there?", selectionStart: 24 } });
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		expect(add).toHaveBeenCalledWith({
+			note_kind: "progress",
+			text: "@sonnet are you there?",
+		});
+	});
+
+	it("shows keys alone when there is no model to ask", async () => {
+		render(
+			<Comments notes={[]} onAdd={async () => {}} item="task:7" source={sourceOf([], ["26.1"])} />,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+		await screen.findByRole("region", { name: "Keys" });
+		expect(screen.queryByRole("region", { name: "Models" })).toBeNull();
+	});
+
+	it("says when nothing matches @", async () => {
+		render(<Comments notes={[]} onAdd={async () => {}} item="task:8" source={sourceOf([], [])} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@zzz", selectionStart: 4 } });
+		expect(await screen.findByText("Nothing matches @zzz.")).toBeTruthy();
+	});
+
+	it("keeps the text and says why when a picked model went away before sending", async () => {
+		const add = vi.fn(async () => {
+			throw new Error("You cannot mention 'sonnet' here");
+		});
+		render(<Comments notes={[]} onAdd={add} item="task:9" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@so", selectionStart: 3 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		fireEvent.change(box, { target: { value: "still here", selectionStart: 10 } });
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		expect(await screen.findByText("You cannot mention 'sonnet' here")).toBeTruthy();
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "still here");
+	});
+
+	it("reads the mentionable answer as models", () => {
+		const models = mentionablesOf({
+			models: [{ name: "sonnet", kind: "model", runner: "claude-code", host: "local", model: "m" }],
+		});
+		expect(models).toHaveLength(1);
+		expect(models[0]?.name).toBe("sonnet");
 	});
 });

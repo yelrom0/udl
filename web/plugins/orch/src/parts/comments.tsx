@@ -1,11 +1,20 @@
-import { useEffect, useMemo, useState } from "react";
+import type { JsonValue, UIContext } from "@udl/ui-sdk";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { completed, completing, matching } from "../chat/keys";
+import { useKeys } from "../hooks";
 import { asArray, asFlag, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import type { Mentionable, Note } from "../model";
-import type { JsonValue } from "@udl/ui-sdk";
 import { Section } from "../sections";
 
 const KINDS: readonly string[] = ["progress", "decision", "finding", "review"];
+
+/** What `@` offers in the comment box: the models this person can use here, and the keys of
+ * the project's tasks, features and questions (as the chat completes them). */
+export interface MentionSource {
+	readonly models: readonly Mentionable[];
+	readonly keys: readonly string[];
+}
 
 export interface CommentDraft {
 	readonly note_kind: string;
@@ -16,31 +25,14 @@ export interface CommentDraft {
 
 export interface CommentsProps {
 	readonly notes: readonly Note[];
+	/** Add one; given nothing, the list is read-only. */
 	readonly onAdd?: ((note: CommentDraft) => Promise<void>) | undefined;
-	readonly source?: (() => Promise<readonly Mentionable[]>) | undefined;
+	/** What `@` offers, read when the picker first opens. */
+	readonly source?: (() => Promise<MentionSource>) | undefined;
 	readonly id?: string | undefined;
 	readonly page?: string | undefined;
+	/** Which item this box is on: its draft is kept under it until sent. */
 	readonly item?: string | undefined;
-}
-
-function atOf(at: string): string {
-	const when = new Date(at);
-	return Number.isNaN(when.getTime()) ? at : when.toLocaleString();
-}
-
-function draftKey(item: string | undefined): string {
-	return `udl-comments-draft:${item ?? "page"}`;
-}
-
-function loadDraft(item: string | undefined): { text: string; kind: string } | null {
-	if (typeof localStorage === "undefined") return null;
-	const raw = localStorage.getItem(draftKey(item));
-	if (raw === null) return null;
-	try {
-		return JSON.parse(raw) as { text: string; kind: string };
-	} catch {
-		return null;
-	}
 }
 
 /** The answer of `orch_list_mentionable`, read as models for the picker. */
@@ -62,13 +54,53 @@ export function mentionablesOf(value: JsonValue): readonly Mentionable[] {
 	});
 }
 
+/** The source `@` reads on a page of the orch plugin: the models this person can use here, and
+ * the project's tasks, features and questions (as the chat's composer completes them). */
+export function useCommentSource(ctx: UIContext, project: string): () => Promise<MentionSource> {
+	const keys = useKeys(ctx);
+	return useCallback(async () => {
+		const listed = await ctx.call("orch_list_mentionable", { project });
+		return { models: mentionablesOf(listed), keys };
+	}, [ctx, project, keys]);
+}
+
+/** When a note was written, in the reader's own clock. */
+function atOf(at: string): string {
+	const when = new Date(at);
+	return Number.isNaN(when.getTime()) ? at : when.toLocaleString();
+}
+
+function draftKey(item: string | undefined): string {
+	return `udl-comments-draft:${item ?? "page"}`;
+}
+
+function loadDraft(item: string | undefined): { text: string; kind: string } | null {
+	if (typeof localStorage === "undefined") return null;
+	const raw = localStorage.getItem(draftKey(item));
+	if (raw === null) return null;
+	try {
+		return JSON.parse(raw) as { text: string; kind: string };
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The one comment box (66.1): threads one level deep, Reply, the kind, and a composer where `@`
+ * offers the models in a group of their own and then tasks, features and questions as in the
+ * chat (`chat/keys.ts`). A picked model is a chip; removing the chip takes the mention away. A
+ * draft is kept per item in this browser until it is sent. It knows nothing of `orch`'s pages:
+ * `notes`, `onAdd` and a source for `@` are all it is given.
+ */
 export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps) {
 	const [kind, setKind] = useState(() => loadDraft(item)?.kind ?? "progress");
 	const [text, setText] = useState(() => loadDraft(item)?.text ?? "");
+	const [caret, setCaret] = useState(0);
 	const [replyTo, setReplyTo] = useState<string | null>(null);
 	const [mentions, setMentions] = useState<readonly Mentionable[]>([]);
-	const [offered, setOffered] = useState<readonly Mentionable[]>([]);
-	const [query, setQuery] = useState<string | null>(null);
+	const [removed, setRemoved] = useState<Mentionable | null>(null);
+	const [offered, setOffered] = useState<MentionSource | null>(null);
+	const [picking, setPicking] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -79,39 +111,62 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 	}, [item, text, kind]);
 
 	const top = useMemo(() => notes.filter((one) => !one.reply_to), [notes]);
+	const found = completing(text, caret);
+	const asking = picking && found !== null && found.kind === "@" ? found : null;
 
-	const openPicker = async (word: string): Promise<void> => {
-		if (source === undefined) return;
-		if (offered.length === 0) {
+	useEffect(() => {
+		if (asking === null || offered !== null || source === undefined) return;
+		let stopped = false;
+		void (async () => {
 			try {
-				setOffered(await source());
+				const read = await source();
+				if (!stopped) setOffered(read);
 			} catch (failure) {
-				setError(messageOf(failure));
-				return;
+				if (!stopped) setError(messageOf(failure));
 			}
-		}
-		setQuery(word);
-	};
+		})();
+		return () => {
+			stopped = true;
+		};
+	}, [asking, offered, source]);
 
-	const change = (value: string): void => {
+	const modelNames = useMemo(() => (offered?.models ?? []).map((one) => one.name), [offered]);
+	const shownModels = useMemo(() => {
+		if (asking === null || offered === null) return [];
+		const names = new Set(matching(asking.token, modelNames));
+		return offered.models.filter((one) => names.has(one.name));
+	}, [asking, offered, modelNames]);
+	const shownKeys = useMemo(() => {
+		if (asking === null || offered === null) return [];
+		return matching(asking.token, offered.keys);
+	}, [asking, offered]);
+
+	const change = (value: string, next: number): void => {
 		setText(value);
-		const match = /(?:^|\s)@([\w.-]*)$/.exec(value);
-		if (match !== null) void openPicker(match[1] ?? "");
-		else setQuery(null);
+		setCaret(next);
+		setPicking(true);
 	};
 
-	const choices = useMemo(() => {
-		if (query === null) return [];
-		const q = query.toLowerCase();
-		return offered.filter((one) => one.name.toLowerCase().includes(q));
-	}, [offered, query]);
-
-	const pick = (one: Mentionable): void => {
+	const pickModel = (one: Mentionable): void => {
+		if (asking === null) return;
 		setMentions((old) => (old.some((m) => m.name === one.name) ? old : [...old, one]));
-		setText((old) =>
-			old.replace(/(?:^|\s)@([\w.-]*)$/, (whole) => (whole.startsWith(" ") ? " " : "")),
-		);
-		setQuery(null);
+		const after = text.slice(caret);
+		setText(`${text.slice(0, asking.at)}${after}`);
+		setCaret(asking.at);
+		setPicking(false);
+		setRemoved(null);
+	};
+
+	const pickKey = (key: string): void => {
+		const done = completed(text, caret, `@${key}`);
+		setText(done.text);
+		setCaret(done.caret);
+		setPicking(false);
+	};
+
+	const dropMention = (one: Mentionable): void => {
+		setMentions((old) => old.filter((m) => m.name !== one.name));
+		setRemoved(one);
 	};
 
 	const add = async (): Promise<void> => {
@@ -127,6 +182,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 			setText("");
 			setReplyTo(null);
 			setMentions([]);
+			setRemoved(null);
 			setError(null);
 			if (typeof localStorage !== "undefined") localStorage.removeItem(draftKey(item));
 		} catch (failure) {
@@ -209,45 +265,103 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 							))}
 						</select>
 					</label>
-					{mentions.length > 0 && (
-						<div className="flex flex-wrap gap-1">
-							{mentions.map((one) => (
-								<span className="badge badge-outline gap-1" key={one.name}>
-									@{one.name}
-									<button
-										aria-label={`Remove @${one.name}`}
-										onClick={() => setMentions((old) => old.filter((m) => m.name !== one.name))}
-										type="button"
-									>
-										×
-									</button>
-								</span>
-							))}
-						</div>
-					)}
-					<textarea
-						aria-label="Comment"
-						className="textarea textarea-bordered min-h-20"
-						onChange={(event) => change(event.target.value)}
-						placeholder="Write a comment, or @ a model"
-						value={text}
-					/>
-					{query !== null && choices.length > 0 && (
-						<ul
-							aria-label="Models"
-							className="menu menu-xs rounded-box border border-base-content/20 p-1"
-						>
-							{choices.map((one) => (
-								<li key={one.name}>
-									<button onClick={() => pick(one)} type="button">
-										{one.name}{" "}
-										<span className="opacity-60">{one.host ?? one.provider ?? one.runner}</span>
-										{one.costs_money && <span className="badge badge-warning badge-xs">paid</span>}
-									</button>
-								</li>
-							))}
-						</ul>
-					)}
+					<div className="rounded-lg border border-base-content/20 p-2">
+						{mentions.length > 0 && (
+							<div className="mb-1 flex flex-wrap gap-1">
+								{mentions.map((one) => (
+									<span className="badge badge-outline gap-1" key={one.name}>
+										@{one.name}
+										<button
+											aria-label={`Remove @${one.name}`}
+											onClick={() => dropMention(one)}
+											type="button"
+										>
+											×
+										</button>
+									</span>
+								))}
+							</div>
+						)}
+						{removed !== null && (
+							<button
+								className="btn btn-ghost btn-xs"
+								onClick={() => {
+									setMentions((old) => [...old, removed]);
+									setRemoved(null);
+								}}
+								type="button"
+							>
+								Undo
+							</button>
+						)}
+						<textarea
+							aria-label="Comment"
+							className="textarea textarea-ghost w-full"
+							onChange={(event) => {
+								change(
+									event.target.value,
+									event.target.selectionStart ?? event.target.value.length,
+								);
+							}}
+							onKeyDown={(event) => {
+								if (event.key === "Escape") setPicking(false);
+							}}
+							onSelect={(event) => {
+								setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+							}}
+							placeholder="Write a comment, or @ a model, task, feature or question"
+							value={text}
+						/>
+					</div>
+					{asking !== null &&
+						offered !== null &&
+						(shownModels.length > 0 || shownKeys.length > 0) && (
+							<section
+								aria-label="Completions"
+								className="flex flex-col gap-1 rounded-box border border-base-content/20 p-1 text-xs"
+							>
+								{shownModels.length > 0 && (
+									<section aria-label="Models">
+										<p className="font-semibold opacity-60">Models</p>
+										{shownModels.map((one) => (
+											<button
+												className="btn btn-ghost btn-xs justify-start"
+												key={`m-${one.name}`}
+												onClick={() => pickModel(one)}
+												type="button"
+											>
+												{one.name}{" "}
+												<span className="opacity-60">{one.host ?? one.provider ?? one.runner}</span>
+												{one.costs_money && (
+													<span className="badge badge-warning badge-xs">paid</span>
+												)}
+											</button>
+										))}
+									</section>
+								)}
+								{shownKeys.length > 0 && (
+									<section aria-label="Keys">
+										<p className="font-semibold opacity-60">Tasks, features and questions</p>
+										{shownKeys.slice(0, 20).map((key) => (
+											<button
+												className="btn btn-ghost btn-xs justify-start"
+												key={`k-${key}`}
+												onClick={() => pickKey(key)}
+												type="button"
+											>
+												@{key}
+											</button>
+										))}
+									</section>
+								)}
+							</section>
+						)}
+					{asking !== null &&
+						offered !== null &&
+						shownModels.length === 0 &&
+						shownKeys.length === 0 && (
+							<p className="text-xs opacity-70">Nothing matches @{asking.token}.</p>
+						)}
 					<button
 						className="btn btn-xs btn-outline self-start"
 						disabled={busy || text.trim() === ""}
