@@ -38,10 +38,14 @@ async def succeeded(lockout: Lockout, user: str, client: str, *, known: bool = T
 def test_hub_auth_defaults_and_parsing() -> None:
     defaults = HubSettings().auth
     assert defaults.max_failures == 10
+    assert defaults.max_address_failures == 100
     assert defaults.lockout == timedelta(minutes=15)
 
-    custom = HubSettings.model_validate({"auth": {"max_failures": 3, "lockout": "5m"}}).auth
+    custom = HubSettings.model_validate(
+        {"auth": {"max_failures": 3, "max_address_failures": 40, "lockout": "5m"}}
+    ).auth
     assert custom.max_failures == 3
+    assert custom.max_address_failures == 40
     assert custom.lockout == timedelta(minutes=5)
 
 
@@ -68,7 +72,10 @@ async def test_ten_failures_in_fifteen_minutes_lock_the_account_for_fifteen_minu
 
 async def test_failures_are_counted_per_user_and_per_client_address() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings().auth, clock)
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 10}}).auth,
+        clock,
+    )
 
     for index in range(10):
         await failed(lockout, "alice", f"203.0.113.{index}")
@@ -97,7 +104,10 @@ async def test_failures_older_than_the_lockout_window_fall_off() -> None:
 
 async def test_a_successful_sign_in_clears_only_the_users_failures() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings().auth, clock)
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 10}}).auth,
+        clock,
+    )
 
     for _ in range(9):
         await failed(lockout, "alice", "203.0.113.1")
@@ -130,7 +140,10 @@ async def test_a_successful_sign_in_does_not_clear_an_active_lock() -> None:
 
 async def test_an_unknown_name_is_counted_like_a_known_one() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings().auth, clock)
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 10}}).auth,
+        clock,
+    )
 
     for _ in range(10):
         await failed(lockout, "ghost", "203.0.113.1", known=False)
@@ -160,7 +173,10 @@ async def test_expired_failures_for_untouched_names_and_addresses_are_dropped() 
 
 async def test_ipv6_addresses_are_counted_by_their_64() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings().auth, clock)
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 10}}).auth,
+        clock,
+    )
 
     for index in range(10):
         await failed(lockout, f"user{index}", f"2001:db8:1:2::{index + 1}")
@@ -349,8 +365,184 @@ async def test_an_expired_name_pushed_out_of_the_cap_takes_nothing_else_with_it(
 
 async def test_ipv4_and_its_mapped_form_share_a_count() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings().auth, clock)
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 10}}).auth,
+        clock,
+    )
     for _ in range(9):
         assert await failed(lockout, "alice", "192.0.2.10") is None
     assert await failed(lockout, "alice", "::ffff:192.0.2.10") is not None
     assert lockout.is_locked("alice", "192.0.2.10")
+
+
+async def test_an_account_locks_at_its_own_limit_from_different_addresses() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+
+    for index in range(9):
+        assert await failed(lockout, "alice", f"203.0.113.{index + 1}") is None
+    until = await failed(lockout, "alice", "203.0.113.200")
+    assert until is not None
+    assert lockout.is_locked("alice", "203.0.113.201")
+    assert not lockout.is_locked("bob", "203.0.113.1")
+
+
+async def test_an_address_locks_at_its_own_limit_and_accounts_stay_open() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+
+    for index in range(99):
+        assert await failed(lockout, f"user{index}", "192.0.2.1") is None
+    until = await failed(lockout, "one-more", "192.0.2.1")
+    assert until is not None
+    assert lockout.is_locked("someone-else", "192.0.2.1")
+    assert not lockout.is_locked("alice", "198.51.100.1")
+
+
+async def test_an_account_and_an_address_lock_at_their_own_limits() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+    for index in range(10):
+        await failed(lockout, "alice", f"203.0.113.{index + 1}")
+    assert lockout.is_locked("alice", "198.51.100.1")
+    assert not lockout.is_locked("bob", "198.51.100.1")
+
+    for index in range(99):
+        await failed(lockout, f"other{index}", "192.0.2.5")
+    assert not lockout.is_locked("someone-else", "192.0.2.5")
+    assert await failed(lockout, "other-99", "192.0.2.5") is not None
+    assert lockout.is_locked("someone-else", "192.0.2.5")
+
+
+async def test_the_address_limit_comes_from_the_settings() -> None:
+    clock = FakeClock()
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 2}}).auth,
+        clock,
+    )
+    await failed(lockout, "alice", "203.0.113.1")
+    assert await failed(lockout, "bob", "203.0.113.1") is not None
+    assert lockout.is_locked("carol", "203.0.113.1")
+    assert not lockout.is_locked("alice", "203.0.113.2")
+
+
+async def test_locks_lists_only_locked_known_accounts_and_addresses_with_their_ends() -> None:
+    clock = FakeClock()
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 2, "max_address_failures": 2}}).auth,
+        clock,
+    )
+    for index in range(2):
+        await failed(lockout, "alice", f"203.0.113.{index + 1}")
+    await failed(lockout, "ghost", "203.0.113.9", known=False)
+    await failed(lockout, "ghost", "203.0.113.10", known=False)
+    for index in range(2):
+        await failed(lockout, f"other{index}", "192.0.2.1")
+
+    locks = lockout.locks()
+    assert [(one.user, one.until) for one in locks.accounts] == [
+        ("alice", clock.now() + timedelta(minutes=15))
+    ]
+    assert [(one.address, one.until) for one in locks.addresses] == [
+        ("192.0.2.1", clock.now() + timedelta(minutes=15))
+    ]
+
+    await clock.advance(timedelta(minutes=15))
+    assert lockout.locks().accounts == []
+    assert lockout.locks().addresses == []
+
+
+async def test_reset_of_an_account_clears_its_failures_and_lock_and_leaves_the_address() -> None:
+    clock = FakeClock()
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 2, "max_address_failures": 2}}).auth,
+        clock,
+    )
+    for index in range(2):
+        await failed(lockout, "alice", f"203.0.113.{index + 1}")
+    # the second address is now locked (two failures) while alice's account is locked too
+    for index in range(2):
+        await failed(lockout, f"other{index}", "192.0.2.1")
+    assert lockout.is_locked("alice", "203.0.113.1")
+
+    lockout.reset_user("alice")
+    assert not lockout.is_locked("alice", "203.0.113.1")
+    # the address is still locked for someone else
+    assert lockout.is_locked("someone-else", "192.0.2.1")
+    assert [one.user for one in lockout.locks().accounts] == []
+
+
+async def test_reset_of_an_address_clears_its_failures_and_lock_and_leaves_the_account() -> None:
+    clock = FakeClock()
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 2, "max_address_failures": 2}}).auth,
+        clock,
+    )
+    for index in range(2):
+        await failed(lockout, "alice", f"203.0.113.{index + 1}")
+    await failed(lockout, "bob", "192.0.2.1")
+    await failed(lockout, "carol", "192.0.2.1")
+    assert lockout.is_locked("alice", "203.0.113.1")
+    assert lockout.is_locked("bob", "192.0.2.1")
+
+    lockout.reset_address("192.0.2.1")
+    assert not lockout.is_locked("bob", "192.0.2.1")
+    assert lockout.is_locked("alice", "198.51.100.1")
+    assert [one.address for one in lockout.locks().addresses] == []
+
+
+async def test_reset_of_an_account_clears_its_failures_below_the_lock() -> None:
+    clock = FakeClock()
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 3, "max_address_failures": 10}}).auth,
+        clock,
+    )
+    await failed(lockout, "alice", "203.0.113.1")
+    await failed(lockout, "alice", "203.0.113.2")
+    lockout.reset_user("alice")
+    await failed(lockout, "alice", "203.0.113.3")
+    assert await failed(lockout, "alice", "203.0.113.4") is None
+    assert await failed(lockout, "alice", "203.0.113.5") is not None
+
+
+async def test_reset_holds_for_attempts_in_progress_and_never_goes_below_zero() -> None:
+    clock = FakeClock()
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 2, "max_address_failures": 10}}).auth,
+        clock,
+    )
+    first = lockout.attempt("alice", "203.0.113.1")
+    second = lockout.attempt("alice", "203.0.113.1")
+    await first.__aenter__()
+    await second.__aenter__()
+
+    lockout.reset_user("alice")
+    assert vars(lockout)["_in_progress"].get(("user", "alice"), 0) == 0
+
+    third = lockout.attempt("alice", "203.0.113.1")
+    await third.__aenter__()
+    # the old attempts ending do not take the new attempt's place or go below zero
+    first.succeeded()
+    second.succeeded()
+    assert vars(lockout)["_in_progress"][("user", "alice")] == 1
+    third.failed()
+    assert vars(lockout)["_in_progress"] == {}
+    assert not lockout.is_locked("alice", "203.0.113.1")
+
+
+async def test_reset_of_an_address_holds_for_attempts_in_progress() -> None:
+    clock = FakeClock()
+    lockout = Lockout(
+        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 2}}).auth,
+        clock,
+    )
+    first = lockout.attempt("alice", "203.0.113.1")
+    await first.__aenter__()
+    lockout.reset_address("203.0.113.1")
+    assert vars(lockout)["_in_progress"].get(("client", "203.0.113.1"), 0) == 0
+    second = lockout.attempt("bob", "203.0.113.1")
+    await second.__aenter__()
+    first.succeeded()
+    assert vars(lockout)["_in_progress"][("client", "203.0.113.1")] == 1
+    second.succeeded()
+    assert vars(lockout)["_in_progress"] == {}
