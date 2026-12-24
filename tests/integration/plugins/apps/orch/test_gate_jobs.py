@@ -1789,28 +1789,6 @@ async def test_a_guest_and_a_reader_cannot_run_a_test(
         current_principal.reset(token)
 
 
-async def test_the_reaper_reports_a_test_udl_did_not_start_without_ending_it(
-    service: UDLService, worktree: Path, as_agent: None
-) -> None:
-    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
-    process = await asyncio.create_subprocess_exec("sleep", "60", cwd=worktree)
-    try:
-        await asyncio.sleep(0.2)
-        now = datetime.now(UTC) + timedelta(minutes=2)
-        found = await reaper.unstarted(service, AppRecords(service.db), now)
-        assert [one.pid for one in found] == [process.pid]
-        assert found[0].command == "sleep 60"
-        assert found[0].task == "F-1.1"
-        assert found[0].age > timedelta(minutes=2)
-        assert found[0].memory > 0
-        assert f"pid {process.pid}" in found[0].describe()
-        assert "left alone" in found[0].describe()
-        assert process.returncode is None
-    finally:
-        process.kill()
-        await process.wait()
-
-
 async def test_a_gate_that_prints_failure_words_is_failed_not_missing(
     service: UDLService, worktree: Path, home: Path, as_agent: None
 ) -> None:

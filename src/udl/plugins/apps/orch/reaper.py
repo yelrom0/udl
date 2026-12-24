@@ -10,11 +10,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Final, Literal, Protocol
 from uuid import UUID
 
@@ -30,7 +28,6 @@ if TYPE_CHECKING:
     from udl.core.service import UDLService
     from udl.plugins.apps.base import AppRecords
     from udl.plugins.apps.orch.gate_jobs import GateJobs
-    from udl.plugins.apps.orch.records import Task as TaskRecord
 
 
 class SettingsLike(Protocol):
@@ -209,121 +206,6 @@ async def end_run(shell: HostShell, job: JobLike) -> bool:
     return True
 
 
-@dataclass(frozen=True)
-class Unstarted:
-    """A test run udl did not start, in a task's worktree, older than its command's minutes."""
-
-    pid: int
-    age: timedelta
-    memory: int
-    command: str
-    project: str
-    task: str
-
-    def describe(self) -> str:
-        """What the reaper's report says about it (and what a person can look at)."""
-        minutes = int(self.age.total_seconds() // 60)
-        return (
-            f"pid {self.pid} ({self.command}) in {self.project}/{self.task}: "
-            f"age {minutes}m, memory {self.memory // (1024 * 1024)} MiB; "
-            "not started by udl, left alone"
-        )
-
-
-def _proc_age(pid: int, now: datetime, proc: Path) -> timedelta | None:
-    try:
-        stat = (proc / str(pid) / "stat").read_text()
-        btime = next(
-            int(line.split()[1])
-            for line in (proc / "stat").read_text().splitlines()
-            if line.startswith("btime ")
-        )
-        rest = stat[stat.rfind(")") + 2 :].split()
-        started = btime + int(rest[19]) / os.sysconf("SC_CLK_TCK")
-        return now - datetime.fromtimestamp(started, UTC)
-    except OSError, ValueError, IndexError, StopIteration:
-        return None
-
-
-def _proc_memory(pid: int, proc: Path) -> int:
-    try:
-        for line in (proc / str(pid) / "status").read_text().splitlines():
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1]) * 1024
-    except OSError, ValueError, IndexError:
-        return 0
-    return 0
-
-
-async def unstarted(
-    service: UDLService, records: AppRecords, now: datetime, proc: Path = Path("/proc")
-) -> list[Unstarted]:
-    """Find tests udl did not start: processes in a task's worktree running one of the repo's
-    tests, older than that test's minutes. Only looks; never sends a signal."""
-    from udl.plugins.apps.orch import records as stored
-
-    tasks = stored.TaskRecords(records)
-    repos = stored.RepoRecords(records)
-    projects = stored.ProjectRecords(records)
-    found: list[Unstarted] = []
-    known: list[tuple[stored.Task, list[tuple[list[str], int]]]] = []
-    for project in await projects.projects():
-        repo = (await repos.repos(project.name) or [None])[0]
-        if repo is None or not repo.tests:
-            continue
-        commands = [(cmd.argv, cmd.minutes) for cmd in repo.tests.values() if cmd.argv]
-        for task in await tasks.tasks(project.name):
-            if task.worktree:
-                known.append((task, commands))
-    if not known:
-        return found
-    return await asyncio.to_thread(_scan, known, now, proc)
-
-
-def _scan(
-    known: list[tuple[TaskRecord, list[tuple[list[str], int]]]],
-    now: datetime,
-    proc: Path,
-) -> list[Unstarted]:
-    found: list[Unstarted] = []
-    for entry in proc.iterdir():
-        if not entry.name.isdigit():
-            continue
-        pid = int(entry.name)
-        try:
-            argv = (entry / "cmdline").read_bytes().decode(errors="replace").split("\0")
-            argv = [part for part in argv if part]
-            cwd = str((entry / "cwd").readlink())
-        except OSError:
-            continue
-        if not argv:
-            continue
-        age = _proc_age(pid, now, proc)
-        if age is None:
-            continue
-        for task, commands in known:
-            worktree = task.worktree or ""
-            if cwd != worktree and not cwd.startswith(worktree + os.sep):
-                continue
-            for command, minutes in commands:
-                if argv[: len(command)] != command:
-                    continue
-                if age > timedelta(minutes=minutes):
-                    found.append(
-                        Unstarted(
-                            pid=pid,
-                            age=age,
-                            memory=_proc_memory(pid, proc),
-                            command=" ".join(command),
-                            project=task.project,
-                            task=task.key,
-                        )
-                    )
-                break
-    return found
-    return found
-
-
 class Reaper:
     """Ends running gate and test jobs that are due (63.7): time, quiet, left, task or memory.
 
@@ -368,13 +250,6 @@ class Reaper:
                 await end_run(shell, job)
             except Exception:
                 log.warning("ending orphaned unit of job %s", job.id, exc_info=True)
-
-    async def report_unstarted(self) -> list[Unstarted]:
-        """Report tests udl did not start, without ending any."""
-        found = await unstarted(self._service, self._records, self._clock.now())
-        for one in found:
-            log.warning("%s", one.describe())
-        return found
 
     async def run(self, stop: asyncio.Event) -> None:
         """Check running jobs once a minute until `stop` is set."""
