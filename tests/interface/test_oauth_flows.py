@@ -31,7 +31,7 @@ from udl.config import APISettings, WebSettings
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
-from udl.hub.records import Workspace
+from udl.hub.records import Workspace, WorkspaceStatus
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
 from udl.people.oauth_server import OAuthClientError, OAuthError, OAuthFetchError, OAuthServer
@@ -989,6 +989,80 @@ async def test_device_grant_gives_a_personal_token_and_polls(tmp_path: Path) -> 
         )
         assert again.status_code == 400
         assert again.json()["error"] == "expired_token"
+
+
+async def test_a_device_approval_for_a_workspace_deleted_elsewhere_is_refused(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "alice")
+        started = await client.post(
+            "/oauth/device_authorization",
+            data={"client_id": "udl-cli", "scope": "read", "name": "laptop"},
+        )
+        assert started.status_code == 200, started.text
+        body = started.json()
+        cookie = await _cookie_for(app, user)
+        approved = await client.post(
+            "/auth/oauth/device",
+            params={"user_code": body["user_code"]},
+            json={"allow": True, "workspace": "acme", "scopes": ["read"]},
+            headers=_page_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        # (Another process deletes the workspace and its memberships; this server's memory
+        # still holds the approved device.)
+        for membership in await hub.list_records(
+            Membership, RecordQuery(where={"workspace": "acme"})
+        ):
+            await hub.delete_record(Membership, membership.id)
+        for workspace in await hub.list_records(Workspace, RecordQuery(where={"name": "acme"})):
+            await hub.delete_record(Workspace, workspace.id)
+        polled = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "device_code": body["device_code"],
+                "client_id": "udl-cli",
+            },
+        )
+        assert polled.status_code == 400, polled.text
+        assert polled.json()["error"] == "access_denied"
+        assert await hub.list_records(AccessToken, RecordQuery()) == []
+
+
+async def test_a_device_approval_for_a_suspended_workspace_is_refused(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "alice")
+        started = await client.post(
+            "/oauth/device_authorization",
+            data={"client_id": "udl-cli", "scope": "read", "name": "laptop"},
+        )
+        assert started.status_code == 200, started.text
+        body = started.json()
+        cookie = await _cookie_for(app, user)
+        approved = await client.post(
+            "/auth/oauth/device",
+            params={"user_code": body["user_code"]},
+            json={"allow": True, "workspace": "acme", "scopes": ["read"]},
+            headers=_page_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        [workspace] = await hub.list_records(Workspace, RecordQuery(where={"name": "acme"}))
+        await hub.upsert_record(workspace.model_copy(update={"status": WorkspaceStatus.SUSPENDED}))
+        polled = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "device_code": body["device_code"],
+                "client_id": "udl-cli",
+            },
+        )
+        assert polled.status_code == 400, polled.text
+        assert polled.json()["error"] == "access_denied"
+        assert await hub.list_records(AccessToken, RecordQuery()) == []
 
 
 async def test_a_member_connects_a_client_with_only_the_read_scope(tmp_path: Path) -> None:
