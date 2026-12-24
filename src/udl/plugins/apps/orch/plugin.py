@@ -48,6 +48,7 @@ from udl.errors import (
 )
 from udl.hosts import LOCAL, Host
 from udl.people import principals
+from udl.people.grants import ResourceFilter, readable_for
 from udl.people.permissions import project_statements
 from udl.people.policy import ANYWHERE, WORKSPACE, Statement, evaluate
 from udl.plugins.ai.base import AIProviderConnection, ProviderHealth
@@ -548,7 +549,7 @@ class _Visibility:
 
     def reads(self, project: str) -> bool:
         """Whether the caller may read `project` (`orch.read`)."""
-        return self.full or evaluate(self.statements, "orch.read", f"project:{project}").allowed
+        return self.full or project in self.projects
 
 
 async def _visibility_for(
@@ -572,11 +573,8 @@ async def _visibility_for(
         return _Visibility(True, statements, frozenset())
     if projects is None:
         projects = await stored.ProjectRecords(AppRecords(service.db)).projects()
-    visible = frozenset(
-        one.name
-        for one in projects
-        if evaluate(statements, "orch.read", f"project:{one.name}").allowed
-    )
+    read_filter = ResourceFilter(statements, "orch.read")
+    visible = frozenset(one.name for one in projects if read_filter.may_see(f"project:{one.name}"))
     return _Visibility(False, statements, visible)
 
 
@@ -595,6 +593,7 @@ def _redact_agent_list(
     visible: set[str],
     statements: Sequence[Statement],
     session_projects: dict[str, str],
+    read_filter: ResourceFilter | None = None,
 ) -> list[AgentInfo]:
     """The agents list for a caller without `orch.read` on the workspace: only their projects'
     queues and reports, sessions only where they hold `sessions.read`, and an agent without its
@@ -604,15 +603,20 @@ def _redact_agent_list(
     for one in items:
         session = one.session
         project = session_projects.get(one.agent.name, "")
-        if session is not None and not (
-            project and evaluate(statements, "sessions.read", f"project:{project}").allowed
-        ):
+        sessions_filter = (
+            read_filter
+            if read_filter is not None and read_filter.permission == "sessions.read"
+            else ResourceFilter(statements, "sessions.read")
+        )
+        if session is not None and not (project and sessions_filter.may_see(f"project:{project}")):
             session = None
         projects = (
             [
                 name
                 for name in one.agent.projects
-                if evaluate(statements, "orch.read", f"project:{name}").allowed
+                if (read_filter or ResourceFilter(statements, "orch.read")).may_see(
+                    f"project:{name}"
+                )
             ]
             if one.agent.projects
             else sorted(visible)
@@ -634,11 +638,9 @@ def _redact_agent_list(
                         entry
                         for entry in one.queue
                         if entry.project
-                        and evaluate(
-                            statements,
-                            "orch.read",
-                            f"project:{entry.project}",
-                        ).allowed
+                        and (read_filter or ResourceFilter(statements, "orch.read")).may_see(
+                            f"project:{entry.project}"
+                        )
                     ],
                     "reports": [name for name in one.reports if name in names],
                 }
@@ -693,6 +695,27 @@ def _task_resource_of(task: stored.Task) -> str:
     return f"feature:{task.project}/{task.feature}/{task.key}"
 
 
+def _task_resource_from(project: str, key: str | None) -> str:
+    """A task's resource from its project and key alone (the feature is the key's prefix)."""
+    if not key:
+        return f"project:{project}"
+    feature = key.split(".", 1)[0] if "." in key else project
+    return f"feature:{project}/{feature}/{key}"
+
+
+def _feature_resource_of(project: str, key: str) -> str:
+    return f"feature:{project}/{key}"
+
+
+def _link_resource(link: stored.Link) -> str:
+    """What a link hangs on: its task's, feature's or else its project's resource."""
+    if link.owner_kind == OwnerKind.TASK:
+        return _task_resource_from(link.project, link.owner)
+    if link.owner_kind == OwnerKind.FEATURE:
+        return _feature_resource_of(link.project, link.owner)
+    return f"project:{link.project}"
+
+
 async def _task_resource_for(service: PermissionService, project: object, key: object) -> str:
     """A task's resource (`feature:<project>/<feature>/<task>`), or the project when the task is
     missing (the operation then answers DoesNotExist), or the workspace when no project is known."""
@@ -734,14 +757,6 @@ async def _feature_resource(service: PermissionService, request: BaseModel) -> s
     return await _feature_resource_for(
         service, getattr(request, "project", None), getattr(request, "key", None)
     )
-
-
-async def _list_tasks_resource(service: PermissionService, request: BaseModel) -> str:
-    """A task list filtered by project or feature: the feature when one is named, else project."""
-    feature = getattr(request, "feature", None)
-    if isinstance(feature, str) and feature:
-        return await _feature_resource_for(service, getattr(request, "project", None), feature)
-    return await _project_resource(service, request)
 
 
 async def _set_task_resource(
@@ -789,13 +804,6 @@ async def _question_resource(service: PermissionService, request: BaseModel) -> 
     return await _question_resource_for(
         service, getattr(request, "project", None), getattr(request, "key", None)
     )
-
-
-async def _list_questions_resource(service: PermissionService, request: BaseModel) -> str:
-    task = getattr(request, "task", None)
-    if isinstance(task, str) and task:
-        return await _task_resource_for(service, getattr(request, "project", None), task)
-    return await _project_resource(service, request)
 
 
 async def _ask_resource(service: PermissionService, request: BaseModel) -> str:
@@ -994,6 +1002,21 @@ async def _session_resource(
     return WORKSPACE
 
 
+async def _list_tasks_resource(service: PermissionService, request: BaseModel) -> str:
+    """A task list filtered by project or feature: the feature when one is named, else project."""
+    feature = getattr(request, "feature", None)
+    if isinstance(feature, str) and feature:
+        return await _feature_resource_for(service, getattr(request, "project", None), feature)
+    return await _project_resource(service, request)
+
+
+async def _list_questions_resource(service: PermissionService, request: BaseModel) -> str:
+    task = getattr(request, "task", None)
+    if isinstance(task, str) and task:
+        return await _task_resource_for(service, getattr(request, "project", None), task)
+    return await _project_resource(service, request)
+
+
 async def _filtered_project_resource(service: PermissionService, request: BaseModel) -> str:
     """A list filtered in the query: a named project, or anywhere (its answer is filtered)."""
     project = getattr(request, "project", None)
@@ -1038,7 +1061,6 @@ _PROJECT_OPERATIONS: Final = (
 """Operations with a project field: that project, else orch's only project, else workspace."""
 
 _WORKSPACE_OPERATIONS: Final = (
-    "find_links",
     "chat_start",
     "chat_send",
     "chat_list",
@@ -1072,7 +1094,6 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "set_task": _set_task_resource,
     "block": _field_task_resource,
     "estimate": _field_task_resource,
-    "list_tasks": _list_tasks_resource,
     "get_feature": _feature_resource,
     "set_feature": _feature_resource,
     "promote": _promote_resource,
@@ -1086,7 +1107,6 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "get_question": _question_resource,
     "reply": _question_resource,
     "escalate": _question_resource,
-    "list_questions": _list_questions_resource,
     "ask": _ask_resource,
     "set_action": _set_action_resource,
     "finish_action": _action_by_key_resource,
@@ -1120,11 +1140,18 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     # Sessions: the agent's and the project's.
     "get_session": _session_resource,
     "stop_session": _session_resource,
-    # Lists filtered in the query: allowed anywhere, the answer holds only their projects.
+    # Lists filtered in the query: a named project, else anywhere; the answer holds only what
+    # is readable (57.3).
+    "list_tasks": _list_tasks_resource,
+    "list_questions": _list_questions_resource,
+    "list_features": _filtered_project_resource,
+    "list_actions": _filtered_project_resource,
+    "merge_list": _filtered_project_resource,
     "inbox": _filtered_project_resource,
     "search": _filtered_project_resource,
     "list_agents": _filtered_project_resource,
     "list_projects": _anywhere_resource,
+    "find_links": _anywhere_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
 }
 
@@ -1898,6 +1925,12 @@ class Orch(AppPlugin[OrchSettings]):
         """Every agent, by name, with what it is doing, its queue and its session (the agents
         that work `project`, or the caller's projects; a guest sees only theirs)."""
         service = self._permission_service()
+        read = await self._read_filter()
+        if request.project is not None and not read.may_see(f"project:{request.project}"):
+            raise DoesNotExist(
+                f"There is no project called {request.project!r}",
+                hint="List the projects you may read.",
+            )
         visibility = await _visibility_for(service)
         full = visibility.full
         statements = visibility.statements
@@ -1922,6 +1955,7 @@ class Orch(AppPlugin[OrchSettings]):
                 visible=visible,
                 statements=statements,
                 session_projects=session_projects,
+                read_filter=read,
             )
         return Agents(items=items)
 
@@ -2620,6 +2654,25 @@ class Orch(AppPlugin[OrchSettings]):
             return list(projects)
         return await _visible_projects_for(service, projects)
 
+    async def _read_filter(self, permission: str = "orch.read") -> ResourceFilter:
+        """What the current caller may read for `permission` (57.3): the filter every list uses
+        before it pages or counts anything."""
+        service = self.service
+        if service is None:
+            return ResourceFilter((), permission, unrestricted=True)
+        return await readable_for(service, permission)
+
+    async def _project_for_read(self, project: str | None, read: ResourceFilter) -> str:
+        """The project a list is of, or DoesNotExist when the caller may not read it."""
+        if project is None:
+            return await self._project(None)
+        if not read.may_see(f"project:{project}"):
+            raise DoesNotExist(
+                f"There is no project called {project!r}",
+                hint="List the projects you may read.",
+            )
+        return project
+
     def _permission_service(self) -> PermissionService:
         """The service a permission check reads (the plugin's own service)."""
         service = self.service
@@ -2629,7 +2682,12 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def list_projects(self, request: ListProjectsRequest) -> Projects:
         """Every project udl knows, by name (a guest sees only the projects they are in)."""
-        found = await self._visible_projects(await stored.ProjectRecords(self.records).projects())
+        read = await self._read_filter()
+        found = [
+            one
+            for one in await stored.ProjectRecords(self.records).projects()
+            if read.may_see(f"project:{one.name}")
+        ]
         return Projects(projects=[as_shape(Project, one) for one in found])
 
     async def get_project(self, request: GetProjectRequest) -> ProjectInfo:
@@ -2778,9 +2836,18 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def list_features(self, request: ListFeaturesRequest) -> Features:
         """A project's features, in their order."""
-        project = await self._project(request.project)
-        found = await stored.FeatureRecords(self.records).features(project)
-        tasks = await stored.TaskRecords(self.records).tasks(project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
+        found = [
+            one
+            for one in await stored.FeatureRecords(self.records).features(project)
+            if read.may_see(_feature_resource_of(project, one.key))
+        ]
+        tasks = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(project)
+            if read.allows(_task_resource_of(one))
+        ]
         return Features(
             project=project,
             features=[as_shape(Feature, one) for one in found],
@@ -2789,9 +2856,19 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def get_feature(self, request: GetFeatureRequest) -> FeatureInfo:
         """A feature, with its tasks, its links and its notes."""
-        project = await self._project(request.project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
+        if not read.may_see(_feature_resource_of(project, request.key)):
+            raise DoesNotExist(
+                f"There is no feature {request.key!r} in {project!r}",
+                hint="List the project's features to see its keys.",
+            )
         found = await self._require_feature(project, request.key)
-        tasks = await stored.TaskRecords(self.records).tasks(project, feature=found.key)
+        tasks = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(project, feature=found.key)
+            if read.allows(_task_resource_of(one))
+        ]
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.FEATURE, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.FEATURE, found.id)
         return FeatureInfo(
@@ -2836,10 +2913,22 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def list_tasks(self, request: ListTasksRequest) -> Tasks:
         """A project's tasks, by key, narrowed by feature, state, assignee and text."""
-        project = await self._project(request.project)
-        found = await stored.TaskRecords(self.records).tasks(
-            project, feature=request.feature, state=request.state, assignee=request.assignee
-        )
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
+        if request.feature is not None and not read.may_see(
+            _feature_resource_of(project, request.feature)
+        ):
+            raise DoesNotExist(
+                f"There is no feature {request.feature!r} in {project!r}",
+                hint="List the project's features to see its keys.",
+            )
+        found = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(
+                project, feature=request.feature, state=request.state, assignee=request.assignee
+            )
+            if read.allows(_task_resource_of(one))
+        ]
         if request.tag is not None:
             found = [task for task in found if request.tag in task.tags]
         if request.text:
@@ -2855,12 +2944,17 @@ class Orch(AppPlugin[OrchSettings]):
         """The project's tasks a query finds, newest change first (29.15): a word of its key or
         title (case-insensitive), and every `tag:<name>` term a tag it carries. A query of tags
         alone finds by them; a query of words alone by their key and title."""
-        project = await self._project(request.project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
         if request.query.strip() == "":
             # (Nothing asked finds nothing: an empty query would be every task, which is not a
             # search — the page says how to ask instead.)
             return FoundTasks(project=project, query=request.query, tasks=[])
-        found = await stored.TaskRecords(self.records).tasks(project)
+        found = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(project)
+            if read.allows(_task_resource_of(one))
+        ]
         tags, words = _asked(request.query)
         said = [
             task for task in found if all(tag in task.tags for tag in tags) and _says(task, words)
@@ -3076,7 +3170,12 @@ class Orch(AppPlugin[OrchSettings]):
     async def find_links(self, request: FindLinksRequest) -> Links:
         """What hangs on a URL (the other way round from a task's own links): the tasks a PR
         belongs to, however the URL is written."""
-        found = await LinkRecords(self.records).by_url(request.url)
+        read = await self._read_filter()
+        found = [
+            one
+            for one in await LinkRecords(self.records).by_url(request.url)
+            if read.allows(_link_resource(one))
+        ]
         return Links(url=canonical(request.url), links=[as_shape(Link, one) for one in found])
 
     async def import_plan(self, request: ImportPlanRequest) -> ImportReport:
@@ -3524,13 +3623,18 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def list_actions(self, request: ListActionsRequest) -> Actions:
         """What is to be done, in the order it is due: now, then after, then later."""
-        project = await self._project(request.project)
-        found = await acted.ActionRecords(self.records).actions(
-            project,
-            state=request.state if request.state is not None else ActionState.OPEN,
-            when=request.when,
-            assignee=request.assignee,
-        )
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
+        found = [
+            one
+            for one in await acted.ActionRecords(self.records).actions(
+                project,
+                state=request.state if request.state is not None else ActionState.OPEN,
+                when=request.when,
+                assignee=request.assignee,
+            )
+            if read.allows(_task_resource_from(one.project, one.task or one.after))
+        ]
         return Actions(project=project, actions=[_action(one) for one in found])
 
     async def finish_action(self, request: FinishActionRequest) -> Action:
@@ -3703,10 +3807,15 @@ class Orch(AppPlugin[OrchSettings]):
     async def list_questions(self, request: ListQuestionsRequest) -> Questions:
         """The questions waiting, oldest first, narrowed by state, who they are asked of, and the
         task they were asked in. It reads: nothing changes."""
-        project = await self._project(request.project)
-        found = await stored.QuestionRecords(self.records).questions(
-            project, state=request.state, to=request.to, task=request.task
-        )
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
+        found = [
+            one
+            for one in await stored.QuestionRecords(self.records).questions(
+                project, state=request.state, to=request.to, task=request.task
+            )
+            if read.allows(_task_resource_from(one.project, one.task))
+        ]
         return Questions(project=project, questions=[_question(one) for one in found])
 
     async def get_question(self, request: GetQuestionRequest) -> AQuestion:
@@ -3846,11 +3955,16 @@ class Orch(AppPlugin[OrchSettings]):
         """What there is to merge (28.3): the ready ones in merge order, grouped by repo; the ones
         still coming, with what they wait on; the held ones; and what merged in the last 14 days,
         with what followed each. It reads: nothing changes."""
-        project = await self._project(request.project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
         found = await stored.ProjectRecords(self.records).project(project)
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
-        tasks = await stored.TaskRecords(self.records).tasks(project)
+        tasks = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(project)
+            if read.allows(_task_resource_of(one))
+        ]
         # (One read per task, all at once: a list of ten pulls must not take ten round trips. A
         # pull that cannot be read is that row's blocker, not the whole list's failure.)
         read = await asyncio.gather(*(self._merge_row(service, found, one, tasks) for one in tasks))
@@ -3919,7 +4033,8 @@ class Orch(AppPlugin[OrchSettings]):
         The three lists keep each one's own rules (28.3's merge order, blocking questions first
         and newest first within them, actions now/after/later), so one call is what a person
         reads today in human-comms.md. It reads: nothing changes."""
-        project = await self._project(request.project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
         visibility = await _visibility_for(self._permission_service())
         principal = principals.current_principal.get()
         who = request.who
@@ -3959,7 +4074,12 @@ class Orch(AppPlugin[OrchSettings]):
         questions = [
             _question(one)
             for one in sorted(
-                open_questions, key=lambda one: (not one.blocking, -one.created_at.timestamp())
+                [
+                    one
+                    for one in open_questions
+                    if read.allows(_task_resource_from(one.project, one.task))
+                ],
+                key=lambda one: (not one.blocking, -one.created_at.timestamp()),
             )
         ]
         to_do = await self.list_actions(ListActionsRequest(project=project))
@@ -4581,11 +4701,16 @@ class Orch(AppPlugin[OrchSettings]):
     async def promotion(self, request: PromotionRequest) -> PromotionList:
         """What a promotion would carry (28.3): the tasks merged and not done, per repo, for a
         project whose branches go on after the base."""
-        project = await self._project(request.project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
         found = await stored.ProjectRecords(self.records).project(project)
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
-        tasks = await stored.TaskRecords(self.records).tasks(project)
+        tasks = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(project)
+            if read.allows(_task_resource_of(one))
+        ]
         rows = [
             await self._merge_row(None, found, one, tasks) for one in tasks if one.state == MERGED
         ]

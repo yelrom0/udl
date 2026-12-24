@@ -11,6 +11,7 @@ read refuses the call: it never falls back to more.
 
 # System Imports
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
@@ -28,7 +29,7 @@ from udl.people.permissions import (
     area_of,
     workspace_statements,
 )
-from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate
+from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate, matches_permission
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import (
     AccessRule,
@@ -38,18 +39,21 @@ from udl.people.records import (
     Role,
     RoleBinding,
 )
-from udl.people.resources import HUB, intersect
+from udl.people.resources import HUB, covers, intersect, overlaps
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 
 __all__ = [
     "LOCAL_RUN_HINT",
     "LOCAL_RUN_MESSAGE",
+    "ResourceFilter",
     "allowed_anywhere",
     "local_run_refusal",
     "manageable_areas",
     "needs_permission_check",
+    "readable",
     "readable_areas",
+    "readable_for",
     "require_local_run",
     "require_permission",
     "require_permission_anywhere",
@@ -231,18 +235,114 @@ async def statements_for(
     return tuple(statements)
 
 
+@dataclass(frozen=True)
+class ResourceFilter:
+    """What a list may show: the resources the caller may read for one permission (57.3).
+
+    `allows` is the exact check on one resource. `may_see` is for a parent shown in a list
+    (a project holding a readable feature, or a feature holding a readable task): the resource
+    itself is readable, or something under it is, unless a deny covers it."""
+
+    statements: Sequence[Statement]
+    permission: str
+    unrestricted: bool = False
+
+    def allows(self, resource: str) -> bool:
+        """Whether the caller may read `resource` itself."""
+        if self.unrestricted:
+            return True
+        return evaluate(self.statements, self.permission, resource).allowed
+
+    def may_see(self, resource: str) -> bool:
+        """Whether the caller may see `resource` itself or anything under it in a list."""
+        if self.allows(resource):
+            return True
+        if self.unrestricted:
+            return True
+        for statement in self.statements:
+            if statement.effect != "deny":
+                continue
+            if any(
+                matches_permission(pattern, self.permission, "deny")
+                for pattern in statement.permissions
+            ) and any(covers(pattern, resource) for pattern in statement.resources):
+                return False
+        return any(
+            statement.effect == "allow"
+            and any(
+                matches_permission(pattern, self.permission, "allow")
+                for pattern in statement.permissions
+            )
+            and any(overlaps(pattern, resource) for pattern in statement.resources)
+            for statement in self.statements
+        )
+
+
+async def readable(
+    principal: Principal | None,
+    permission: str,
+    *,
+    service: PermissionService | None = None,
+    workspace: str | None = None,
+    hub: DBManager | None = None,
+    db: DBManager | None = None,
+    registry: PluginRegistry | None = None,
+    now: datetime | None = None,
+) -> ResourceFilter:
+    """The resource filter for `principal` reading `permission` (57.3): `service` supplies the
+    workspace and its databases when they are not given."""
+    if principal is None or not needs_permission_check(principal):
+        return ResourceFilter((), permission, unrestricted=True)
+    if service is not None:
+        workspace = workspace if workspace is not None else service.workspace
+        hub = hub if hub is not None else service.hub_db
+        db = db if db is not None else service.db
+        registry = registry if registry is not None else service.registry
+    statements = await statements_for(
+        principal,
+        workspace if workspace is not None else principal.workspace,
+        hub=hub,
+        db=db,
+        registry=registry,
+        now=now,
+    )
+    return ResourceFilter(statements, permission)
+
+
+async def readable_for(service: PermissionService, permission: str) -> ResourceFilter:
+    """`readable` for the current caller and `service`."""
+    return await readable(current_principal.get(), permission, service=service)
+
+
 def allowed_anywhere(statements: Sequence[Statement], permission: str) -> bool:
-    """Whether `statements` allow `permission` on the workspace or on at least one project they
-    mention (the check before a request is validated, so a stranger learns nothing from it)."""
+    """Whether `statements` allow `permission` somewhere in the workspace: on the workspace, a
+    project, or a feature under one (the check before a request is validated, so a stranger
+    learns nothing from it)."""
     if evaluate(statements, permission, WORKSPACE).allowed:
         return True
-    projects = {
-        resource
-        for statement in statements
-        for resource in statement.resources
-        if resource.startswith("project:")
-    }
-    return any(evaluate(statements, permission, project).allowed for project in projects)
+    for statement in statements:
+        if statement.effect != "allow":
+            continue
+        if not any(
+            matches_permission(pattern, permission, "allow") for pattern in statement.permissions
+        ):
+            continue
+        for pattern in statement.resources:
+            if pattern == HUB:
+                continue
+            if pattern in (EVERY, WORKSPACE):
+                continue
+            if not (pattern.startswith("project:") or pattern.startswith("feature:")):
+                continue
+            touched = any(
+                deny.effect == "deny"
+                and any(matches_permission(one, permission, "deny") for one in deny.permissions)
+                and any(overlaps(one, pattern) for one in deny.resources)
+                for deny in statements
+            )
+            if not touched:
+                return True
+    return False
 
 
 def needs_permission_check(who: Principal | None) -> bool:

@@ -2823,9 +2823,11 @@ async def _check_permission(
     from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
 
     permission = required_permission(op)
+    checked: tuple[str, ...] = ()
     if request is None:
         allowed = allowed_anywhere(statements, permission)
     else:
+        resources: str | Sequence[str]
         if op.hints.resource_async is not None:
             resources = await op.hints.resource_async(service, request)
         elif op.hints.resource is not None:
@@ -2835,11 +2837,42 @@ async def _check_permission(
         if resources == ANYWHERE:
             allowed = allowed_anywhere(statements, permission)
         else:
-            named = (resources,) if isinstance(resources, str) else tuple(resources)
-            allowed = bool(named) and all(
-                evaluate(statements, permission, resource).allowed for resource in named
+            checked = (resources,) if isinstance(resources, str) else tuple(resources)
+            allowed = bool(checked) and all(
+                evaluate(statements, permission, resource).allowed for resource in checked
             )
+    if (
+        not allowed
+        and request is not None
+        and op.name
+        in {
+            "orch_list_features",
+            "orch_list_tasks",
+            "orch_list_questions",
+            "orch_list_actions",
+            "orch_merge_list",
+            "orch_inbox",
+            "orch_search",
+            "orch_list_agents",
+        }
+        and allowed_anywhere(statements, permission)
+    ):
+        allowed = True
     if not allowed:
+        from udl.people.permissions import area_of
+
+        read_permission = f"{area_of(op)}.read"
+        # (A named thing the caller cannot even read is not there, as far as they can tell;
+        # one they may read but not change is a plain refusal, 57.3.)
+        specific = [one for one in checked if one not in (ANYWHERE, WORKSPACE, "*")]
+        if specific and (
+            permission == read_permission
+            or not all(evaluate(statements, read_permission, one).allowed for one in specific)
+        ):
+            raise DoesNotExist(
+                f"There is nothing called that here ({op.name})",
+                hint="It may not exist, or you may not see it.",
+            )
         raise NotAllowed(
             f"{op.name} needs the {permission} permission",
             hint="Ask a workspace owner or admin for access.",
