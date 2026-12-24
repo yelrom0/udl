@@ -188,7 +188,11 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     def hub_operations_for() -> HubOperations | None:
         if workspace_services is None:
             return None
-        return HubOperations(workspace_services, workspace_runtimes)
+        return HubOperations(
+            workspace_services,
+            workspace_runtimes,
+            lambda: app.state.oauth_server,
+        )
 
     mcp = create_server(
         mcp_service,

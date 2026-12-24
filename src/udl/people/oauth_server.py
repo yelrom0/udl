@@ -11,11 +11,10 @@ import re
 import secrets
 import socket
 import ssl
-import weakref
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import ClassVar, Final, Protocol, TypeGuard
+from typing import Final, Protocol, TypeGuard
 from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
@@ -454,8 +453,6 @@ def redirect_matches(registered: str, requested: str) -> bool:
 class OAuthServer:
     """The hub's OAuth authorization server and its in-memory short-lived requests."""
 
-    _live: ClassVar[weakref.WeakSet[OAuthServer]] = weakref.WeakSet()
-
     def __init__(
         self,
         hub: DBManager,
@@ -478,7 +475,6 @@ class OAuthServer:
         self._document_in_flight = 0
         self._last_sweep: datetime | None = None
         self._registration = settings.hub.oauth.registration
-        OAuthServer._live.add(self)
 
     def forget_workspace(self, workspace: str) -> None:
         """Drop this server's in-memory requests, codes and approved devices for `workspace`."""
@@ -500,12 +496,6 @@ class OAuthServer:
             for user_code, digest in self._device_codes.items()
             if digest in self._devices
         }
-
-    @classmethod
-    def forget_live_workspace(cls, workspace: str) -> None:
-        """Drop `workspace`'s in-memory OAuth state from every server alive in this process."""
-        for server in list(cls._live):
-            server.forget_workspace(workspace)
 
     # -- metadata -----------------------------------------------------------------------------
 

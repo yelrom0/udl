@@ -184,7 +184,7 @@ async def test_forget_workspace_takes_away_memberships_invites_grants_and_tokens
     assert kept_bob.default_workspace == "kept"
 
 
-async def test_forget_workspace_clears_the_running_oauth_server_s_memory(
+async def test_forget_workspace_clears_the_given_oauth_server_s_memory(
     tmp_path: Path, hub: DBManager
 ) -> None:
     clock = FakeClock()
@@ -262,7 +262,7 @@ async def test_forget_workspace_clears_the_running_oauth_server_s_memory(
         kept_device.user_code: kept_device.device_hash,
     }
 
-    await forget_workspace(hub, "doomed")
+    await forget_workspace(hub, "doomed", server.forget_workspace)
 
     assert set(server._requests) == {kept_request}  # pyright: ignore[reportPrivateUsage]
     assert set(server._codes) == {  # pyright: ignore[reportPrivateUsage]

@@ -59,6 +59,7 @@ from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.leaving import forget_workspace
 from udl.people.memberships import Memberships
+from udl.people.oauth_server import OAuthServer
 from udl.people.operations import (
     CreateTokenRequest,
     DeleteOAuthClientRequest,
@@ -252,10 +253,21 @@ class HubOperations:
     they are running)."""
 
     def __init__(
-        self, services: WorkspaceServices, runtimes: WorkspaceRuntimes | None = None
+        self,
+        services: WorkspaceServices,
+        runtimes: WorkspaceRuntimes | None = None,
+        oauth_server: Callable[[], OAuthServer | None] | None = None,
     ) -> None:
         self.services = services
         self.runtimes = runtimes
+        self.oauth_server = oauth_server
+
+    def _forget_oauth(self, workspace: str) -> None:
+        if self.oauth_server is None:
+            return
+        server = self.oauth_server()
+        if server is not None:
+            server.forget_workspace(workspace)
 
     @property
     def hub(self) -> DatabasePlugin:
@@ -1088,13 +1100,31 @@ class HubOperations:
 
     async def create_workspace(self, request: CreateWorkspaceRequest) -> Workspace:
         _check_name(request.name)
+        existing = await self.hub.list_records(
+            Workspace, RecordQuery(where={"name": request.name}, limit=1)
+        )
+        if existing:
+            raise AlreadyExists(
+                f"There already is a workspace called {request.name!r}",
+                hint="Choose another name, or show it with `udl workspaces show`.",
+            )
         try:
-            await self.hub.upsert_record(Workspace(name=request.name, title=request.title))
+            workspace = await self.hub.upsert_record(
+                Workspace(
+                    name=request.name,
+                    title=request.title,
+                    status=WorkspaceStatus.SUSPENDED,
+                )
+            )
         except DuplicateKey as e:
             raise AlreadyExists(
                 f"There already is a workspace called {request.name!r}",
                 hint="Choose another name, or show it with `udl workspaces show`.",
             ) from e
+        await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+        await self.hub.upsert_record(
+            workspace.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+        )
         return await self._workspace(request.name)
 
     async def suspend_workspace(self, request: WorkspaceRequest) -> Workspace:
@@ -1160,12 +1190,12 @@ class HubOperations:
         await self.hub.upsert_record(
             workspace.model_copy(update={"status": WorkspaceStatus.DELETING})
         )
-        await forget_workspace(self.services.hub, workspace.name)
         # (Anything that cannot be removed raises, leaving the workspace marked deleting so
         # the same command can be tried again.)
         if self.runtimes is not None:
             await self.runtimes.stop(workspace.name)
         await self.services.close(workspace.name)
+        await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
         await self._drop_secrets(workspace.name)
         await self._drop_databases(workspace)
         await self.hub.delete_record(Workspace, workspace.id)
@@ -1271,73 +1301,87 @@ class HubOperations:
                 f"There already is a workspace called {request.name!r}",
                 hint="Choose another name for the imported workspace.",
             )
-        path = expand_path(request.file)
-        self._check_path(path, "import")
-        if not path.is_file():
-            raise DoesNotExist(
-                f"The export file {path} does not exist",
-                hint="Give the SQLite file an export wrote.",
-            )
-        manifest = _read_manifest(path)
-        candidate = Workspace(name=request.name)
-        self._ensure_droppable(candidate)
-        if await self._shares_the_hubs_database(candidate):
-            raise NotAllowed(
-                f"The workspace {request.name!r} would use storage that another workspace or "
-                "the node itself uses and cannot be imported there",
-                hint="Change [hub] workspace_db so the new workspace has its own storage.",
-            )
-        if await self._storage_has_data(candidate):
-            raise NotAllowed(
-                f"The storage for workspace {request.name!r} already holds data and cannot be "
-                "imported into",
-                hint="Choose another workspace name, or remove that storage first.",
-            )
+        stored: Workspace | None = None
         try:
-            await self.hub.upsert_record(
-                Workspace(
-                    name=request.name,
-                    title=manifest.title if manifest is not None else "",
+            path = expand_path(request.file)
+            self._check_path(path, "import")
+            if not path.is_file():
+                raise DoesNotExist(
+                    f"The export file {path} does not exist",
+                    hint="Give the SQLite file an export wrote.",
                 )
-            )
-        except DuplicateKey as e:
-            raise AlreadyExists(
-                f"There already is a workspace called {request.name!r}",
-                hint="Choose another name for the imported workspace.",
-            ) from e
-        service: UDLService | None = None
-        # (Open a copy: connecting may migrate the export file, and the export must stay exactly
-        # as it was.)
-        with tempfile.TemporaryDirectory(prefix="udl-import-") as directory:
-            copy = Path(directory) / path.name
-            shutil.copyfile(path, copy)
-            source = _sqlite(self.services, "import", copy)
+            manifest = _read_manifest(path)
+            candidate = Workspace(name=request.name)
+            self._ensure_droppable(candidate)
+            if await self._shares_the_hubs_database(candidate):
+                raise NotAllowed(
+                    f"The workspace {request.name!r} would use storage that another workspace or "
+                    "the node itself uses and cannot be imported there",
+                    hint="Change [hub] workspace_db so the new workspace has its own storage.",
+                )
+            if await self._storage_has_data(candidate):
+                raise NotAllowed(
+                    f"The storage for workspace {request.name!r} already holds data and cannot be "
+                    "imported into",
+                    hint="Choose another workspace name, or remove that storage first.",
+                )
             try:
-                service = await self.services.get(request.name)
-                target = service.db.database(service.db.primary)
-                try:
-                    await source.connect()
-                    await _copy_workspace(source, target)
-                finally:
-                    await source.close()
-            except Exception:
-                if service is not None:
-                    await self.services.close(request.name)
-                workspace = await self.hub.list_records(
-                    Workspace, RecordQuery(where={"name": request.name}, limit=1)
+                stored = await self.hub.upsert_record(
+                    Workspace(
+                        name=request.name,
+                        title=manifest.title if manifest is not None else "",
+                        status=WorkspaceStatus.SUSPENDED,
+                    )
                 )
-                if workspace:
+            except DuplicateKey as e:
+                raise AlreadyExists(
+                    f"There already is a workspace called {request.name!r}",
+                    hint="Choose another name for the imported workspace.",
+                ) from e
+            await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+            await self.hub.upsert_record(
+                stored.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+            )
+            service: UDLService | None = None
+            # (Open a copy: connecting may migrate the export file, and the export must stay
+            # exactly as it was.)
+            with tempfile.TemporaryDirectory(prefix="udl-import-") as directory:
+                copy = Path(directory) / path.name
+                shutil.copyfile(path, copy)
+                source = _sqlite(self.services, "import", copy)
+                try:
+                    service = await self.services.get(request.name)
+                    target = service.db.database(service.db.primary)
                     try:
-                        await self._drop_secrets(request.name)
-                        await self._drop_databases(workspace[0])
-                    except Exception:
-                        log.warning("Could not clean up after a failed import", exc_info=True)
-                        await self.hub.upsert_record(
-                            workspace[0].model_copy(update={"status": WorkspaceStatus.DELETING})
-                        )
-                    else:
-                        await self.hub.delete_record(Workspace, workspace[0].id)
-                raise
+                        await source.connect()
+                        await _copy_workspace(source, target)
+                    finally:
+                        await source.close()
+                except Exception:
+                    if service is not None:
+                        await self.services.close(request.name)
+                    await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+                    workspace = await self.hub.list_records(
+                        Workspace, RecordQuery(where={"name": request.name}, limit=1)
+                    )
+                    if workspace:
+                        try:
+                            await self._drop_secrets(request.name)
+                            await self._drop_databases(workspace[0])
+                        except Exception:
+                            log.warning("Could not clean up after a failed import", exc_info=True)
+                            await self.hub.upsert_record(
+                                workspace[0].model_copy(update={"status": WorkspaceStatus.DELETING})
+                            )
+                        else:
+                            await self.hub.delete_record(Workspace, workspace[0].id)
+                    raise
+        except AlreadyExists:
+            raise
+        except Exception:
+            if stored is None:
+                await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+            raise
         return await self._workspace(request.name)
 
     def _ensure_droppable(self, workspace: Workspace) -> None:
