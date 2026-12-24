@@ -412,6 +412,8 @@ class GateJobs:
 
     async def recover(self) -> None:
         """Give back jobs that were running when udl stopped; fail one stopped twice."""
+        with contextlib.suppress(Exception):
+            await self._reaper.recover()
         for found in await self._jobs.running():
             await self._stop_unit_for(found)
             if found.attempts >= 2:

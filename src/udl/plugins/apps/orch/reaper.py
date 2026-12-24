@@ -257,6 +257,39 @@ class Reaper:
         self._service = service
         self._gates = gates
 
+    async def recover(self) -> None:
+        """End udl units of this host whose job is no longer active after a restart."""
+        from udl.plugins.apps.orch import records as stored
+
+        shell = await self._service.hosts.shell("local")
+        listed = await shell.run(
+            [
+                "systemctl",
+                "--user",
+                "list-units",
+                "--type=scope",
+                "--all",
+                "--plain",
+                "--no-legend",
+                "udl-*",
+            ],
+            within=timedelta(seconds=30),
+            check=False,
+        )
+        active = {
+            (job.unit or unit_for(job))
+            for job in await stored.GateJobRecords(self._records).unfinished()
+        }
+        for line in (listed.stdout or "").splitlines():
+            name = line.strip().split(" ", 1)[0]
+            unit = name.removesuffix(".scope")
+            if not (unit.startswith("udl-test-") or unit.startswith("udl-gate-")):
+                continue
+            if unit in active:
+                continue
+            with contextlib.suppress(NotAllowed):
+                await end_unit(shell, unit)
+
     async def run(self, stop: asyncio.Event) -> None:
         """Check running jobs once a minute until `stop` is set."""
         while not stop.is_set():
