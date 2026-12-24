@@ -2112,3 +2112,7 @@ async def test_audit_is_off_by_default_and_can_be_turned_on_and_off(tmp_path: Pa
         count = len(entries)
         await ops.call("create_workspace", CreateWorkspaceRequest(name="silent"))
         assert len(await AuditLog(services.hub, "hub").entries()) == count
+        await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        entries = await AuditLog(services.hub, "hub").entries()
+        assert [entry.action for entry in entries[-2:]] == ["audit.turned_off", "audit.turned_on"]
+        assert entries[-1].prev_hash == entries[-2].hash
