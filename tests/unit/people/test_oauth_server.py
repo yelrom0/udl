@@ -422,3 +422,7 @@ def test_a_loopback_redirect_with_a_user_name_or_password_does_not_match() -> No
     assert not redirect_matches(registered, "http://user@localhost:4000/cb")
     assert not redirect_matches(registered, "http://user:password@localhost:4000/cb")
     assert not redirect_matches(registered, "http://localhost:3000/cb?user=a")
+
+
+def test_redirect_matches_refuses_a_requested_address_with_an_empty_user_name() -> None:
+    assert not redirect_matches("http://localhost:8000/", "http://@localhost:1/")

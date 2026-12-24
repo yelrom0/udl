@@ -386,6 +386,21 @@ class HubOperations:
             elif rule == "workspace":
                 workspace = getattr(request, "workspace", None)
                 if isinstance(workspace, str) and workspace:
+                    if who.kind is PrincipalKind.USER and not who.is_hub_admin:
+                        if workspace == who.workspace:
+                            member = who.role is not None
+                        else:
+                            member = bool(
+                                await self.hub.list_records(
+                                    Membership,
+                                    RecordQuery(
+                                        where={"user": who.name, "workspace": workspace},
+                                        limit=1,
+                                    ),
+                                )
+                            )
+                        if not member:
+                            raise workspace_not_found(workspace)
                     await self._require_on_workspace(who, workspace, required_permission(op))
                 else:
                     await self._require_hub(who, name)

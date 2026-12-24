@@ -37,7 +37,7 @@ from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.operations import hub_operations
-from udl.hub.records import Workspace
+from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
@@ -976,6 +976,13 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
                         response.status_code,
                         response.text,
                     )
+                elif caller == "other_workspace" and name in WORKSPACE_ADMIN | {"list_users"}:
+                    assert response.status_code == 404, (
+                        caller,
+                        name,
+                        response.status_code,
+                        response.text,
+                    )
                 else:
                     assert response.status_code == 403, (
                         caller,
@@ -1298,7 +1305,102 @@ async def test_an_absent_workspace_and_one_you_are_not_in_answer_alike(hub: Hub)
         absent.text,
         outside.text,
     )
-    assert absent.json()["message"] == outside.json()["message"], (absent.text, outside.text)
+    assert absent.json()["code"] == outside.json()["code"] == "does_not_exist"
+    assert absent.json()["message"] == "No workspace called 'nope'"
+    assert outside.json()["message"] == "No workspace called 'b'"
+    assert absent.json()["hint"] == outside.json()["hint"]
     assert absent_sites.status_code == outside_sites.status_code == 404
     assert absent_sites.json()["message"] == "No workspace called 'nope'"
     assert outside_sites.json()["message"] == "No workspace called 'b'"
+
+
+def _answer(response: httpx.Response, name: str) -> tuple[object, ...]:
+    body = response.json()
+    return (
+        response.status_code,
+        body.get("code"),
+        str(body.get("message", "")).replace(name, "NAME"),
+        str(body.get("hint", "")).replace(name, "NAME"),
+        {k.lower(): v.replace(name, "NAME") for k, v in response.headers.items()},
+    )
+
+
+async def test_a_member_of_acme_only_reaches_their_account_me_and_workspaces(hub: Hub) -> None:
+    services = await hub.services()
+    db = services.hub
+    await db.upsert_record(Workspace(name="acme"))
+    dana = await db.upsert_record(
+        User(handle="dana", email="dana@example.com", status=UserStatus.ACTIVE)
+    )
+    await db.upsert_record(Membership(user="dana", workspace="acme", role=Role.MEMBER))
+    session = await PersonSessions(db, clock=hub.clock).sign_in(dana)
+    await services.close_all()
+    await db.close()
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        headers = {"Cookie": f"{SESSION_COOKIE_HTTPS}={session}"}
+        account = await client.get("/auth/account", headers=headers)
+        me = await client.get("/hub/me", headers=headers)
+        works = await client.get("/sites", headers={**headers, "X-UDL-Workspace": "acme"})
+    assert account.status_code == 200, account.text
+    assert "acme" in [m["workspace"] for m in account.json()["memberships"]]
+    assert me.status_code == 200, me.text
+    assert works.status_code == 200, works.text
+
+
+async def test_workspaces_you_cannot_see_answer_alike_by_header_path_and_users(
+    hub: Hub,
+) -> None:
+    services = await hub.services()
+    db = services.hub
+    await db.upsert_record(Workspace(name="outs"))
+    await db.upsert_record(Workspace(name="susp", status=WorkspaceStatus.SUSPENDED))
+    alice = (await db.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+    session = await PersonSessions(db, clock=hub.clock).sign_in(alice)
+    token = (
+        await AccessTokens(db, clock=hub.clock).issue(
+            "alice", "everywhere", scopes=["admin"], workspaces=None
+        )
+    ).token
+    await services.close_all()
+    await db.close()
+    names = ("nope", "outs", "susp")
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        cookie = {"Cookie": f"{SESSION_COOKIE_HTTPS}={session}"}
+        bearer = {"Authorization": f"Bearer {token}"}
+        by_cookie_header = [
+            await client.get("/sites", headers={**cookie, "X-UDL-Workspace": name})
+            for name in names
+        ]
+        by_token_header = [
+            await client.get("/sites", headers={**bearer, "X-UDL-Workspace": name})
+            for name in names
+        ]
+        by_token_path = [
+            await client.post(
+                f"/w/{name}/mcp",
+                json=INITIALIZE,
+                headers={**bearer, **MCP_HEADERS},
+            )
+            for name in names
+        ]
+        by_cookie_users = [
+            await client.get("/hub/users", params={"workspace": name}, headers=cookie)
+            for name in names
+        ]
+        by_token_users = [
+            await client.get("/hub/users", params={"workspace": name}, headers=bearer)
+            for name in names
+        ]
+    for group in (
+        by_cookie_header,
+        by_token_header,
+        by_token_path,
+        by_cookie_users,
+        by_token_users,
+    ):
+        answers = [_answer(response, name) for response, name in zip(group, names, strict=True)]
+        assert answers[0] == answers[1] == answers[2], answers
+        if group is not by_token_path:
+            assert "No workspace called 'NAME'" in str(answers[0][2])
