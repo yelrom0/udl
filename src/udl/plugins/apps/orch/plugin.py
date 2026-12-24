@@ -5107,17 +5107,6 @@ class Orch(AppPlugin[OrchSettings]):
         )
         host = await service.hosts.get(agent.host if agent is not None else LOCAL)
         shell = await service.hosts.shell(host.name)
-        active_tests = [
-            one
-            for one in await stored.GateJobRecords(self.records).unfinished()
-            if one.purpose is GatePurpose.TEST and one.agent == agent_name
-        ]
-        if len(active_tests) >= self.settings.tests_per_agent:
-            named = ", ".join(str(one.id) for one in active_tests)
-            raise NotAllowed(
-                f"{agent_name!r} already has {len(active_tests)} tests running: {named}",
-                hint="Wait for one to end, or stop one with `orch_stop_gate`.",
-            )
         gates = self._gates
         inline = False
         if gates is None:
@@ -5245,6 +5234,7 @@ class Orch(AppPlugin[OrchSettings]):
             for one in found
             if one.project == project and (request.task is None or one.task == request.task)
         ]
+        items.sort(key=lambda one: one.first_seen, reverse=True)
         return FoundTests(items=items[: request.limit])
 
     async def stop_test(self, request: StopTestRequest) -> FoundTestSummary:

@@ -1961,6 +1961,54 @@ async def test_found_tests_need_all_four_conditions(
         assert found == []
 
 
+async def test_found_tests_need_the_exact_command_argv(
+    service: UDLService, worktree: Path, tmp_path: Path
+) -> None:
+    from udl.plugins.apps.orch import reaper as reaper_module
+
+    await _managed_session(service)
+    await set_tests(
+        service,
+        {
+            "pytest": RepoTest(argv=["pytest", "-q"], minutes=1),
+            "abs": RepoTest(argv=["/usr/bin/pytest", "-q"], minutes=1),
+            "sleep": RepoTest(argv=["sleep", "60"], minutes=1),
+        },
+    )
+    cgroup = "0::/user.slice/udl-session-deepseek-b-0a1b2c3d.scope\n"
+    cases: list[tuple[bytes, list[str]]] = [
+        (b"/tmp/pytest-of-x/pytest\x00-q\x00", []),
+        (b"python3\x00/tmp/pytest-of-x/pytest\x00-q\x00", []),
+        (b"pytest\x00-q\x00tests/foo.py\x00", ["pytest"]),
+        (b"/usr/bin/pytest\x00-q\x00", ["abs"]),
+    ]
+    sleep = shutil.which("sleep")
+    if sleep is not None:
+        cases.append((f"{sleep}\x0060\x00".encode(), ["sleep"]))
+    for index, (argv, expected) in enumerate(cases):
+        proc = _fake_proc(tmp_path / str(index), worktree, argv=argv, cgroup=cgroup)
+        found = await reaper_module.find_found(
+            service, AppRecords(service.db), datetime.now(UTC), proc=proc
+        )
+        assert [one.name for one in found] == expected
+
+
+async def test_run_test_refuses_over_the_agent_limit_with_the_test_job_hint(
+    service: UDLService, worktree: Path, as_agent: None
+) -> None:
+    await set_tests(service, {"true": RepoTest(argv=["true"], minutes=1)})
+    records = AppRecords(service.db)
+    jobs = GateJobRecords(records)
+    for _ in range(2):
+        await jobs.save(
+            _job(service, purpose=GatePurpose.TEST, check="unit", state=GateState.WAITING)
+        )
+    with pytest.raises(NotAllowed) as refused:
+        await service.call("orch_run_test", {"key": "F-1.1", "test": "true"})
+    assert "already has 2 tests running" in str(refused.value)
+    assert "the test job" in (refused.value.hint or "")
+
+
 async def test_found_tests_real_unit_ends_only_udl_started(
     service: UDLService, worktree: Path
 ) -> None:

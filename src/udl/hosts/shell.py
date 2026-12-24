@@ -930,12 +930,15 @@ class LocalShell:
         host: Host,
         seen: MutableMapping[str, bool] | None = None,
         forms: MutableMapping[str, bool] | None = None,
+        groups: MutableMapping[str, asyncio.subprocess.Process] | None = None,
     ) -> None:
         if host.transport is not HostTransport.LOCAL:
             raise ValueError(f"{host.name!r} is not this machine")
         self.host = host
         self.probe = Probe(self, seen, forms)
-        self._groups: dict[str, asyncio.subprocess.Process] = {}
+        self._groups: MutableMapping[str, asyncio.subprocess.Process] = (
+            {} if groups is None else groups
+        )
 
     async def stop_group(self, unit: str) -> bool:
         """End the process group udl started for `unit`; False when udl has lost its handle."""
@@ -1246,11 +1249,14 @@ def shell_for(
     host: Host,
     seen: MutableMapping[str, bool] | None = None,
     forms: MutableMapping[str, bool] | None = None,
+    groups: MutableMapping[str, asyncio.subprocess.Process] | None = None,
 ) -> HostShell:
     """The shell that acts on `host`: LocalShell for this machine, SshShell for another.
 
     `seen` and `forms` are where the caps probe keeps its answer per host (27.12), shared by one
-    service's shells so a host is asked once."""
+    service's shells so a host is asked once. `groups` is where a local shell keeps the process
+    groups it started without systemd (63.8), shared by one service's shells so the reaper can
+    still end a run when a later call gets a new shell."""
     if host.transport is HostTransport.LOCAL:
-        return LocalShell(host, seen, forms)
+        return LocalShell(host, seen, forms, groups)
     return SshShell(host, seen, forms)

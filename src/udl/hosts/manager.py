@@ -15,6 +15,7 @@ host uses, and neither does anything above it.
 """
 
 # System Imports
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -48,6 +49,9 @@ class Hosts:
         probed once, not before every gate and every turn (a shell is made per call)."""
         self._cap_forms: dict[str, bool] = {}
         """Whether each host accepts `--expand-environment=no`, by name (63.8)."""
+        self._groups: dict[str, asyncio.subprocess.Process] = {}
+        """The process groups local shells started without systemd, by unit (63.8), shared by
+        every shell this service makes so the reaper can end a run after another call."""
 
     # -- reading -------------------------------------------------------------------------------
 
@@ -84,7 +88,7 @@ class Hosts:
     def shell_of(self, host: Host) -> HostShell:
         """The shell for a host already read (its own, or an SSH one): one read, not two."""
         self._service.require_local()
-        return shell_for(host, self._caps, self._cap_forms)
+        return shell_for(host, self._caps, self._cap_forms, self._groups)
 
     def shown(self, host: Host) -> HostInfo:
         return HostInfo.of(host)
