@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import UUID
 
@@ -135,21 +135,19 @@ class GateJobs:
                                 self.wake()
                                 return updated
                             fresh = await self._jobs.job(existing.id)
-                            if fresh is None or fresh.state not in (
+                            if fresh is None:
+                                existing = None
+                                break
+                            if fresh.state not in (
                                 GateState.WAITING,
                                 GateState.RUNNING,
                             ):
-                                existing = None
-                                break
+                                return fresh
                             existing = fresh
                             updated = updated_from(existing)
                     else:
                         with contextlib.suppress(NotAllowed):
                             await self.stop(existing.id, "replaced by a newer push")
-                if existing is None:
-                    latest = await self._jobs.latest(project, task)
-                    if latest is not None and latest.sha == sha:
-                        return latest
                 job = GateJob(
                     project=project,
                     task=task,
@@ -201,8 +199,9 @@ class GateJobs:
         )
 
     async def wait(self, job_id: UUID, *, within: timedelta) -> GateJob | None:
-        """Wait until `job_id` has ended, or `within` passes; answer its newest record."""
-        deadline = self._clock.now() + within
+        """Wait until `job_id` has ended, or `within` passes after it started; answer its
+        newest record."""
+        deadline: datetime | None = None
         self._waiters[job_id] = self._waiters.get(job_id, 0) + 1
         try:
             while True:
@@ -211,8 +210,11 @@ class GateJobs:
                     return None
                 if found.state not in (GateState.WAITING, GateState.RUNNING):
                     return found
-                if self._clock.now() >= deadline:
-                    return found
+                if found.state is GateState.RUNNING:
+                    if deadline is None:
+                        deadline = (found.started_at or self._clock.now()) + within
+                    if self._clock.now() >= deadline:
+                        return found
                 event = self._events_by_job.setdefault(job_id, asyncio.Event())
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(event.wait(), timeout=POLL_SECONDS)

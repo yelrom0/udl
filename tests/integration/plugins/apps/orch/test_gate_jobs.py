@@ -371,7 +371,7 @@ async def test_two_calls_at_once_leave_no_lock_behind(
     assert gates._lock_waiters == {}
 
 
-async def test_submit_updates_an_existing_waiting_job_and_reuses_an_ended_head(
+async def test_submit_updates_an_existing_waiting_job_and_retries_an_ended_head(
     service: UDLService, worktree: Path, home: Path, as_agent: None
 ) -> None:
     gates = _gates(service)
@@ -401,9 +401,92 @@ async def test_submit_updates_an_existing_waiting_job_and_reuses_an_ended_head(
     assert again.body == "new body"
     assert again.origin_sha == check.origin_sha
     await gates.stop(first.id, "done")
-    ended = await gates.submit(**kwargs)
+    retried = await gates.submit(**kwargs)
+    assert retried.id != first.id
+    assert retried.state is GateState.WAITING
+    assert retried.sha == check.sha
+
+
+async def test_submit_returns_the_job_that_ends_while_it_is_being_swapped(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    gates = _gates(service)
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None
+    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
+    assert repo is not None
+    check = await workspace.check_push(
+        found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
+    )
+    kwargs = {
+        "project": "udl",
+        "task": "F-1.1",
+        "agent": AGENT,
+        "host": "local",
+        "purpose": GatePurpose.PUSH,
+        "check": "gate",
+        "sha": check.sha,
+        "origin_sha": check.origin_sha,
+        "title": "It",
+        "body": "",
+    }
+    first = await gates.submit(**kwargs)
+    original = gates._records.swap
+    swapped = {"n": 0}
+
+    async def swap(before: Any, after: Any) -> bool:
+        if swapped["n"] == 0 and before.id == first.id and before.state is GateState.WAITING:
+            swapped["n"] += 1
+            await gates._end(first, state=GateState.FAILED, why="it ended during the call")
+            return False
+        return await original(before, after)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(gates._records, "swap", swap)
+    try:
+        ended = await gates.submit(**{**kwargs, "title": "New title"})
+    finally:
+        monkeypatch.undo()
     assert ended.id == first.id
-    assert ended.state is GateState.STOPPED
+    assert ended.state is GateState.FAILED
+
+
+async def test_wait_holds_while_waiting_and_counts_its_limit_from_started_at(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    gates = _gates(service)
+    now = datetime.now(UTC)
+    waiting = _job(
+        service,
+        state=GateState.WAITING,
+        queued_at=now - timedelta(minutes=10),
+    )
+    await GateJobRecords(AppRecords(service.db)).save(waiting)
+    started = asyncio.get_running_loop().time()
+
+    async def stop_later() -> None:
+        await asyncio.sleep(0.15)
+        await gates._end(waiting, state=GateState.STOPPED, why="stopped")
+
+    stopper = asyncio.create_task(stop_later())
+    found = await gates.wait(waiting.id, within=timedelta(seconds=0.05))
+    await stopper
+    assert found is not None
+    assert found.state is GateState.STOPPED
+    assert asyncio.get_running_loop().time() - started >= 0.12
+
+    running = _job(
+        service,
+        state=GateState.RUNNING,
+        queued_at=now - timedelta(minutes=10),
+        started_at=now - timedelta(seconds=5),
+    )
+    await GateJobRecords(AppRecords(service.db)).save(running)
+    began = asyncio.get_running_loop().time()
+    expired = await gates.wait(running.id, within=timedelta(seconds=1))
+    assert expired is not None
+    assert expired.state is GateState.RUNNING
+    assert asyncio.get_running_loop().time() - began < 0.5
 
 
 async def test_wait_times_out_and_answers_missing_jobs(
@@ -411,21 +494,28 @@ async def test_wait_times_out_and_answers_missing_jobs(
 ) -> None:
     gates = _gates(service)
     assert await gates.wait(uuid4(), within=timedelta(seconds=0.05)) is None
-    job = _job(service)
+    job = _job(
+        service,
+        state=GateState.RUNNING,
+        started_at=datetime.now(UTC) - timedelta(seconds=10),
+    )
     await GateJobRecords(AppRecords(service.db)).save(job)
     found = await gates.wait(job.id, within=timedelta(seconds=0.05))
     assert found is not None
     assert found.id == job.id
 
     # Two waiters on one event, both finish and clean up the waiter table.
+    waiting = _job(service)
+    await GateJobRecords(AppRecords(service.db)).save(waiting)
+
     async def stop_later() -> None:
         await asyncio.sleep(0.05)
-        await gates._end(job, state=GateState.STOPPED, why="stop")
+        await gates._end(waiting, state=GateState.STOPPED, why="stop")
 
     stopper = asyncio.create_task(stop_later())
     one, two = await asyncio.gather(
-        gates.wait(job.id, within=timedelta(seconds=2)),
-        gates.wait(job.id, within=timedelta(seconds=2)),
+        gates.wait(waiting.id, within=timedelta(seconds=2)),
+        gates.wait(waiting.id, within=timedelta(seconds=2)),
     )
     await stopper
     assert one is not None
