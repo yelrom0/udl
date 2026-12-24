@@ -896,8 +896,14 @@ class OAuthServer:
         client = await self._client(request.client_id, address=address, persist=True)
         workspaces = await self._connect_workspaces(user)
         named = self.workspace_of_resource(request.resource)
+        refusal: str | None = None
         if named is not None:
-            workspaces = [named] if named in workspaces else []
+            if named in workspaces:
+                workspaces = [named]
+            else:
+                workspaces = []
+                if await self._membership(user, named) is not None:
+                    refusal = connect_refusal_message(named)
         host = _host_of(request.redirect_uri)
         return {
             "client_name": request.client_name,
@@ -907,6 +913,7 @@ class OAuthServer:
             "scopes": list(request.scopes),
             "approved": client.approved,
             "workspace": named,
+            "refusal": refusal,
         }
 
     async def _client(

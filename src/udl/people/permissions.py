@@ -34,6 +34,7 @@ __all__ = [
     "project_statements",
     "required_permission",
     "role_table_lines",
+    "workspace_statements",
 ]
 
 AREAS: Final[tuple[str, ...]] = (
@@ -293,11 +294,16 @@ _STANDALONE_PERMISSIONS: Final = (MCP_CONNECT,)
 """Named permissions with no operation of their own, shown in the role table."""
 
 
+def workspace_statements(role: str) -> tuple[Statement, ...]:
+    """The statements a workspace role gives, or none for a role that is not built in."""
+    return BUILT_IN_ROLES.get(role, ())
+
+
 def may_connect(role: str | None, *, hub_admin: bool = False) -> bool:
     """Whether a person with `role` in a workspace may connect MCP clients to it."""
     if hub_admin:
         return True
-    statements = BUILT_IN_ROLES.get(role or "", ())
+    statements = workspace_statements(role or "")
     return evaluate(statements, MCP_CONNECT, WORKSPACE).allowed
 
 
@@ -311,10 +317,7 @@ def connect_refusal_message(workspace: str) -> str:
 
 def connect_refused(workspace: str) -> NotAllowed:
     """The 403 raised at an MCP address when a person may not connect MCP clients there."""
-    return NotAllowed(
-        f"You do not have the {MCP_CONNECT} permission in workspace {workspace!r}",
-        hint="Ask a workspace admin or owner to give you the mcp.connect permission.",
-    )
+    return NotAllowed(connect_refusal_message(workspace))
 
 
 _PROJECT_ROLE_PERMISSIONS: Final[Mapping[str, tuple[str, ...]]] = {

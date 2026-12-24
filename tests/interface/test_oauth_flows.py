@@ -785,6 +785,7 @@ async def test_page_answer_checks_workspace_scopes_and_answers_once(tmp_path: Pa
             "scopes": ["read", "write"],
             "approved": True,
             "workspace": "acme",
+            "refusal": None,
         }
         wrong_workspace = await _approve(
             client, app, user, request_id=request_id, workspace="other"
@@ -1043,6 +1044,8 @@ async def test_a_guest_is_refused_on_the_consent_page_and_at_the_answer(
         page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
         assert page.status_code == 200, page.text
         assert page.json()["workspaces"] == []
+        assert "mcp.connect" in str(page.json()["refusal"])
+        assert "admin" in str(page.json()["refusal"]).lower()
         answered = await client.post(
             f"/auth/oauth/requests/{request_id}",
             json={"allow": True, "workspace": "acme", "scopes": ["read"]},
