@@ -35,10 +35,10 @@ from udl.core.jobs import InstanceLock
 from udl.core.models import Deleted
 from udl.core.operations import Operation, OperationRegistry
 from udl.core.service import UDLService
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.operations import browser_hint, hub_operations
-from udl.hub.records import Workspace, WorkspaceStatus
+from udl.hub.records import Workspace
 from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
@@ -1511,7 +1511,7 @@ async def test_a_member_removal_failing_after_the_group_step_leaves_less_and_a_r
         original = hubdb.delete_record
         failed = False
 
-        async def failing_delete[R: object](kind: type[R], record_id: Any) -> bool:
+        async def failing_delete[R: Record](kind: type[R], record_id: Any) -> bool:
             nonlocal failed
             if kind is Membership and not failed:
                 failed = True
