@@ -86,6 +86,7 @@ END: Final = timedelta(seconds=5)
 FORWARD_WAIT: Final = timedelta(seconds=15)
 # How a capped run is started (27.12): a transient user scope, quiet, then the program.
 SYSTEMD: Final = ("systemd-run", "--user", "--scope", "-q")
+EXPAND_ENVIRONMENT: Final = "--expand-environment=no"
 # How long the probe for user systemd gets: a host without it answers at once.
 PROBE: Final = timedelta(seconds=10)
 # How long stopping a unit gets (a scope that is already gone says so, quickly).
@@ -386,24 +387,30 @@ def scope_of(unit: str) -> str:
 
 
 def capped(
-    argv: Sequence[str], limits: ResourceLimits, *, unit: str | None = None
+    argv: Sequence[str],
+    limits: ResourceLimits,
+    *,
+    unit: str | None = None,
+    expand_environment: bool = True,
 ) -> tuple[str, ...]:
     """`argv` as a capped run: a transient user scope with the memory cap and no swap, named
-    `unit` (or `udl-<8 hex>` when the caller has no name of its own)."""
+    `unit` (or `udl-<8 hex>` when the caller has no name of its own).
+
+    `expand_environment` is False on a host whose systemd-run refuses
+    `--expand-environment=no` (older than systemd 254): there `--scope` does not expand the
+    arguments anyway."""
     properties: list[str] = []
     if limits.memory is not None:
         properties += ["-p", f"MemoryMax={limits.memory}", "-p", "MemorySwapMax=0"]
-    properties += [
-        "-p",
-        "CPUAccounting=yes",
-        "-p",
-        "TimeoutStopSec=10",
-    ]
+    properties += ["-p", "TimeoutStopSec=10"]
     if limits.runtime_max is not None:
         properties += ["-p", f"RuntimeMaxSec={limits.runtime_max}"]
+    options = [f"--unit={unit or unit_name('udl', uuid4().hex[:8])}"]
+    if expand_environment:
+        options.append(EXPAND_ENVIRONMENT)
     return (
         *SYSTEMD,
-        f"--unit={unit or unit_name('udl', uuid4().hex[:8])}",
+        *options,
         *properties,
         "--",
         *argv,
@@ -416,23 +423,49 @@ class Probe:
 
     A shell is made on every call (`Hosts.shell()`), so the answer is kept in the map a service's
     hosts share (`Hosts`' own), by host name: a host is probed once, not before every gate and
-    every turn."""
+    every turn. The form that works (with `--expand-environment=no`, or without it on older
+    systemd) is kept beside the answer."""
 
-    def __init__(self, shell: HostShell, seen: MutableMapping[str, bool] | None = None) -> None:
+    def __init__(
+        self,
+        shell: HostShell,
+        seen: MutableMapping[str, bool] | None = None,
+        forms: MutableMapping[str, bool] | None = None,
+    ) -> None:
         self._shell = shell
         self._seen: MutableMapping[str, bool] = seen if seen is not None else {}
         """The answers hosts have already given, by name (shared by one service's shells)."""
+        self._forms: MutableMapping[str, bool] = forms if forms is not None else {}
+        """Whether each host accepts `--expand-environment=no`, by name."""
+
+    async def _ask(self) -> None:
+        name = self._shell.host.name
+        if name in self._seen:
+            return
+        try:
+            expanded = await self._shell.run(
+                [*SYSTEMD, EXPAND_ENVIRONMENT, "true"], within=PROBE, check=False
+            )
+            if expanded.returncode == 0:
+                self._seen[name] = True
+                self._forms[name] = True
+                return
+            plain = await self._shell.run([*SYSTEMD, "true"], within=PROBE, check=False)
+            self._seen[name] = plain.returncode == 0
+            self._forms[name] = False
+        except PluginFailed, ToolUnavailable, TimeoutError:
+            self._seen[name] = False
+            self._forms[name] = False
 
     async def there(self) -> bool:
         """Whether `systemd-run --user --scope` works here."""
-        name = self._shell.host.name
-        if name not in self._seen:
-            try:
-                result = await self._shell.run([*SYSTEMD, "true"], within=PROBE, check=False)
-                self._seen[name] = result.returncode == 0
-            except PluginFailed, ToolUnavailable, TimeoutError:
-                self._seen[name] = False
-        return self._seen[name]
+        await self._ask()
+        return self._seen[self._shell.host.name]
+
+    async def expands(self) -> bool:
+        """Whether this host's systemd-run accepts `--expand-environment=no`."""
+        await self._ask()
+        return self._forms.get(self._shell.host.name, False)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -858,10 +891,13 @@ async def _limited(
     if limits is None:
         return command, None
     if await probe.there():
-        return (
-            replace(command, argv=capped(command.argv, limits, unit=unit), reports_status=True),
-            "enforced",
+        argv = capped(
+            command.argv,
+            limits,
+            unit=unit,
+            expand_environment=await probe.expands(),
         )
+        return replace(command, argv=argv, reports_status=True), "enforced"
     return command, "unenforced"
 
 
@@ -890,11 +926,16 @@ def _over_cap(
 class LocalShell:
     """A shell on this machine: udl.process."""
 
-    def __init__(self, host: Host, seen: MutableMapping[str, bool] | None = None) -> None:
+    def __init__(
+        self,
+        host: Host,
+        seen: MutableMapping[str, bool] | None = None,
+        forms: MutableMapping[str, bool] | None = None,
+    ) -> None:
         if host.transport is not HostTransport.LOCAL:
             raise ValueError(f"{host.name!r} is not this machine")
         self.host = host
-        self.probe = Probe(self, seen)
+        self.probe = Probe(self, seen, forms)
         self._groups: dict[str, asyncio.subprocess.Process] = {}
 
     async def stop_group(self, unit: str) -> bool:
@@ -1062,11 +1103,16 @@ class SshShell:
     requires: ClassVar[tuple[Requirement, ...]] = (Requirement.binary("ssh"),)
     """ssh has to be on the machine udl runs on (not on the host: it is reached with ssh)."""
 
-    def __init__(self, host: Host, seen: MutableMapping[str, bool] | None = None) -> None:
+    def __init__(
+        self,
+        host: Host,
+        seen: MutableMapping[str, bool] | None = None,
+        forms: MutableMapping[str, bool] | None = None,
+    ) -> None:
         if host.transport is not HostTransport.SSH:
             raise ValueError(f"{host.name!r} is not reached over SSH")
         self.host = host
-        self.probe = Probe(self, seen)
+        self.probe = Probe(self, seen, forms)
 
     def run(
         self,
@@ -1194,18 +1240,18 @@ async def enforces(shell: HostShell) -> bool:
     probe; one that is not (a test's fake) is asked the way a shell asks — with a probe run."""
     if isinstance(shell, (LocalShell, SshShell)):
         return await shell.probe.there()
-    try:
-        said = await shell.run([*SYSTEMD, "true"], within=PROBE, check=False)
-    except PluginFailed, ToolUnavailable, TimeoutError:
-        return False
-    return said.returncode == 0
+    return await Probe(shell).there()
 
 
-def shell_for(host: Host, seen: MutableMapping[str, bool] | None = None) -> HostShell:
+def shell_for(
+    host: Host,
+    seen: MutableMapping[str, bool] | None = None,
+    forms: MutableMapping[str, bool] | None = None,
+) -> HostShell:
     """The shell that acts on `host`: LocalShell for this machine, SshShell for another.
 
-    `seen` is where the caps probe keeps its answer per host (27.12), shared by one service's
-    shells so a host is asked once."""
+    `seen` and `forms` are where the caps probe keeps its answer per host (27.12), shared by one
+    service's shells so a host is asked once."""
     if host.transport is HostTransport.LOCAL:
-        return LocalShell(host, seen)
-    return SshShell(host, seen)
+        return LocalShell(host, seen, forms)
+    return SshShell(host, seen, forms)

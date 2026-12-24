@@ -1777,7 +1777,14 @@ async def test_test_arguments_that_look_like_shell_arrive_as_plain_arguments(
         {"echo": RepoTest(argv=["sh", "-c", 'printf "%s\\n" "$@"', "sh"])},
     )
     sentinel = worktree / "sentinel"
-    args = [f"; touch {sentinel}", "$(echo hi)", "line\nbreak"]
+    args = [
+        f"; touch {sentinel}",
+        "$(echo hi)",
+        "${HOME}",
+        "$$",
+        "$UDL_SURELY_UNSET_VARIABLE",
+        "line\nbreak",
+    ]
     result = PushResult.model_validate(
         await service.call("orch_run_test", {"key": "F-1.1", "test": "echo", "args": args})
     )
@@ -1785,6 +1792,19 @@ async def test_test_arguments_that_look_like_shell_arrive_as_plain_arguments(
     assert result.gate is not None
     assert result.gate.output == "\n".join(args) + "\n"
     assert not sentinel.exists()
+
+
+async def test_gate_arguments_that_look_like_shell_arrive_as_plain_arguments(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    script = home / "echo-args.sh"
+    script.write_text('printf "%s\\n" "$@"\n')
+    args = ["$(pwd)", "${HOME}", "$$", "$UDL_SURELY_UNSET_VARIABLE"]
+    await set_gate(service, ["sh", str(script), *args])
+    result = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
+    assert result.state is GateState.PASSED
+    assert result.gate is not None
+    assert result.gate.output == "\n".join(args)
 
 
 async def test_another_agent_cannot_run_a_test_on_another_agents_task(

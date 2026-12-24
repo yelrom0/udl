@@ -46,6 +46,8 @@ class Hosts:
         self._caps: dict[str, bool] = {}
         """Whether each host runs a capped program under user systemd, by name (27.12): a host is
         probed once, not before every gate and every turn (a shell is made per call)."""
+        self._cap_forms: dict[str, bool] = {}
+        """Whether each host accepts `--expand-environment=no`, by name (a249)."""
 
     # -- reading -------------------------------------------------------------------------------
 
@@ -82,7 +84,7 @@ class Hosts:
     def shell_of(self, host: Host) -> HostShell:
         """The shell for a host already read (its own, or an SSH one): one read, not two."""
         self._service.require_local()
-        return shell_for(host, self._caps)
+        return shell_for(host, self._caps, self._cap_forms)
 
     def shown(self, host: Host) -> HostInfo:
         return HostInfo.of(host)
