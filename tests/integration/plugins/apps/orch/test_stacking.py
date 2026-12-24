@@ -242,7 +242,8 @@ async def test_below_cancelled_blocks_the_upper_task(
     blocked = await TaskRecords(records).task("udl", upper.key)
     assert blocked is not None
     assert blocked.state == BLOCKED
-    assert blocked.blocked_on is not None and "cancelled" in blocked.blocked_on
+    assert blocked.blocked_on is not None
+    assert "cancelled" in blocked.blocked_on
     with pytest.raises(NotAllowed, match="cancelled"):
         await check_push(blocked, repo=repo, shell=shell_for(_host(home)), records=records)
 
@@ -268,7 +269,8 @@ async def test_a_closed_pull_below_blocks_the_upper_task(
     blocked = await TaskRecords(records).task("udl", upper.key)
     assert blocked is not None
     assert blocked.state == BLOCKED
-    assert blocked.blocked_on is not None and "closed" in blocked.blocked_on
+    assert blocked.blocked_on is not None
+    assert "closed" in blocked.blocked_on
 
 
 async def test_closing_the_below_pull_blocks_the_upper_task(
