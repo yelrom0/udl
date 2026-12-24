@@ -354,18 +354,22 @@ class GateJobs:
     async def _watch_invocation(self, shell: HostShell, unit: str, job_id: UUID) -> None:
         """Ask for a unit's InvocationID until it answers, at most five seconds."""
         for _ in range(50):
-            shown = await shell.run(
-                [
-                    "systemctl",
-                    "--user",
-                    "show",
-                    "--property=InvocationID",
-                    "--value",
-                    unit + ".scope",
-                ],
-                within=timedelta(seconds=10),
-                check=False,
-            )
+            try:
+                shown = await shell.run(
+                    [
+                        "systemctl",
+                        "--user",
+                        "show",
+                        "--property=InvocationID",
+                        "--value",
+                        unit + ".scope",
+                    ],
+                    within=timedelta(seconds=10),
+                    check=False,
+                )
+            except PluginFailed, ToolUnavailable, TimeoutError:
+                await asyncio.sleep(0.1)
+                continue
             invocation = (shown.stdout or "").strip()
             if invocation:
                 await self._remember_invocation(job_id, unit, invocation)

@@ -79,6 +79,9 @@ class JobLike(Protocol):
     @property
     def minutes(self) -> int: ...
 
+    @property
+    def waited(self) -> bool: ...
+
 
 @dataclass(frozen=True)
 class Measures:
@@ -121,7 +124,7 @@ def due(job: JobLike, measures: Measures, now: datetime) -> Reason | None:
         return "task"
     if measures.task_assignee is not None and measures.task_assignee != job.agent:
         return "task"
-    if measures.waited is False:
+    if job.waited and measures.waited is False:
         return "left"
     minutes = (
         job.minutes
@@ -298,6 +301,8 @@ class Reaper:
                 if old is not None:
                     cpu_ns = cpu_ns - old[1]
                     window_seconds = (now - old[0]).total_seconds()
+                else:
+                    cpu_ns = None
             task = await tasks.task(job.project, job.task)
             measures = Measures(
                 cpu_ns=cpu_ns,

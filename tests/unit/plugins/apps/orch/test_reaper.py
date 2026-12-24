@@ -39,6 +39,7 @@ def job(**changes: object) -> GateJob:
         ({}, {"task_state": "blocked"}, 60, "task"),
         ({}, {"task_assignee": "other"}, 60, "task"),
         ({}, {"waited": False}, 60, "left"),
+        ({"waited": False}, {"waited": False}, 60, None),
         ({}, {}, 601, "time"),
         ({}, {"cpu_seconds": 0.1}, 600, "quiet"),
         ({}, {"cpu_seconds": 60.0}, 600, None),

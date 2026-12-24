@@ -32,7 +32,7 @@ from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
 from udl.hosts import Host, HostName, HostShell, HostTransport
-from udl.hosts.shell import ResourceLimits, enforces, unit_name
+from udl.hosts.shell import ResourceLimits, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.links import pull_ref
@@ -43,8 +43,8 @@ from udl.plugins.apps.orch.models import (
     PushResult,
     render_branch,
 )
-from udl.plugins.apps.orch.records import LinkRecords, Task, TaskRecords
 from udl.plugins.apps.orch.reaper import JobLike
+from udl.plugins.apps.orch.records import LinkRecords, Task, TaskRecords
 from udl.process import ProcessResult
 
 __all__ = [
@@ -490,7 +490,7 @@ async def run_gate(
         slots=slots,
     )
     unit = unit or unit_name("udl-gate", task.project, task.key, uuid4().hex[:8])
-    limits = ResourceLimits(memory=memory) if memory else None
+    limits = ResourceLimits(memory=memory or 1024**3, runtime_max=int(within.total_seconds()))
     started = service.clock.now()
 
     chosen_argv = list(argv) if argv is not None else repo.gate
@@ -861,7 +861,8 @@ async def _watch_invocation(
                 check=False,
             )
         except PluginFailed, ToolUnavailable, TimeoutError:
-            return
+            await asyncio.sleep(0.1)
+            continue
         invocation = (shown.stdout or "").strip()
         if invocation:
             await on_invocation(invocation)
