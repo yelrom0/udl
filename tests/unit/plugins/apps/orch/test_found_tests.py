@@ -148,10 +148,10 @@ def test_cpu_ns_counts_ended_children(tmp_path: Path) -> None:
     pid = proc / "42"
     pid.mkdir(parents=True)
     fields = ["0"] * 20
-    fields[11] = "2"
-    fields[12] = "3"
-    fields[13] = "5"
-    fields[14] = "7"
+    fields[10] = "2"
+    fields[11] = "3"
+    fields[12] = "5"
+    fields[13] = "7"
     (pid / "stat").write_text("42 (sh) S " + " ".join(fields) + "\n")
     expected = int(17 * 1_000_000_000 / os.sysconf("SC_CLK_TCK"))
     assert reaper.cpu_ns(42, proc) == expected
