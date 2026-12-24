@@ -124,6 +124,7 @@ export function pageRule(
 		clean === "/invite" ||
 		clean === "/login" ||
 		clean === "/pair" ||
+		clean === "/reset" ||
 		clean === "/panel" ||
 		clean === "/authorize" ||
 		clean === "/device"
