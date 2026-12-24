@@ -399,7 +399,13 @@ async def test_an_open_mcp_get_stream_ends_when_the_app_swallows_the_send_error(
             with contextlib.suppress(Exception):
                 await send_event()
 
+    calls = 0
+
     async def recheck(_watcher: Any) -> Principal | Unauthorized | NotAllowed:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
         return Unauthorized("This credential is no longer valid")
 
     async def refuse(_error: Any) -> None:

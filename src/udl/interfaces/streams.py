@@ -219,6 +219,9 @@ class McpAccessStream:
             while True:
                 other_done, changed = await wait_for_access(self.watcher, self.deadline, app_task)
                 if changed:
+                    # (The watcher exists only from here on: a change between the check before
+                    # the app started and this loop would otherwise be lost, so it is checked
+                    # once more here on purpose.)
                     fresh = await self.recheck(self.watcher)
                     if not isinstance(fresh, Principal):
                         if self.method == "GET":
