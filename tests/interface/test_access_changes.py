@@ -35,6 +35,7 @@ from udl.hub.operations import HubOperations
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import SESSION_COOKIE
+from udl.people.access_changes import notify_access_changed
 from udl.people.operations import DisableUserRequest, RemoveMemberRequest, SetMembershipRequest
 from udl.people.records import AccessToken, Membership, Role, User, UserStatus
 from udl.people.tokens import AccessTokens, hash_token
@@ -368,9 +369,7 @@ async def test_a_revocation_whose_write_fails_raises_no_signal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     raised: list[tuple[UUID | None, str | None, str | None]] = []
-    original = __import__(
-        "udl.people.tokens", fromlist=["notify_access_changed"]
-    ).notify_access_changed
+    original = notify_access_changed
 
     def spy(
         *, user_id: UUID | None = None, credential: str | None = None, handle: str | None = None
