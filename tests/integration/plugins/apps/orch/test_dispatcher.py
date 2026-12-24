@@ -740,6 +740,31 @@ async def test_a_task_waiting_on_tests_is_skipped_for_the_next_queued(
     assert PROMPTS and "F-1.2" in PROMPTS[0]
 
 
+async def test_a_standing_clock_does_not_spin_when_every_open_task_waits(
+    service: UDLService,
+) -> None:
+    """(63.3: when every open task waits and the clock stands still, the loop sleeps.)"""
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+        await WaitRecords(records).opening(task.id, "tests", at=datetime.now(UTC))
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        async with asyncio.timeout(5):
+            for _ in range(5):
+                await clock.advance(timedelta(seconds=31))
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+    assert PROMPTS == []
+
+
 async def test_the_first_prompt_names_the_task_and_says_to_call_my_task(
     service: UDLService,
 ) -> None:

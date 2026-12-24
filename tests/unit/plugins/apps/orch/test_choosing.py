@@ -48,6 +48,14 @@ def test_no_new_task_at_the_open_limit() -> None:
     assert choose(open_tasks, queue, max_open=3).key == "3"
 
 
+def test_every_open_task_waiting_chooses_nothing() -> None:
+    open_tasks = [
+        OpenTask(project="udl", key="1", waiting=True),
+        OpenTask(project="udl", key="2", waiting=True),
+    ]
+    assert choose(open_tasks, [], max_open=3).reason == "none"
+
+
 def test_only_the_first_allowed_queued_task_is_taken() -> None:
     queue = [
         QueuedTask(project="udl", key="1", allowed=False),
