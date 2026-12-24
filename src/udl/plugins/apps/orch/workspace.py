@@ -516,7 +516,7 @@ async def run_gate(
     else:
         async with chosen.held():
             gate = await run()
-    capped = _over_cap(gate, limits)
+    capped = over_cap(gate, limits)
     output = _tails(gate.stdout, gate.stderr)
     if capped is not None and cleanup:
         output = _said(output, await _cleanup(shell, cleanup, task.worktree or ""))
@@ -837,7 +837,7 @@ CLEANUP_GRACE: Final = timedelta(minutes=5)
 suite."""
 
 
-def _over_cap(gate: ProcessResult, limits: ResourceLimits | None) -> ResourceLimits | None:
+def over_cap(gate: ProcessResult, limits: ResourceLimits | None) -> ResourceLimits | None:
     """The cap a gate ended at, when the kernel stopped it there: SIGKILL (137, or -9 from a
     shell) on a run whose cap the host enforced, which udl did not stop itself (a timeout stops
     the unit and says so, 27.12). None: it ended on its own, or the cap was not enforced."""
@@ -887,7 +887,8 @@ async def _stopped_gate(
         try:
             from udl.plugins.apps.orch import reaper
 
-            await reaper.end_run(shell, job)
+            if not await reaper.end_run(shell, job):
+                said = "the run was not ended: its unit is no longer the same"
         except (PluginFailed, ToolUnavailable, TimeoutError, NotAllowed) as failed:
             said = f"stopping it: {failed}"
     if cleanup is None:

@@ -767,15 +767,17 @@ class GateJobs:
             result = await run_task
         except TimeoutError:
             fresh = await self._jobs.job(running.id)
+            said = ""
             if fresh is not None:
                 from udl.plugins.apps.orch import reaper
 
-                await reaper.end_run(shell, fresh)
+                if not await reaper.end_run(shell, fresh):
+                    said = "the run was not ended: its unit is no longer the same"
             await self._end(
                 running,
                 state=GateState.STOPPED,
                 why="time",
-                output="",
+                output=said,
             )
             return
         except (PluginFailed, ToolUnavailable) as error:
@@ -792,7 +794,16 @@ class GateJobs:
         if current is not None and current.state is not GateState.RUNNING:
             return
         output = (result.stdout or "") + (result.stderr or "")
-        if result.returncode == 0:
+        capped = workspace.over_cap(result, limits)
+        if capped is not None:
+            await self._end(
+                running,
+                state=GateState.STOPPED,
+                why="memory",
+                exit_code=result.returncode,
+                output=f"stopped: memory\n{output}",
+            )
+        elif result.returncode == 0:
             await self._end(running, state=GateState.PASSED, exit_code=0, output=output)
         else:
             await self._end(

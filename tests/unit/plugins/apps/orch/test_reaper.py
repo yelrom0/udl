@@ -1,14 +1,20 @@
 """The reaper's pure rules and its one ending function (63.7)."""
 
+import ast
+from collections.abc import AsyncIterator, Awaitable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
 from udl.errors import NotAllowed
+from udl.hosts.shell import Host, Interaction, ResourceLimits
 from udl.plugins.apps.orch import reaper
 from udl.plugins.apps.orch.models import GatePurpose, GateState
 from udl.plugins.apps.orch.records import GateJob
+from udl.process import CancelToken, ProcessResult
 
 
 def job(**changes: object) -> GateJob:
@@ -70,19 +76,58 @@ def test_due(
 
 
 class _Shell:
+    """A host shell whose only answer is a scripted InvocationID."""
+
     def __init__(self, shown: str = "inv-1") -> None:
         self.commands: list[list[str]] = []
         self.shown = shown
+        self.host = Host.example()
 
-    async def run(self, argv: list[str], **_: object) -> object:
+    async def run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
+        within: timedelta | None = None,
+        cancel: CancelToken | None = None,
+        check: bool = True,
+        tail: bool = False,
+        limits: ResourceLimits | None = None,
+        unit: str | None = None,
+    ) -> ProcessResult:
         self.commands.append(list(argv))
+        return ProcessResult(returncode=0, stdout=self.shown, stderr="")
 
-        class _Result:
-            stdout = self.shown
-            stderr = ""
-            returncode = 0
+    def stream(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
+        within: timedelta | None = None,
+        limits: ResourceLimits | None = None,
+        unit: str | None = None,
+    ) -> AsyncIterator[bytes]:
+        raise NotImplementedError
 
-        return _Result()
+    def interact(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        within: timedelta | None = None,
+    ) -> Awaitable[Interaction]:
+        raise NotImplementedError
+
+    def forward(self, port: int) -> AbstractAsyncContextManager[str]:
+        raise NotImplementedError
 
 
 @pytest.mark.parametrize(
@@ -97,16 +142,26 @@ class _Shell:
 async def test_end_run_refuses_bad_units_without_a_command(unit: str) -> None:
     shell = _Shell()
     found = job(unit=unit)
-    if unit.startswith("udl-test-udl-63.7-") and not unit.endswith(found.id.hex[:8]):
-        with pytest.raises(NotAllowed):
-            await reaper.end_run(shell, found)  # pyright: ignore[reportArgumentType]
-    elif unit.startswith("udl-test-udl-63.7-") and unit.endswith(found.id.hex[:8]):
-        assert await reaper.end_run(shell, found)  # pyright: ignore[reportArgumentType]
-        return
-    else:
-        with pytest.raises(NotAllowed):
-            await reaper.end_run(shell, found)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(NotAllowed):
+        await reaper.end_run(shell, found)
     assert shell.commands == []
+
+
+async def test_end_run_stops_the_job_own_unit_when_the_invocation_matches() -> None:
+    shell = _Shell("inv-1")
+    found = job()
+    assert await reaper.end_run(shell, found)
+    assert shell.commands == [
+        [
+            "systemctl",
+            "--user",
+            "show",
+            "--property=InvocationID",
+            "--value",
+            f"{reaper.unit_for(found)}.scope",
+        ],
+        ["systemctl", "--user", "stop", f"{reaper.unit_for(found)}.scope"],
+    ]
 
 
 async def test_end_run_refuses_a_changed_invocation() -> None:
@@ -114,27 +169,62 @@ async def test_end_run_refuses_a_changed_invocation() -> None:
     found = job(unit=f"udl-test-udl-63.7-{uuid4().hex[:8]}")
     # (The unit must still end with the job's own id; make one that does.)
     found = found.model_copy(update={"unit": f"udl-test-udl-63.7-{found.id.hex[:8]}"})
-    assert not await reaper.end_run(shell, found)  # pyright: ignore[reportArgumentType]
+    assert not await reaper.end_run(shell, found)
     assert all("stop" not in command for command in shell.commands)
-
-
-def test_only_end_run_stops_a_unit() -> None:
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[5] / "src" / "udl" / "plugins" / "apps" / "orch"
-    offenders: list[str] = []
-    for path in sorted(root.glob("*.py")):
-        if path.name == "reaper.py":
-            continue
-        text = path.read_text()
-        for line in text.splitlines():
-            if "systemctl" in line and '"stop"' in line:
-                offenders.append(f"{path.name}: {line.strip()}")
-    assert offenders == []
 
 
 async def test_end_run_without_an_invocation_runs_nothing() -> None:
     shell = _Shell()
     found = job(invocation="")
-    assert not await reaper.end_run(shell, found)  # pyright: ignore[reportArgumentType]
+    assert not await reaper.end_run(shell, found)
     assert shell.commands == []
+
+
+def _stop_calls(tree: ast.AST) -> list[str | None]:
+    found: list[str | None] = []
+
+    class Visit(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.functions: list[str] = []
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            self._function(node)
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            self._function(node)
+
+        def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+            self.functions.append(node.name)
+            self.generic_visit(node)
+            self.functions.pop()
+
+        def visit_Call(self, node: ast.Call) -> None:
+            name = ast.unparse(node.func)
+            stopping = name in {"os.kill", "os.killpg"}
+            for arg in node.args:
+                if not isinstance(arg, ast.List):
+                    continue
+                parts = [
+                    elt.value
+                    for elt in arg.elts
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                ]
+                if "stop" in parts and "systemctl" in parts:
+                    stopping = True
+            if stopping:
+                found.append(self.functions[-1] if self.functions else None)
+            self.generic_visit(node)
+
+    Visit().visit(tree)
+    return found
+
+
+def test_only_end_run_stops_a_unit() -> None:
+    folder = Path(reaper.__file__).parent
+    for path in sorted(folder.glob("*.py")):
+        calls = _stop_calls(ast.parse(path.read_text()))
+        if path.name == "reaper.py":
+            assert calls
+            assert all(name == "end_run" for name in calls)
+        else:
+            assert calls == [], (path.name, calls)
