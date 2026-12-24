@@ -416,6 +416,130 @@ async def test_two_reports_at_once_with_one_external_id_make_one_report(
         assert len(reports.reports) == 1
 
 
+@pytest.mark.parametrize("transactions", [True, False])
+async def test_a_planted_report_without_a_task_makes_a_new_bug(
+    tmp_path: Path, transactions: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from udl.config import DBConnectionConfig
+    from udl.plugins.apps.orch.records import BugRecords, BugReport
+    from udl.plugins.databases.memory import MemoryDatabase
+    from udl.plugins.registry import APPS
+
+    flag = transactions
+
+    class Database(MemoryDatabase):
+        name = f"orphan-report-{flag}"
+
+        @property
+        def transactions(self) -> bool:
+            return flag
+
+    connection = DBConnectionConfig(
+        name="local", plugin=Database.name, url="memory://", primary=True
+    )
+    plugins = registry(databases=[Database])
+    plugins.register(APPS, Orch)
+    async with UDLService(
+        settings(tmp_path, connections=[connection]), registry=plugins
+    ) as service:
+        await _seed_bug_project(service)
+        records = AppRecords(service.db)
+        orphan = BugReport(
+            project="udl",
+            task="bugs.999",
+            source="email",
+            external_id="orphan-mail",
+            summary="left by a writer that died",
+        )
+        await records.save(orphan)
+        caplog.set_level(logging.WARNING)
+        found = await report(
+            service, {"title": "after orphan", "source": "email", "external_id": "orphan-mail"}
+        )
+        assert found.new is True
+        assert found.task != "bugs.999"
+        assert found.reports == 1
+        assert await records.get(BugReport, orphan.id) is None
+        assert "deleting report" in caplog.text
+        assert len((await bug_reports(service, {"task": found.task})).reports) == 1
+        again = await report(
+            service, {"title": "after orphan", "source": "email", "external_id": "orphan-mail"}
+        )
+        assert again.task == found.task
+        assert again.new is False
+        assert again.reports == 1
+        assert len(await BugRecords(records).all("udl")) == 1
+
+
+@pytest.mark.parametrize("transactions", [True, False])
+async def test_a_report_whose_task_appears_after_100_ms_answers_that_task(
+    tmp_path: Path, transactions: bool
+) -> None:
+    import asyncio
+
+    from udl.config import DBConnectionConfig
+    from udl.plugins.apps.orch.records import BugReport, Feature, FeatureRecords
+    from udl.plugins.apps.orch.records import Task as TaskRecord
+    from udl.plugins.databases.memory import MemoryDatabase
+    from udl.plugins.registry import APPS
+
+    flag = transactions
+
+    class Database(MemoryDatabase):
+        name = f"appearing-report-{flag}"
+
+        @property
+        def transactions(self) -> bool:
+            return flag
+
+    connection = DBConnectionConfig(
+        name="local", plugin=Database.name, url="memory://", primary=True
+    )
+    plugins = registry(databases=[Database])
+    plugins.register(APPS, Orch)
+    async with UDLService(
+        settings(tmp_path, connections=[connection]), registry=plugins
+    ) as service:
+        await _seed_bug_project(service)
+        records = AppRecords(service.db)
+        await FeatureRecords(records).save_feature(Feature(project="udl", key="bugs", title="Bugs"))
+        await records.save(
+            BugReport(
+                project="udl",
+                task="bugs.7",
+                source="email",
+                external_id="appears-mail",
+                summary="waiting for its task",
+            )
+        )
+
+        async def create_task_later() -> None:
+            await asyncio.sleep(0.1)
+            await TaskRecords(records).save_task(
+                TaskRecord(
+                    project="udl",
+                    feature="bugs",
+                    key="bugs.7",
+                    title="appears",
+                    tags=["bug"],
+                )
+            )
+
+        creator = asyncio.create_task(create_task_later())
+        found = await report(
+            service, {"title": "appears", "source": "email", "external_id": "appears-mail"}
+        )
+        assert await TaskRecords(records).task("udl", "bugs.7") is not None
+        await creator
+        assert found.task == "bugs.7"
+        assert found.new is False
+        assert found.reports == 1
+        bug_tasks = [task for task in await TaskRecords(records).tasks("udl") if "bug" in task.tags]
+        assert [task.key for task in bug_tasks] == ["bugs.7"]
+
+
 async def test_a_failed_new_bug_write_takes_the_claim_back(
     service: UDLService, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

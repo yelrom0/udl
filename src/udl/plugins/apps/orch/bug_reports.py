@@ -118,6 +118,17 @@ async def _require_bug(
         raise NotAllowed(f"{task.key!r} is cancelled", hint=hint)
 
 
+async def _task_appears(tasks: TaskRecords, project: str, key: str) -> bool:
+    """Wait up to a second for `key` to be written by the writer that claimed it first."""
+    deadline = asyncio.get_running_loop().time() + 1.0
+    while True:
+        if await tasks.task(project, key) is not None:
+            return True
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(0.01)
+
+
 async def _existing_report(
     records: AppRecords,
     project: str,
@@ -129,6 +140,17 @@ async def _existing_report(
         return None
     existing = await bug_records.report(project, request.source, request.external_id)
     if existing is None:
+        return None
+    tasks = TaskRecords(records)
+    if not await _task_appears(tasks, project, existing.task):
+        _log.warning(
+            "deleting report %s for %s: its task %s is gone",
+            existing.id,
+            project,
+            existing.task,
+        )
+        with contextlib.suppress(Exception):
+            await records.delete(BugReport, existing.id)
         return None
     return ReportedBug(
         task=existing.task,
@@ -392,14 +414,9 @@ async def report(
                     await records.delete(BugReport, report.id)
                 # The winner has written its claim and is about to write its task; wait for
                 # that task so this retry does not mistake the winner's claim for a crash's.
-                deadline = asyncio.get_running_loop().time() + 1.0
-                while True:
-                    winning = await bug_records.fingerprint(project, request.fingerprint)
-                    if winning is None or await tasks.task(project, winning.task) is not None:
-                        break
-                    if asyncio.get_running_loop().time() >= deadline:
-                        break
-                    await asyncio.sleep(0.01)
+                winning = await bug_records.fingerprint(project, request.fingerprint)
+                if winning is not None:
+                    await _task_appears(tasks, project, winning.task)
                 continue
             except Exception:
                 with contextlib.suppress(Exception):
