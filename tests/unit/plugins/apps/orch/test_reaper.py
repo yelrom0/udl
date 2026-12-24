@@ -1,6 +1,9 @@
 """The reaper's pure rules and its one ending function (63.7)."""
 
 import ast
+import asyncio
+import os
+import sys
 from collections.abc import AsyncIterator, Awaitable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
@@ -10,7 +13,7 @@ from uuid import uuid4
 import pytest
 
 from udl.errors import NotAllowed
-from udl.hosts.shell import Host, Interaction, ResourceLimits
+from udl.hosts.shell import Host, Interaction, LocalShell, Probe, ResourceLimits
 from udl.plugins.apps.orch import reaper
 from udl.plugins.apps.orch.models import GatePurpose, GateState
 from udl.plugins.apps.orch.records import GateJob
@@ -228,3 +231,55 @@ def test_only_end_run_stops_a_unit() -> None:
             assert all(name == "end_run" for name in calls)
         else:
             assert calls == [], (path.name, calls)
+
+
+class _Never(Probe):
+    async def there(self) -> bool:
+        return False
+
+
+class NoSystemd(LocalShell):
+    def __init__(self, host: Host) -> None:
+        super().__init__(host)
+        self.probe = _Never(self)
+
+
+async def test_without_systemd_ending_a_run_signals_its_process_group_only(tmp_path: Path) -> None:
+    shell = NoSystemd(Host.local(str(tmp_path)))
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import subprocess, sys, time; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid)); time.sleep(60)"
+    )
+    base = job()
+    unit = f"udl-test-udl-63.7-{base.id.hex[:8]}"
+    task = asyncio.ensure_future(
+        shell.run(
+            [sys.executable, "-c", script],
+            limits=ResourceLimits(memory=None, runtime_max=60),
+            unit=unit,
+            within=timedelta(seconds=60),
+            check=False,
+        )
+    )
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        await asyncio.sleep(0.05)
+    outside = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "import time; time.sleep(60)"
+    )
+    try:
+        assert await reaper.end_run(shell, base.model_copy(update={"unit": unit}))
+        await asyncio.wait_for(task, timeout=15)
+        child = int(pid_file.read_text())
+        await asyncio.sleep(0.2)
+        with pytest.raises(ProcessLookupError):
+            os.kill(child, 0)
+        assert outside.returncode is None
+    finally:
+        outside.kill()
+        await outside.wait()
+        if not task.done():
+            task.cancel()

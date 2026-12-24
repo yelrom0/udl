@@ -24,6 +24,7 @@ import contextlib
 import os
 import re
 import shlex
+import signal
 import socket
 import tempfile
 from collections.abc import (
@@ -894,6 +895,22 @@ class LocalShell:
             raise ValueError(f"{host.name!r} is not this machine")
         self.host = host
         self.probe = Probe(self, seen)
+        self._groups: dict[str, asyncio.subprocess.Process] = {}
+
+    async def stop_group(self, unit: str) -> bool:
+        """End the process group udl started for `unit`; False when udl has lost its handle."""
+        process = self._groups.pop(unit, None)
+        if process is None or process.returncode is not None:
+            return False
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(process.wait(), 10)
+            return True
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        await process.wait()
+        return True
 
     def run(
         self,
@@ -934,19 +951,33 @@ class LocalShell:
         _check_cwd(command)
         program = command.argv[0]
         command, state = await _limited(self.probe, command, limits, unit)
-        result = await _timed(
-            run_process(
-                command.argv,
-                cancel=cancel or CancelToken(),
-                stdin=command.stdin,
-                env=_environment(command, self.host),
-                cwd=None if command.cwd is None else Path(command.cwd),
-                max_output=KEPT,
-                cancelled=STOPPED,
-                tail=tail,
-            ),
-            within,
-        )
+        grouped = limits is not None and state == "unenforced" and unit is not None
+        started: list[asyncio.subprocess.Process] = []
+
+        def remember(process: asyncio.subprocess.Process) -> None:
+            if unit is not None:
+                self._groups[unit] = process
+                started.append(process)
+
+        try:
+            result = await _timed(
+                run_process(
+                    command.argv,
+                    cancel=cancel or CancelToken(),
+                    stdin=command.stdin,
+                    env=_environment(command, self.host),
+                    cwd=None if command.cwd is None else Path(command.cwd),
+                    max_output=KEPT,
+                    cancelled=STOPPED,
+                    tail=tail,
+                    new_group=grouped,
+                    on_started=remember if grouped else None,
+                ),
+                within,
+            )
+        finally:
+            if unit is not None and started and self._groups.get(unit) is started[0]:
+                self._groups.pop(unit, None)
         result = _stateful(result, state)
         if check:
             _over_cap(result, limits)
@@ -1036,6 +1067,22 @@ class SshShell:
             raise ValueError(f"{host.name!r} is not reached over SSH")
         self.host = host
         self.probe = Probe(self, seen)
+        self._groups: dict[str, asyncio.subprocess.Process] = {}
+
+    async def stop_group(self, unit: str) -> bool:
+        """End the process group udl started for `unit`; False when udl has lost its handle."""
+        process = self._groups.pop(unit, None)
+        if process is None or process.returncode is not None:
+            return False
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(process.wait(), 10)
+            return True
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        await process.wait()
+        return True
 
     def run(
         self,

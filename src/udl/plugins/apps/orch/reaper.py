@@ -20,7 +20,7 @@ from uuid import UUID
 
 # Package Imports
 from udl.errors import NotAllowed
-from udl.hosts.shell import HostShell, scope_of, unit_name
+from udl.hosts.shell import HostShell, LocalShell, scope_of, unit_name
 from udl.plugins.apps.orch.models import GatePurpose, GateState
 
 log = logging.getLogger(__name__)
@@ -176,6 +176,11 @@ async def end_run(shell: HostShell, job: JobLike) -> bool:
     Answers whether the unit was stopped. Refuses (without running anything) a unit name that is
     not this job's, or an invocation that is empty or no longer the unit's."""
     unit = unit_for(job)
+    if isinstance(shell, LocalShell) and not await shell.probe.there():
+        stopped = await shell.stop_group(unit)
+        if not stopped:
+            log.warning("run %s is not ours to end: udl no longer holds its process group", unit)
+        return stopped
     invocation = job.invocation or ""
     if not invocation:
         return False
