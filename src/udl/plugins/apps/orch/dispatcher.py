@@ -657,6 +657,9 @@ class Dispatcher:
         It re-reads the agent every time (a person's pause, a new `max_nudges`, a brief) and never
         ends on its own: one agent's trouble is logged, and the other agents carry on."""
         while not self._stop.is_set():
+            # (Cleared before the read: an event that lands during the step wakes the wait below
+            # at once instead of being lost with it, as `_changed` is cleared before its read.)
+            self._wakes.setdefault(agent.name, asyncio.Event()).clear()
             try:
                 fresh = await stored.AgentRecords(self._records).agent(agent.name)
                 if fresh is None:
@@ -677,7 +680,6 @@ class Dispatcher:
     async def _rest(self, agent: stored.Agent) -> None:
         """Wait for a wake, or for the tick: whichever comes first."""
         wake = self._wakes.setdefault(agent.name, asyncio.Event())
-        wake.clear()
         ticking = asyncio.ensure_future(self._clock.sleep(self._tick))
         woken = asyncio.ensure_future(wake.wait())
         waiting = (ticking, woken)
