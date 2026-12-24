@@ -136,6 +136,10 @@ class GateJobs:
                 else:
                     with contextlib.suppress(NotAllowed):
                         await self.stop(existing.id, "replaced by a newer push")
+            if existing is None:
+                latest = await self._jobs.latest(project, task)
+                if latest is not None and latest.sha == sha:
+                    return latest
             job = GateJob(
                 project=project,
                 task=task,
@@ -162,6 +166,10 @@ class GateJobs:
                     with contextlib.suppress(NotAllowed):
                         await self.stop(saved.id, f"replaced by {winner.id}")
                     return winner
+                for other in active:
+                    if other.id != saved.id:
+                        with contextlib.suppress(NotAllowed):
+                            await self.stop(other.id, f"replaced by {winner.id}")
             self.wake()
             return saved
 
