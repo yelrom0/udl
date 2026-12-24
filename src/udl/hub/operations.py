@@ -57,6 +57,7 @@ from udl.errors import (
 from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
+from udl.people.leaving import forget_workspace
 from udl.people.memberships import Memberships
 from udl.people.operations import (
     CreateTokenRequest,
@@ -1159,6 +1160,7 @@ class HubOperations:
         await self.hub.upsert_record(
             workspace.model_copy(update={"status": WorkspaceStatus.DELETING})
         )
+        await forget_workspace(self.services.hub, workspace.name)
         # (Anything that cannot be removed raises, leaving the workspace marked deleting so
         # the same command can be tried again.)
         if self.runtimes is not None:
