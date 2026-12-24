@@ -270,3 +270,101 @@ async def test_an_invalid_request_with_a_secret_is_not_recorded_raw(
             assert secret not in str(loaded)
     finally:
         await service.close()
+
+
+async def test_a_lone_surrogate_is_replaced_in_the_request_and_the_origin(tmp_path: Path) -> None:
+    from support.interfaces import Harness
+    from udl.audit.context import RequestOrigin, current_origin
+    from udl.audit.writer import audit_call
+    from udl.core.operations import Caller, current_caller
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    try:
+        op = service.operations.get("get_config")
+        who = Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+        token = current_caller.set(Caller.API)
+        origin = current_origin.set(
+            RequestOrigin(address=None, user_agent="bad\ud800agent", request_id="r")
+        )
+        try:
+            await audit_call(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                op=op,
+                who=who,
+                request={"note": "bad\ud800note"},
+                result=None,
+                error=None,
+            )
+        finally:
+            current_origin.reset(origin)
+            current_caller.reset(token)
+        entries = await AuditLog(service.db, "hub").entries()
+        assert entries
+        assert entries[-1].request["note"] == "bad?note"
+        assert entries[-1].origin.user_agent == "bad?agent"
+    finally:
+        await service.close()
+
+
+async def test_an_entry_that_fails_for_its_content_is_written_once_more_without_its_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.interfaces import Harness
+    from udl.audit.writer import audit_call
+    from udl.core.operations import Caller, current_caller
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    original = AuditLog.append
+    calls = 0
+
+    async def append(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        nonlocal calls
+        if entry.action == "get_config":
+            calls += 1
+            if calls == 1:
+                raise ValueError("this entry cannot be hashed")
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", append)
+    try:
+        op = service.operations.get("get_config")
+        who = Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+        token = current_caller.set(Caller.API)
+        try:
+            await audit_call(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                op=op,
+                who=who,
+                request={"note": "something"},
+                result=None,
+                error=None,
+            )
+        finally:
+            current_caller.reset(token)
+        assert calls == 2
+        entries = [
+            entry
+            for entry in await AuditLog(service.db, "hub").entries()
+            if entry.action == "get_config"
+        ]
+        assert len(entries) == 1
+        assert "note" not in entries[0].request
+        assert service.audit_state.pending == []
+    finally:
+        await service.close()
