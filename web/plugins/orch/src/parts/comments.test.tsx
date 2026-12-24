@@ -189,7 +189,7 @@ describe("<Comments>", () => {
 		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
 		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
 		fireEvent.change(box, { target: { value: "Ask  please", selectionStart: 11 } });
-		fireEvent.click(screen.getAllByRole("button", { name: /^Reply to / })[0]!);
+		fireEvent.click(screen.getByRole("button", { name: "Reply to claude: Reviewed." }));
 		first.unmount();
 
 		const second = render(
@@ -315,5 +315,366 @@ describe("<Comments>", () => {
 		});
 		expect(models).toHaveLength(1);
 		expect(models[0]?.name).toBe("sonnet");
+	});
+
+	it("reads empty places and both costs from the mentionable answer", () => {
+		const models = mentionablesOf({
+			models: [
+				{
+					name: "paid",
+					kind: "model",
+					runner: "",
+					provider: "openai",
+					host: "",
+					model: "m",
+					costs_money: true,
+				},
+				{
+					name: "free",
+					kind: "model",
+					runner: "claude-code",
+					provider: "",
+					host: "local",
+					model: "m",
+					costs_money: false,
+				},
+			],
+		});
+		expect(models[0]).toMatchObject({
+			runner: null,
+			provider: "openai",
+			host: null,
+			costs_money: true,
+		});
+		expect(models[1]).toMatchObject({
+			runner: "claude-code",
+			provider: null,
+			host: "local",
+			costs_money: false,
+		});
+	});
+
+	it("keeps a draft for the page when there is no item", () => {
+		localStorage.clear();
+		render(<Comments notes={[]} onAdd={async () => {}} />);
+		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+			target: { value: "page thought" },
+		});
+		expect(localStorage.getItem("udl-comments-draft:page")).toContain("page thought");
+	});
+
+	it("cuts a Reply label at 60 characters when the first 60 have no space", () => {
+		const text = "a".repeat(70);
+		render(
+			<Comments
+				notes={[
+					{
+						id: "longword",
+						at: "2026-11-24T01:00:00Z",
+						author: "claude",
+						note_kind: "review",
+						text,
+					},
+				]}
+				onAdd={async () => {}}
+			/>,
+		);
+		expect(screen.getByRole("button", { name: `Reply to claude: ${"a".repeat(60)}` })).toBeTruthy();
+	});
+
+	it("ignores a draft that is not valid JSON, or not an object, or has wrong field types", () => {
+		localStorage.clear();
+		localStorage.setItem("udl-comments-draft:bad", "{not json");
+		const first = render(<Comments notes={[]} onAdd={async () => {}} item="bad" />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "");
+		first.unmount();
+
+		localStorage.setItem("udl-comments-draft:null", "null");
+		const second = render(<Comments notes={[]} onAdd={async () => {}} item="null" />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "");
+		second.unmount();
+
+		localStorage.setItem(
+			"udl-comments-draft:wrong",
+			JSON.stringify({
+				text: 5,
+				kind: "unknown",
+				reply_to: 7,
+				mentions: [3, "sonnet"],
+			}),
+		);
+		const third = render(<Comments notes={[]} onAdd={async () => {}} item="wrong" />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "");
+		expect(screen.getByRole("combobox", { name: "Kind" })).toHaveProperty("value", "progress");
+		expect(screen.getByText("@sonnet")).toBeTruthy();
+		expect(screen.queryByText(/Replying to/)).toBeNull();
+		third.unmount();
+
+		localStorage.setItem(
+			"udl-comments-draft:nomentions",
+			JSON.stringify({ text: "hi", mentions: 4 }),
+		);
+		render(<Comments notes={[]} onAdd={async () => {}} item="nomentions" />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "hi");
+		expect(screen.queryByText(/^@/)).toBeNull();
+	});
+
+	it("loads the new item's draft, kind, reply and mentions when the item changes", () => {
+		localStorage.clear();
+		localStorage.setItem(
+			"udl-comments-draft:b",
+			JSON.stringify({ text: "second", kind: "review", reply_to: "n1", mentions: ["sonnet"] }),
+		);
+		const add = vi.fn(async () => {});
+		const { rerender } = render(
+			<Comments notes={NOTES} onAdd={add} item="a" source={sourceOf()} />,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "first" } });
+		rerender(<Comments notes={NOTES} onAdd={add} item="b" source={sourceOf()} />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "second");
+		expect(screen.getByRole("combobox", { name: "Kind" })).toHaveProperty("value", "review");
+		expect(screen.getByText("@sonnet")).toBeTruthy();
+		expect(screen.getByText(/Replying to claude/)).toBeTruthy();
+	});
+
+	it("draws an orphan reply as a top note, and shows who was asked on a note", () => {
+		render(
+			<Comments
+				notes={[
+					{
+						id: "orphan",
+						at: "2026-11-24T01:00:00Z",
+						author: "claude",
+						note_kind: "progress",
+						text: "No parent here.",
+						reply_to: "missing",
+					},
+					{
+						at: "2026-11-24T02:00:00Z",
+						author: "claude",
+						note_kind: "progress",
+						text: "Asked a model.",
+						mentions: [{ kind: "model", model: "sonnet" }],
+					},
+				]}
+			/>,
+		);
+		const list = screen.getByRole("list", { name: "Comments" });
+		expect(list.textContent).toContain("No parent here.");
+		expect(screen.getByText("Asked @sonnet")).toBeTruthy();
+	});
+
+	it("says whom a reply answers when that note is gone, and cancels the reply", async () => {
+		localStorage.clear();
+		localStorage.setItem(
+			"udl-comments-draft:gone",
+			JSON.stringify({ text: "reply", reply_to: "gone-id" }),
+		);
+		render(<Comments notes={NOTES} onAdd={async () => {}} item="gone" />);
+		expect(screen.getByText(/Replying to a note/)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Cancel reply" }));
+		expect(screen.queryByText(/Replying to/)).toBeNull();
+	});
+
+	it("says why when the mention source fails", async () => {
+		const source = vi.fn(async () => {
+			throw new Error("the list is unavailable");
+		});
+		render(<Comments notes={[]} onAdd={async () => {}} item="fail-source" source={source} />);
+		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+			target: { value: "@", selectionStart: 1 },
+		});
+		expect(await screen.findByText("the list is unavailable")).toBeTruthy();
+	});
+
+	it("does not update the source after unmount, and offers nothing without a source", async () => {
+		let finish: ((source: MentionSource) => void) | undefined;
+		const source = vi.fn(
+			() =>
+				new Promise<MentionSource>((resolve) => {
+					finish = resolve;
+				}),
+		);
+		const first = render(
+			<Comments notes={[]} onAdd={async () => {}} item="late" source={source} />,
+		);
+		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+			target: { value: "@", selectionStart: 1 },
+		});
+		first.unmount();
+		finish?.({ models: [MODEL], keys: [] });
+		await Promise.resolve();
+
+		render(<Comments notes={[]} onAdd={async () => {}} item="no-source" />);
+		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+			target: { value: "@", selectionStart: 1 },
+		});
+		expect(screen.queryByRole("region", { name: "Completions" })).toBeNull();
+	});
+
+	it("says when an empty source matches nothing, and closes the picker with Escape", async () => {
+		render(
+			<Comments notes={[]} onAdd={async () => {}} item="empty-source" source={sourceOf([], [])} />,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+		expect(await screen.findByText("Nothing matches @.")).toBeTruthy();
+		fireEvent.keyDown(box, { key: "Escape" });
+		expect(screen.queryByText("Nothing matches @.")).toBeNull();
+	});
+
+	it("picks a key with the mouse, and keeps one chip when the same model is picked twice", async () => {
+		const add = vi.fn(async () => {});
+		render(<Comments notes={[]} onAdd={add} item="mouse" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@2", selectionStart: 2 } });
+		fireEvent.click(await screen.findByRole("button", { name: "@26.1" }));
+		expect(box).toHaveProperty("value", "@26.1 ");
+		fireEvent.change(box, { target: { value: "@26.1 @so", selectionStart: 10 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		fireEvent.change(box, { target: { value: "@26.1 @so", selectionStart: 10 } });
+		const models = await screen.findByRole("region", { name: "Models" });
+		fireEvent.click(within(models).getByRole("button", { name: /sonnet/ }));
+		expect(screen.getAllByText("@sonnet")).toHaveLength(1);
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		expect(add).toHaveBeenCalledWith({
+			note_kind: "progress",
+			text: "@26.1 ",
+			mentions: ["sonnet"],
+		});
+	});
+
+	it("sends nothing for an empty box, and works without localStorage", async () => {
+		const add = vi.fn(async () => {});
+		const first = render(<Comments notes={[]} onAdd={add} item="blank" />);
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		expect(add).not.toHaveBeenCalled();
+		first.unmount();
+
+		vi.stubGlobal("localStorage", undefined);
+		try {
+			render(<Comments notes={[]} onAdd={add} item="nostore" />);
+			const box = screen.getByRole("textbox", { name: "Comment" });
+			fireEvent.change(box, { target: { value: "still works", selectionStart: null } });
+			fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+			await waitFor(() => {
+				expect(add).toHaveBeenCalledWith({ note_kind: "progress", text: "still works" });
+			});
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("draws a note without an id, with no Reply button", () => {
+		render(
+			<Comments
+				notes={[
+					{
+						at: "2026-11-24T01:00:00Z",
+						author: "claude",
+						note_kind: "progress",
+						text: "An old note with no id.",
+					},
+				]}
+				onAdd={async () => {}}
+			/>,
+		);
+		expect(screen.getByText("An old note with no id.")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /^Reply to / })).toBeNull();
+	});
+
+	it("clears the draft state when the item changes to one without a draft", () => {
+		localStorage.clear();
+		localStorage.setItem(
+			"udl-comments-draft:has",
+			JSON.stringify({ text: "draft", kind: "review", reply_to: "n1", mentions: ["sonnet"] }),
+		);
+		const { rerender } = render(
+			<Comments notes={NOTES} onAdd={async () => {}} item="has" source={sourceOf()} />,
+		);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "draft");
+		rerender(<Comments notes={NOTES} onAdd={async () => {}} item="none" source={sourceOf()} />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "");
+		expect(screen.getByRole("combobox", { name: "Kind" })).toHaveProperty("value", "progress");
+		expect(screen.queryByText("@sonnet")).toBeNull();
+		expect(screen.queryByText(/Replying to/)).toBeNull();
+	});
+
+	it("does not set an error from a failed source after unmount", async () => {
+		let fail: ((error: Error) => void) | undefined;
+		const source = vi.fn(
+			() =>
+				new Promise<MentionSource>((_resolve, reject) => {
+					fail = reject;
+				}),
+		);
+		const first = render(
+			<Comments notes={[]} onAdd={async () => {}} item="late-fail" source={source} />,
+		);
+		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+			target: { value: "@", selectionStart: 1 },
+		});
+		first.unmount();
+		fail?.(new Error("too late"));
+		await Promise.resolve();
+		expect(screen.queryByText("too late")).toBeNull();
+	});
+
+	it("ignores a second click while a comment is being sent", async () => {
+		let finish: (() => void) | undefined;
+		const add = vi.fn(
+			() =>
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				}),
+		);
+		render(<Comments notes={[]} onAdd={add} item="busy" />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "once", selectionStart: 4 } });
+		const button = screen.getByRole("button", { name: "Add comment" });
+		fireEvent.click(button);
+		fireEvent.click(button);
+		expect(add).toHaveBeenCalledTimes(1);
+		finish?.();
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Add comment" })).toHaveProperty("disabled", true);
+		});
+	});
+
+	it("keeps the picker open for other keys, and reads the caret when the selection moves", async () => {
+		render(<Comments notes={[]} onAdd={async () => {}} item="keys" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+		await screen.findByRole("region", { name: "Models" });
+		fireEvent.keyDown(box, { key: "a" });
+		expect(screen.getByRole("region", { name: "Models" })).toBeTruthy();
+		fireEvent.select(box);
+		expect(screen.getByRole("region", { name: "Models" })).toBeTruthy();
+	});
+
+	it("names where each model runs and says when it is paid", async () => {
+		render(
+			<Comments
+				notes={[]}
+				onAdd={async () => {}}
+				item="where"
+				source={sourceOf(
+					[
+						{ ...MODEL, name: "provider-one", host: null, provider: "openai", costs_money: true },
+						{ ...MODEL, name: "runner-one", host: null, provider: null, runner: "claude-code" },
+					],
+					[],
+				)}
+			/>,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+		const models = await screen.findByRole("region", { name: "Models" });
+		const paid = within(models).getByRole("button", { name: /provider-one/ });
+		expect(paid.textContent).toContain("openai");
+		expect(paid.textContent).toContain("paid");
+		const runner = within(models).getByRole("button", { name: /runner-one/ });
+		expect(runner.textContent).toContain("claude-code");
 	});
 });

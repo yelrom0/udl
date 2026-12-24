@@ -388,4 +388,39 @@ describe("the chat's panel", () => {
 
 		expect(await screen.findByText("the network is down")).toBeTruthy();
 	});
+
+	it("offers no completions for plain words, and ignores Enter on an empty box", async () => {
+		const { props, fake } = panel(answered());
+		render(<ChatPanel {...props} />);
+		const box = await screen.findByLabelText("Message");
+
+		fireEvent.keyDown(box, { key: "Enter" });
+		fireEvent.change(box, { target: { value: "hello there", selectionStart: 11 } });
+		expect(screen.queryByLabelText("Completions")).toBeNull();
+		expect(fake.calls.some((one) => one.name === "orch_chat_send")).toBe(false);
+	});
+
+	it("completes a slash command and inserts it as its own word", async () => {
+		const { props, fake } = panel(answered());
+		render(<ChatPanel {...props} />);
+		const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+
+		fireEvent.change(box, { target: { value: "/co", selectionStart: 3 } });
+		const list = await screen.findByLabelText("Completions");
+		fireEvent.click(within(list).getByRole("button", { name: "/compact" }));
+		expect(box.value).toBe("/compact ");
+		expect(fake.calls.some((one) => one.name === "orch_chat_send")).toBe(false);
+	});
+
+	it("reads the caret when the selection is unknown, on change and on select", async () => {
+		const { props } = panel(answered());
+		render(<ChatPanel {...props} />);
+		const box = await screen.findByLabelText("Message");
+		Object.defineProperty(box, "selectionStart", { configurable: true, get: () => null });
+
+		fireEvent.change(box, { target: { value: "/co" } });
+		expect(await screen.findByLabelText("Completions")).toBeTruthy();
+		fireEvent.select(box);
+		expect(screen.getByLabelText("Completions")).toBeTruthy();
+	});
 });
