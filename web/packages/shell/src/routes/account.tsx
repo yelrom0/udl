@@ -396,6 +396,7 @@ function PasskeysSection({
 											}}
 											aria-label={`New name for ${passkey.name}`}
 											className="input input-sm w-full"
+											maxLength={100}
 											onChange={(event) =>
 												setRenaming({ id: passkey.credential_id, value: event.target.value })
 											}
@@ -493,6 +494,7 @@ function PasskeysSection({
 					<input
 						id="account-passkey-name"
 						className="input w-full"
+						maxLength={100}
 						value={name}
 						onChange={(event) => setName(event.target.value)}
 					/>
