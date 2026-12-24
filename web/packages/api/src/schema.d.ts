@@ -10255,6 +10255,12 @@ export interface components {
              */
             rules: string;
             /**
+             * Stack
+             * @description Whether a task may start on top of one that is not merged yet (63.4).
+             * @default false
+             */
+            stack: boolean;
+            /**
              * Title
              * @description How it is shown (e.g. udl).
              */
@@ -12824,6 +12830,11 @@ export interface components {
              */
             rules?: string | null;
             /**
+             * Stack
+             * @description Whether a task may start on top of one that is not merged yet (63.4).
+             */
+            stack?: boolean | null;
+            /**
              * Title
              * @description How it is shown (needed when it is a new project).
              */
@@ -13911,6 +13922,11 @@ export interface components {
              */
             assignee?: string | null;
             /**
+             * Base Sha
+             * @description The commit this task's branch was made off, when it is stacked on another task (63.4).
+             */
+            base_sha?: string | null;
+            /**
              * Blocked On
              * @description The question's key or free text it waits on, while it is blocked.
              */
@@ -13968,6 +13984,11 @@ export interface components {
              * @default
              */
             spec: string;
+            /**
+             * Stacked On
+             * @description The task below this one, by key, when its branch is built on that task (63.4).
+             */
+            stacked_on?: string | null;
             /**
              * @description Where it is (the Concepts table); set only by move() (orch.transitions).
              * @default open

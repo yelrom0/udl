@@ -21,10 +21,11 @@ from udl.config import Settings
 from udl.errors import NotAllowed
 from udl.hosts import Host, shell_for
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.models import CANCELLED, MERGED, READY, Principal
+from udl.plugins.apps.orch.models import CANCELLED, MERGED, READY, OwnerKind, Principal, PullState
 from udl.plugins.apps.orch.records import (
     Feature,
     FeatureRecords,
+    LinkRecords,
     Project,
     ProjectRecords,
     Repo,
@@ -227,6 +228,26 @@ async def test_below_cancelled_blocks_the_upper_task(
     saved = await TaskRecords(records).task("udl", upper.key)
     assert saved is not None
     with pytest.raises(NotAllowed, match="cancelled"):
+        await check_push(saved, repo=repo, shell=shell_for(_host(home)), records=records)
+
+
+async def test_a_closed_pull_below_blocks_the_upper_task(
+    store: tuple[AppRecords, Repo], home: Path
+) -> None:
+    records, repo = store
+    below, _ = await _ready_worktree(records, repo, home, "F-1.1")
+    upper, _ = await _stacked(records, repo, home, below, "F-1.2")
+    await LinkRecords(records).add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner=below.key,
+        kind="pull",
+        url="https://github.com/yelrom0/udl/pull/9",
+        state=PullState(state="closed"),
+    )
+    saved = await TaskRecords(records).task("udl", upper.key)
+    assert saved is not None
+    with pytest.raises(NotAllowed, match="closed"):
         await check_push(saved, repo=repo, shell=shell_for(_host(home)), records=records)
 
 
