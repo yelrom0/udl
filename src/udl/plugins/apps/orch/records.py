@@ -2188,6 +2188,8 @@ class FoundTest(Record):
     """The unit whose cgroup holds it."""
     uid: int = 0
     """The user it runs as."""
+    minutes: int = 10
+    """The test's time limit, in minutes."""
 
     @classmethod
     def example(cls) -> Self:

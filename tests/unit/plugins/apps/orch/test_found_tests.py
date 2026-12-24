@@ -3,8 +3,10 @@
 # System Imports
 import asyncio
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 # Local Imports
 from udl.plugins.apps.orch import reaper
@@ -41,6 +43,83 @@ async def test_end_found_ends_a_matching_process_and_refuses_a_reused_pid(tmp_pa
         good = _record(process.pid, start, tmp_path)
         assert await reaper.end_found(good)
         await asyncio.wait_for(process.wait(), timeout=5)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+def test_found_due_uses_cpu_quiet_time_and_session(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    base = _record(1, 1, tmp_path)
+    old = base.model_copy(update={"first_seen": now - timedelta(minutes=30), "minutes": 60})
+    active = reaper.due(
+        reaper.FoundJob(old, waited=False),
+        reaper.Measures(cpu_ns=10_000_000_000, window_seconds=600, quiet_minutes=10),
+        now,
+    )
+    assert active is None
+    quiet = reaper.due(
+        reaper.FoundJob(old, waited=False),
+        reaper.Measures(cpu_ns=0, window_seconds=600, quiet_minutes=10),
+        now,
+    )
+    assert quiet == "quiet"
+    unknown = reaper.due(
+        reaper.FoundJob(old, waited=False),
+        reaper.Measures(cpu_ns=None, quiet_minutes=10),
+        now,
+    )
+    assert unknown is None
+    timed = reaper.due(
+        reaper.FoundJob(
+            base.model_copy(update={"first_seen": now - timedelta(minutes=61)}), waited=False
+        ),
+        reaper.Measures(cpu_ns=None, quiet_minutes=10),
+        now,
+    )
+    assert timed == "time"
+
+
+def test_found_unit_is_a_whole_cgroup_segment() -> None:
+    assert not reaper.segment_in_unit(
+        "0::/user.slice/udl-session-a-10.service\n", "udl-session-a-1"
+    )
+    assert reaper.segment_in_unit("0::/user.slice/udl-session-a-1.service\n", "udl-session-a-1")
+
+
+async def test_end_found_kills_descendants_that_ignore_sigterm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(reaper, "FOUND_KILL_AFTER", 0.3)
+    command = ["sh", "-c", "trap '' TERM; sleep 60 & wait"]
+    process = await asyncio.create_subprocess_exec(*command, cwd=tmp_path)
+    try:
+        await asyncio.sleep(0.2)
+        start = reaper.start_ticks(process.pid, Path("/proc"))
+        assert start is not None
+        pids = reaper.descendants(process.pid, Path("/proc"))
+        assert len(pids) >= 2
+        record = FoundTest(
+            host="local",
+            agent="deepseek-b",
+            project="udl",
+            task="63.8",
+            name="unit",
+            command=" ".join(command),
+            argv=command,
+            first_seen=datetime.now(UTC),
+            pids=pids,
+            starts=[reaper.start_ticks(pid, Path("/proc")) or 0 for pid in pids],
+            worktree=str(tmp_path),
+            unit="",
+            uid=os.getuid(),
+        )
+        assert await reaper.end_found(record)
+        await asyncio.wait_for(process.wait(), timeout=5)
+        await asyncio.sleep(0.2)
+        for pid in pids:
+            assert reaper.start_ticks(pid, Path("/proc")) is None
     finally:
         if process.returncode is None:
             process.kill()

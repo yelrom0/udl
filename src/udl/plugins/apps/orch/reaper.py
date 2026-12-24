@@ -12,6 +12,8 @@ import contextlib
 import logging
 import os
 import re
+import select
+import signal
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,6 +26,9 @@ from udl.hosts.shell import HostShell, LocalShell, scope_of, unit_name
 from udl.plugins.apps.orch.models import GatePurpose, GateState
 
 log = logging.getLogger(__name__)
+
+FOUND_KILL_AFTER: Final = 10.0
+"""How long a found test gets after SIGTERM before SIGKILL (63.8)."""
 
 if TYPE_CHECKING:
     from udl.clock import Clock
@@ -384,16 +389,59 @@ class Reaper:
         return await find_found(self._service, self._records, self._clock.now())
 
     async def _reap_found(self) -> None:
-        """End tests udl started that have been running past the quiet limit."""
+        """End found tests that `due` says are done: time, quiet, task or session left."""
         from udl.plugins.apps.orch import records as stored
 
         now = self._clock.now()
-        quiet = timedelta(minutes=self._settings.test_quiet_minutes)
+        quiet = self._settings.test_quiet_minutes
         for one in await self.found():
-            if now - one.first_seen < quiet:
-                continue
-            if await end_found(one):
-                await stored.FoundTestRecords(self._records).delete(one.id)
+            try:
+                tasks = stored.TaskRecords(self._records)
+                task = await tasks.task(one.project, one.task)
+                current = await stored.SessionRecords(self._records).current(one.agent)
+                waited = current is None
+                cpu_ns = sum(_cpu_ns(pid) for pid in one.pids)
+                samples = self._samples.setdefault(one.id, [])
+                samples.append((now, cpu_ns))
+                keep_after = now - timedelta(minutes=quiet + 1)
+                samples[:] = [(at, value) for at, value in samples if at >= keep_after]
+                old = next(
+                    ((at, value) for at, value in samples if now - at >= timedelta(minutes=quiet)),
+                    None,
+                )
+                window_seconds: float | None = None
+                measured: int | None = None
+                if old is not None:
+                    measured = cpu_ns - old[1]
+                    window_seconds = (now - old[0]).total_seconds()
+                job = FoundJob(one, waited=waited)
+                measures = Measures(
+                    cpu_ns=measured,
+                    window_seconds=window_seconds,
+                    quiet_minutes=quiet,
+                    task_state=None if task is None else str(task.state),
+                    task_assignee=None if task is None else task.assignee,
+                )
+                reason = due(job, measures, now)
+                if reason is None:
+                    continue
+                ended = await end_found(one)
+                self._samples.pop(one.id, None)
+                if ended:
+                    await stored.FoundTestRecords(self._records).delete(one.id)
+                    await self._tell_found(one, reason)
+            except Exception:
+                log.warning("reaping found test %s", one.id, exc_info=True)
+
+    async def _tell_found(self, found: FoundTestRecord, reason: str) -> None:
+        """Tell the agent which test was ended, why, and that orch_run_test keeps its output."""
+        log.warning(
+            "ended found test %s of %s on %s: %s (orch_run_test keeps the output)",
+            found.name,
+            found.agent,
+            found.task,
+            reason,
+        )
 
     async def report_unstarted(self) -> list[Unstarted]:
         """Report tests udl did not start, without ending any."""
@@ -525,7 +573,7 @@ def _found_match(
     cwd: str,
     cgroup: str,
     uid: int | None,
-    tasks: list[tuple[TaskRecord, list[tuple[str, list[str]]], str]],
+    tasks: list[tuple[TaskRecord, list[tuple[str, list[str], int]], str]],
     proc: Path,
 ) -> tuple[TaskRecord, str, list[str], str] | None:
     """The task, test name, argv and unit for a process that meets the four conditions."""
@@ -534,11 +582,118 @@ def _found_match(
     for task, commands, worktree in tasks:
         if cwd != worktree and not cwd.startswith(worktree + os.sep):
             continue
-        for name, command in commands:
+        for name, command, _minutes in commands:
             if not _same_argv(argv, command):
                 continue
             return task, name, command, cgroup
     return None
+
+
+class FoundJob:
+    """A found test seen through `JobLike` for `due` (63.8)."""
+
+    def __init__(self, found: FoundTestRecord, *, waited: bool) -> None:
+        self._found = found
+        self._waited = waited
+
+    @property
+    def id(self) -> UUID:
+        return self._found.id
+
+    @property
+    def project(self) -> str:
+        return self._found.project
+
+    @property
+    def task(self) -> str:
+        return self._found.task
+
+    @property
+    def agent(self) -> str:
+        return self._found.agent
+
+    @property
+    def purpose(self) -> GatePurpose:
+        return GatePurpose.TEST
+
+    @property
+    def unit(self) -> str:
+        return self._found.unit
+
+    @property
+    def invocation(self) -> str:
+        return ""
+
+    @property
+    def started_at(self) -> datetime:
+        return self._found.first_seen
+
+    @property
+    def state(self) -> GateState:
+        return GateState.RUNNING
+
+    @property
+    def minutes(self) -> int:
+        return self._found.minutes
+
+    @property
+    def waited(self) -> bool:
+        return self._waited
+
+    @property
+    def waited_at(self) -> datetime | None:
+        return self._found.first_seen if self._waited else None
+
+
+def segment_in_unit(cgroup: str, unit: str) -> bool:
+    """Whether `unit` is a whole cgroup path segment (not a prefix of another unit)."""
+    if not unit:
+        return True
+    return any(part == unit or part == f"{unit}.service" for part in cgroup.strip().split("/"))
+
+
+def _prefix_in_cgroup(cgroup: str, prefix: str) -> bool:
+    """Whether a cgroup path has a segment starting with `prefix`."""
+    return any(part.startswith(prefix) for part in cgroup.strip().split("/"))
+
+
+def _ppid_of(pid: int, proc: Path = Path("/proc")) -> int | None:
+    try:
+        stat = (proc / str(pid) / "stat").read_text()
+        rest = stat[stat.rfind(")") + 2 :].split()
+        return int(rest[1])
+    except OSError, ValueError, IndexError:
+        return None
+
+
+def _cpu_ns(pid: int, proc: Path = Path("/proc")) -> int:
+    try:
+        stat = (proc / str(pid) / "stat").read_text()
+        rest = stat[stat.rfind(")") + 2 :].split()
+        return (int(rest[11]) + int(rest[12])) * 10_000_000
+    except OSError, ValueError, IndexError:
+        return 0
+
+
+def descendants(pid: int, proc: Path = Path("/proc")) -> list[int]:
+    """`pid` and every process below it, read once from `/proc`."""
+    children: dict[int, list[int]] = {}
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        child = int(entry.name)
+        parent = _ppid_of(child, proc)
+        if parent is not None:
+            children.setdefault(parent, []).append(child)
+    found: list[int] = []
+    stack = [pid]
+    while stack:
+        one = stack.pop()
+        if one in found:
+            continue
+        found.append(one)
+        stack.extend(children.get(one, []))
+    return found
 
 
 async def find_found(
@@ -550,12 +705,12 @@ async def find_found(
     agents = {one.name: one for one in await stored.AgentRecords(records).agents()}
     tasks = stored.TaskRecords(records)
     repos = stored.RepoRecords(records)
-    known: list[tuple[TaskRecord, list[tuple[str, list[str]]], str]] = []
+    known: list[tuple[TaskRecord, list[tuple[str, list[str], int]], str]] = []
     for project in await stored.ProjectRecords(records).projects():
         repo = (await repos.repos(project.name) or [None])[0]
         if repo is None or not repo.tests:
             continue
-        commands = [(name, cmd.argv) for name, cmd in repo.tests.items() if cmd.argv]
+        commands = [(name, cmd.argv, cmd.minutes) for name, cmd in repo.tests.items() if cmd.argv]
         for task in await tasks.tasks(project.name, state="in_progress"):
             if task.worktree and task.assignee:
                 known.append((task, commands, task.worktree))
@@ -566,7 +721,7 @@ async def find_found(
     by_key = {(one.task, one.name, tuple(one.pids)): one for one in existing.values()}
     found: list[FoundTestRecord] = []
     seen: set[UUID] = set()
-    for task, name, command, unit, agent, pids, starts, worktree in raw:
+    for task, name, command, unit, agent, pids, starts, worktree, minutes in raw:
         key = (task.key, name, tuple(pids))
         record = by_key.get(key)
         if record is None:
@@ -584,6 +739,7 @@ async def find_found(
                 worktree=worktree,
                 unit=unit,
                 uid=os.getuid(),
+                minutes=minutes,
             )
             record = await stored.FoundTestRecords(records).save(record)
         seen.add(record.id)
@@ -594,10 +750,10 @@ async def find_found(
 
 
 def _scan_found(
-    known: list[tuple[TaskRecord, list[tuple[str, list[str]]], str]],
+    known: list[tuple[TaskRecord, list[tuple[str, list[str], int]], str]],
     agents: dict[str, AgentRecord],
     proc: Path,
-) -> list[tuple[TaskRecord, str, list[str], str, str, list[int], list[int], str]]:
+) -> list[tuple[TaskRecord, str, list[str], str, str, list[int], list[int], str, int]]:
     processes: dict[int, tuple[list[str], str, str, int | None, int | None]] = {}
     for entry in proc.iterdir():
         if not entry.name.isdigit():
@@ -618,7 +774,7 @@ def _scan_found(
             _uid_of(pid, proc),
             start_ticks(pid, proc),
         )
-    matches: dict[int, tuple[TaskRecord, str, list[str], str, str]] = {}
+    matches: dict[int, tuple[TaskRecord, str, list[str], str, str, int]] = {}
     for pid, (argv, cwd, cgroup, uid, _ticks) in processes.items():
         for task, commands, worktree in known:
             agent = task.assignee or ""
@@ -627,72 +783,94 @@ def _scan_found(
             spec = agents[agent]
             harness = spec.runner_options.get("harness_unit")
             unit_prefix = f"udl-session-{agent}-"
-            if unit_prefix not in cgroup and not (isinstance(harness, str) and harness in cgroup):
+            if not _prefix_in_cgroup(cgroup, unit_prefix) and not (
+                isinstance(harness, str) and segment_in_unit(cgroup, harness)
+            ):
                 continue
             matched = _found_match(pid, argv, cwd, cgroup, uid, [(task, commands, worktree)], proc)
             if matched is None:
                 continue
             matched_task, name, command, unit = matched
-            matches[pid] = (matched_task, name, command, unit, agent)
+            minutes = next((m for n, _c, m in commands if n == name), 10)
+            matches[pid] = (matched_task, name, command, unit, agent, minutes)
             break
+    topmost: dict[int, tuple[TaskRecord, str, list[str], str, str, int]] = {}
+    for pid, match in matches.items():
+        parent = _ppid_of(pid, proc)
+        if parent in matches and matches[parent][0].key == match[0].key:
+            continue
+        topmost[pid] = match
     groups: dict[tuple[str, str, str, str], list[int]] = {}
-    for pid, (task, name, _command, _unit, agent) in matches.items():
+    for pid, (task, name, _command, _unit, agent, _minutes) in topmost.items():
         groups.setdefault((task.project, task.key, agent, name), []).append(pid)
-    found: list[tuple[TaskRecord, str, list[str], str, str, list[int], list[int], str]] = []
-    for (_project, _key, agent, name), pids in groups.items():
-        task, _n, command, unit, _a = matches[pids[0]]
-        pids.sort()
+    found: list[tuple[TaskRecord, str, list[str], str, str, list[int], list[int], str, int]] = []
+    for (_project, _key, agent, name), tops in groups.items():
+        top = min(tops)
+        task, _n, command, unit, _a, minutes = topmost[top]
+        pids = [one for one in descendants(top, proc) if start_ticks(one, proc) is not None]
         starts = [start_ticks(pid, proc) or 0 for pid in pids]
-        found.append((task, name, command, unit, agent, pids, starts, task.worktree or ""))
+        found.append((task, name, command, unit, agent, pids, starts, task.worktree or "", minutes))
     return found
 
 
 async def end_found(found: FoundTestRecord) -> bool:
-    """End a found test through pidfds, after checking it is still the same run."""
+    """End a found test through pidfds: SIGTERM, wait up to ten seconds, then SIGKILL.
 
-    import signal as _signal
-
+    Only the topmost process is checked against the command; a descendant is checked by its
+    start time, its user, its unit, and by still descending from the topmost one, read before
+    anything is signalled."""
+    proc = Path("/proc")
+    if not found.pids or not found.starts:
+        return False
+    top = found.pids[0]
+    top_start = found.starts[0]
+    if (
+        start_ticks(top, proc) != top_start
+        or _uid_of(top, proc) != os.getuid()
+        or not segment_in_unit(_cgroup_of(top, proc), found.unit)
+    ):
+        return False
+    try:
+        cwd = str((proc / str(top) / "cwd").readlink())
+        argv = (proc / str(top) / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        argv = [part for part in argv if part]
+    except OSError:
+        return False
+    if (cwd != found.worktree and not cwd.startswith(found.worktree + os.sep)) or not _same_argv(
+        argv, found.argv
+    ):
+        return False
+    kin = set(descendants(top, proc))
     handles: list[int] = []
     try:
         for pid, start in zip(found.pids, found.starts, strict=False):
+            if pid != top and pid not in kin:
+                continue
+            if start_ticks(pid, proc) != start or _uid_of(pid, proc) != os.getuid():
+                continue
+            if not segment_in_unit(_cgroup_of(pid, proc), found.unit):
+                continue
             try:
                 fd = os.pidfd_open(pid)
             except OSError:
                 continue
-            ok = (
-                start_ticks(pid, Path("/proc")) == start
-                and found.unit in _cgroup_of(pid, Path("/proc"))
-                and _uid_of(pid, Path("/proc")) == os.getuid()
-            )
-            if ok:
-                try:
-                    cwd = str((Path("/proc") / str(pid) / "cwd").readlink())
-                    argv = (
-                        (Path("/proc") / str(pid) / "cmdline")
-                        .read_bytes()
-                        .decode(errors="replace")
-                        .split("\0")
-                    )
-                    argv = [part for part in argv if part]
-                except OSError:
-                    ok = False
-                else:
-                    ok = (cwd == found.worktree or cwd.startswith(found.worktree + os.sep)) and (
-                        _same_argv(argv, found.argv)
-                    )
-            if not ok:
-                with contextlib.suppress(OSError):
-                    os.close(fd)
-                continue
             handles.append(fd)
             with contextlib.suppress(OSError):
-                _signal.pidfd_send_signal(fd, _signal.SIGTERM)
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
         if not handles:
             return False
-        await asyncio.sleep(0.2)
-        for fd in handles:
+        deadline = asyncio.get_running_loop().time() + FOUND_KILL_AFTER
+        alive = set(handles)
+        while alive:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            ready, _, _ = select.select(list(alive), [], [], min(remaining, 0.2))
+            for fd in ready:
+                alive.discard(fd)
+        for fd in alive:
             with contextlib.suppress(OSError):
-                _signal.pidfd_send_signal(fd, _signal.SIGKILL)
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
         return True
     finally:
         for fd in handles:
