@@ -1075,6 +1075,68 @@ async def test_a_guest_is_refused_on_the_consent_page_and_at_the_answer(
         assert allowed.json()["status"] == "approved"
 
 
+async def test_a_person_with_no_workspace_is_told_to_ask_for_an_invitation(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await hub.upsert_record(
+            User(
+                handle="bob",
+                display_name="Bob",
+                email="bob@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=False,
+            )
+        )
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == []
+        refusal = str(page.json()["refusal"])
+        assert "not a member of any workspace" in refusal
+        assert "invite" in refusal
+        assert "mcp.connect" not in refusal
+
+
+async def test_a_person_with_workspaces_but_no_mcp_connect_is_told_the_permission(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.GUEST, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == []
+        refusal = str(page.json()["refusal"])
+        assert "mcp.connect" in refusal
+        assert "any workspace" in refusal
+        assert "admin" in refusal.lower()
+
+
 async def test_a_person_with_mcp_connect_in_one_of_two_workspaces_is_offered_that_one(
     tmp_path: Path,
 ) -> None:

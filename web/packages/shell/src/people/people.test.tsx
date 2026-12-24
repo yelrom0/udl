@@ -3255,7 +3255,7 @@ describe("allowing a program to connect", () => {
 		);
 	});
 
-	it("keeps Allow disabled when there is no workspace or no permission chosen", async () => {
+	it("keeps Allow disabled when the person belongs to no workspace", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-empty");
 		serve((call) => {
 			if (call.path === "/auth/methods") {
@@ -3265,20 +3265,57 @@ describe("allowing a program to connect", () => {
 				return answer(200, account());
 			}
 			if (call.path === "/auth/oauth/requests/req-empty") {
-				return answer(200, request({ workspaces: [], scopes: ["read"] }));
+				return answer(
+					200,
+					request({
+						workspaces: [],
+						scopes: ["read"],
+						refusal: "You are not a member of any workspace. Ask a hub admin to invite you to one.",
+					}),
+				);
 			}
 			return answer(200, EMPTY);
 		});
 		draw("/ui/authorize");
-		expect(await screen.findByText(/no workspace/)).toBeTruthy();
-		expect(screen.getByText(/mcp\.connect/)).toBeTruthy();
-		expect(screen.getByText(/workspace admin or owner/)).toBeTruthy();
+		expect(await screen.findByText(/not a member of any workspace/)).toBeTruthy();
+		expect(screen.getByText(/ask a hub admin to invite you/i)).toBeTruthy();
+		expect(screen.queryByText(/mcp\.connect/)).toBeNull();
 		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
 			true,
 		);
 		expect(
 			(screen.getByRole("button", { name: "Don't allow" }) as HTMLButtonElement).disabled,
 		).toBe(false);
+	});
+
+	it("says in plain words when no workspace lets the person connect programs", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-no-connect");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-no-connect") {
+				return answer(
+					200,
+					request({
+						workspaces: [],
+						refusal:
+							"You do not have the mcp.connect permission in any workspace. Ask a workspace admin or owner to give it to you.",
+					}),
+				);
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/mcp\.connect/)).toBeTruthy();
+		expect(screen.getByText(/any workspace/)).toBeTruthy();
+		expect(screen.getByText(/workspace admin or owner/)).toBeTruthy();
+		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+			true,
+		);
 	});
 
 	it("shows the named workspace as fixed text instead of a chooser", async () => {
@@ -3428,7 +3465,14 @@ describe("allowing a program to connect", () => {
 				return answer(200, account());
 			}
 			if (call.path === "/auth/oauth/requests/req-other-ws") {
-				return answer(200, request({ workspace: "acme", workspaces: [] }));
+				return answer(
+					200,
+					request({
+						workspace: "acme",
+						workspaces: [],
+						refusal: "You are not a member of workspace 'acme'.",
+					}),
+				);
 			}
 			return answer(200, EMPTY);
 		});

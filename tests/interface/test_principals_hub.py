@@ -413,6 +413,22 @@ async def test_a_personal_token_is_its_user_with_role_and_scopes(tmp_path: Path)
 async def test_a_member_token_reaches_their_workspace_routes_and_mcp(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
         await add_user(hub, "bob", hub_admin=False, role=Role.MEMBER)
+        token = await token_for(hub, "bob")
+        headers = {"Authorization": f"Bearer {token}"}
+        who = await client.get("/_whoami", headers=headers)
+        assert who.status_code == 200, who.text
+        assert who.json()["role"] == "member"
+        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
+        assert (
+            await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
+        ).status_code == 200
+
+
+async def test_a_read_only_member_token_reaches_their_workspace_routes_and_mcp(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        await add_user(hub, "bob", hub_admin=False, role=Role.MEMBER)
         token = await token_for(hub, "bob", scopes=("read",))
         headers = {"Authorization": f"Bearer {token}"}
         who = await client.get("/_whoami", headers=headers)

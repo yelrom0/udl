@@ -851,21 +851,23 @@ class OAuthServer:
     def _success_redirect(self, redirect_uri: str, code: str, state: str | None) -> str:
         return _query(redirect_uri, {"code": code, "state": state, "iss": self.issuer})
 
-    async def _active_workspaces(self, user: User) -> list[str]:
-        memberships = await self._hub.list_records(
+    async def _memberships(self, user: User) -> list[Membership]:
+        return await self._hub.list_records(
             Membership, RecordQuery(where={"user": str(user.handle)})
         )
-        return sorted({str(one.workspace) for one in memberships})
 
-    async def _connect_workspaces(self, user: User) -> list[str]:
+    async def _active_workspaces(self, user: User) -> list[str]:
+        return sorted({str(one.workspace) for one in await self._memberships(user)})
+
+    async def _connect_workspaces(
+        self, user: User, memberships: Sequence[Membership] | None = None
+    ) -> list[str]:
         """The person's workspaces where they may connect MCP clients."""
-        memberships = await self._hub.list_records(
-            Membership, RecordQuery(where={"user": str(user.handle)})
-        )
+        rows = await self._memberships(user) if memberships is None else memberships
         return sorted(
             {
                 str(one.workspace)
-                for one in memberships
+                for one in rows
                 if may_connect(one.role.value, hub_admin=user.hub_admin)
             }
         )
@@ -894,7 +896,8 @@ class OAuthServer:
         request.user_id = user.id
         request.user_handle = str(user.handle)
         client = await self._client(request.client_id, address=address, persist=True)
-        workspaces = await self._connect_workspaces(user)
+        memberships = await self._memberships(user)
+        workspaces = await self._connect_workspaces(user, memberships)
         named = self.workspace_of_resource(request.resource)
         refusal: str | None = None
         if named is not None:
@@ -902,8 +905,17 @@ class OAuthServer:
                 workspaces = [named]
             else:
                 workspaces = []
-                if await self._membership(user, named) is not None:
+                if any(str(one.workspace) == named for one in memberships):
                     refusal = connect_refusal_message(named)
+                else:
+                    refusal = f"You are not a member of workspace {named!r}."
+        elif not workspaces:
+            if not memberships:
+                refusal = (
+                    "You are not a member of any workspace. Ask a hub admin to invite you to one."
+                )
+            else:
+                refusal = connect_refusal_message()
         host = _host_of(request.redirect_uri)
         return {
             "client_name": request.client_name,

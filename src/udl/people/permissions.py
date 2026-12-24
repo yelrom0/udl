@@ -64,6 +64,10 @@ class PermissionInfo(BaseModel):
     """One plain sentence about what it allows."""
 
 
+MCP_CONNECT: Final = "mcp.connect"
+"""The permission that lets a person connect MCP clients to a workspace."""
+
+
 def _named(name: str, title: str, summary: str) -> PermissionInfo:
     return PermissionInfo(name=name, title=title, summary=summary)
 
@@ -100,7 +104,7 @@ NAMED_PERMISSIONS: Final[tuple[PermissionInfo, ...]] = (
         "Run programs and write files on the hub's machine.",
     ),
     _named(
-        "mcp.connect",
+        MCP_CONNECT,
         "Connect MCP clients",
         "Let a program such as Claude Code or claude.ai use a workspace as you.",
     ),
@@ -275,20 +279,16 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
                 "pages.publish",
                 "sessions.read",
                 "local.run",
-                "mcp.connect",
+                MCP_CONNECT,
             )
         ),
     ),
-    "member": (_allow(("*.read", "*.write", "mcp.connect")),),
+    "member": (_allow(("*.read", "*.write", MCP_CONNECT)),),
     # A guest's access is what its project roles give it; the workspace role alone gives nothing.
     "guest": (),
 }
 """The built-in workspace roles' statements: only allows (a deny would hold for a stronger
 role too)."""
-
-
-MCP_CONNECT: Final = "mcp.connect"
-"""The permission that lets a person connect MCP clients to a workspace."""
 
 _STANDALONE_PERMISSIONS: Final = (MCP_CONNECT,)
 """Named permissions with no operation of their own, shown in the role table."""
@@ -307,10 +307,12 @@ def may_connect(role: str | None, *, hub_admin: bool = False) -> bool:
     return evaluate(statements, MCP_CONNECT, WORKSPACE).allowed
 
 
-def connect_refusal_message(workspace: str) -> str:
-    """The sentence shown when a person may not connect MCP clients to `workspace`."""
+def connect_refusal_message(workspace: str | None = None) -> str:
+    """The sentence shown when a person may not connect MCP clients to `workspace`, or to any
+    workspace when `workspace` is None."""
+    where = f"workspace {workspace!r}" if workspace is not None else "any workspace"
     return (
-        f"You do not have the {MCP_CONNECT} permission in workspace {workspace!r}. "
+        f"You do not have the {MCP_CONNECT} permission in {where}. "
         "Ask a workspace admin or owner to give it to you."
     )
 

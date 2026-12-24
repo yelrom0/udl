@@ -21,10 +21,13 @@ from udl.errors import PluginError
 from udl.hub.operations import hub_operations
 from udl.people.permissions import (
     BUILT_IN_ROLES,
+    MCP_CONNECT,
     NAMED_PERMISSIONS,
     PermissionInfo,
     area_of,
     catalogue,
+    connect_refusal_message,
+    may_connect,
     project_statements,
     required_permission,
     role_table_lines,
@@ -250,7 +253,29 @@ def test_guest_alone_gets_nothing() -> None:
     assert not evaluate(guest, "orch.read", "workspace").allowed
     assert not evaluate(guest, "downloads.read", "workspace").allowed
     assert not evaluate(guest, "local.run", "workspace").allowed
-    assert not evaluate(guest, "mcp.connect", "workspace").allowed
+    assert not evaluate(guest, MCP_CONNECT, "workspace").allowed
+
+
+@pytest.mark.parametrize("role", ["owner", "admin", "member"])
+def test_a_role_that_may_connect_does(role: str) -> None:
+    assert may_connect(role)
+
+
+def test_a_guest_or_no_role_may_not_connect() -> None:
+    assert not may_connect("guest")
+    assert not may_connect(None)
+    assert not may_connect("not-a-role")
+
+
+def test_a_hub_admin_may_connect_even_as_a_guest() -> None:
+    assert may_connect("guest", hub_admin=True)
+
+
+def test_connect_refusal_message_names_the_workspace_or_all_workspaces() -> None:
+    assert "workspace 'acme'" in connect_refusal_message("acme")
+    assert "any workspace" in connect_refusal_message()
+    assert MCP_CONNECT in connect_refusal_message("acme")
+    assert MCP_CONNECT in connect_refusal_message()
 
 
 def test_project_statements_are_bound_to_one_project() -> None:
