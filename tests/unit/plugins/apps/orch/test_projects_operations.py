@@ -21,6 +21,8 @@ from udl.core.models import Deleted as DeletedShape
 from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
+from udl.people.principals import Principal as Caller
+from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.orch.models import (
     DeleteProjectRequest,
     DeleteRepoRequest,
@@ -218,6 +220,32 @@ async def test_a_repo_keeps_its_named_checks_and_its_gate(service: UDLService) -
     assert read.repos[0].checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
     kept = await a_repo(service, name="udl", base_branch="rc")
     assert kept.checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+
+
+async def test_a_repo_keeps_its_test_commands(service: UDLService) -> None:
+    tests = {"unit": {"argv": ["make", "test-unit"], "minutes": 5}}
+    made = await a_repo(service, name="udl", tests=tests)
+    assert made.tests["unit"].argv == ["make", "test-unit"]
+    assert made.tests["unit"].minutes == 5
+    read = ProjectInfo.model_validate(await service.call("orch_get_project", {"name": "udl"}))
+    assert read.repos[0].tests["unit"].argv == ["make", "test-unit"]
+    kept = await a_repo(service, name="udl", base_branch="rc")
+    assert kept.tests["unit"].argv == ["make", "test-unit"]
+
+
+async def test_an_agent_cannot_set_a_repos_tests(service: UDLService) -> None:
+    agent = current_principal.set(
+        Caller(kind=PrincipalKind.AGENT, name="deepseek-a", role="implementer")
+    )
+    try:
+        with pytest.raises(NotAllowed):
+            await a_repo(
+                service,
+                name="udl",
+                tests={"unit": {"argv": ["make", "test-unit"], "minutes": 5}},
+            )
+    finally:
+        current_principal.reset(agent)
 
 
 async def test_a_repo_of_a_project_that_is_not_there_is_refused(service: UDLService) -> None:

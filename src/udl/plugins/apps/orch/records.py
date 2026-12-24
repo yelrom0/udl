@@ -116,6 +116,7 @@ from udl.plugins.apps.orch.models import (
     State,
     Tag,
     TaskKind,
+    TestCommand,
     Text,
     Title,
     URLText,
@@ -230,6 +231,8 @@ class Repo(Record):
     """The argv that is its gate, run before a push (e.g. ["make", "check"])."""
     checks: dict[Name, Gate] = Field(default_factory=dict)
     """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
+    tests: dict[Name, TestCommand] = Field(default_factory=dict)
+    """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
     """An argv run in the worktree after a gate that was stopped (27.12)."""
     checkouts: dict[HostName, str] = Field(default_factory=dict)
@@ -922,6 +925,18 @@ class GateJob(Record):
     """How many times it has started (a restart while running gives it back once)."""
     told: bool = False
     """Whether its result has been told to the agent's session."""
+    unit: str = ""
+    """The unit udl made for it (empty: made from the record)."""
+    invocation: str = ""
+    """The unit's InvocationID when it started (another or none means the run is over)."""
+    args: list[str] = Field(default_factory=list[str])
+    """The arguments of a test run (63.7)."""
+    minutes: int = 10
+    """How long it may run before the reaper ends it (63.7)."""
+    waited: bool = True
+    """Whether the call that waited for it is still there (63.7)."""
+    waited_at: AwareDatetime | None = None
+    """When its waiter last said it was still waiting (63.7)."""
 
     @classmethod
     def example(cls) -> Self:
@@ -2146,6 +2161,81 @@ class WaitRecords:
         return list(
             await self._records.save_all([one.model_copy(update={"end": at}) for one in open_ones])
         )
+
+
+class FoundTest(Record):
+    """A test an agent of udl started in its own terminal and that udl found (63.8)."""
+
+    kind = "orch_found_test"
+    indexed = ("host", "agent", "project", "task")
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    host: HostName
+    """The host it runs on."""
+    agent: Name
+    """The agent whose session started it."""
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose worktree it runs in."""
+    name: str
+    """The name of the repo test it runs."""
+    command: str
+    """The command, as an argv joined for showing."""
+    argv: list[str] = Field(default_factory=list[str])
+    """The repo test's argv."""
+    first_seen: AwareDatetime
+    """When udl first saw it."""
+    pids: list[int] = Field(default_factory=list[int])
+    """The processes of the run (the topmost and its descendants)."""
+    starts: list[int] = Field(default_factory=list[int])
+    """The start ticks of those processes, to refuse a reused pid."""
+    worktree: str = ""
+    """The worktree it runs in."""
+    unit: str = ""
+    """The unit whose cgroup holds it."""
+    uid: int = 0
+    """The user it runs as."""
+    minutes: int = 10
+    """The test's time limit, in minutes."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            host="local",
+            agent="deepseek-b",
+            project="udl",
+            task="63.8",
+            name="unit",
+            command="pytest -q",
+            argv=["pytest", "-q"],
+            first_seen=datetime.now(UTC),
+            pids=[1234],
+            starts=[100],
+            worktree="/work/tree",
+            unit="udl-session-deepseek-b-1",
+            uid=1000,
+        )
+
+
+class FoundTestRecords:
+    """Where found tests are kept (runtime only)."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def save(self, found: FoundTest) -> FoundTest:
+        return await self._records.save(found)
+
+    async def all(self) -> list[FoundTest]:
+        return await self._records.list(FoundTest)
+
+    async def by_id(self, found_id: UUID) -> FoundTest | None:
+        return await self._records.get(FoundTest, found_id)
+
+    async def delete(self, found_id: UUID) -> bool:
+        return await self._records.delete(FoundTest, found_id)
 
 
 class GateJobRecords:

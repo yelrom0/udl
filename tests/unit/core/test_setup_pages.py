@@ -52,6 +52,12 @@ def test_a_repos_named_checks_are_a_json_field() -> None:
     assert said["widget"] == "json"
 
 
+def test_a_repos_test_commands_are_a_json_field() -> None:
+    said = hints(SetRepoRequest, "tests")
+    assert said["label"] == "Tests"
+    assert said["widget"] == "json"
+
+
 def test_the_projects_and_repos_are_two_groups() -> None:
     from udl.plugins.apps.orch.plugin import Orch
 
