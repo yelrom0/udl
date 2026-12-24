@@ -33,30 +33,40 @@ def job(**changes: object) -> GateJob:
 @pytest.mark.parametrize(
     ("changes", "measures", "seconds", "expected"),
     [
-        ({}, {}, 60, None),
-        ({}, {"memory_hit": True}, 60, "memory"),
-        ({}, {"task_state": "cancelled"}, 60, "task"),
-        ({}, {"task_state": "blocked"}, 60, "task"),
-        ({}, {"task_assignee": "other"}, 60, "task"),
-        ({"waited_at": datetime(2026, 12, 24, 11, 59, 59, tzinfo=UTC)}, {}, 60, "left"),
+        ({}, reaper.Measures(), 60, None),
+        ({}, reaper.Measures(memory_hit=True), 60, "memory"),
+        ({}, reaper.Measures(task_state="cancelled"), 60, "task"),
+        ({}, reaper.Measures(task_state="blocked"), 60, "task"),
+        ({}, reaper.Measures(task_assignee="other"), 60, "task"),
+        (
+            {"waited_at": datetime(2026, 12, 24, 11, 59, 59, tzinfo=UTC)},
+            reaper.Measures(),
+            60,
+            "left",
+        ),
         (
             {"waited": False, "waited_at": datetime(2026, 12, 24, 11, 59, 59, tzinfo=UTC)},
-            {},
+            reaper.Measures(),
             60,
             None,
         ),
-        ({"waited_at": datetime(2026, 12, 24, 12, 0, 30, tzinfo=UTC)}, {}, 60, None),
-        ({}, {}, 601, "time"),
-        ({}, {"cpu_seconds": 0.1}, 600, "quiet"),
-        ({}, {"cpu_seconds": 60.0}, 600, None),
+        (
+            {"waited_at": datetime(2026, 12, 24, 12, 0, 30, tzinfo=UTC)},
+            reaper.Measures(),
+            60,
+            None,
+        ),
+        ({}, reaper.Measures(), 601, "time"),
+        ({}, reaper.Measures(cpu_seconds=0.1), 600, "quiet"),
+        ({}, reaper.Measures(cpu_seconds=60.0), 600, None),
     ],
 )
 def test_due(
-    changes: dict[str, object], measures: dict[str, object], seconds: int, expected: str | None
+    changes: dict[str, object], measures: reaper.Measures, seconds: int, expected: str | None
 ) -> None:
     found = job(**changes)
     now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC) + timedelta(seconds=seconds)
-    assert reaper.due(found, reaper.Measures(**measures), now) == expected
+    assert reaper.due(found, measures, now) == expected
 
 
 class _Shell:
