@@ -1250,6 +1250,27 @@ def test_token_routes_are_marked_on_mcp_routes_not_matched_by_path_text() -> Non
     assert not _token_route_allowed(request)
 
 
+def test_the_mcp_tool_reads_the_workspace_from_its_own_message_request() -> None:
+    from udl.interfaces.mcp.server import _request_workspace  # pyright: ignore[reportPrivateUsage]
+
+    def context(path: str, state: dict[str, object]) -> Context[dict[str, Any], Request]:
+        request = StarletteRequest(
+            {"type": "http", "method": "POST", "path": path, "headers": [], "state": state}
+        )
+        return Context(
+            request_context=ServerRequestContext(
+                session=ServerSession.__new__(ServerSession),
+                lifespan_context={},
+                protocol_version="2025-06-18",
+                method="tools/call",
+                request=request,
+            )
+        )
+
+    assert _request_workspace(context("/w/alpha/mcp", {"workspace": "beta"})) == "beta"
+    assert _request_workspace(context("/w/alpha/mcp", {})) == "alpha"
+
+
 async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
         await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
@@ -1414,3 +1435,193 @@ async def test_a_members_stream_of_someone_elses_chat_is_not_found(
                 timeout=5,
             )
             assert answer.status_code == 404, (handle, answer.status_code, answer.text)
+
+
+async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Generated from the registry: for every operation that is an MCP tool, and for owner,
+    admin, member and guest — a guest with a project role too — the API and MCP give the same
+    yes or no, and it is the role table's. An operation added later is in it without anybody
+    thinking of it.)"""
+    import re
+
+    from mcp.server.mcpserver import Context
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from udl.core.operations import needs_local_run
+    from udl.core.service import _call_statements  # pyright: ignore[reportPrivateUsage]
+    from udl.interfaces.mcp.server import create_server
+    from udl.people.grants import allowed_anywhere
+    from udl.people.permissions import required_permission
+    from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
+
+    async with hub_client(tmp_path, orch=True) as (_client, hub, _harness, _clock, app):
+        owner = await add_user(hub, "own", hub_admin=False, role=Role.OWNER)
+        admin = await add_user(hub, "adm", hub_admin=False, role=Role.ADMIN)
+        member = await add_user(hub, "mem", hub_admin=False, role=Role.MEMBER)
+        guest = await add_user(hub, "guestproj", hub_admin=False, role=Role.GUEST)
+        service = await app.state.workspace_services.get("default")
+        records = AppRecords(service.db)
+        await records.save(Project(name="udl", title="udl"))
+        await records.save(ProjectMember(project="udl", user="guestproj", role=ProjectRole.GUEST))
+        hub_ops = HubOperations(
+            app.state.workspace_services,
+            app.state.workspace_runtimes,
+            lambda: app.state.oauth_server,
+        )
+        operations = all_operations(app)
+        server = create_server(
+            lambda: service,
+            service.operations,
+            lambda: hub_ops,
+            auth_service=lambda: app.state.service,
+        )
+
+        def request_for(op: Operation) -> BaseModel:
+            fields = op.request.model_fields
+            overrides: dict[str, Any] = {}
+            if "project" in fields:
+                overrides["project"] = "udl"
+            if "projects" in fields:
+                overrides["projects"] = ["udl"]
+            if "workspace" in fields:
+                overrides["workspace"] = "default"
+            if "name" in fields:
+                overrides["name"] = "udl"
+            if "urls" in fields:
+                overrides["urls"] = ["https://example.com/x"]
+            return op.request.model_construct(**overrides)
+
+        patched: set[type[BaseModel]] = set()
+        for op in operations.values():
+            if op.request in patched:
+                continue
+            patched.add(op.request)
+
+            def validate(
+                cls: type[BaseModel],
+                data: object,
+                *args: object,
+                _op: Operation = op,
+                **kwargs: object,
+            ) -> BaseModel:
+                del cls, data, args, kwargs
+                return request_for(_op)
+
+            monkeypatch.setattr(op.request, "model_validate", classmethod(validate))
+
+        def endpoint_for(op: Operation) -> Any:
+            for route in app.router.routes:
+                inner = getattr(route, "original_router", None)
+                for one in inner.routes if inner is not None else [route]:
+                    if getattr(one, "operation_id", None) == op.name:
+                        return one
+            raise AssertionError(f"no API route for {op.name}")
+
+        def permission_refusal(message: str) -> bool:
+            return (
+                ("needs the " in message and "permission" in message)
+                or "is needed here" in message
+                or "hub.admin permission" in message
+                or "is only for a person's own account" in message
+                or "not one of the operations an agent or a chat may call" in message
+                or "only for the person's own account" in message
+                or "only this workspace's owners and admins may do" in message
+                or "Run it on one of your devices" in message
+            )
+
+        async def expected(op: Operation, principal: Principal) -> bool:
+            statements = await _call_statements(service, principal)
+            if statements is None:
+                return True
+            permission = required_permission(op)
+            if op.hub_rule is not None:
+                if op.hub_rule == "own":
+                    return True
+                if op.hub_rule == "hub":
+                    return evaluate(statements, "hub.admin", "hub").allowed
+                return evaluate(statements, permission, WORKSPACE).allowed
+            request = request_for(op)
+            if op.hints.resource_async is not None:
+                resource = await op.hints.resource_async(service, request)
+            elif op.hints.resource is not None:
+                resource = op.hints.resource(request)
+            else:
+                resource = WORKSPACE
+            allowed = (
+                allowed_anywhere(statements, permission)
+                if resource == ANYWHERE
+                else evaluate(statements, permission, resource).allowed
+            )
+            if allowed and op.hints.local:
+                if not service.allows_local():
+                    return False
+                if (
+                    service.settings.hub.enabled
+                    and needs_local_run(op)
+                    and not evaluate(statements, "local.run", WORKSPACE).allowed
+                ):
+                    return False
+            return allowed
+
+        async def api_says(op: Operation, principal: Principal) -> bool:
+            route = endpoint_for(op)
+            endpoint = route.endpoint
+            kwargs: dict[str, Any] = {
+                "udl_service": hub_ops if op.hub_rule is not None else service,
+                "udl_query": request_for(op),
+                "udl_body": request_for(op),
+            }
+            for param in re.findall(r"{(\w+)}", route.path):
+                kwargs[param] = None
+            token = current_principal.set(principal)
+            try:
+                if "udl_service" in inspect.signature(endpoint).parameters:
+                    await endpoint(**kwargs)
+                else:
+                    target = hub_ops if op.hub_rule is not None else service
+                    await target.call(op.name, request_for(op))
+            except NotAllowed as e:
+                return not permission_refusal(e.message)
+            except Exception:  # noqa: BLE001 - (anything after the permission check is a yes)
+                return True
+            finally:
+                current_principal.reset(token)
+            return True
+
+        async def mcp_says(op: Operation, principal: Principal) -> bool:
+            tool = server._tool_manager.get_tool(op.name)  # pyright: ignore[reportPrivateUsage]
+            assert tool is not None
+            ctx = Context(mcp_server=server, subscriptions=server._subscriptions)  # pyright: ignore[reportPrivateUsage]
+            token = current_principal.set(principal)
+            try:
+                await tool.fn(ctx=ctx)
+            except ToolError as e:
+                return not permission_refusal(str(e))
+            except Exception:  # noqa: BLE001 - (anything after the permission check is a yes)
+                return True
+            finally:
+                current_principal.reset(token)
+            return True
+
+        for user, role in (
+            (owner, Role.OWNER),
+            (admin, Role.ADMIN),
+            (member, Role.MEMBER),
+            (guest, Role.GUEST),
+        ):
+            principal = Principal(
+                kind=PrincipalKind.USER,
+                name=user.handle,
+                role=str(role),
+                workspace="default",
+            )
+            for op in operations.values():
+                if not op.hints.mcp:
+                    continue
+                expected_answer = await expected(op, principal)
+                api_answer = await api_says(op, principal)
+                mcp_answer = await mcp_says(op, principal)
+                assert api_answer == expected_answer, (user.handle, op.name, "API")
+                assert mcp_answer == expected_answer, (user.handle, op.name, "MCP")

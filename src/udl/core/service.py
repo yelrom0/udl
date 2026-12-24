@@ -483,12 +483,27 @@ class UDLService:
         if provider.local_for(options):
             self.require_local()
 
-    async def call(self, name: str, request: BaseModel | Mapping[str, Any]) -> BaseModel:
+    async def call(
+        self,
+        name: str,
+        request: BaseModel | Mapping[str, Any],
+        **extras: Callable[[JobEvent], Awaitable[None]] | None,
+    ) -> BaseModel:
         """Run the operation called `name` (udl's own, or a plugin's) with `request`: its request
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
         who = principal()
+        if (
+            who is not None
+            and who.workspace is not None
+            and self.workspace is not None
+            and who.workspace != self.workspace
+        ):
+            raise NotAllowed(
+                f"This service is for workspace {self.workspace!r}, not {who.workspace!r}",
+                hint="Use the service for the workspace you are working in.",
+            )
         await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
         statements = await _call_statements(self, who)
         if isinstance(request, Mapping):
@@ -506,7 +521,7 @@ class UDLService:
                     f"not a {type(request).__name__}"
                 )
         await _check_permission(self, op, statements, request)
-        return await op.method(self, request)
+        return await op.method(self, request, **extras)
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""

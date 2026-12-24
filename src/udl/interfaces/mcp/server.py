@@ -117,15 +117,20 @@ async def _resolved(service: ServiceProvider) -> ServiceLike:
 
 
 def _request_workspace(ctx: Context) -> str | None:
-    """The workspace this MCP message asks for, from its own request's path: `/w/<name>/mcp`
-    names one, `/mcp` is the default workspace, and a transport with no request leaves whatever
-    the caller of the server set."""
+    """The workspace this MCP message asks for: what the request's own authentication decided
+    (`KeyRequired` puts it in `scope["state"]`), or the path's workspace when there is none.
+    A transport with no request leaves whatever the caller of the server set."""
     try:
         request = ctx.request_context.request
     except ValueError:
         return None
     if not isinstance(request, Request):
         return None
+    state: dict[str, object] | None = request.scope.get("state")
+    if state is not None:
+        chosen = state.get("workspace")
+        if isinstance(chosen, str) and chosen:
+            return chosen
     from udl.interfaces.security import workspace_in_path
 
     return workspace_in_path(request.url.path)
@@ -381,10 +386,15 @@ def _described(error: UDLError) -> str:
     return f"{described}\n{error.hint}" if error.hint else described
 
 
-async def _call(op: Operation, service: ServiceLike, request: BaseModel, ctx: Context) -> BaseModel:
-    if isinstance(service, RemoteService):
-        return await service.call(op.name, request)
-    return await op.method(service, request)
+async def _call(
+    op: Operation,
+    service: ServiceLike,
+    request: BaseModel,
+    ctx: Context,
+    **extras: Callable[[JobEvent], Awaitable[None]] | None,
+) -> BaseModel:
+    del ctx
+    return await service.call(op.name, request, **extras)
 
 
 async def _call_hub(
@@ -406,7 +416,8 @@ async def _call_hub(
 
 
 async def _download(service: ServiceLike, request: DownloadRequest, ctx: Context) -> BaseModel:
-    return await service.download(request, on_event=_Progress(ctx, len(request.urls)))
+    progress = _Progress(ctx, len(request.urls))
+    return await service.call("download", request, on_event=progress)
 
 
 class _Progress:
