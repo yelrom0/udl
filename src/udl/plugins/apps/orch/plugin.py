@@ -1969,6 +1969,16 @@ class Orch(AppPlugin[OrchSettings]):
         Its usage line is the one `orch_usage` gives (27.14): the same per-provider health and
         the same account-wide `left`, so the two never disagree."""
         found = await self._require_agent(request.name)
+        visibility = await _visibility_for(self._permission_service())
+        if not visibility.full:
+            current = await stored.SessionRecords(self.records).current(found.name)
+            if current is not None and current.task and visibility.reads(current.project):
+                worked = await stored.TaskRecords(self.records).task(current.project, current.task)
+                if worked is not None and not visibility.reads_task(worked):
+                    raise DoesNotExist(
+                        f"There is nothing called {request.name!r} here",
+                        hint="It may not exist, or you may not see it.",
+                    )
         service = self.service
         lines: dict[str, str] = {}
         if service is not None:
