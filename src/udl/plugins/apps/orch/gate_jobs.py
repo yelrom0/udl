@@ -220,7 +220,11 @@ class GateJobs:
                 remaining = (
                     waiting_deadline - self._clock.now()
                     if found.state is GateState.WAITING
-                    else (deadline - self._clock.now() if deadline is not None else POLL_SECONDS)
+                    else (
+                        deadline - self._clock.now()
+                        if deadline is not None
+                        else timedelta(seconds=POLL_SECONDS)
+                    )
                 )
                 pause = max(0.0, min(POLL_SECONDS, remaining.total_seconds()))
                 with contextlib.suppress(TimeoutError):
