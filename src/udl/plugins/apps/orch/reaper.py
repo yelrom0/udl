@@ -22,7 +22,7 @@ from uuid import UUID
 
 # Package Imports
 from udl.errors import NotAllowed
-from udl.hosts.shell import HostShell, LocalShell, scope_of, unit_name
+from udl.hosts.shell import LOCAL, HostShell, LocalShell, scope_of, unit_name
 from udl.plugins.apps.orch.models import GatePurpose, GateState
 
 log = logging.getLogger(__name__)
@@ -361,6 +361,8 @@ class Reaper:
         self._gates = gates
         self._samples: dict[UUID, list[tuple[datetime, int]]] = {}
         self._left_seen: dict[UUID, datetime] = {}
+        """When each found test was first seen without a session (in memory: a restart starts
+        `left` again from its first tick that sees the session gone)."""
 
     async def recover(self) -> None:
         """End units from our own ended jobs of the last day, on every host, when the same
@@ -739,6 +741,7 @@ async def find_found(
     from udl.plugins.apps.orch import records as stored
 
     agents = {one.name: one for one in await stored.AgentRecords(records).agents()}
+    managed = {name for name in agents if await stored.SessionRecords(records).sessions(name)}
     tasks = stored.TaskRecords(records)
     repos = stored.RepoRecords(records)
     known: list[tuple[TaskRecord, list[tuple[str, list[str], int]], str]] = []
@@ -748,11 +751,21 @@ async def find_found(
             continue
         commands = [(name, cmd.argv, cmd.minutes) for name, cmd in repo.tests.items() if cmd.argv]
         for task in await tasks.tasks(project.name, state="in_progress"):
-            if task.worktree and task.assignee:
+            if task.worktree and task.assignee and task.assignee in managed:
                 known.append((task, commands, task.worktree))
     if not known:
         return []
-    raw = await asyncio.to_thread(_scan_found, known, agents, proc)
+    hosts = {agents[task.assignee].host for task, _commands, _worktree in known if task.assignee}
+    for host in sorted(hosts):
+        if host != LOCAL:
+            log.warning("cannot look for tests on host %s: only this host's /proc is read", host)
+    if not await asyncio.to_thread(proc.is_dir):
+        log.warning("cannot look for tests: no /proc on this host")
+        return []
+    local_known = [one for one in known if agents[one[0].assignee or ""].host == LOCAL]
+    if not local_known:
+        return []
+    raw = await asyncio.to_thread(_scan_found, local_known, agents, proc)
     existing = {one.id: one for one in await stored.FoundTestRecords(records).all()}
     by_key = {(one.task, one.name, tuple(one.pids)): one for one in existing.values()}
     found: list[FoundTestRecord] = []
@@ -778,6 +791,10 @@ async def find_found(
                 minutes=minutes,
             )
             record = await stored.FoundTestRecords(records).save(record)
+        elif record.starts != starts:
+            record = await stored.FoundTestRecords(records).save(
+                record.model_copy(update={"starts": starts})
+            )
         seen.add(record.id)
         found.append(record)
     for found_id in set(existing) - seen:
@@ -875,18 +892,10 @@ async def end_found(found: FoundTestRecord) -> bool:
         or not segment_in_unit(_cgroup_of(top, proc), found.unit)
     ):
         return False
-    try:
-        cwd = str((proc / str(top) / "cwd").readlink())
-        argv = (proc / str(top) / "cmdline").read_bytes().decode(errors="replace").split("\0")
-        argv = [part for part in argv if part]
-    except OSError:
-        return False
-    if (cwd != found.worktree and not cwd.startswith(found.worktree + os.sep)) or not _same_argv(
-        argv, found.argv
-    ):
+    if not _top_matches(found, top, proc):
         return False
     kin = set(descendants(top, proc))
-    handles: list[int] = []
+    handles: list[tuple[int, int, int]] = []
     try:
         for pid, start in zip(found.pids, found.starts, strict=False):
             if pid != top and pid not in kin:
@@ -899,13 +908,33 @@ async def end_found(found: FoundTestRecord) -> bool:
                 fd = os.pidfd_open(pid)
             except OSError:
                 continue
-            handles.append(fd)
-            with contextlib.suppress(OSError):
-                signal.pidfd_send_signal(fd, signal.SIGTERM)
+            handles.append((fd, pid, start))
         if not handles:
             return False
+        kin = set(descendants(top, proc))
+        if (
+            start_ticks(top, proc) != top_start
+            or _uid_of(top, proc) != os.getuid()
+            or not segment_in_unit(_cgroup_of(top, proc), found.unit)
+            or not _top_matches(found, top, proc)
+        ):
+            return False
+        valid: list[int] = []
+        for fd, pid, start in handles:
+            if pid != top and pid not in kin:
+                continue
+            if start_ticks(pid, proc) != start or _uid_of(pid, proc) != os.getuid():
+                continue
+            if not segment_in_unit(_cgroup_of(pid, proc), found.unit):
+                continue
+            valid.append(fd)
+        if not valid:
+            return False
+        for fd in valid:
+            with contextlib.suppress(OSError):
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
         deadline = asyncio.get_running_loop().time() + FOUND_KILL_AFTER
-        alive = set(handles)
+        alive = set(valid)
         while alive:
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
@@ -918,6 +947,19 @@ async def end_found(found: FoundTestRecord) -> bool:
                 signal.pidfd_send_signal(fd, signal.SIGKILL)
         return True
     finally:
-        for fd in handles:
+        for fd, _pid, _start in handles:
             with contextlib.suppress(OSError):
                 os.close(fd)
+
+
+def _top_matches(found: FoundTestRecord, top: int, proc: Path) -> bool:
+    """Whether `top` is still in the worktree and runs the found test's command."""
+    try:
+        cwd = str((proc / str(top) / "cwd").readlink())
+        argv = (proc / str(top) / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        argv = [part for part in argv if part]
+    except OSError:
+        return False
+    return (cwd == found.worktree or cwd.startswith(found.worktree + os.sep)) and _same_argv(
+        argv, found.argv
+    )

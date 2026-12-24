@@ -3,6 +3,7 @@
 # System Imports
 import asyncio
 import os
+import signal
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from udl.core.service import UDLService
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import reaper
 from udl.plugins.apps.orch.gate_jobs import GateJobs
-from udl.plugins.apps.orch.models import GatePurpose, GateState
+from udl.plugins.apps.orch.models import FoundTestSummary, GatePurpose, GateState
 from udl.plugins.apps.orch.records import (
     FoundTest,
     FoundTestRecords,
@@ -60,6 +61,93 @@ async def test_end_found_ends_a_matching_process_and_refuses_a_reused_pid(tmp_pa
         good = _record(process.pid, start, tmp_path)
         assert await reaper.end_found(good)
         await asyncio.wait_for(process.wait(), timeout=5)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+async def test_end_found_opens_every_pidfd_before_signalling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = await asyncio.create_subprocess_exec("sh", "-c", "sleep 60 & wait", cwd=tmp_path)
+    try:
+        pids: list[int] = []
+        for _ in range(50):
+            pids = reaper.descendants(process.pid, Path("/proc"))
+            if len(pids) >= 2:
+                break
+            await asyncio.sleep(0.05)
+        assert len(pids) >= 2
+        record = FoundTest(
+            host="local",
+            agent="deepseek-b",
+            project="udl",
+            task="63.8",
+            name="unit",
+            command="sh -c 'sleep 60 & wait'",
+            argv=["sh", "-c", "sleep 60 & wait"],
+            first_seen=datetime.now(UTC),
+            pids=pids,
+            starts=[reaper.start_ticks(pid, Path("/proc")) or 0 for pid in pids],
+            worktree=str(tmp_path),
+            unit=_current_unit(),
+            uid=os.getuid(),
+        )
+        events: list[tuple[str, int]] = []
+        real_open = os.pidfd_open
+        real_send = signal.pidfd_send_signal
+
+        def open_(pid: int) -> int:
+            events.append(("open", pid))
+            return real_open(pid)
+
+        def send(fd: int, sig: int) -> None:
+            events.append(("signal", sig))
+            real_send(fd, sig)
+
+        monkeypatch.setattr(os, "pidfd_open", open_)
+        monkeypatch.setattr(signal, "pidfd_send_signal", send)
+        assert await reaper.end_found(record)
+        first_signal = next(i for i, one in enumerate(events) if one[0] == "signal")
+        opens = [i for i, one in enumerate(events) if one[0] == "open"]
+        assert len(opens) == len(pids)
+        assert max(opens) < first_signal
+        await asyncio.wait_for(process.wait(), timeout=5)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+async def test_end_found_rechecks_after_opening_before_signalling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = await asyncio.create_subprocess_exec("sleep", "60", cwd=tmp_path)
+    try:
+        await asyncio.sleep(0.1)
+        start = reaper.start_ticks(process.pid, Path("/proc"))
+        assert start is not None
+        record = _record(process.pid, start, tmp_path)
+        events: list[int] = []
+        real_open = os.pidfd_open
+
+        def changed(_pid: int, _proc: Path) -> int:
+            return start + 1
+
+        def open_(pid: int) -> int:
+            fd = real_open(pid)
+            monkeypatch.setattr(reaper, "start_ticks", changed)
+            return fd
+
+        def record_signal(_fd: int, sig: int) -> None:
+            events.append(sig)
+
+        monkeypatch.setattr(os, "pidfd_open", open_)
+        monkeypatch.setattr(signal, "pidfd_send_signal", record_signal)
+        assert not await reaper.end_found(record)
+        assert events == []
+        assert process.returncode is None
     finally:
         if process.returncode is None:
             process.kill()
@@ -207,4 +295,5 @@ async def test_stopping_a_found_test_that_is_already_gone_answers_not_ended(
     record = _record(999999, 1, tmp_path)
     await FoundTestRecords(AppRecords(service.db)).save(record)
     answer = await service.call("orch_stop_test", {"test": str(record.id)})
+    assert isinstance(answer, FoundTestSummary)
     assert answer.ended is False

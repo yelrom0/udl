@@ -203,7 +203,7 @@ def _stop_calls(tree: ast.AST) -> list[str | None]:
 
         def visit_Call(self, node: ast.Call) -> None:
             name = ast.unparse(node.func)
-            stopping = name in {"os.kill", "os.killpg"}
+            stopping = name in {"os.kill", "os.killpg", "signal.pidfd_send_signal"}
             for arg in node.args:
                 if not isinstance(arg, ast.List):
                     continue
@@ -228,7 +228,7 @@ def test_only_end_run_stops_a_unit() -> None:
         calls = _stop_calls(ast.parse(path.read_text()))
         if path.name == "reaper.py":
             assert calls
-            assert all(name == "end_run" for name in calls)
+            assert set(calls) == {"end_run", "end_found"}
         else:
             assert calls == [], (path.name, calls)
 

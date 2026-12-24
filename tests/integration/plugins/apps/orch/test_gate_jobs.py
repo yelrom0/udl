@@ -84,6 +84,7 @@ from udl.plugins.apps.orch.records import (
     ProjectRecords,
     Repo,
     RepoRecords,
+    SessionRecords,
     Task,
     TaskRecords,
 )
@@ -1867,16 +1868,34 @@ def _fake_proc(
     cgroup: str = "0::/user.slice/udl-session-deepseek-b-abc.scope\n",
     cwd: Path | None = None,
     argv: bytes = b"sleep\x0060\x00",
+    start: int = 0,
 ) -> Path:
     proc = root / "proc"
     pid_dir = proc / "1234"
     pid_dir.mkdir(parents=True)
     (pid_dir / "cmdline").write_bytes(argv)
     (pid_dir / "cgroup").write_text(cgroup)
-    stat = "1234 (sleep) S " + " ".join(["0"] * 20) + "\n"
+    fields = ["0"] * 20
+    fields[18] = str(start)
+    stat = "1234 (sleep) S " + " ".join(fields) + "\n"
     (pid_dir / "stat").write_text(stat)
     (pid_dir / "cwd").symlink_to(cwd or worktree)
     return proc
+
+
+async def _managed_session(service: UDLService, agent: str = AGENT) -> None:
+    records = AppRecords(service.db)
+    sessions = SessionRecords(records)
+    if not await sessions.sessions(agent):
+        await sessions.save_session(
+            AgentSession(
+                agent=agent,
+                project="udl",
+                task="F-1.1",
+                ref=SessionRef(runner="fake", id="ses_found", cwd="/work", host="local"),
+                state=SessionState.RUNNING,
+            )
+        )
 
 
 @pytest.mark.parametrize("missing", ["none", "cgroup", "cwd", "argv", "uid"])
@@ -1889,6 +1908,7 @@ async def test_found_tests_need_all_four_conditions(
 ) -> None:
     from udl.plugins.apps.orch import reaper as reaper_module
 
+    await _managed_session(service)
     await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
     cgroup = (
         "0::/other\n"
@@ -1933,6 +1953,7 @@ async def test_found_tests_real_unit_ends_only_udl_started(
     )
     if probe.returncode != 0:
         pytest.skip("no user systemd here")
+    await _managed_session(service)
     await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
     unit = f"udl-session-{AGENT}-found-{uuid4().hex[:8]}"
     started = subprocess.run(  # noqa: S603, ASYNC221
@@ -1979,3 +2000,173 @@ async def test_found_tests_real_unit_ends_only_udl_started(
             env=env,
             check=False,
         )
+
+
+async def test_found_tests_real_unit_leaves_other_programs_harness_and_outside_agent(
+    service: UDLService, worktree: Path
+) -> None:
+    from udl.plugins.apps.orch import reaper as reaper_module
+
+    env = {
+        **os.environ,
+        "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{os.getuid()}/bus",
+    }
+    probe = subprocess.run(  # noqa: ASYNC221
+        ["systemd-run", "--user", "--scope", "-q", "true"],  # noqa: S607
+        env=env,
+        check=False,
+    )
+    if probe.returncode != 0:
+        pytest.skip("no user systemd here")
+    await _managed_session(service)
+    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    unit = f"udl-session-{AGENT}-found-{uuid4().hex[:8]}"
+    child_file = worktree / "child.pid"
+    other_file = worktree / "other.pid"
+    harness_file = worktree / "harness.pid"
+    outside_file = worktree / "outside.pid"
+    script_path = worktree / "found-script.sh"
+    script_path.write_text(
+        f"echo $$ > {harness_file}; "
+        f"sleep 60 & echo $! > {child_file}; "
+        f"sleep 61 & echo $! > {other_file}; wait\n"
+    )
+    started = subprocess.run(  # noqa: S603, ASYNC221
+        [  # noqa: S607
+            "systemd-run",
+            "--user",
+            f"--unit={unit}",
+            "--collect",
+            "--working-directory",
+            str(worktree),
+            "sh",
+            str(script_path),
+        ],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if started.returncode != 0:
+        pytest.skip(f"cannot start a user unit: {started.stderr}")
+    outside_unit = f"udl-session-other-{uuid4().hex[:8]}"
+    outside_path = worktree / "outside-script.sh"
+    outside_path.write_text(f"echo $$ > {outside_file}; exec sleep 60\n")
+    outside_started = subprocess.run(  # noqa: S603, ASYNC221
+        [  # noqa: S607
+            "systemd-run",
+            "--user",
+            f"--unit={outside_unit}",
+            "--collect",
+            "--working-directory",
+            str(worktree),
+            "sh",
+            str(outside_path),
+        ],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if outside_started.returncode != 0:
+        pytest.skip(f"cannot start a user unit: {outside_started.stderr}")
+    try:
+        for _ in range(100):
+            if all(
+                one.exists() and one.read_text().strip()
+                for one in (child_file, other_file, harness_file, outside_file)
+            ):
+                break
+            await asyncio.sleep(0.05)
+        found = await reaper_module.find_found(service, AppRecords(service.db), datetime.now(UTC))
+        assert [one.task for one in found] == ["F-1.1"]
+        child = int(child_file.read_text().strip())
+        other = int(other_file.read_text().strip())
+        harness = int(harness_file.read_text().strip())
+        outside_pid = int(outside_file.read_text().strip())
+        assert found[0].pids[0] == child
+        assert await reaper_module.end_found(found[0])
+        await asyncio.sleep(0.3)
+        assert reaper_module.start_ticks(child, Path("/proc")) is None
+        assert reaper_module.start_ticks(other, Path("/proc")) is not None
+        assert reaper_module.start_ticks(harness, Path("/proc")) is not None
+        assert reaper_module.start_ticks(outside_pid, Path("/proc")) is not None
+        assert not any(one.agent == "other" for one in found)
+    finally:
+        subprocess.run(  # noqa: S603, ASYNC221
+            ["systemctl", "--user", "stop", f"{unit}.service"],  # noqa: S607
+            env=env,
+            check=False,
+        )
+        subprocess.run(  # noqa: S603, ASYNC221
+            ["systemctl", "--user", "stop", f"{outside_unit}.service"],  # noqa: S607
+            env=env,
+            check=False,
+        )
+
+
+async def test_found_tests_count_only_agents_whose_session_udl_runs(
+    service: UDLService, worktree: Path, tmp_path: Path
+) -> None:
+    from udl.plugins.apps.orch import reaper as reaper_module
+
+    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    proc = _fake_proc(tmp_path, worktree)
+    found = await reaper_module.find_found(
+        service, AppRecords(service.db), datetime.now(UTC), proc=proc
+    )
+    assert found == []
+    await _managed_session(service)
+    found = await reaper_module.find_found(
+        service, AppRecords(service.db), datetime.now(UTC), proc=proc
+    )
+    assert [one.task for one in found] == ["F-1.1"]
+
+
+async def test_found_tests_renews_starts_when_a_pid_is_used_again(
+    service: UDLService, worktree: Path, tmp_path: Path
+) -> None:
+    from udl.plugins.apps.orch import reaper as reaper_module
+
+    await _managed_session(service)
+    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    proc = _fake_proc(tmp_path, worktree, start=100)
+    first = await reaper_module.find_found(
+        service, AppRecords(service.db), datetime.now(UTC), proc=proc
+    )
+    assert first[0].starts == [100]
+    stat = proc / "1234" / "stat"
+    fields = ["0"] * 20
+    fields[18] = "200"
+    stat.write_text("1234 (sleep) S " + " ".join(fields) + "\n")
+    second = await reaper_module.find_found(
+        service, AppRecords(service.db), datetime.now(UTC), proc=proc
+    )
+    assert second[0].id == first[0].id
+    assert second[0].starts == [200]
+
+
+async def test_found_tests_say_when_they_cannot_look(
+    service: UDLService, worktree: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from udl.plugins.apps.orch import reaper as reaper_module
+
+    await _managed_session(service)
+    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    missing = tmp_path / "no-proc"
+    found = await reaper_module.find_found(
+        service, AppRecords(service.db), datetime.now(UTC), proc=missing
+    )
+    assert found == []
+    assert "cannot look for tests: no /proc" in caplog.text
+    agents = AgentRecords(AppRecords(service.db))
+    agent = await agents.agent(AGENT)
+    assert agent is not None
+    await agents.save_agent(agent.model_copy(update={"host": "thevault"}))
+    caplog.clear()
+    found = await reaper_module.find_found(
+        service, AppRecords(service.db), datetime.now(UTC), proc=_fake_proc(tmp_path, worktree)
+    )
+    assert found == []
+    assert "cannot look for tests on host thevault" in caplog.text
