@@ -813,8 +813,64 @@ def test_the_cli_notices_commands_need_a_person_on_a_hub(tmp_path: Path) -> None
     for args in (["notices"], ["notices", "seen"]):
         result = runner.invoke(cli_app, ["--config", str(config), *args])
         assert result.exit_code == 2, result.output
-        assert "--hub" in result.output, result.output
-        assert "sign-in" in result.output, result.output
+        said = " ".join(result.output.split())
+        assert "Notices are your own: run this through a running hub with your own sign-in" in said
+        assert "--hub" in said, said
+
+
+def test_the_cli_lists_and_clears_access_notices_through_a_running_hub(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+
+    async def issue() -> str:
+        from udl.people.notices import ACCESS_NOTICE_KEEP
+        from udl.people.records import AccessNotice, AccessNoticeKind
+
+        found = await seeded.services()
+        bob = (await found.hub.list_records(User, RecordQuery(where={"handle": "bob"})))[0]
+        await found.hub.upsert_record(
+            AccessNotice(
+                user_id=bob.id,
+                what=AccessNoticeKind.MEMBER_ADDED,
+                workspace="default",
+                by="owner",
+                at=seeded.clock.now() - ACCESS_NOTICE_KEEP / 2,
+            )
+        )
+        token = await AccessTokens(found.hub, clock=seeded.clock).issue(
+            "bob", "notices", scopes=["read", "write"]
+        )
+        await found.close_all()
+        await found.hub.close()
+        return token.token
+
+    token = asyncio.run(issue())
+
+    with patch("udl.interfaces.remote.open_remote", remote_as(seeded, token)):
+        listed = runner.invoke(
+            cli_app,
+            ["--config", str(config), "--hub", "hub", "notices", "--json"],
+        )
+        assert listed.exit_code == 0, listed.output
+        body = json.loads(listed.output)
+        assert body["unseen"] == 1
+        assert [one["what"] for one in body["notices"]] == ["member_added"]
+        assert body["notices"][0]["seen"] is False
+        marked = runner.invoke(
+            cli_app,
+            ["--config", str(config), "--hub", "hub", "notices", "seen", "--json"],
+        )
+        assert marked.exit_code == 0, marked.output
+        assert json.loads(marked.output) == {"marked": 1, "unseen": 0}
+        after = runner.invoke(
+            cli_app,
+            ["--config", str(config), "--hub", "hub", "notices", "--json"],
+        )
+        assert after.exit_code == 0, after.output
+        assert json.loads(after.output)["unseen"] == 0
+        assert json.loads(after.output)["notices"][0]["seen"] is True
 
 
 def test_the_cli_says_me_is_not_a_hub_on_standalone(tmp_path: Path) -> None:
