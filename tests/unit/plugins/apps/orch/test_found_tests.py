@@ -4,26 +4,44 @@
 import asyncio
 import os
 import signal
+from collections.abc import Awaitable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
 # Local Imports
 from support.clock import FakeClock
 from udl.core.service import UDLService
+from udl.errors import NotAllowed, ToolUnavailable
+from udl.hosts.shell import Host, LocalShell, Probe, ResourceLimits
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import reaper
+from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.gate_jobs import GateJobs
-from udl.plugins.apps.orch.models import FoundTestSummary, GatePurpose, GateState
+from udl.plugins.apps.orch.models import (
+    FoundTests,
+    FoundTestSummary,
+    GatePurpose,
+    GateState,
+)
 from udl.plugins.apps.orch.records import (
+    Agent,
+    AgentRecords,
+    AgentSession,
     FoundTest,
     FoundTestRecords,
+    GateJob,
     GateJobRecords,
     Repo,
+    SessionRecords,
     Task,
+    TaskRecords,
 )
 from udl.plugins.apps.orch.settings import OrchSettings
+from udl.plugins.runners.base import SessionRef
+from udl.process import CancelToken, ProcessResult
 
 
 def _current_unit() -> str:
@@ -395,3 +413,315 @@ async def test_stopping_a_found_test_that_is_already_gone_answers_not_ended(
     answer = await service.call("orch_stop_test", {"test": str(record.id)})
     assert isinstance(answer, FoundTestSummary)
     assert answer.ended is False
+
+
+async def test_tick_keeps_found_samples_and_ends_an_idle_test_after_quiet_minutes(
+    service: UDLService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    clock = FakeClock(now)
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(
+        Agent(name="deepseek-b", title="deepseek-b", runner="fake")
+    )
+    await TaskRecords(records).save_task(
+        Task(project="udl", feature="26", key="63.8", title="It", assignee="deepseek-b")
+    )
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent="deepseek-b",
+            project="udl",
+            task="63.8",
+            ref=SessionRef(runner="fake", id="ses_1", cwd="/work", host="local"),
+            state=SessionState.RUNNING,
+        )
+    )
+    record = _record(1, 1, tmp_path).model_copy(
+        update={"first_seen": now, "minutes": 60, "pids": [1], "starts": [1]}
+    )
+    await FoundTestRecords(records).save(record)
+
+    async def fake_find(*_args: object, **_kwargs: object) -> list[FoundTest]:
+        return [record]
+
+    monkeypatch.setattr(reaper, "find_found", fake_find)
+
+    def fake_cpu(pid: int, proc: Path = Path("/proc")) -> int:
+        return 0
+
+    monkeypatch.setattr(reaper, "cpu_ns", fake_cpu)
+    ended: list[object] = []
+
+    async def fake_end(one: FoundTest) -> bool:
+        ended.append(one.id)
+        return True
+
+    monkeypatch.setattr(reaper, "end_found", fake_end)
+    reaper_settings = OrchSettings(test_quiet_minutes=10)
+
+    async def repo_of(_task: Task) -> Repo:
+        raise AssertionError("not needed")
+
+    gates = GateJobs(
+        records, service=service, clock=clock, settings=reaper_settings, repo_of=repo_of
+    )
+    instance = reaper.Reaper(
+        records=records,
+        clock=clock,
+        settings=reaper_settings,
+        service=service,
+        gates=gates,
+    )
+    await instance.tick()
+    assert ended == []
+    await clock.jump(timedelta(minutes=10))
+    await instance.tick()
+    assert ended == [record.id]
+
+
+async def test_tick_without_systemd_still_ends_a_timed_out_gate_and_warns_once(
+    service: UDLService,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    clock = FakeClock(now)
+    records = AppRecords(service.db)
+    jobs = GateJobRecords(records)
+    due_job = GateJob(
+        project="udl",
+        task="26.1",
+        agent="deepseek-a",
+        host="local",
+        purpose=GatePurpose.PUSH,
+        check="gate",
+        sha="a" * 40,
+        state=GateState.RUNNING,
+        queued_at=now - timedelta(minutes=3),
+        started_at=now - timedelta(minutes=2),
+        minutes=1,
+        invocation="inv-1",
+        unit=f"udl-gate-udl-26.1-{uuid4().hex[:8]}",
+    )
+    due_job = due_job.model_copy(update={"unit": f"udl-gate-udl-26.1-{due_job.id.hex[:8]}"})
+    long_job = GateJob(
+        project="udl",
+        task="26.2",
+        agent="deepseek-a",
+        host="local",
+        purpose=GatePurpose.PUSH,
+        check="gate",
+        sha="a" * 40,
+        state=GateState.RUNNING,
+        queued_at=now,
+        started_at=now,
+        minutes=10,
+        invocation="inv-2",
+        unit=f"udl-gate-udl-26.2-{uuid4().hex[:8]}",
+    )
+    long_job = long_job.model_copy(update={"unit": f"udl-gate-udl-26.2-{long_job.id.hex[:8]}"})
+    await jobs.save(due_job)
+    await jobs.save(long_job)
+
+    class Never(Probe):
+        async def there(self) -> bool:
+            return False
+
+    class NoSystemd(LocalShell):
+        def __init__(self, host: Host) -> None:
+            super().__init__(host)
+            self.probe = Never(self)
+
+    shell = NoSystemd(Host.local(str(tmp_path)))
+
+    async def shell_for(_name: str) -> LocalShell:
+        return shell
+
+    monkeypatch.setattr(service.hosts, "shell", shell_for)
+    reaper_settings = OrchSettings(test_quiet_minutes=10, gate_minutes=1)
+
+    async def repo_of(_task: Task) -> Repo:
+        raise AssertionError("not needed")
+
+    gates = GateJobs(
+        records, service=service, clock=clock, settings=reaper_settings, repo_of=repo_of
+    )
+    instance = reaper.Reaper(
+        records=records,
+        clock=clock,
+        settings=reaper_settings,
+        service=service,
+        gates=gates,
+    )
+    with caplog.at_level("WARNING", logger=reaper.__name__):
+        await instance.tick()
+        await clock.jump(timedelta(minutes=1))
+        await instance.tick()
+    ended = await jobs.job(due_job.id)
+    assert ended is not None
+    assert ended.state is GateState.STOPPED
+    assert ended.why == "time"
+    warnings = [one for one in caplog.records if "systemd" in one.getMessage()]
+    assert len(warnings) == 1
+
+
+async def test_tick_with_a_failed_cpu_read_still_ends_a_timed_out_gate_and_warns_once(
+    service: UDLService,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    clock = FakeClock(now)
+    records = AppRecords(service.db)
+    jobs = GateJobRecords(records)
+    due_job = GateJob(
+        project="udl",
+        task="26.1",
+        agent="deepseek-a",
+        host="local",
+        purpose=GatePurpose.PUSH,
+        check="gate",
+        sha="a" * 40,
+        state=GateState.RUNNING,
+        queued_at=now - timedelta(minutes=3),
+        started_at=now - timedelta(minutes=2),
+        minutes=1,
+        invocation="inv-1",
+    )
+    due_job = due_job.model_copy(update={"unit": f"udl-gate-udl-26.1-{due_job.id.hex[:8]}"})
+    await jobs.save(due_job)
+
+    class Broken(LocalShell):
+        def run(
+            self,
+            argv: Sequence[str],
+            *,
+            cwd: str | None = None,
+            env: Mapping[str, str] | None = None,
+            secret_env: Mapping[str, str] | None = None,
+            stdin: bytes | None = None,
+            within: timedelta | None = None,
+            cancel: CancelToken | None = None,
+            check: bool = True,
+            tail: bool = False,
+            limits: ResourceLimits | None = None,
+            unit: str | None = None,
+        ) -> Awaitable[ProcessResult]:
+            raise ToolUnavailable("systemctl is missing")
+
+    shell = Broken(Host.local(str(tmp_path)))
+
+    class Present(Probe):
+        async def there(self) -> bool:
+            return True
+
+    shell.probe = Present(shell)
+
+    async def shell_for(_name: str) -> LocalShell:
+        return shell
+
+    monkeypatch.setattr(service.hosts, "shell", shell_for)
+    reaper_settings = OrchSettings(test_quiet_minutes=10, gate_minutes=1)
+
+    async def repo_of(_task: Task) -> Repo:
+        raise AssertionError("not needed")
+
+    gates = GateJobs(
+        records, service=service, clock=clock, settings=reaper_settings, repo_of=repo_of
+    )
+    instance = reaper.Reaper(
+        records=records,
+        clock=clock,
+        settings=reaper_settings,
+        service=service,
+        gates=gates,
+    )
+    with caplog.at_level("WARNING", logger=reaper.__name__):
+        await instance.tick()
+    ended = await jobs.job(due_job.id)
+    assert ended is not None
+    assert ended.state is GateState.STOPPED
+    assert ended.why == "time"
+    warnings = [one for one in caplog.records if "CPU" in one.getMessage()]
+    assert len(warnings) == 1
+
+
+async def test_recover_logs_a_failing_reaper_and_still_recovers_jobs(
+    service: UDLService, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    records = AppRecords(service.db)
+    clock = FakeClock(now)
+
+    async def repo_of(_task: Task) -> Repo:
+        raise AssertionError("not needed")
+
+    gates = GateJobs(
+        records, service=service, clock=clock, settings=OrchSettings(), repo_of=repo_of
+    )
+
+    async def broken(_self: reaper.Reaper) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(reaper.Reaper, "recover", broken)
+    with caplog.at_level("WARNING", logger="udl.plugins.apps.orch.gate_jobs"):
+        await gates.recover()
+    assert "recovering gate jobs" in caplog.text
+
+
+async def test_list_tests_returns_the_newest_first_before_the_limit(
+    service: UDLService, tmp_path: Path
+) -> None:
+    records = AppRecords(service.db)
+    older = _record(1, 1, tmp_path).model_copy(
+        update={"first_seen": datetime(2026, 12, 24, 11, 0, tzinfo=UTC), "task": "26.1"}
+    )
+    newer = _record(2, 2, tmp_path).model_copy(
+        update={"first_seen": datetime(2026, 12, 24, 12, 0, tzinfo=UTC), "task": "26.2"}
+    )
+    await FoundTestRecords(records).save(older)
+    await FoundTestRecords(records).save(newer)
+    listed = await service.call("orch_list_tests", {"project": "udl", "limit": 1})
+    assert isinstance(listed, FoundTests)
+    assert [one.first_seen for one in listed.items] == [newer.first_seen]
+
+
+async def test_two_test_runs_for_one_agent_at_once_queue_only_one(service: UDLService) -> None:
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    records = AppRecords(service.db)
+    clock = FakeClock(now)
+
+    async def repo_of(_task: Task) -> Repo:
+        raise AssertionError("not needed")
+
+    gates = GateJobs(
+        records,
+        service=service,
+        clock=clock,
+        settings=OrchSettings(tests_per_agent=1),
+        repo_of=repo_of,
+    )
+
+    async def submit(task: str) -> GateJob:
+        return await gates.submit(
+            project="udl",
+            task=task,
+            agent="deepseek-a",
+            host="local",
+            purpose=GatePurpose.TEST,
+            check="unit",
+            sha="a" * 40,
+            origin_sha="b" * 40,
+            title="It",
+            body="",
+        )
+
+    results = await asyncio.gather(submit("26.1"), submit("26.2"), return_exceptions=True)
+    queued = [one for one in results if isinstance(one, GateJob)]
+    refused = [one for one in results if isinstance(one, NotAllowed)]
+    assert len(queued) == 1
+    assert len(refused) == 1
+    assert "already has 1 test running" in str(refused[0])
+    assert "the test job" in (refused[0].hint or "")

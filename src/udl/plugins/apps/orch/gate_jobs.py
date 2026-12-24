@@ -17,7 +17,7 @@ from uuid import UUID
 from udl.clock import Clock
 from udl.core.service import UDLService
 from udl.errors import NotAllowed, PluginFailed, ToolUnavailable, UDLError
-from udl.hosts.shell import HostShell, ResourceLimits, unit_name
+from udl.hosts.shell import HostShell, LocalShell, ResourceLimits, enforces, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import reaper as reaper_module
 from udl.plugins.apps.orch import workspace
@@ -91,6 +91,7 @@ class GateJobs:
         self._task_purposes: dict[UUID, GatePurpose] = {}
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._lock_waiters: dict[tuple[str, str], int] = {}
+        self._test_lock = asyncio.Lock()
         self._reaper = reaper_module.Reaper(
             records=records, clock=clock, settings=settings, service=service, gates=self
         )
@@ -200,7 +201,27 @@ class GateJobs:
                     minutes=minutes,
                     waited=waited,
                 )
-                saved = await self._jobs.save(job)
+                if purpose is GatePurpose.TEST:
+                    async with self._test_lock:
+                        active_tests = [
+                            one
+                            for one in await self._jobs.unfinished()
+                            if one.purpose is GatePurpose.TEST and one.agent == agent
+                        ]
+                        if len(active_tests) >= self._settings.tests_per_agent:
+                            named = ", ".join(str(one.id) for one in active_tests)
+                            count = len(active_tests)
+                            word = "test" if count == 1 else "tests"
+                            raise NotAllowed(
+                                f"{agent!r} already has {count} {word} running: {named}",
+                                hint=(
+                                    "Wait for one to end, or stop the test job with "
+                                    "`orch_stop_gate`."
+                                ),
+                            )
+                        saved = await self._jobs.save(job)
+                else:
+                    saved = await self._jobs.save(job)
                 active = await self._jobs.active_jobs(project=project, task=task)
                 if len(active) > 1:
                     winner = min(active, key=lambda one: (one.queued_at, one.created_at, one.id))
@@ -486,8 +507,10 @@ class GateJobs:
 
     async def recover(self) -> None:
         """Give back jobs that were running when udl stopped; fail one stopped twice."""
-        with contextlib.suppress(Exception):
+        try:
             await self._reaper.recover()
+        except Exception:
+            log.warning("recovering gate jobs", exc_info=True)
         for found in await self._jobs.running():
             await self._stop_unit_for(found)
             if found.attempts >= 2:
@@ -799,15 +822,17 @@ class GateJobs:
                 unit=unit,
             )
         )
-        watcher = asyncio.create_task(
-            workspace.watch_invocation(
-                shell,
-                unit,
-                lambda invocation, job_id=running.id, unit=unit: self._remember_invocation(
-                    job_id, unit, invocation
-                ),
+        watcher: asyncio.Task[None] | None = None
+        if await enforces(shell):
+            watcher = asyncio.create_task(
+                workspace.watch_invocation(
+                    shell,
+                    unit,
+                    lambda invocation, job_id=running.id, unit=unit: self._remember_invocation(
+                        job_id, unit, invocation
+                    ),
+                )
             )
-        )
         try:
             result = await run_task
         except TimeoutError:
@@ -817,7 +842,10 @@ class GateJobs:
                 from udl.plugins.apps.orch import reaper
 
                 if not await reaper.end_run(shell, fresh):
-                    said = "the run was not ended: its unit is no longer the same"
+                    if isinstance(shell, LocalShell) and not await shell.probe.there():
+                        said = "the run was not ended: udl no longer holds its process group"
+                    else:
+                        said = "the run was not ended: its unit is no longer the same"
             await self._end(
                 running,
                 state=GateState.STOPPED,
@@ -833,8 +861,9 @@ class GateJobs:
             )
             return
         finally:
-            watcher.cancel()
-            await asyncio.gather(watcher, return_exceptions=True)
+            if watcher is not None:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
         current = await self._jobs.job(running.id)
         if current is not None and current.state is not GateState.RUNNING:
             return

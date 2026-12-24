@@ -32,7 +32,7 @@ from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
 from udl.hosts import Host, HostName, HostShell, HostTransport
-from udl.hosts.shell import ResourceLimits, unit_name
+from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.links import pull_ref
@@ -880,7 +880,7 @@ async def _gate(
             )
         )
         watcher: asyncio.Task[None] | None = None
-        if unit is not None and on_invocation is not None:
+        if unit is not None and on_invocation is not None and await enforces(shell):
             watcher = asyncio.create_task(watch_invocation(shell, unit, on_invocation))
         try:
             return await running
@@ -929,11 +929,21 @@ def over_cap(gate: ProcessResult, limits: ResourceLimits | None) -> ResourceLimi
     return limits
 
 
+INVOCATION_WATCH_ATTEMPTS: Final = 120
+"""How many times watching a unit's InvocationID asks before giving up (63.8)."""
+INVOCATION_WATCH_MAX_DELAY: Final = 2.0
+"""The longest pause between two InvocationID asks, in seconds (63.8)."""
+
+
 async def watch_invocation(
     shell: HostShell, unit: str, on_invocation: Callable[[str], Awaitable[None]]
 ) -> None:
-    """Ask for the unit's InvocationID for as long as the run lasts, until it answers."""
-    while True:
+    """Ask for the unit's InvocationID for as long as the run lasts, until it answers.
+
+    Backs off from 0.1 s to 2 s so a host without user systemd is not polled ten times a second,
+    and gives up after `INVOCATION_WATCH_ATTEMPTS` (63.8)."""
+    delay = 0.1
+    for _ in range(INVOCATION_WATCH_ATTEMPTS):
         try:
             shown = await shell.run(
                 [
@@ -942,19 +952,20 @@ async def watch_invocation(
                     "show",
                     "--property=InvocationID",
                     "--value",
-                    unit + ".scope",
+                    scope_of(unit),
                 ],
                 within=timedelta(seconds=10),
                 check=False,
             )
         except PluginFailed, ToolUnavailable, TimeoutError:
-            await asyncio.sleep(0.1)
-            continue
-        invocation = (shown.stdout or "").strip()
-        if invocation:
-            await on_invocation(invocation)
-            return
-        await asyncio.sleep(0.1)
+            pass
+        else:
+            invocation = (shown.stdout or "").strip()
+            if invocation:
+                await on_invocation(invocation)
+                return
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, INVOCATION_WATCH_MAX_DELAY)
 
 
 async def _stopped_gate(
@@ -971,7 +982,10 @@ async def _stopped_gate(
             from udl.plugins.apps.orch import reaper
 
             if not await reaper.end_run(shell, job):
-                said = "the run was not ended: its unit is no longer the same"
+                if isinstance(shell, LocalShell) and not await shell.probe.there():
+                    said = "the run was not ended: udl no longer holds its process group"
+                else:
+                    said = "the run was not ended: its unit is no longer the same"
         except (PluginFailed, ToolUnavailable, TimeoutError, NotAllowed) as failed:
             said = f"stopping it: {failed}"
     if cleanup is None:
