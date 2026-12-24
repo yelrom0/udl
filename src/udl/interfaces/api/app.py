@@ -555,7 +555,7 @@ class KeyRequired:
             while watcher.changed:
                 fresh = await recheck()
                 if not isinstance(fresh, Principal):
-                    if method == "GET" or started:
+                    if method == "GET":
                         raise _AccessEnded(fresh)
                     await end_access(fresh, now=False)
                     return
@@ -585,7 +585,7 @@ class KeyRequired:
                 if changed:
                     fresh = await recheck()
                     if not isinstance(fresh, Principal):
-                        if method == "GET" or started:
+                        if method == "GET":
                             app_task.cancel()
                             with suppress(asyncio.CancelledError):
                                 await app_task
@@ -603,7 +603,7 @@ class KeyRequired:
                         await app_task
                     except _AccessEnded as error:
                         await end_access(error.args[0], now=True)
-                    if ended and not finished and not started:
+                    if ended and not finished:
                         await finish_end()
                     return
         finally:
