@@ -70,6 +70,7 @@ from udl.plugins.apps.orch import workspace as space
 from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AnAgentEvent, SessionState, an_event
 from udl.plugins.apps.orch.events import AGENT_IDLE, AgentIdle
+from udl.plugins.apps.orch.gate_jobs import GateJobs
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
@@ -78,6 +79,7 @@ from udl.plugins.apps.orch.models import (
     MERGED,
     QUEUED,
     READY,
+    GateState,
     MergeList,
     MergeRow,
     MergerState,
@@ -384,6 +386,7 @@ class Dispatcher:
         tick: timedelta = TICK,
         health: healths.Health | None = None,
         release: Releasing | None = None,
+        gates: GateJobs | None = None,
     ) -> None:
         self._ctx = ctx
         self._records = ctx.records
@@ -412,6 +415,8 @@ class Dispatcher:
         )
         self._prepare = prepare if prepare is not None else self._prepared
         self._release = release
+        self._gates = gates
+        """The gate jobs worker (63.1), when the app has one: pushes queue jobs and it runs them."""
         """What lets a merged task's worktree go when its session ends (28.6a), when the app has
         one: a self-merge leaves the worktree the session runs in, and the end is what frees it."""
         self._idle: set[str] = set()
@@ -464,20 +469,21 @@ class Dispatcher:
         On a server with no `api.api_key` nothing is dispatched at all: without one every request
         is the owner's, so a session's token would limit nothing and an agent would have every
         operation (27.2's rule, which this keeps)."""
+        await self._pruned()
+        if self._gates is not None:
+            self._spawn(self._gates.run(self._stop))
         if self._service.settings.api.api_key is None:
             log.warning(
                 "no api.api_key: no agent session is started (its token would limit nothing)"
             )
-            await self._stop.wait()
-            return
-        await self._pruned()
-        # (No agent is enabled yet, or one is made or enabled while this runs: the watcher reads
-        # them, so a person's change needs no restart. Nothing at all without an api key, above.)
-        self._spawn(self._watching())
-        self._spawn(self._woken_by_events())
-        self._spawn(self._pruning())
-        self._spawn(self._checking())
-        self._spawn(self._agent_writes())
+        else:
+            # (No agent is enabled yet, or one is made or enabled while this runs: the watcher
+            # reads them, so a person's change needs no restart.)
+            self._spawn(self._watching())
+            self._spawn(self._woken_by_events())
+            self._spawn(self._pruning())
+            self._spawn(self._checking())
+            self._spawn(self._agent_writes())
         try:
             await self._stop.wait()  # (a loop never ends on its own: it logs and carries on)
         finally:
@@ -577,6 +583,11 @@ class Dispatcher:
         if pruned:
             log.info(
                 "forgot %d session events older than %d days", pruned, self._settings.session_days
+            )
+        jobs = await stored.GateJobRecords(self._records).prune(before)
+        if jobs:
+            log.info(
+                "forgot %d ended gate jobs older than %d days", jobs, self._settings.session_days
             )
 
     async def _pruning(self) -> None:
@@ -1578,7 +1589,7 @@ class Dispatcher:
         running, the bot not done with this head), and a `github.pr.*` event wakes it (the card's
         5)."""
         said = await self._answers(task, session, telling)
-        what, session, waiting = await self._what_changed(task, session)
+        what, session, waiting = await self._what_changed(task, session, telling)
         if said and what is not None:
             what = f"{said}\n\n{what}"
         elif said:
@@ -1600,6 +1611,10 @@ class Dispatcher:
             await self._records.save_all(
                 [one.model_copy(update={"delivered": True}) for one in telling.questions]
             )
+        if telling.jobs:
+            await self._records.save_all(
+                [one.model_copy(update={"told": True}) for one in telling.jobs]
+            )
         if not telling.last_text:
             return
         sessions = stored.SessionRecords(self._records)
@@ -1608,12 +1623,30 @@ class Dispatcher:
             await sessions.save_session(now.model_copy(update={"last_text": telling.last_text}))
 
     async def _what_changed(
-        self, task: stored.Task, session: stored.AgentSession
+        self, task: stored.Task, session: stored.AgentSession, telling: Telling
     ) -> tuple[str | None, stored.AgentSession, WaitKind | None]:
         """What is new about `task`'s pull, as a line a session can act on (its checks and the
         bot's open items, or that it may be merged), the session, and — when it is only time that
         stands in the way — which kind of wait that is (27.10's `Wait`: `ci` while its checks
         run, `bot` while the review bot has not answered this head)."""
+        jobs = stored.GateJobRecords(self._records)
+        if await jobs.active(task.project, task.key) is not None:
+            return None, session, "tests"
+        latest = await jobs.latest(task.project, task.key)
+        if (
+            latest is not None
+            and latest.state
+            in (GateState.PASSED, GateState.FAILED, GateState.STOPPED, GateState.VOID)
+            and not latest.told
+        ):
+            telling.jobs.append(latest)
+            if not latest.pull:
+                said = f"its gate job {latest.id} ended: {latest.state.value}"
+                if latest.why:
+                    said += f" ({latest.why})"
+                if latest.output:
+                    said += f"\n\n{fenced('gate-output', latest.output)}"
+                return said, session, None
         links = await stored.LinkRecords(self._records).for_owner(
             task.project, OwnerKind.TASK, task.key
         )
@@ -2008,6 +2041,9 @@ class Telling:
 
     questions: list[stored.Question] = field(default_factory=list[stored.Question])
     """The answers it carries, to be marked delivered."""
+
+    jobs: list[stored.GateJob] = field(default_factory=list[stored.GateJob])
+    """The ended gate jobs it carries, to be marked told once the turn has run."""
 
     last_text: str = ""
     """What the session is to remember it was told (empty when the prompt said nothing new)."""

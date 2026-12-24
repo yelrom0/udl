@@ -72,6 +72,7 @@ NAMED_PERMISSIONS: Final[tuple[PermissionInfo, ...]] = (
     ),
     _named("decide.merge", "Merge pulls", "Merge a task's pull request."),
     _named("decide.done", "Finish tasks", "Mark a task or promotion done."),
+    _named("decide.write", "Stop gate jobs", "Stop a waiting or running gate job."),
     _named(
         "decide.accept_proposal",
         "Accept proposals",
@@ -284,6 +285,7 @@ _PROJECT_ROLE_PERMISSIONS: Final[Mapping[str, tuple[str, ...]]] = {
         "decide.assign",
         "decide.merge",
         "decide.done",
+        "decide.write",
         "decide.accept_proposal",
         "sessions.read",
     ),

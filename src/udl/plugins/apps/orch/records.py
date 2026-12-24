@@ -94,6 +94,8 @@ from udl.plugins.apps.orch.models import (
     CheckedBranchPattern,
     FeatureStatus,
     Gate,
+    GatePurpose,
+    GateState,
     GitHubAccount,
     GitHubSlug,
     HostName,
@@ -850,6 +852,83 @@ class AgentSession(Record):
             tokens_out=340,
             cost=Decimal("0.03"),
             last_text="Tests first: the record contract covers the three kinds.",
+        )
+
+
+class GateJob(Record):
+    """A gate job (63.1): one run of a repo's gate for a task's push or check, kept by the
+    runtime that runs it (a job belongs to one udl, on its host), so it is not synced. One job
+    of a task that has not ended at a time."""
+
+    kind = "orch_gate_job"
+    indexed = ("project", "task", "host", "state", "purpose")
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose gate this is."""
+    agent: Name
+    """The agent whose push or check it is."""
+    host: HostName
+    """The host whose lane runs it."""
+    purpose: GatePurpose = GatePurpose.PUSH
+    """Whether it is a push's gate or a named check (63.2)."""
+    check: str = "gate"
+    """The gate, or the name of a check from 63.2."""
+    sha: str = ""
+    """The commit the job runs on."""
+    origin_sha: str = ""
+    """Origin's tip of the branch when we looked ("" when it is not there yet)."""
+    state: GateState = GateState.WAITING
+    """Where it is."""
+    title: str = ""
+    """The pull's title (empty for a check)."""
+    body: str = ""
+    """The pull's body (empty for a check)."""
+    queued_at: AwareDatetime
+    """When it was queued."""
+    started_at: AwareDatetime | None = None
+    """When it began running (None: still waiting)."""
+    ended_at: AwareDatetime | None = None
+    """When it ended (None: still waiting or running)."""
+    exit_code: int | None = None
+    """The gate's exit code, when it ran to one."""
+    output: str = ""
+    """The end of what it printed, through the service's secret masker."""
+    why: str = ""
+    """Why it ended as it did (a failure's words, a stop's reason, why it is void)."""
+    pull: str = ""
+    """The pull request's URL, when the push opened or updated one."""
+    attempts: NonNegativeInt = 0
+    """How many times it has started (a restart while running gives it back once)."""
+    told: bool = False
+    """Whether its result has been told to the agent's session."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            project="udl",
+            task="27.1",
+            agent="deepseek-b",
+            host="local",
+            purpose=GatePurpose.PUSH,
+            check="gate",
+            sha="0123456789abcdef0123456789abcdef01234567",
+            origin_sha="fedcba9876543210fedcba9876543210fedcba98",
+            state=GateState.PASSED,
+            title="It",
+            body="What it says.",
+            queued_at=datetime(2026, 11, 22, 10, 0, tzinfo=UTC),
+            started_at=datetime(2026, 11, 22, 10, 0, 1, tzinfo=UTC),
+            ended_at=datetime(2026, 11, 22, 10, 2, tzinfo=UTC),
+            exit_code=0,
+            output="ok",
+            why="",
+            pull="https://github.com/yelrom0/udl/pull/7",
+            attempts=1,
+            told=False,
         )
 
 
@@ -2042,6 +2121,81 @@ class WaitRecords:
         return list(
             await self._records.save_all([one.model_copy(update={"end": at}) for one in open_ones])
         )
+
+
+class GateJobRecords:
+    """Where orch keeps its gate jobs (63.1): one job of a task that has not ended at a time,
+    waiting jobs per host oldest first, and the history newest first."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def save(self, job: GateJob) -> GateJob:
+        """Store `job` (by its id, so storing one again replaces it)."""
+        return await self._records.save(job)
+
+    async def job(self, job_id: UUID) -> GateJob | None:
+        """The job with that id, or None when there is none."""
+        return await self._records.get(GateJob, job_id)
+
+    async def jobs(
+        self,
+        *,
+        project: str | None = None,
+        task: str | None = None,
+        host: str | None = None,
+        state: GateState | None = None,
+    ) -> list[GateJob]:
+        """The jobs matching the given fields, newest first by when they were queued."""
+        where: dict[str, object] = {}
+        if project is not None:
+            where["project"] = project
+        if task is not None:
+            where["task"] = task
+        if host is not None:
+            where["host"] = host
+        if state is not None:
+            where["state"] = state
+        found = await self._records.list(GateJob, RecordQuery(where=where))
+        return sorted(found, key=lambda one: (one.queued_at, one.created_at), reverse=True)
+
+    async def active(self, project: str, task: str) -> GateJob | None:
+        """The task's job that has not ended, if it has one."""
+        for found in sorted(
+            await self.jobs(project=project, task=task),
+            key=lambda one: (one.queued_at, one.created_at),
+        ):
+            if found.state in (GateState.WAITING, GateState.RUNNING):
+                return found
+        return None
+
+    async def latest(self, project: str, task: str) -> GateJob | None:
+        """The task's newest job, whether or not it has ended."""
+        found = await self.jobs(project=project, task=task)
+        return found[0] if found else None
+
+    async def waiting(self, host: str) -> list[GateJob]:
+        """`host`'s waiting jobs, oldest first."""
+        found = await self.jobs(host=host, state=GateState.WAITING)
+        return sorted(found, key=lambda one: (one.queued_at, one.created_at))
+
+    async def running(self, host: str | None = None) -> list[GateJob]:
+        """The running jobs (of `host`, or of every host), oldest first."""
+        found = await self.jobs(host=host, state=GateState.RUNNING)
+        return sorted(found, key=lambda one: (one.queued_at, one.created_at))
+
+    async def prune(self, before: datetime) -> int:
+        """Delete the ended jobs queued before `before` (what `[apps.orch] session_days` keeps
+        is what the dispatcher passes here, 63.1). Returns how many."""
+        found = await self.jobs()
+        deleted = 0
+        for one in found:
+            if one.state in (GateState.WAITING, GateState.RUNNING):
+                continue
+            if one.queued_at < before:
+                await self._records.delete(GateJob, one.id)
+                deleted += 1
+        return deleted
 
 
 class HostIssueRecords:

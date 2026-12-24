@@ -2088,6 +2088,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/gates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The gate jobs of a project, newest first, with their state and result (63.1).
+         * @description The gate jobs of a project, newest first, with their state and result (63.1).
+         */
+        post: operations["orch_gates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/get_agent": {
         parameters: {
             query?: never;
@@ -2125,6 +2145,26 @@ export interface paths {
          * @description A feature, with its tasks, its links and its notes.
          */
         post: operations["orch_get_feature"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/get_gate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * One gate job, with the end of what it printed (63.1).
+         * @description One gate job, with the end of what it printed (63.1).
+         */
+        post: operations["orch_get_gate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3214,6 +3254,26 @@ export interface paths {
          *     lose (NotAllowed otherwise).
          */
         post: operations["orch_split_task"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/stop_gate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a waiting or running gate job (63.1).
+         * @description Stop a waiting or running gate job (63.1).
+         */
+        post: operations["orch_stop_gate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7177,6 +7237,102 @@ export interface components {
             resets_at: string;
         };
         /**
+         * GateInfo
+         * @description One gate job, with the end of what it printed.
+         */
+        GateInfo: {
+            /** @description The agent whose push or check it is. */
+            agent: components["schemas"]["Name"];
+            /**
+             * Attempts
+             * @description How many times it has started.
+             * @default 0
+             */
+            attempts: number;
+            /**
+             * Check
+             * @description The gate, or the name of a check.
+             */
+            check: string;
+            /**
+             * Ended At
+             * @description When it ended.
+             */
+            ended_at?: string | null;
+            /**
+             * Exit Code
+             * @description The gate's exit code, when it ran to one.
+             */
+            exit_code?: number | null;
+            /**
+             * Host
+             * @description The host whose lane runs it.
+             */
+            host: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The job's id.
+             */
+            id: string;
+            /**
+             * Origin Sha
+             * @description Origin's tip of the branch when we looked.
+             */
+            origin_sha: string;
+            /**
+             * Output
+             * @description The end of what it printed, through the service's secret masker.
+             * @default
+             */
+            output: string;
+            /** @description The project the task is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Pull
+             * @description The pull request's URL, when the push opened or updated one.
+             * @default
+             */
+            pull: string;
+            /** @description Whether it is a push's gate or a named check. */
+            purpose: components["schemas"]["GatePurpose"];
+            /**
+             * Queued At
+             * Format: date-time
+             * @description When it was queued.
+             */
+            queued_at: string;
+            /**
+             * Sha
+             * @description The commit the job runs on.
+             */
+            sha: string;
+            /**
+             * Started At
+             * @description When it began running.
+             */
+            started_at?: string | null;
+            /** @description Where it is. */
+            state: components["schemas"]["GateState"];
+            /**
+             * Task
+             * @description The task whose gate this is.
+             */
+            task: string;
+            /**
+             * Why
+             * @description Why it ended as it did.
+             * @default
+             */
+            why: string;
+        };
+        /**
+         * GatePurpose
+         * @description What a gate job is for (63.1): a push's gate, or a check named by 63.2.
+         * @enum {string}
+         */
+        GatePurpose: "push" | "checks";
+        /**
          * GateRun
          * @description The gate a push ran: how it ended, and the end of what it printed.
          */
@@ -7196,6 +7352,131 @@ export interface components {
              * @description How long it took, in seconds.
              */
             seconds: number;
+        };
+        /**
+         * GateState
+         * @description Where a gate job is (63.1): waiting for a slot, running, or ended one of these ways.
+         * @enum {string}
+         */
+        GateState: "waiting" | "running" | "passed" | "failed" | "stopped" | "void";
+        /**
+         * GateSummary
+         * @description One gate job in a list (63.1): what it is for and where it is.
+         */
+        GateSummary: {
+            /** @description The agent whose push or check it is. */
+            agent: components["schemas"]["Name"];
+            /**
+             * Attempts
+             * @description How many times it has started.
+             * @default 0
+             */
+            attempts: number;
+            /**
+             * Check
+             * @description The gate, or the name of a check.
+             */
+            check: string;
+            /**
+             * Ended At
+             * @description When it ended.
+             */
+            ended_at?: string | null;
+            /**
+             * Exit Code
+             * @description The gate's exit code, when it ran to one.
+             */
+            exit_code?: number | null;
+            /**
+             * Host
+             * @description The host whose lane runs it.
+             */
+            host: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The job's id.
+             */
+            id: string;
+            /**
+             * Origin Sha
+             * @description Origin's tip of the branch when we looked.
+             */
+            origin_sha: string;
+            /** @description The project the task is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Pull
+             * @description The pull request's URL, when the push opened or updated one.
+             * @default
+             */
+            pull: string;
+            /** @description Whether it is a push's gate or a named check. */
+            purpose: components["schemas"]["GatePurpose"];
+            /**
+             * Queued At
+             * Format: date-time
+             * @description When it was queued.
+             */
+            queued_at: string;
+            /**
+             * Sha
+             * @description The commit the job runs on.
+             */
+            sha: string;
+            /**
+             * Started At
+             * @description When it began running.
+             */
+            started_at?: string | null;
+            /** @description Where it is. */
+            state: components["schemas"]["GateState"];
+            /**
+             * Task
+             * @description The task whose gate this is.
+             */
+            task: string;
+            /**
+             * Why
+             * @description Why it ended as it did.
+             * @default
+             */
+            why: string;
+        };
+        /**
+         * Gates
+         * @description Gate jobs, newest first (63.1).
+         */
+        Gates: {
+            /**
+             * Items
+             * @description The jobs, newest first.
+             */
+            items?: components["schemas"]["GateSummary"][];
+        };
+        /**
+         * GatesRequest
+         * @description The gate jobs to list (63.1), newest first.
+         */
+        GatesRequest: {
+            /**
+             * Host
+             * @description Only this host's jobs.
+             */
+            host?: string | null;
+            /**
+             * Limit
+             * @description How many to list at most.
+             * @default 50
+             */
+            limit: number;
+            /** @description Only this project's jobs (None: every project the caller may read). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Task
+             * @description Only this task's jobs.
+             */
+            task?: string | null;
         };
         /**
          * GetAgentRequest
@@ -7235,6 +7516,18 @@ export interface components {
             key: string;
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * GetGateRequest
+         * @description One gate job, with its output (63.1).
+         */
+        GetGateRequest: {
+            /**
+             * Job
+             * Format: uuid
+             * @description The job's id.
+             */
+            job: string;
         };
         /**
          * GetProjectRequest
@@ -10277,20 +10570,37 @@ export interface components {
              * @description The pull's title (None: the task's own).
              */
             title?: string | null;
+            /**
+             * Wait
+             * @description Hold until the gate job has ended (63.1: without it, the call answers at once with the
+             *     queued job; a udl that does not serve runs the job itself).
+             * @default false
+             */
+            wait: boolean;
         };
         /**
          * PushResult
          * @description What a push did: the branch it pushed, the gate it passed, and the pull it opened (or
-         *     updated).
+         *     updated). Without waiting (63.1), the gate and pull may still be in the queued job.
          */
         PushResult: {
+            /**
+             * Ahead
+             * @description How many gate jobs are before it on its host (63.1).
+             */
+            ahead?: number | null;
             /**
              * Branch
              * @description The branch it pushed.
              */
             branch: string;
-            /** @description The gate it passed first. */
-            gate: components["schemas"]["GateRun"];
+            /** @description The gate it passed first (None: a job is still queued or running). */
+            gate?: components["schemas"]["GateRun"] | null;
+            /**
+             * Job
+             * @description The gate job's id (63.1).
+             */
+            job?: string | null;
             /**
              * Key
              * @description The task whose work it is.
@@ -10300,9 +10610,11 @@ export interface components {
             project: components["schemas"]["Name"];
             /**
              * Pull
-             * @description The pull request's URL.
+             * @description The pull request's URL (None: not opened yet).
              */
-            pull: string;
+            pull?: string | null;
+            /** @description The job's state when the call answered. */
+            state?: components["schemas"]["GateState"] | null;
         };
         /**
          * Question
@@ -13050,6 +13362,24 @@ export interface components {
              * @description The chat.
              */
             chat: string;
+        };
+        /**
+         * StopGateRequest
+         * @description Stop a waiting or running gate job (63.1).
+         */
+        StopGateRequest: {
+            /**
+             * Job
+             * Format: uuid
+             * @description The job's id.
+             */
+            job: string;
+            /**
+             * Reason
+             * @description Why it was stopped (kept in the job's `why`).
+             * @default
+             */
+            reason: string;
         };
         /**
          * StopSessionRequest
@@ -22429,6 +22759,84 @@ export interface operations {
             };
         };
     };
+    orch_gates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Gates"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_get_agent: {
         parameters: {
             query?: never;
@@ -22527,6 +22935,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FeatureInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_get_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GetGateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateInfo"];
                 };
             };
             /** @description Bad Request */
@@ -26336,6 +26822,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Tasks"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_stop_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopGateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateInfo"];
                 };
             };
             /** @description Bad Request */

@@ -383,6 +383,40 @@ async def check_push(
     return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha)
 
 
+async def worktree_problem(
+    task: Task,
+    *,
+    shell: HostShell,
+    sha: str,
+) -> str:
+    """Why `task`'s worktree is not ready for a gate job on `sha` (empty: it is).
+
+    Before and after a gate, HEAD must be the job's commit and there must be no uncommitted
+    work: anything else makes the job void and pushes nothing (AW-C3)."""
+    if not task.worktree:
+        return "the task has no worktree"
+    path = task.worktree
+    head = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
+    if head != sha:
+        return f"the worktree is at {head[:7]}, not the job's commit {sha[:7]}"
+    dirty = await _git(shell, ["-C", path, "status", "--porcelain"], within=GIT_QUIET)
+    if dirty:
+        return "the worktree has uncommitted work"
+    return ""
+
+
+async def stop_gate_unit(
+    shell: HostShell,
+    *,
+    unit: str | None,
+    limits: ResourceLimits | None = None,
+    cleanup: Sequence[str] | None = None,
+    path: str = "",
+) -> None:
+    """Stop a gate's unit (when it is one) and run the repo's clean-up (27.12, 63.1)."""
+    await _stopped_gate(shell, unit, limits=limits, cleanup=cleanup, path=path)
+
+
 async def run_gate(
     task: Task,
     *,
@@ -396,12 +430,13 @@ async def run_gate(
     slots: int = 1,
     unit: str | None = None,
     holder: str | None = None,
+    lane: GateLane | None = None,
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
     A failing gate, a timeout or a memory cap is NotAllowed with today's words; a pass is the
-    GateRun to finish the push with."""
-    lane = GateLane(
+    GateRun to finish the push with. With `lane` already held by the caller, it runs in it."""
+    chosen = lane or GateLane(
         service.db,
         host=host.name,
         holder=holder or f"{task.assignee or 'owner'}:{task.key}:{uuid4().hex[:8]}",
@@ -412,8 +447,9 @@ async def run_gate(
     unit = unit or unit_name("udl-gate", task.project, task.key, uuid4().hex[:8])
     limits = ResourceLimits(memory=memory) if memory else None
     started = service.clock.now()
-    async with lane.held():
-        gate = await _gate(
+
+    async def run() -> ProcessResult:
+        return await _gate(
             shell,
             repo.gate,
             task.worktree or "",
@@ -423,6 +459,12 @@ async def run_gate(
             unit=unit,
             cleanup=cleanup,
         )
+
+    if lane is not None:
+        gate = await run()
+    else:
+        async with chosen.held():
+            gate = await run()
     capped = _over_cap(gate, limits)
     output = _tails(gate.stdout, gate.stderr)
     if capped is not None and cleanup:

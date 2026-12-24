@@ -114,9 +114,12 @@ owner	orch_estimate	orch.read	project:other	True
 owner	orch_find_links	orch.read	workspace	True
 owner	orch_finish_action	orch.write	project:demo	True
 owner	orch_finish_action	orch.write	project:other	True
+owner	orch_gates	orch.read	project:demo	True
+owner	orch_gates	orch.read	project:other	True
 owner	orch_get_agent	orch.read	workspace	True
 owner	orch_get_feature	orch.read	project:demo	True
 owner	orch_get_feature	orch.read	project:other	True
+owner	orch_get_gate	orch.read	workspace	True
 owner	orch_get_project	orch.read	workspace	True
 owner	orch_get_question	orch.read	project:demo	True
 owner	orch_get_question	orch.read	project:other	True
@@ -198,6 +201,7 @@ owner	orch_set_task	orch.write	project:demo	True
 owner	orch_set_task	orch.write	project:other	True
 owner	orch_split_task	orch.write	project:demo	True
 owner	orch_split_task	orch.write	project:other	True
+owner	orch_stop_gate	decide.write	workspace	True
 owner	orch_stop_session	orch.admin	workspace	True
 owner	orch_suggest	orch.read	project:demo	True
 owner	orch_suggest	orch.read	project:other	True
@@ -353,9 +357,12 @@ admin	orch_estimate	orch.read	project:other	True
 admin	orch_find_links	orch.read	workspace	True
 admin	orch_finish_action	orch.write	project:demo	True
 admin	orch_finish_action	orch.write	project:other	True
+admin	orch_gates	orch.read	project:demo	True
+admin	orch_gates	orch.read	project:other	True
 admin	orch_get_agent	orch.read	workspace	True
 admin	orch_get_feature	orch.read	project:demo	True
 admin	orch_get_feature	orch.read	project:other	True
+admin	orch_get_gate	orch.read	workspace	True
 admin	orch_get_project	orch.read	workspace	True
 admin	orch_get_question	orch.read	project:demo	True
 admin	orch_get_question	orch.read	project:other	True
@@ -437,6 +444,7 @@ admin	orch_set_task	orch.write	project:demo	True
 admin	orch_set_task	orch.write	project:other	True
 admin	orch_split_task	orch.write	project:demo	True
 admin	orch_split_task	orch.write	project:other	True
+admin	orch_stop_gate	decide.write	workspace	True
 admin	orch_stop_session	orch.admin	workspace	True
 admin	orch_suggest	orch.read	project:demo	True
 admin	orch_suggest	orch.read	project:other	True
@@ -592,9 +600,12 @@ member	orch_estimate	orch.read	project:other	True
 member	orch_find_links	orch.read	workspace	True
 member	orch_finish_action	orch.write	project:demo	True
 member	orch_finish_action	orch.write	project:other	True
+member	orch_gates	orch.read	project:demo	True
+member	orch_gates	orch.read	project:other	True
 member	orch_get_agent	orch.read	workspace	True
 member	orch_get_feature	orch.read	project:demo	True
 member	orch_get_feature	orch.read	project:other	True
+member	orch_get_gate	orch.read	workspace	True
 member	orch_get_project	orch.read	workspace	True
 member	orch_get_question	orch.read	project:demo	True
 member	orch_get_question	orch.read	project:other	True
@@ -676,6 +687,7 @@ member	orch_set_task	orch.write	project:demo	True
 member	orch_set_task	orch.write	project:other	True
 member	orch_split_task	orch.write	project:demo	True
 member	orch_split_task	orch.write	project:other	True
+member	orch_stop_gate	decide.write	workspace	False
 member	orch_stop_session	orch.admin	workspace	False
 member	orch_suggest	orch.read	project:demo	True
 member	orch_suggest	orch.read	project:other	True
@@ -831,9 +843,12 @@ guest	orch_estimate	orch.read	project:other	False
 guest	orch_find_links	orch.read	workspace	False
 guest	orch_finish_action	orch.write	project:demo	False
 guest	orch_finish_action	orch.write	project:other	False
+guest	orch_gates	orch.read	project:demo	False
+guest	orch_gates	orch.read	project:other	False
 guest	orch_get_agent	orch.read	workspace	False
 guest	orch_get_feature	orch.read	project:demo	False
 guest	orch_get_feature	orch.read	project:other	False
+guest	orch_get_gate	orch.read	workspace	False
 guest	orch_get_project	orch.read	workspace	False
 guest	orch_get_question	orch.read	project:demo	False
 guest	orch_get_question	orch.read	project:other	False
@@ -915,6 +930,7 @@ guest	orch_set_task	orch.write	project:demo	False
 guest	orch_set_task	orch.write	project:other	False
 guest	orch_split_task	orch.write	project:demo	False
 guest	orch_split_task	orch.write	project:other	False
+guest	orch_stop_gate	decide.write	workspace	False
 guest	orch_stop_session	orch.admin	workspace	False
 guest	orch_suggest	orch.read	project:demo	False
 guest	orch_suggest	orch.read	project:other	False
@@ -1070,9 +1086,12 @@ guest (project demo)	orch_estimate	orch.read	project:other	False
 guest (project demo)	orch_find_links	orch.read	workspace	False
 guest (project demo)	orch_finish_action	orch.write	project:demo	False
 guest (project demo)	orch_finish_action	orch.write	project:other	False
+guest (project demo)	orch_gates	orch.read	project:demo	True
+guest (project demo)	orch_gates	orch.read	project:other	False
 guest (project demo)	orch_get_agent	orch.read	workspace	False
 guest (project demo)	orch_get_feature	orch.read	project:demo	True
 guest (project demo)	orch_get_feature	orch.read	project:other	False
+guest (project demo)	orch_get_gate	orch.read	workspace	False
 guest (project demo)	orch_get_project	orch.read	workspace	False
 guest (project demo)	orch_get_question	orch.read	project:demo	True
 guest (project demo)	orch_get_question	orch.read	project:other	False
@@ -1154,6 +1173,7 @@ guest (project demo)	orch_set_task	orch.write	project:demo	False
 guest (project demo)	orch_set_task	orch.write	project:other	False
 guest (project demo)	orch_split_task	orch.write	project:demo	False
 guest (project demo)	orch_split_task	orch.write	project:other	False
+guest (project demo)	orch_stop_gate	decide.write	workspace	False
 guest (project demo)	orch_stop_session	orch.admin	workspace	False
 guest (project demo)	orch_suggest	orch.read	project:demo	True
 guest (project demo)	orch_suggest	orch.read	project:other	False
@@ -1309,9 +1329,12 @@ maintainer (project demo)	orch_estimate	orch.read	project:other	False
 maintainer (project demo)	orch_find_links	orch.read	workspace	False
 maintainer (project demo)	orch_finish_action	orch.write	project:demo	True
 maintainer (project demo)	orch_finish_action	orch.write	project:other	False
+maintainer (project demo)	orch_gates	orch.read	project:demo	True
+maintainer (project demo)	orch_gates	orch.read	project:other	False
 maintainer (project demo)	orch_get_agent	orch.read	workspace	False
 maintainer (project demo)	orch_get_feature	orch.read	project:demo	True
 maintainer (project demo)	orch_get_feature	orch.read	project:other	False
+maintainer (project demo)	orch_get_gate	orch.read	workspace	False
 maintainer (project demo)	orch_get_project	orch.read	workspace	False
 maintainer (project demo)	orch_get_question	orch.read	project:demo	True
 maintainer (project demo)	orch_get_question	orch.read	project:other	False
@@ -1393,6 +1416,7 @@ maintainer (project demo)	orch_set_task	orch.write	project:demo	True
 maintainer (project demo)	orch_set_task	orch.write	project:other	False
 maintainer (project demo)	orch_split_task	orch.write	project:demo	True
 maintainer (project demo)	orch_split_task	orch.write	project:other	False
+maintainer (project demo)	orch_stop_gate	decide.write	workspace	False
 maintainer (project demo)	orch_stop_session	orch.admin	workspace	False
 maintainer (project demo)	orch_suggest	orch.read	project:demo	True
 maintainer (project demo)	orch_suggest	orch.read	project:other	False
@@ -1548,9 +1572,12 @@ contributor (project demo)	orch_estimate	orch.read	project:other	False
 contributor (project demo)	orch_find_links	orch.read	workspace	False
 contributor (project demo)	orch_finish_action	orch.write	project:demo	True
 contributor (project demo)	orch_finish_action	orch.write	project:other	False
+contributor (project demo)	orch_gates	orch.read	project:demo	True
+contributor (project demo)	orch_gates	orch.read	project:other	False
 contributor (project demo)	orch_get_agent	orch.read	workspace	False
 contributor (project demo)	orch_get_feature	orch.read	project:demo	True
 contributor (project demo)	orch_get_feature	orch.read	project:other	False
+contributor (project demo)	orch_get_gate	orch.read	workspace	False
 contributor (project demo)	orch_get_project	orch.read	workspace	False
 contributor (project demo)	orch_get_question	orch.read	project:demo	True
 contributor (project demo)	orch_get_question	orch.read	project:other	False
@@ -1632,6 +1659,7 @@ contributor (project demo)	orch_set_task	orch.write	project:demo	True
 contributor (project demo)	orch_set_task	orch.write	project:other	False
 contributor (project demo)	orch_split_task	orch.write	project:demo	True
 contributor (project demo)	orch_split_task	orch.write	project:other	False
+contributor (project demo)	orch_stop_gate	decide.write	workspace	False
 contributor (project demo)	orch_stop_session	orch.admin	workspace	False
 contributor (project demo)	orch_suggest	orch.read	project:demo	True
 contributor (project demo)	orch_suggest	orch.read	project:other	False
@@ -1787,9 +1815,12 @@ viewer (project demo)	orch_estimate	orch.read	project:other	False
 viewer (project demo)	orch_find_links	orch.read	workspace	False
 viewer (project demo)	orch_finish_action	orch.write	project:demo	False
 viewer (project demo)	orch_finish_action	orch.write	project:other	False
+viewer (project demo)	orch_gates	orch.read	project:demo	True
+viewer (project demo)	orch_gates	orch.read	project:other	False
 viewer (project demo)	orch_get_agent	orch.read	workspace	False
 viewer (project demo)	orch_get_feature	orch.read	project:demo	True
 viewer (project demo)	orch_get_feature	orch.read	project:other	False
+viewer (project demo)	orch_get_gate	orch.read	workspace	False
 viewer (project demo)	orch_get_project	orch.read	workspace	False
 viewer (project demo)	orch_get_question	orch.read	project:demo	True
 viewer (project demo)	orch_get_question	orch.read	project:other	False
@@ -1871,6 +1902,7 @@ viewer (project demo)	orch_set_task	orch.write	project:demo	False
 viewer (project demo)	orch_set_task	orch.write	project:other	False
 viewer (project demo)	orch_split_task	orch.write	project:demo	False
 viewer (project demo)	orch_split_task	orch.write	project:other	False
+viewer (project demo)	orch_stop_gate	decide.write	workspace	False
 viewer (project demo)	orch_stop_session	orch.admin	workspace	False
 viewer (project demo)	orch_suggest	orch.read	project:demo	True
 viewer (project demo)	orch_suggest	orch.read	project:other	False
