@@ -1,0 +1,5 @@
+{
+  "swagger": ["swagger-ui-bundle.js", "swagger-ui-standalone-preset.js", "swagger-ui.css"],
+  "redoc": ["redoc.standalone.js"],
+  "starts": ["swagger-initializer.js", "redoc-initializer.js"]
+}

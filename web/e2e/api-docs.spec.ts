@@ -1,7 +1,5 @@
 import { expect, test } from "@playwright/test";
 
-const REDOC_LOGO = "https://cdn.redoc.ly/redoc/logo-mini.svg";
-
 for (const { path, marker } of [
 	{ path: "/docs", marker: ".opblock" },
 	{ path: "/redoc", marker: "text=/sites" },
@@ -23,7 +21,7 @@ for (const { path, marker } of [
 
 		await page.goto(path);
 		await expect(page.locator(marker).first()).toBeVisible();
-		expect(external.filter((address) => address !== REDOC_LOGO)).toEqual([]);
-		expect(errors.filter((error) => !error.includes("cdn.redoc.ly"))).toEqual([]);
+		expect(external).toEqual([]);
+		expect(errors).toEqual([]);
 	});
 }

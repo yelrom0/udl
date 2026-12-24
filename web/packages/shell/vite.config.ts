@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
@@ -16,20 +16,19 @@ function apiDocs(): Plugin {
 		closeBundle() {
 			const out = resolve(repo, "src/udl/interfaces/web/dist/api-docs");
 			mkdirSync(out, { recursive: true });
+			const listed = JSON.parse(
+				readFileSync(resolve(repo, "web/packages/shell/api-docs/files.json"), "utf8"),
+			) as { swagger: string[]; redoc: string[]; starts: string[] };
 			const swagger = resolve(repo, "web/node_modules/swagger-ui-dist");
-			for (const file of [
-				"swagger-ui-bundle.js",
-				"swagger-ui-standalone-preset.js",
-				"swagger-ui.css",
-			]) {
+			for (const file of listed.swagger) {
 				copyFileSync(resolve(swagger, file), resolve(out, file));
 			}
-			copyFileSync(
-				resolve(repo, "web/node_modules/redoc/bundles/redoc.standalone.js"),
-				resolve(out, "redoc.standalone.js"),
-			);
+			const redoc = resolve(repo, "web/node_modules/redoc/bundles");
+			for (const file of listed.redoc) {
+				copyFileSync(resolve(redoc, file), resolve(out, file));
+			}
 			const starts = resolve(repo, "web/packages/shell/api-docs");
-			for (const file of ["swagger-initializer.js", "redoc-initializer.js"]) {
+			for (const file of listed.starts) {
 				copyFileSync(resolve(starts, file), resolve(out, file));
 			}
 		},

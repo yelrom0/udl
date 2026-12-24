@@ -6,14 +6,15 @@ from typing import Final
 
 # Package Imports
 from fastapi import FastAPI, Request
-from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
+from starlette.responses import HTMLResponse, Response
 from starlette.routing import Route
 
 # Local Imports
-from udl.interfaces.web.app import DIST
+from udl.interfaces.web.app import DIST, file_response
 
 DOCS_DIST: Final = DIST / "api-docs"
 
+# (style-src needs 'unsafe-inline' for Redoc's styled-components and the page's own logo hide.)
 DOCS_HEADERS: Final[dict[str, str]] = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -23,6 +24,8 @@ DOCS_HEADERS: Final[dict[str, str]] = {
     "Referrer-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
 }
+
+_PAGE_HEADERS: Final[dict[str, str]] = {**DOCS_HEADERS, "Cache-Control": "no-cache"}
 
 NO_DOCS: Final = """\
 <!doctype html>
@@ -80,36 +83,22 @@ def add_docs_routes(app: FastAPI, *, dist: Path | None = None) -> None:
 
     async def docs(_request: Request) -> Response:
         if not (root / "swagger-ui-bundle.js").is_file():
-            return HTMLResponse(NO_DOCS, headers={**DOCS_HEADERS, "Cache-Control": "no-cache"})
-        return HTMLResponse(SWAGGER_PAGE, headers={**DOCS_HEADERS, "Cache-Control": "no-cache"})
+            return HTMLResponse(NO_DOCS, headers=_PAGE_HEADERS)
+        return HTMLResponse(SWAGGER_PAGE, headers=_PAGE_HEADERS)
 
     async def redoc(_request: Request) -> Response:
         if not (root / "redoc.standalone.js").is_file():
-            return HTMLResponse(NO_DOCS, headers={**DOCS_HEADERS, "Cache-Control": "no-cache"})
-        return HTMLResponse(REDOC_PAGE, headers={**DOCS_HEADERS, "Cache-Control": "no-cache"})
+            return HTMLResponse(NO_DOCS, headers=_PAGE_HEADERS)
+        return HTMLResponse(REDOC_PAGE, headers=_PAGE_HEADERS)
 
     async def asset(request: Request) -> Response:
-        relative = request.path_params["path"]
-        if not relative or relative.startswith(".") or "/" in relative or "\\" in relative:
-            return PlainTextResponse("not found", 404, headers=DOCS_HEADERS)
-        path = root / relative
-        if not path.is_file():
-            return PlainTextResponse("not found", 404, headers=DOCS_HEADERS)
-        answer = FileResponse(
-            path,
-            headers={**DOCS_HEADERS, "Cache-Control": "no-cache"},
-            stat_result=path.stat(),
+        return file_response(
+            root,
+            request.path_params["path"],
+            cache="no-cache",
+            if_none_match=request.headers.get("if-none-match"),
+            headers=DOCS_HEADERS,
         )
-        etag = answer.headers["etag"]
-        if_none_match = request.headers.get("if-none-match")
-        if if_none_match is not None and etag in {
-            part.strip() for part in if_none_match.split(",")
-        }:
-            return Response(
-                status_code=304,
-                headers={**DOCS_HEADERS, "Cache-Control": "no-cache", "ETag": etag},
-            )
-        return answer
 
     app.router.routes.append(Route("/docs", docs, methods=["GET"]))
     app.router.routes.append(Route("/redoc", redoc, methods=["GET"]))
