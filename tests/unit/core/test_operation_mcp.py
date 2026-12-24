@@ -57,6 +57,8 @@ def merge_operation() -> Operation:
 def test_mcp_is_true_unless_said_otherwise() -> None:
     assert OperationHints().mcp is True
     assert OperationHints(mcp=False).mcp is False
+    assert OperationHints().browser_only is False
+    assert OperationHints(browser_only=True).browser_only is True
 
 
 @pytest.mark.parametrize("caller", [Caller.MCP, Caller.AUTOMATION])

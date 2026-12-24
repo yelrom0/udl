@@ -137,6 +137,7 @@ class _Pending:
     kind: Kind
     expires_at: datetime
     client: str | None = None
+    session: UUID | None = None
 
 
 def _client_key(client: str | None) -> str:
@@ -223,7 +224,9 @@ class Passkeys:
             expires_at=self._clock.now() + CHALLENGE_LIFETIME,
         )
 
-    def _remember_sign_in(self, challenge: bytes, user: str | None, client: str) -> None:
+    def _remember_sign_in(
+        self, challenge: bytes, user: str | None, client: str, session: UUID | None = None
+    ) -> None:
         """Keep a sign-in challenge for `client`; at the pool's cap drop the oldest challenge
         of the client holding the most."""
         self._prune()
@@ -248,6 +251,7 @@ class Passkeys:
             kind="authentication",
             expires_at=self._clock.now() + CHALLENGE_LIFETIME,
             client=client,
+            session=session,
         )
         queue.append(key)
 
@@ -267,7 +271,9 @@ class Passkeys:
                 "The passkey challenge is invalid", hint="Start the passkey flow again."
             ) from exc
 
-    def _take(self, credential: JsonObject, kind: Kind, user: str | None) -> _Pending:
+    def _take(
+        self, credential: JsonObject, kind: Kind, user: str | None, *, session: UUID | None = None
+    ) -> _Pending:
         """The pending challenge the credential answers, consumed so it works only once."""
         challenge = self._credential_challenge(credential)
         challenge_key = b64url(challenge)
@@ -299,6 +305,11 @@ class Passkeys:
             raise Unauthorized(
                 "The passkey belongs to another user",
                 hint="Sign in as the user this passkey was registered to.",
+            )
+        if kind == "authentication" and pending.session != session:
+            raise Unauthorized(
+                "The passkey challenge belongs to another session",
+                hint="Start the passkey flow again.",
             )
         return pending
 
@@ -585,7 +596,11 @@ class Passkeys:
         return b64url(hmac.new(key, user.encode("utf-8"), hashlib.sha256).digest())
 
     async def authentication_options(
-        self, user: UserHandle | None = None, *, client: str | None = None
+        self,
+        user: UserHandle | None = None,
+        *,
+        client: str | None = None,
+        session: UUID | None = None,
     ) -> JsonObject:
         """The WebAuthn sign-in options, offering only the current host's passkeys.
 
@@ -617,10 +632,12 @@ class Passkeys:
             allow_credentials=allow,
             user_verification=UserVerificationRequirement.REQUIRED,
         )
-        self._remember_sign_in(challenge, user, _client_key(client))
+        self._remember_sign_in(challenge, user, _client_key(client), session=session)
         return _JSON.validate_json(options_to_json(options))
 
-    async def verify_authentication(self, credential: JsonObject) -> PasskeyCredential:
+    async def verify_authentication(
+        self, credential: JsonObject, *, session: UUID | None = None
+    ) -> PasskeyCredential:
         """Verify a sign-in response, advancing the passkey's signature counter."""
         raw_id = credential.get("id")
         if not isinstance(raw_id, str):
@@ -632,26 +649,56 @@ class Passkeys:
         signer = await self._require_signer(record.user)
         if signer.id != record.user_id:
             raise Unauthorized("Unknown passkey", hint="Register this passkey on this hub first.")
-        pending = self._take(credential, "authentication", record.user)
-        try:
-            verified = verify_authentication_response(
-                credential=credential,
-                expected_challenge=pending.challenge,
-                expected_rp_id=self.rp_id,
-                expected_origin=self.origin,
-                credential_public_key=unb64url(record.public_key),
-                credential_current_sign_count=record.sign_count,
-                require_user_verification=True,
+        pending = self._take(credential, "authentication", record.user, session=session)
+        async with self._lock_for(record.user):
+            current = await self.get(credential_id)
+            if (
+                current is None
+                or current.user != record.user
+                or current.user_id != signer.id
+                or current.rp_id != self.rp_id
+            ):
+                raise Unauthorized(
+                    "Unknown passkey", hint="Register this passkey on this hub first."
+                )
+            try:
+                verified = verify_authentication_response(
+                    credential=credential,
+                    expected_challenge=pending.challenge,
+                    expected_rp_id=self.rp_id,
+                    expected_origin=self.origin,
+                    credential_public_key=unb64url(current.public_key),
+                    credential_current_sign_count=current.sign_count,
+                    require_user_verification=True,
+                )
+            except InvalidAuthenticationResponse as exc:
+                raise Unauthorized(f"Passkey sign-in refused: {exc}") from exc
+            updated = current.model_copy(
+                update={
+                    "sign_count": verified.new_sign_count,
+                    "last_used_at": self._clock.now(),
+                }
             )
-        except InvalidAuthenticationResponse as exc:
-            raise Unauthorized(f"Passkey sign-in refused: {exc}") from exc
-        updated = record.model_copy(
-            update={
-                "sign_count": verified.new_sign_count,
-                "last_used_at": self._clock.now(),
-            }
-        )
-        return await self._hub.upsert_record(updated)
+            return await self._hub.upsert_record(updated)
+
+    async def rename(self, user: UserHandle, credential_id: str, name: str) -> bool:
+        """Rename one of a user's passkeys: False when it is not theirs or not there."""
+        if not 1 <= len(name) <= 100:
+            raise ValueError("A passkey's name must be 1 to 100 characters")
+        async with self._lock_for(user):
+            record = await self.get(credential_id)
+            found_user = await self._hub.list_records(
+                User, RecordQuery(where={"handle": user}, limit=1)
+            )
+            if (
+                record is None
+                or record.user != user
+                or not found_user
+                or record.user_id != found_user[0].id
+            ):
+                return False
+            await self._hub.upsert_record(record.model_copy(update={"name": name}))
+            return True
 
     async def remove(self, user: UserHandle, credential_id: str) -> bool:
         """Remove one of a user's passkeys, refusing to remove their last way to sign in."""

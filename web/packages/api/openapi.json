@@ -2040,11 +2040,17 @@
       },
       "AuthSettings": {
         "additionalProperties": false,
-        "description": "The [hub.auth] table: failed sign-in lockout (32.2).",
+        "description": "The [hub.auth] table: failed sign-in lockout (32.2, 32.25).",
         "properties": {
           "lockout": {
             "$ref": "#/components/schemas/Duration-Output",
             "default": "15m"
+          },
+          "max_address_failures": {
+            "default": 100,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Address Failures",
+            "type": "integer"
           },
           "max_failures": {
             "default": 10,
@@ -4132,7 +4138,8 @@
           "provider_unavailable",
           "login_by_hand",
           "request_too_large",
-          "server_busy"
+          "server_busy",
+          "confirmation_required"
         ],
         "title": "ErrorCode",
         "type": "string"
@@ -8639,6 +8646,51 @@
         "title": "ListTasksRequest",
         "type": "object"
       },
+      "LockedAccount": {
+        "additionalProperties": false,
+        "description": "An account whose sign-in is locked now.",
+        "properties": {
+          "until": {
+            "description": "When its lock ends.",
+            "format": "date-time",
+            "title": "Until",
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserHandle",
+            "description": "The account's handle."
+          }
+        },
+        "required": [
+          "user",
+          "until"
+        ],
+        "title": "LockedAccount",
+        "type": "object"
+      },
+      "LockedAddress": {
+        "additionalProperties": false,
+        "description": "A client address whose sign-in is locked now.",
+        "properties": {
+          "address": {
+            "description": "The address, as the lockout counts it.",
+            "title": "Address",
+            "type": "string"
+          },
+          "until": {
+            "description": "When its lock ends.",
+            "format": "date-time",
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "until"
+        ],
+        "title": "LockedAddress",
+        "type": "object"
+      },
       "LoginAttempt": {
         "additionalProperties": false,
         "description": "A sign-in that is running, and what it asks for.",
@@ -12271,6 +12323,45 @@
           "checks"
         ],
         "title": "Rerun",
+        "type": "object"
+      },
+      "ResetSignInLockRequest": {
+        "additionalProperties": false,
+        "description": "Clear one account's or one address's sign-in failures and lock.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client address to clear.",
+            "title": "Address",
+            "x-udl-ui": {
+              "label": "Address",
+              "placeholder": "203.0.113.1"
+            }
+          },
+          "user": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserHandle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to clear.",
+            "x-udl-ui": {
+              "label": "User",
+              "placeholder": "alice"
+            }
+          }
+        },
+        "title": "ResetSignInLockRequest",
         "type": "object"
       },
       "ResolverStatus": {
@@ -16019,6 +16110,65 @@
           "runner"
         ],
         "title": "SetupRunnerRequest",
+        "type": "object"
+      },
+      "SignInLockCleared": {
+        "additionalProperties": false,
+        "description": "Which account or address was cleared.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The address cleared, if one was.",
+            "title": "Address"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserHandle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account cleared, if one was."
+          }
+        },
+        "title": "SignInLockCleared",
+        "type": "object"
+      },
+      "SignInLocks": {
+        "additionalProperties": false,
+        "description": "The accounts and addresses whose sign-in is locked now.",
+        "properties": {
+          "accounts": {
+            "description": "Locked accounts, by handle.",
+            "items": {
+              "$ref": "#/components/schemas/LockedAccount"
+            },
+            "title": "Accounts",
+            "type": "array"
+          },
+          "addresses": {
+            "description": "Locked client addresses.",
+            "items": {
+              "$ref": "#/components/schemas/LockedAddress"
+            },
+            "title": "Addresses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts",
+          "addresses"
+        ],
+        "title": "SignInLocks",
         "type": "object"
       },
       "SignInResetLink": {
@@ -24923,6 +25073,180 @@
           }
         ],
         "summary": "End one of your sessions",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/sign-in-locks": {
+      "get": {
+        "description": "The accounts and client addresses whose sign-in is locked now.",
+        "operationId": "list_sign_in_locks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInLocks"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Show locked sign-ins",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/sign-in-locks/reset": {
+      "post": {
+        "description": "Clear one account's or one client address's sign-in failures and lock.",
+        "operationId": "reset_sign_in_lock",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetSignInLockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInLockCleared"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Reset a sign-in lock",
         "tags": [
           "hub"
         ]

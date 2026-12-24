@@ -74,6 +74,7 @@ owner	list_plugins	settings.read	workspace	True
 owner	list_runs	automations.read	workspace	True
 owner	list_schedules	automations.read	workspace	True
 owner	list_scripts	automations.read	workspace	True
+owner	list_sign_in_locks	hub.admin	hub	False
 owner	list_sites	downloads.read	workspace	True
 owner	list_subscriptions	automations.read	workspace	True
 owner	list_tokens	people.read	own	True
@@ -212,6 +213,7 @@ owner	probe_url	downloads.read	workspace	True
 owner	remove_member	people.admin	workspace	True
 owner	replay_event	events.admin	workspace	True
 owner	reset_sign_in	hub.admin	hub	False
+owner	reset_sign_in_lock	hub.admin	hub	False
 owner	resume_workspace	hub.admin	hub	False
 owner	retry_fetch	downloads.write	workspace	True
 owner	revoke_invite	people.admin	workspace	True
@@ -316,6 +318,7 @@ admin	list_plugins	settings.read	workspace	True
 admin	list_runs	automations.read	workspace	True
 admin	list_schedules	automations.read	workspace	True
 admin	list_scripts	automations.read	workspace	True
+admin	list_sign_in_locks	hub.admin	hub	False
 admin	list_sites	downloads.read	workspace	True
 admin	list_subscriptions	automations.read	workspace	True
 admin	list_tokens	people.read	own	True
@@ -454,6 +457,7 @@ admin	probe_url	downloads.read	workspace	True
 admin	remove_member	people.admin	workspace	True
 admin	replay_event	events.admin	workspace	True
 admin	reset_sign_in	hub.admin	hub	False
+admin	reset_sign_in_lock	hub.admin	hub	False
 admin	resume_workspace	hub.admin	hub	False
 admin	retry_fetch	downloads.write	workspace	True
 admin	revoke_invite	people.admin	workspace	True
@@ -558,6 +562,7 @@ member	list_plugins	settings.read	workspace	True
 member	list_runs	automations.read	workspace	True
 member	list_schedules	automations.read	workspace	True
 member	list_scripts	automations.read	workspace	True
+member	list_sign_in_locks	hub.admin	hub	False
 member	list_sites	downloads.read	workspace	True
 member	list_subscriptions	automations.read	workspace	True
 member	list_tokens	people.read	own	True
@@ -696,6 +701,7 @@ member	probe_url	downloads.read	workspace	True
 member	remove_member	people.admin	workspace	False
 member	replay_event	events.admin	workspace	False
 member	reset_sign_in	hub.admin	hub	False
+member	reset_sign_in_lock	hub.admin	hub	False
 member	resume_workspace	hub.admin	hub	False
 member	retry_fetch	downloads.write	workspace	True
 member	revoke_invite	people.admin	workspace	False
@@ -800,6 +806,7 @@ guest	list_plugins	settings.read	workspace	False
 guest	list_runs	automations.read	workspace	False
 guest	list_schedules	automations.read	workspace	False
 guest	list_scripts	automations.read	workspace	False
+guest	list_sign_in_locks	hub.admin	hub	False
 guest	list_sites	downloads.read	workspace	False
 guest	list_subscriptions	automations.read	workspace	False
 guest	list_tokens	people.read	own	True
@@ -938,6 +945,7 @@ guest	probe_url	downloads.read	workspace	False
 guest	remove_member	people.admin	workspace	False
 guest	replay_event	events.admin	workspace	False
 guest	reset_sign_in	hub.admin	hub	False
+guest	reset_sign_in_lock	hub.admin	hub	False
 guest	resume_workspace	hub.admin	hub	False
 guest	retry_fetch	downloads.write	workspace	False
 guest	revoke_invite	people.admin	workspace	False
@@ -1042,6 +1050,7 @@ guest (project demo)	list_plugins	settings.read	workspace	False
 guest (project demo)	list_runs	automations.read	workspace	False
 guest (project demo)	list_schedules	automations.read	workspace	False
 guest (project demo)	list_scripts	automations.read	workspace	False
+guest (project demo)	list_sign_in_locks	hub.admin	hub	False
 guest (project demo)	list_sites	downloads.read	workspace	False
 guest (project demo)	list_subscriptions	automations.read	workspace	False
 guest (project demo)	list_tokens	people.read	own	True
@@ -1180,6 +1189,7 @@ guest (project demo)	probe_url	downloads.read	workspace	False
 guest (project demo)	remove_member	people.admin	workspace	False
 guest (project demo)	replay_event	events.admin	workspace	False
 guest (project demo)	reset_sign_in	hub.admin	hub	False
+guest (project demo)	reset_sign_in_lock	hub.admin	hub	False
 guest (project demo)	resume_workspace	hub.admin	hub	False
 guest (project demo)	retry_fetch	downloads.write	workspace	False
 guest (project demo)	revoke_invite	people.admin	workspace	False
@@ -1284,6 +1294,7 @@ maintainer (project demo)	list_plugins	settings.read	workspace	False
 maintainer (project demo)	list_runs	automations.read	workspace	False
 maintainer (project demo)	list_schedules	automations.read	workspace	False
 maintainer (project demo)	list_scripts	automations.read	workspace	False
+maintainer (project demo)	list_sign_in_locks	hub.admin	hub	False
 maintainer (project demo)	list_sites	downloads.read	workspace	False
 maintainer (project demo)	list_subscriptions	automations.read	workspace	False
 maintainer (project demo)	list_tokens	people.read	own	True
@@ -1422,6 +1433,7 @@ maintainer (project demo)	probe_url	downloads.read	workspace	False
 maintainer (project demo)	remove_member	people.admin	workspace	False
 maintainer (project demo)	replay_event	events.admin	workspace	False
 maintainer (project demo)	reset_sign_in	hub.admin	hub	False
+maintainer (project demo)	reset_sign_in_lock	hub.admin	hub	False
 maintainer (project demo)	resume_workspace	hub.admin	hub	False
 maintainer (project demo)	retry_fetch	downloads.write	workspace	False
 maintainer (project demo)	revoke_invite	people.admin	workspace	False
@@ -1526,6 +1538,7 @@ contributor (project demo)	list_plugins	settings.read	workspace	False
 contributor (project demo)	list_runs	automations.read	workspace	False
 contributor (project demo)	list_schedules	automations.read	workspace	False
 contributor (project demo)	list_scripts	automations.read	workspace	False
+contributor (project demo)	list_sign_in_locks	hub.admin	hub	False
 contributor (project demo)	list_sites	downloads.read	workspace	False
 contributor (project demo)	list_subscriptions	automations.read	workspace	False
 contributor (project demo)	list_tokens	people.read	own	True
@@ -1664,6 +1677,7 @@ contributor (project demo)	probe_url	downloads.read	workspace	False
 contributor (project demo)	remove_member	people.admin	workspace	False
 contributor (project demo)	replay_event	events.admin	workspace	False
 contributor (project demo)	reset_sign_in	hub.admin	hub	False
+contributor (project demo)	reset_sign_in_lock	hub.admin	hub	False
 contributor (project demo)	resume_workspace	hub.admin	hub	False
 contributor (project demo)	retry_fetch	downloads.write	workspace	False
 contributor (project demo)	revoke_invite	people.admin	workspace	False
@@ -1768,6 +1782,7 @@ viewer (project demo)	list_plugins	settings.read	workspace	False
 viewer (project demo)	list_runs	automations.read	workspace	False
 viewer (project demo)	list_schedules	automations.read	workspace	False
 viewer (project demo)	list_scripts	automations.read	workspace	False
+viewer (project demo)	list_sign_in_locks	hub.admin	hub	False
 viewer (project demo)	list_sites	downloads.read	workspace	False
 viewer (project demo)	list_subscriptions	automations.read	workspace	False
 viewer (project demo)	list_tokens	people.read	own	True
@@ -1906,6 +1921,7 @@ viewer (project demo)	probe_url	downloads.read	workspace	False
 viewer (project demo)	remove_member	people.admin	workspace	False
 viewer (project demo)	replay_event	events.admin	workspace	False
 viewer (project demo)	reset_sign_in	hub.admin	hub	False
+viewer (project demo)	reset_sign_in_lock	hub.admin	hub	False
 viewer (project demo)	resume_workspace	hub.admin	hub	False
 viewer (project demo)	retry_fetch	downloads.write	workspace	False
 viewer (project demo)	revoke_invite	people.admin	workspace	False

@@ -5,7 +5,7 @@
  */
 
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
 	type AccessNoticeInfo,
 	type Account,
@@ -20,6 +20,7 @@ import {
 	PeopleError,
 	registerPasskeyOptions,
 	removePasskey,
+	renamePasskey,
 	revokeOAuthGrant,
 	revokeSession,
 	revokeToken,
@@ -213,6 +214,7 @@ function AccountPage() {
 				reload={reload}
 				onProblem={setProblem}
 				onNotice={setNotice}
+				navigate={navigate}
 			/>
 			<PasswordSection
 				account={account}
@@ -259,15 +261,53 @@ function PasskeysSection({
 	reload,
 	onProblem,
 	onNotice,
+	navigate,
 }: {
 	account: Account;
 	reload: () => Promise<void>;
 	onProblem: (text: string | null) => void;
 	onNotice: (text: string | null) => void;
+	navigate: ReturnType<typeof useNavigate>;
 }) {
 	const [name, setName] = useState("Passkey");
 	const [busy, setBusy] = useState<string | null>(null);
+	const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
+	const renameButtons = useRef<Record<string, HTMLButtonElement | null>>({});
+	const renameInputs = useRef<Record<string, HTMLInputElement | null>>({});
 	const onlyWayIn = account.passkeys.length === 1 && !account.has_password;
+
+	const leaveRename = (credentialId: string): void => {
+		setRenaming(null);
+		requestAnimationFrame(() => {
+			renameButtons.current[credentialId]?.focus();
+		});
+	};
+
+	const saveRename = (credentialId: string): void => {
+		const given = (renaming?.value ?? "").trim();
+		if (given === "") {
+			onProblem("Enter a name for the passkey.");
+			return;
+		}
+		setBusy(`rename:${credentialId}`);
+		onProblem(null);
+		onNotice(null);
+		void (async () => {
+			try {
+				await renamePasskey(credentialId, given);
+				setRenaming(null);
+				await reload();
+				onNotice("Passkey renamed.");
+			} catch (error) {
+				onProblem(said(error));
+			} finally {
+				setBusy(null);
+				requestAnimationFrame(() => {
+					renameButtons.current[credentialId]?.focus();
+				});
+			}
+		})();
+	};
 
 	const add = () => {
 		if (!passkeysSupported()) {
@@ -302,7 +342,11 @@ function PasskeysSection({
 	};
 
 	const remove = (credentialId: string, passkeyName: string) => {
-		void ask(`Remove the passkey "${passkeyName}"? You won't be able to sign in with it again.`, {
+		const signsOut = account.signed_in_with === `passkey:${credentialId}`;
+		const question = signsOut
+			? `Remove the passkey "${passkeyName}"? You won't be able to sign in with it again, and removing it signs you out of this browser.`
+			: `Remove the passkey "${passkeyName}"? You won't be able to sign in with it again.`;
+		void ask(question, {
 			ok: "Remove passkey",
 		}).then(async (yes) => {
 			if (!yes) {
@@ -312,7 +356,13 @@ function PasskeysSection({
 			onProblem(null);
 			onNotice(null);
 			try {
-				await removePasskey(credentialId);
+				const signedOut = await removePasskey(credentialId);
+				if (signedOut) {
+					usePeople.getState().resetViewer();
+					session.setState({ state: "signed-out" });
+					void navigate({ to: "/login", search: { notice: "passkey-removed" } });
+					return;
+				}
 				await reload();
 				onNotice("Passkey removed.");
 			} catch (error) {
@@ -334,23 +384,91 @@ function PasskeysSection({
 							key={passkey.id}
 							className="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-3 sm:flex-row sm:items-center sm:justify-between"
 						>
-							<div className="min-w-0">
-								<p className="font-medium break-words">{passkey.name}</p>
-								<p className="text-xs opacity-70">
-									Added {whenDate(passkey.created_at)}
-									{passkey.last_used_at === null
-										? " · never used"
-										: ` · last used ${whenDate(passkey.last_used_at)}`}
-								</p>
+							<div className="min-w-0 flex-1">
+								{renaming?.id === passkey.credential_id ? (
+									<div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+										<input
+											ref={(node) => {
+												renameInputs.current[passkey.credential_id] = node;
+											}}
+											aria-label={`New name for ${passkey.name}`}
+											className="input input-sm w-full"
+											onChange={(event) =>
+												setRenaming({ id: passkey.credential_id, value: event.target.value })
+											}
+											onKeyDown={(event) => {
+												if (event.key === "Enter") {
+													event.preventDefault();
+													saveRename(passkey.credential_id);
+												}
+												if (event.key === "Escape") {
+													event.preventDefault();
+													leaveRename(passkey.credential_id);
+												}
+											}}
+											value={renaming.value}
+										/>
+										<div className="flex gap-2">
+											<button
+												type="button"
+												className="btn btn-sm btn-primary"
+												disabled={busy !== null}
+												onClick={() => saveRename(passkey.credential_id)}
+											>
+												Save
+											</button>
+											<button
+												type="button"
+												className="btn btn-sm btn-outline"
+												disabled={busy !== null}
+												onClick={() => leaveRename(passkey.credential_id)}
+											>
+												Cancel
+											</button>
+										</div>
+									</div>
+								) : (
+									<>
+										<p className="font-medium break-words">{passkey.name}</p>
+										<p className="text-xs opacity-70">
+											Added {whenDate(passkey.created_at)}
+											{passkey.last_used_at === null
+												? " · never used"
+												: ` · last used ${whenDate(passkey.last_used_at)}`}
+										</p>
+									</>
+								)}
 							</div>
-							<button
-								type="button"
-								className="btn btn-sm btn-outline self-start sm:self-auto"
-								disabled={busy !== null || onlyWayIn}
-								onClick={() => remove(passkey.credential_id, passkey.name)}
-							>
-								Remove passkey
-							</button>
+							{renaming?.id === passkey.credential_id ? null : (
+								<div className="flex gap-2 self-start sm:self-auto">
+									<button
+										type="button"
+										className="btn btn-sm btn-outline"
+										disabled={busy !== null}
+										aria-label={`Rename ${passkey.name}`}
+										onClick={() => {
+											setRenaming({ id: passkey.credential_id, value: passkey.name });
+											requestAnimationFrame(() => {
+												renameInputs.current[passkey.credential_id]?.focus();
+											});
+										}}
+										ref={(node) => {
+											renameButtons.current[passkey.credential_id] = node;
+										}}
+									>
+										Rename
+									</button>
+									<button
+										type="button"
+										className="btn btn-sm btn-outline"
+										disabled={busy !== null || onlyWayIn}
+										aria-label={`Remove passkey ${passkey.name}`}
+										onClick={() => remove(passkey.credential_id, passkey.name)}
+									>
+										Remove passkey
+									</button>
+								</div>
+							)}
 						</li>
 					))}
 				</ul>
@@ -360,6 +478,10 @@ function PasskeysSection({
 					This is your only way in, so it can't be removed. Add another passkey first.
 				</p>
 			) : null}
+			<p className="text-xs opacity-70">
+				A passkey's name is kept in udl only: it doesn't change the name in your password manager or
+				on the device.
+			</p>
 			<div className="flex flex-col gap-2 sm:flex-row sm:items-end">
 				<div className="min-w-0 flex-1">
 					<label className="label" htmlFor="account-passkey-name">
@@ -503,7 +625,6 @@ function PasswordSection({
 	onProblem: (text: string | null) => void;
 	onNotice: (text: string | null) => void;
 }) {
-	const [current, setCurrent] = useState("");
 	const [next, setNext] = useState("");
 	const [busy, setBusy] = useState(false);
 
@@ -516,16 +637,15 @@ function PasswordSection({
 	}
 
 	const submit = () => {
-		if (current === "" || next === "") {
-			onProblem("Enter your current password and a new password.");
+		if (next === "") {
+			onProblem("Enter a new password.");
 			return;
 		}
 		setBusy(true);
 		onProblem(null);
 		onNotice(null);
-		void changePassword(current, next)
+		void changePassword(next)
 			.then(async (ended) => {
-				setCurrent("");
 				setNext("");
 				await reload();
 				onNotice(
@@ -547,19 +667,6 @@ function PasswordSection({
 					submit();
 				}}
 			>
-				<div>
-					<label className="label" htmlFor="account-current-password">
-						Current password
-					</label>
-					<input
-						id="account-current-password"
-						className="input w-full"
-						type="password"
-						autoComplete="current-password"
-						value={current}
-						onChange={(event) => setCurrent(event.target.value)}
-					/>
-				</div>
 				<div>
 					<label className="label" htmlFor="account-new-password">
 						New password
@@ -593,7 +700,6 @@ function SecondFactorSection({
 	onProblem: (text: string | null) => void;
 	onNotice: (text: string | null) => void;
 }) {
-	const [currentCode, setCurrentCode] = useState("");
 	const [pending, setPending] = useState<{
 		secret: string;
 		recovery_codes: readonly string[];
@@ -602,15 +708,14 @@ function SecondFactorSection({
 	const [newCodes, setNewCodes] = useState<readonly string[] | null>(null);
 	const [busy, setBusy] = useState(false);
 
-	const start = (code: string | null) => {
+	const start = () => {
 		setBusy(true);
 		onProblem(null);
 		onNotice(null);
 		setNewCodes(null);
-		void startTotpSetup(code)
+		void startTotpSetup()
 			.then((answer) => {
 				setPending(answer);
-				setCurrentCode("");
 				setNewCode("");
 			})
 			.catch((error: unknown) => onProblem(said(error)))
@@ -655,34 +760,20 @@ function SecondFactorSection({
 			)}
 			{pending === null ? (
 				account.totp.confirmed ? (
-					<div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-						<div className="min-w-0 flex-1">
-							<label className="label" htmlFor="account-current-code">
-								Current code
-							</label>
-							<input
-								id="account-current-code"
-								className="input w-full"
-								autoComplete="one-time-code"
-								value={currentCode}
-								onChange={(event) => setCurrentCode(event.target.value)}
-							/>
-						</div>
-						<button
-							type="button"
-							className="btn btn-outline"
-							disabled={busy || currentCode === ""}
-							onClick={() => start(currentCode)}
-						>
-							Replace second factor
-						</button>
-					</div>
+					<button
+						type="button"
+						className="btn btn-outline self-start"
+						disabled={busy}
+						onClick={start}
+					>
+						Replace second factor
+					</button>
 				) : (
 					<button
 						type="button"
 						className="btn btn-primary self-start"
 						disabled={busy}
-						onClick={() => start(null)}
+						onClick={start}
 					>
 						Set up second factor
 					</button>

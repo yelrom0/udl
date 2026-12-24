@@ -13,9 +13,10 @@ from typing import Final
 from uuid import UUID
 
 # Package Imports
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 # Local Imports
+from udl.auth.addresses import locked_address
 from udl.core.operations import ui_field
 from udl.hub.records import WorkspaceName
 from udl.people.principals import PrincipalKind
@@ -220,6 +221,58 @@ class SignInResetLink(_Frozen):
     user: UserHandle = Field(description="The user whose sign-in will be reset.")
     link: str = Field(description="The link to send them: its secret is in the fragment.")
     expires_at: AwareDatetime = Field(description="When the link stops working.")
+
+
+class ListSignInLocksRequest(_Frozen):
+    """The sign-in locks held now."""
+
+
+class LockedAccount(_Frozen):
+    """An account whose sign-in is locked now."""
+
+    user: UserHandle = Field(description="The account's handle.")
+    until: AwareDatetime = Field(description="When its lock ends.")
+
+
+class LockedAddress(_Frozen):
+    """A client address whose sign-in is locked now."""
+
+    address: str = Field(description="The address, as the lockout counts it.")
+    until: AwareDatetime = Field(description="When its lock ends.")
+
+
+class SignInLocks(_Frozen):
+    """The accounts and addresses whose sign-in is locked now."""
+
+    accounts: list[LockedAccount] = Field(description="Locked accounts, by handle.")
+    addresses: list[LockedAddress] = Field(description="Locked client addresses.")
+
+
+class ResetSignInLockRequest(_Frozen):
+    """Clear one account's or one address's sign-in failures and lock."""
+
+    user: UserHandle | None = Field(
+        default=None,
+        description="The account to clear.",
+        json_schema_extra=ui_field(label="User", placeholder="alice"),
+    )
+    address: str | None = Field(
+        default=None,
+        description="The client address to clear.",
+        json_schema_extra=ui_field(label="Address", placeholder="203.0.113.1"),
+    )
+
+    @field_validator("address")
+    @classmethod
+    def _address(cls, value: str | None) -> str | None:
+        return None if value is None else locked_address(value)
+
+
+class SignInLockCleared(_Frozen):
+    """Which account or address was cleared."""
+
+    user: UserHandle | None = Field(default=None, description="The account cleared, if one was.")
+    address: str | None = Field(default=None, description="The address cleared, if one was.")
 
 
 class SetMembershipRequest(_Frozen):
