@@ -209,16 +209,20 @@ def test_a_header_is_read_in_any_spelling() -> None:
     assert header_value({"X-API-Key": ""}, "X-API-Key") == ""
 
 
-def test_only_a_standalone_udl_without_a_key_is_the_owner_without_a_credential(
-    tmp_path: Path,
-) -> None:
-    hub = HubSettings.model_validate(
+@pytest.fixture
+def hub(tmp_path: Path) -> HubSettings:
+    return HubSettings.model_validate(
         {
             "enabled": True,
             "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
             "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
         }
     )
+
+
+def test_only_a_standalone_udl_without_a_key_is_the_owner_without_a_credential(
+    hub: HubSettings,
+) -> None:
     assert credentialless_is_owner(keyed(None)) is True
     assert credentialless_is_owner(keyed("s3cret")) is False
     assert credentialless_is_owner(Settings(api=APISettings(), hub=hub)) is False
@@ -229,14 +233,7 @@ def test_only_a_standalone_udl_without_a_key_is_the_owner_without_a_credential(
 
 
 async def test_a_hub_without_a_key_does_not_answer_a_request_without_a_credential(
-    tmp_path: Path,
+    hub: HubSettings,
 ) -> None:
-    hub = HubSettings.model_validate(
-        {
-            "enabled": True,
-            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
-            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
-        }
-    )
     with pytest.raises(Unauthorized, match="hub needs a credential"):
         await authenticate(Settings(api=APISettings(), hub=hub), None)
