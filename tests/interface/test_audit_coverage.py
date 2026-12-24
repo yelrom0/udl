@@ -3,16 +3,18 @@
 # System Imports
 from pathlib import Path
 
+import pytest
+
 # Package Imports
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 # Local Imports
 from support.interfaces import Harness
 from udl.audit.log import AuditLog
-from udl.audit.models import AuditEntry
+from udl.audit.models import AuditEntry, AuditOutcome
 from udl.core.operations import Operation
 from udl.core.service import UDLService
-from udl.errors import UDLError
+from udl.errors import NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.services import WorkspaceServices
@@ -36,22 +38,36 @@ async def test_every_operation_that_changes_something_writes_one_audit_entry(
     try:
         audited = [op for op in service.operations if not op.hints.read_only or op.hints.sensitive]
         for op in audited:
-            before = len(await _entries(service))
             original = op.method
+            called = False
 
             async def stub(_service: UDLService, request: BaseModel) -> BaseModel:
+                nonlocal called
+                called = True
                 return Dummy()
+
+            async def refuse(_service: UDLService, request: BaseModel) -> BaseModel:
+                raise NotAllowed("refused for the test")
 
             object.__setattr__(op, "method", stub)
             try:
-                await service.call(op.name, {})
-            except UDLError, ValidationError:
-                pass  # (a refused call is still one entry)
+                before = len(await _entries(service))
+                await service.call(op.name, op.request.model_construct())
+                after = await _entries(service)
+                assert called, f"{op.name} did not reach its method"
+                assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
+                assert after[-1].action == op.name
+                assert after[-1].outcome is AuditOutcome.OK
+                object.__setattr__(op, "method", refuse)
+                before = len(after)
+                with pytest.raises(NotAllowed):
+                    await service.call(op.name, op.request.model_construct())
+                after = await _entries(service)
+                assert len(after) == before + 1
+                assert after[-1].action == op.name
+                assert after[-1].outcome is AuditOutcome.REFUSED
             finally:
                 object.__setattr__(op, "method", original)
-            after = await _entries(service)
-            assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
-            assert after[-1].action == op.name
     finally:
         await service.close()
 
@@ -117,19 +133,33 @@ async def test_every_hub_operation_that_changes_something_writes_one_audit_entry
             op for op in hub_operations().values() if not op.hints.read_only or op.hints.sensitive
         ]
         for op in audited:
-            before = len(await AuditLog(services.hub, "hub").entries())
             original = op.method
+            called = False
 
             async def stub(_ops: HubOperations, request: BaseModel) -> BaseModel:
+                nonlocal called
+                called = True
                 return Dummy()
+
+            async def refuse(_ops: HubOperations, request: BaseModel) -> BaseModel:
+                raise NotAllowed("refused for the test")
 
             object.__setattr__(op, "method", stub)
             try:
+                before = len(await AuditLog(services.hub, "hub").entries())
                 await ops.call(op.name, op.request.model_construct())
-            except UDLError, ValidationError:
-                pass
+                after = await AuditLog(services.hub, "hub").entries()
+                assert called, f"{op.name} did not reach its method"
+                assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
+                assert after[-1].action == op.name
+                assert after[-1].outcome is AuditOutcome.OK
+                object.__setattr__(op, "method", refuse)
+                before = len(after)
+                with pytest.raises(NotAllowed):
+                    await ops.call(op.name, op.request.model_construct())
+                after = await AuditLog(services.hub, "hub").entries()
+                assert len(after) == before + 1
+                assert after[-1].action == op.name
+                assert after[-1].outcome is AuditOutcome.REFUSED
             finally:
                 object.__setattr__(op, "method", original)
-            after = await AuditLog(services.hub, "hub").entries()
-            assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
-            assert after[-1].action == op.name
