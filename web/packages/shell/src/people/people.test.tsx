@@ -3232,7 +3232,7 @@ describe("the hub's generated pages (32.10)", () => {
 		fireEvent.click(button);
 		expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Could not unlock");
 		expect(screen.getByRole("button", { name: "Unlock alice" })).toBeTruthy();
-		expect((screen.getByRole("button", { name: "Unlock alice" }) as HTMLButtonElement).disabled).toBe(false);
+		expect(screen.getByRole("button", { name: "Unlock alice" })).toHaveProperty("disabled", false);
 		fail = false;
 		fireEvent.click(screen.getByRole("button", { name: "Unlock alice" }));
 		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());

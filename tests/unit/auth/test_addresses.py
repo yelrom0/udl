@@ -23,8 +23,6 @@ def test_an_unparseable_address_is_its_own_key() -> None:
 
 
 def test_locked_address_normalizes_and_refuses_bad_text() -> None:
-    import pytest
-
     assert locked_address(" 203.0.113.1 ") == "203.0.113.1"
     assert locked_address("2001:db8:1:2::1") == "2001:db8:1:2::/64"
     assert locked_address("unknown") == "unknown"
