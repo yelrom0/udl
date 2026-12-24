@@ -1073,6 +1073,69 @@ def test_main_ends_when_the_control_server_stop_hangs() -> None:
             started.wait(timeout=10)
 
 
+def test_main_reports_a_restart_that_holds_the_lock_too_long() -> None:
+    extra = (
+        "import time\n"
+        "real_stop = e2e.stop\n"
+        "def _stop(process, *, within=e2e.STOP_TIMEOUT):\n"
+        "    if within > 0.05:\n"
+        "        time.sleep(5)\n"
+        "        return\n"
+        "    real_stop(process, within=within)\n"
+        "    print('e2e-cleanup-stopped', flush=True)\n"
+        "e2e.stop = _stop\n"
+        "e2e.STOP_TIMEOUT = 0.05\n"
+        "e2e.KILL_TIMEOUT = 0.05\n"
+        "e2e.JOIN_TIMEOUT = 0.05\n"
+        "e2e.HARNESS_STOP_TIMEOUT = 0.05\n"
+    )
+    started = subprocess.Popen(  # noqa: S603 - the module under test
+        [sys.executable, "-c", _harness_script(extra)],
+        cwd=ROOT,
+        env=environment_for_the_test(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert started.stdout is not None
+        lines: list[str] = []
+        controls = ""
+        while True:
+            line = started.stdout.readline()
+            if line == "":
+                break
+            lines.append(line)
+            if "e2e: controls on :" in line:
+                controls = line.rsplit(":", 1)[1].strip()
+                break
+        assert controls.isdigit(), "".join(lines)
+        port = int(controls)
+
+        def restart() -> None:
+            with suppress(Exception):
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{port}/restart", data=b"{}", method="POST"
+                    ),
+                    timeout=6,
+                ).read()
+
+        threading.Thread(target=restart, daemon=True).start()
+        time.sleep(0.3)
+        started.send_signal(signal.SIGTERM)
+        assert _wait_for_exit(started, 10) == 0
+        said = "".join(lines) + started.stdout.read()
+        assert "e2e: a restart held the lock too long; stopping what is running" in said, said
+        assert "e2e-cleanup-stopped" in said, said
+    finally:
+        if started.stdout is not None:
+            started.stdout.close()
+        if started.poll() is None:  # pragma: no cover - the harness must have ended
+            started.kill()
+            started.wait(timeout=10)
+
+
 def _harness_script(extra: str = "", *, tail: str = "raise SystemExit(e2e.main())\n") -> str:
     return (
         "import faulthandler\n"
@@ -1229,7 +1292,7 @@ def test_a_first_start_that_never_answers_says_so_and_ends_with_1() -> None:
     try:
         assert started.stdout is not None
         said = started.stdout.read()
-        assert _wait_for_exit(started, 60) == 1
+        assert _wait_for_exit(started, 60) == 1, said
         # (Said, not raised: the harness's own line, and no traceback.)
         assert "e2e: udl serve did not answer" in said, said
         assert "Traceback" not in said, said
