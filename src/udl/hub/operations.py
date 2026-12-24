@@ -57,7 +57,9 @@ from udl.errors import (
 from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
+from udl.people.leaving import forget_workspace
 from udl.people.memberships import Memberships
+from udl.people.oauth_server import OAuthServer
 from udl.people.operations import (
     CreateTokenRequest,
     DeleteOAuthClientRequest,
@@ -251,10 +253,21 @@ class HubOperations:
     they are running)."""
 
     def __init__(
-        self, services: WorkspaceServices, runtimes: WorkspaceRuntimes | None = None
+        self,
+        services: WorkspaceServices,
+        runtimes: WorkspaceRuntimes | None = None,
+        oauth_server: Callable[[], OAuthServer | None] | None = None,
     ) -> None:
         self.services = services
         self.runtimes = runtimes
+        self.oauth_server = oauth_server
+
+    def _forget_oauth(self, workspace: str) -> None:
+        if self.oauth_server is None:
+            return
+        server = self.oauth_server()
+        if server is not None:
+            server.forget_workspace(workspace)
 
     @property
     def hub(self) -> DatabasePlugin:
@@ -1087,14 +1100,36 @@ class HubOperations:
 
     async def create_workspace(self, request: CreateWorkspaceRequest) -> Workspace:
         _check_name(request.name)
+        existing = await self.hub.list_records(
+            Workspace, RecordQuery(where={"name": request.name}, limit=1)
+        )
+        if existing:
+            raise AlreadyExists(
+                f"There already is a workspace called {request.name!r}",
+                hint="Choose another name, or show it with `udl workspaces show`.",
+            )
         try:
-            await self.hub.upsert_record(Workspace(name=request.name, title=request.title))
+            workspace = await self.hub.upsert_record(
+                Workspace(
+                    name=request.name,
+                    title=request.title,
+                    status=WorkspaceStatus.SUSPENDED,
+                )
+            )
         except DuplicateKey as e:
             raise AlreadyExists(
                 f"There already is a workspace called {request.name!r}",
                 hint="Choose another name, or show it with `udl workspaces show`.",
             ) from e
-        return await self._workspace(request.name)
+        try:
+            await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+            await self.hub.upsert_record(
+                workspace.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+            )
+            return await self._workspace(request.name)
+        except Exception:
+            await self._abandon_new_workspace(workspace, drop_storage=False)
+            raise
 
     async def suspend_workspace(self, request: WorkspaceRequest) -> Workspace:
         workspace = await self._workspace(request.name)
@@ -1164,6 +1199,7 @@ class HubOperations:
         if self.runtimes is not None:
             await self.runtimes.stop(workspace.name)
         await self.services.close(workspace.name)
+        await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
         await self._drop_secrets(workspace.name)
         await self._drop_databases(workspace)
         await self.hub.delete_record(Workspace, workspace.id)
@@ -1292,10 +1328,11 @@ class HubOperations:
                 hint="Choose another workspace name, or remove that storage first.",
             )
         try:
-            await self.hub.upsert_record(
+            stored = await self.hub.upsert_record(
                 Workspace(
                     name=request.name,
                     title=manifest.title if manifest is not None else "",
+                    status=WorkspaceStatus.SUSPENDED,
                 )
             )
         except DuplicateKey as e:
@@ -1303,40 +1340,95 @@ class HubOperations:
                 f"There already is a workspace called {request.name!r}",
                 hint="Choose another name for the imported workspace.",
             ) from e
-        service: UDLService | None = None
-        # (Open a copy: connecting may migrate the export file, and the export must stay exactly
-        # as it was.)
-        with tempfile.TemporaryDirectory(prefix="udl-import-") as directory:
-            copy = Path(directory) / path.name
-            shutil.copyfile(path, copy)
-            source = _sqlite(self.services, "import", copy)
-            try:
-                service = await self.services.get(request.name)
-                target = service.db.database(service.db.primary)
+        try:
+            await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+            await self.hub.upsert_record(
+                stored.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+            )
+            # (Open a copy: connecting may migrate the export file, and the export must stay
+            # exactly as it was.)
+            with tempfile.TemporaryDirectory(prefix="udl-import-") as directory:
+                copy = Path(directory) / path.name
+                shutil.copyfile(path, copy)
+                source = _sqlite(self.services, "import", copy)
                 try:
+                    service = await self.services.get(request.name)
+                    target = service.db.database(service.db.primary)
                     await source.connect()
                     await _copy_workspace(source, target)
                 finally:
                     await source.close()
+            return await self._workspace(request.name)
+        except Exception:
+            await self._abandon_new_workspace(stored, drop_storage=True)
+            raise
+
+    async def _abandon_new_workspace(self, workspace: Workspace, *, drop_storage: bool) -> None:
+        """Clean up after a new workspace record was stored SUSPENDED and its operation failed.
+        Every step is tried even if an earlier one fails; when one failed, the record is left
+        DELETING so `udl workspaces delete` finishes it, otherwise it is deleted.
+
+        `drop_storage` is true for an import (which checked the storage was empty and owns it);
+        a create has written nothing but the record, so it never drops shared databases or
+        secrets."""
+        failed = False
+        try:
+            await self.services.close(workspace.name)
+        except Exception:
+            failed = True
+            log.warning(
+                "Could not close workspace %r after a failed operation",
+                workspace.name,
+                exc_info=True,
+            )
+        try:
+            await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
+        except Exception:
+            failed = True
+            log.warning(
+                "Could not forget workspace %r after a failed operation",
+                workspace.name,
+                exc_info=True,
+            )
+        if drop_storage:
+            try:
+                await self._drop_secrets(workspace.name)
             except Exception:
-                if service is not None:
-                    await self.services.close(request.name)
-                workspace = await self.hub.list_records(
-                    Workspace, RecordQuery(where={"name": request.name}, limit=1)
+                failed = True
+                log.warning(
+                    "Could not drop workspace %r's secrets after a failed operation",
+                    workspace.name,
+                    exc_info=True,
                 )
-                if workspace:
-                    try:
-                        await self._drop_secrets(request.name)
-                        await self._drop_databases(workspace[0])
-                    except Exception:
-                        log.warning("Could not clean up after a failed import", exc_info=True)
-                        await self.hub.upsert_record(
-                            workspace[0].model_copy(update={"status": WorkspaceStatus.DELETING})
-                        )
-                    else:
-                        await self.hub.delete_record(Workspace, workspace[0].id)
-                raise
-        return await self._workspace(request.name)
+            try:
+                await self._drop_databases(workspace)
+            except Exception:
+                failed = True
+                log.warning(
+                    "Could not drop workspace %r's databases after a failed operation",
+                    workspace.name,
+                    exc_info=True,
+                )
+        if not failed:
+            try:
+                await self.hub.delete_record(Workspace, workspace.id)
+                return
+            except Exception:
+                log.warning(
+                    "Could not delete workspace %r's record after a failed operation",
+                    workspace.name,
+                    exc_info=True,
+                )
+        try:
+            await self.hub.upsert_record(
+                workspace.model_copy(update={"status": WorkspaceStatus.DELETING})
+            )
+        except Exception:
+            log.warning(
+                "Could not mark workspace %r deleting after a failed operation",
+                workspace.name,
+                exc_info=True,
+            )
 
     def _ensure_droppable(self, workspace: Workspace) -> None:
         """Refuse before marking or removing anything when a plugin cannot drop its storage
