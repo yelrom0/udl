@@ -9,14 +9,17 @@ and import, through the hub-level registry and its interfaces.
 
 # System Imports
 import asyncio
+import hashlib
 import json
 import os
 import stat
 import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
 # Package Imports
 import httpx
@@ -42,12 +45,14 @@ from udl.config import (
 )
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
+from udl.db.manager import DBManager
 from udl.db.models import DownloadRecord, Site
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import AlreadyExists, ConfigError, DatabaseError, DoesNotExist, NotAllowed
 from udl.hub import operations as hub_operations_module
 from udl.hub.config import HubSettings
 from udl.hub.operations import (
+    CreateWorkspaceRequest,
     DeleteWorkspaceRequest,
     ExportWorkspaceRequest,
     HubOperations,
@@ -61,7 +66,18 @@ from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
+from udl.people.oauth_server import AuthorizationRequest, OAuthServer
 from udl.people.principals import Principal, PrincipalKind, current_principal
+from udl.people.records import (
+    AccessToken,
+    Invite,
+    Membership,
+    OAuthGrant,
+    Role,
+    User,
+    UserStatus,
+)
+from udl.people.tokens import AccessTokens
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.databases.memory import MemoryDatabase
 from udl.plugins.databases.sqlite import SQLitePlugin
@@ -87,7 +103,11 @@ def plugins() -> PluginRegistry:
 
 
 def hub_config(
-    tmp_path: Path, *, api_key: str | None = None, automations_enabled: bool = False
+    tmp_path: Path,
+    *,
+    api_key: str | None = None,
+    automations_enabled: bool = False,
+    public_url: str | None = None,
 ) -> Settings:
     hub = HubSettings.model_validate(
         {
@@ -102,6 +122,7 @@ def hub_config(
             ],
             "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
             "max_active_runtimes": 10,
+            **({"public_url": public_url} if public_url is not None else {}),
         }
     )
     fields: dict[str, Any] = {
@@ -122,12 +143,16 @@ class Hub:
         *,
         api_key: str | None = None,
         automations_enabled: bool = False,
+        public_url: str | None = None,
     ) -> None:
         self.tmp_path = tmp_path
         self.clock = FakeClock()
         self.registry = plugins()
         self.settings = hub_config(
-            tmp_path, api_key=api_key, automations_enabled=automations_enabled
+            tmp_path,
+            api_key=api_key,
+            automations_enabled=automations_enabled,
+            public_url=public_url,
         )
         self.calls = 0
         self.app: FastAPI | None = None
@@ -561,6 +586,532 @@ async def test_delete_leaves_the_workspace_deleting_when_the_storage_refuses(
         )
         assert found
         assert found[0].status is WorkspaceStatus.DELETING
+
+
+async def test_deleting_and_recreating_a_workspace_forgets_its_people_and_access(
+    tmp_path: Path,
+) -> None:
+    from udl.interfaces.web.sessions import SESSION_COOKIE
+
+    hub = Hub(tmp_path, api_key="s3cret", public_url="https://hub.example")
+    await hub.seed()
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        owner = {"X-API-Key": "s3cret"}
+        created = await client.post("/hub/workspaces", json={"name": "acme"}, headers=owner)
+        assert created.status_code == 201, created.text
+        app = hub.app
+        assert app is not None
+        db = app.state.workspace_services.hub
+        tokens = AccessTokens(db, clock=hub.clock)
+        old: list[tuple[str, Role, str, str]] = []
+        for handle, role in (
+            ("old-owner", Role.OWNER),
+            ("old-member", Role.MEMBER),
+            ("old-guest", Role.GUEST),
+        ):
+            user = await db.upsert_record(
+                User(
+                    handle=handle,
+                    display_name=handle,
+                    email=f"{handle}@example.com",
+                    status=UserStatus.ACTIVE,
+                    default_workspace="acme",
+                )
+            )
+            await db.upsert_record(Membership(user=handle, workspace="acme", role=role))
+            issued = await tokens.issue(handle, f"{handle}-all", scopes=["read"])
+            session = await app.state.person_sessions.sign_in(user)
+            old.append((handle, role, issued.token, session))
+        bob = await db.upsert_record(
+            User(
+                handle="bob",
+                display_name="Bob",
+                email="bob@example.com",
+                status=UserStatus.ACTIVE,
+                default_workspace="a",
+            )
+        )
+        await db.upsert_record(Membership(user="bob", workspace="a", role=Role.MEMBER))
+        invite_token = "old-invite-token"  # noqa: S105
+        await db.upsert_record(
+            Invite(
+                workspace="acme",
+                role=Role.MEMBER,
+                email="new@example.com",
+                token_hash=hashlib.sha256(invite_token.encode()).hexdigest(),
+                created_by="old-owner",
+            )
+        )
+        kept_invite = await db.upsert_record(
+            Invite(
+                workspace="a",
+                role=Role.MEMBER,
+                email="kept@example.com",
+                token_hash=hashlib.sha256(b"kept-invite-token").hexdigest(),
+                created_by="bob",
+            )
+        )
+        now = hub.clock.now()
+        refresh = "old-refresh-token"
+        await db.upsert_record(
+            OAuthGrant(
+                user_id=bob.id,
+                client_id="https://client.example/oauth/client.json",
+                workspace="acme",
+                scopes=["read"],
+                resource="https://hub.example/w/acme/mcp",
+                access_hash=hashlib.sha256(b"old-access").hexdigest(),
+                access_expires_at=now + timedelta(hours=1),
+                refresh_hash=hashlib.sha256(refresh.encode()).hexdigest(),
+                refresh_expires_at=now + timedelta(days=30),
+                family_hash=hashlib.sha256(b"old-family").hexdigest(),
+            )
+        )
+        only = await tokens.issue("old-owner", "only-acme", scopes=["read"], workspaces=["acme"])
+        two = await tokens.issue(
+            "old-owner", "two-workspaces", scopes=["read"], workspaces=["acme", "a"]
+        )
+        every = await tokens.issue("old-owner", "every-workspace", scopes=["read"])
+        narrowed_id = only.access_token.id
+        two_id = two.access_token.id
+        every_id = every.access_token.id
+        assert only.token
+        assert two.token
+        assert every.token
+
+        deleted = await client.delete(
+            "/hub/workspaces/acme", params={"confirm": "acme"}, headers=owner
+        )
+        assert deleted.status_code == 200, deleted.text
+        recreated = await client.post("/hub/workspaces", json={"name": "acme"}, headers=owner)
+        assert recreated.status_code == 201, recreated.text
+
+        for handle, _role, token, session in old:
+            api = await client.get(
+                "/sites",
+                headers={"Authorization": f"Bearer {token}", "X-UDL-Workspace": "acme"},
+            )
+            assert api.status_code == 403, (handle, api.text)
+            mcp = await client.post(
+                "/w/acme/mcp",
+                json=INITIALIZE,
+                headers={
+                    **MCP_HEADERS,
+                    "Authorization": f"Bearer {token}",
+                },
+            )
+            assert mcp.status_code == 403, (handle, mcp.text)
+            account = await client.get(
+                "/auth/account", headers={"Cookie": f"{SESSION_COOKIE}={session}"}
+            )
+            assert account.status_code == 200, account.text
+            body = account.json()
+            assert all(item["workspace"] != "acme" for item in body["memberships"])
+            assert body["user"]["default_workspace"] is None
+
+        assert (
+            await client.post("/auth/invite/lookup", json={"token": invite_token})
+        ).status_code == 404
+        refreshed = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+                "client_id": "https://client.example/oauth/client.json",
+            },
+        )
+        assert refreshed.status_code == 400, refreshed.text
+        assert await db.get_record(AccessToken, narrowed_id) is None
+        kept_two = await db.get_record(AccessToken, two_id)
+        assert kept_two is not None
+        assert kept_two.workspaces == ["a"]
+        kept_every = await db.get_record(AccessToken, every_id)
+        assert kept_every is not None
+        assert kept_every.workspaces is None
+        assert await db.list_records(Membership, RecordQuery(where={"user": "bob"})) != []
+        assert await db.list_records(Invite, RecordQuery(where={"workspace": "a"})) == [kept_invite]
+
+
+async def test_a_failure_after_forgetting_leaves_it_deleting_and_a_second_delete_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path, api_key="s3cret")
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await services.hub.upsert_record(
+            User(handle="alice", display_name="Alice", status=UserStatus.ACTIVE)
+        )
+        await services.hub.upsert_record(Membership(user="alice", workspace="a", role=Role.OWNER))
+        await services.hub.upsert_record(
+            Invite(
+                workspace="a",
+                role=Role.MEMBER,
+                email="old@example.com",
+                token_hash=hashlib.sha256(b"old-invite").hexdigest(),
+                created_by="alice",
+            )
+        )
+        original = SQLitePlugin.drop_storage
+
+        async def refuse(self: SQLitePlugin) -> None:
+            raise NotAllowed("The database refused to drop its storage")
+
+        monkeypatch.setattr(SQLitePlugin, "drop_storage", refuse)
+        with pytest.raises(NotAllowed):
+            await ops.delete_workspace(DeleteWorkspaceRequest(name="a", confirm="a"))
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "a"}, limit=1)
+        )
+        assert found
+        assert found[0].status is WorkspaceStatus.DELETING
+        assert (
+            await services.hub.list_records(Membership, RecordQuery(where={"workspace": "a"})) == []
+        )
+        assert await services.hub.list_records(Invite, RecordQuery(where={"workspace": "a"})) == []
+        monkeypatch.setattr(SQLitePlugin, "drop_storage", original)
+        await ops.delete_workspace(DeleteWorkspaceRequest(name="a", confirm="a"))
+        assert await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"})) == []
+
+
+async def _write_leftovers(db: DBManager, clock: FakeClock, workspace: str) -> tuple[UUID, UUID]:
+    handle = f"{workspace}-alice"
+    user = await db.upsert_record(
+        User(
+            handle=handle,
+            display_name="Alice",
+            email=f"{handle}@example.com",
+            status=UserStatus.ACTIVE,
+            default_workspace=workspace,
+        )
+    )
+    await db.upsert_record(Membership(user=handle, workspace=workspace, role=Role.OWNER))
+    await db.upsert_record(
+        Invite(
+            workspace=workspace,
+            role=Role.MEMBER,
+            email=f"{handle}@example.com",
+            token_hash=hashlib.sha256(f"invite-{workspace}".encode()).hexdigest(),
+            created_by=handle,
+        )
+    )
+    now = clock.now()
+    await db.upsert_record(
+        OAuthGrant(
+            user_id=user.id,
+            client_id="https://client.example/oauth/client.json",
+            workspace=workspace,
+            scopes=["read"],
+            resource=f"https://hub.example/w/{workspace}/mcp",
+            access_hash=hashlib.sha256(f"access-{workspace}".encode()).hexdigest(),
+            access_expires_at=now + timedelta(hours=1),
+            refresh_hash=hashlib.sha256(f"refresh-{workspace}".encode()).hexdigest(),
+            refresh_expires_at=now + timedelta(days=30),
+            family_hash=hashlib.sha256(f"family-{workspace}".encode()).hexdigest(),
+        )
+    )
+    tokens = AccessTokens(db, clock=clock)
+    only = await tokens.issue(handle, "only", scopes=["read"], workspaces=[workspace])
+    two = await tokens.issue(handle, "two", scopes=["read"], workspaces=[workspace, "a"])
+    return only.access_token.id, two.access_token.id
+
+
+async def _assert_leftovers_gone(db: DBManager, workspace: str) -> None:
+    handle = f"{workspace}-alice"
+    assert await db.list_records(Membership, RecordQuery(where={"workspace": workspace})) == []
+    assert await db.list_records(Invite, RecordQuery(where={"workspace": workspace})) == []
+    assert await db.list_records(OAuthGrant, RecordQuery(where={"workspace": workspace})) == []
+    user = next(one for one in await db.list_records(User, RecordQuery()) if one.handle == handle)
+    assert user.default_workspace is None
+
+
+async def test_create_workspace_forgets_leftovers_and_leaves_an_existing_name_untouched(
+    tmp_path: Path,
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        db = services.hub
+        only_id, two_id = await _write_leftovers(db, hub.clock, "reused")
+        created = await ops.create_workspace(CreateWorkspaceRequest(name="reused", title="Reused"))
+        assert created.status is WorkspaceStatus.ACTIVE
+        assert created.title == "Reused"
+        await _assert_leftovers_gone(db, "reused")
+        assert await db.get_record(AccessToken, only_id) is None
+        kept = await db.get_record(AccessToken, two_id)
+        assert kept is not None
+        assert kept.workspaces == ["a"]
+
+        existing_only, existing_two = await _write_leftovers(db, hub.clock, "a")
+        with pytest.raises(AlreadyExists):
+            await ops.create_workspace(CreateWorkspaceRequest(name="a", title="Changed"))
+        found = await db.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        assert found
+        assert found[0].status is WorkspaceStatus.ACTIVE
+        assert found[0].title == ""
+        assert await db.list_records(Membership, RecordQuery(where={"workspace": "a"})) != []
+        assert await db.list_records(Invite, RecordQuery(where={"workspace": "a"})) != []
+        assert await db.list_records(OAuthGrant, RecordQuery(where={"workspace": "a"})) != []
+        assert await db.get_record(AccessToken, existing_only) is not None
+        assert await db.get_record(AccessToken, existing_two) is not None
+
+
+async def test_import_workspace_forgets_leftovers_and_a_failed_import_forgets_too(
+    tmp_path: Path,
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    file = tmp_path / "export.db"
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"this is not a sqlite database")
+    missing = tmp_path / "missing.db"
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        db = services.hub
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        existing_only, existing_two = await _write_leftovers(db, hub.clock, "a")
+        with pytest.raises(AlreadyExists):
+            await ops.import_workspace(ImportWorkspaceRequest(file=file, name="a"))
+        assert await db.list_records(Membership, RecordQuery(where={"workspace": "a"})) != []
+        assert await db.list_records(Invite, RecordQuery(where={"workspace": "a"})) != []
+        assert await db.get_record(AccessToken, existing_only) is not None
+        assert await db.get_record(AccessToken, existing_two) is not None
+
+        only_id, two_id = await _write_leftovers(db, hub.clock, "copy")
+        imported = await ops.import_workspace(ImportWorkspaceRequest(file=file, name="copy"))
+        assert imported.status is WorkspaceStatus.ACTIVE
+        await _assert_leftovers_gone(db, "copy")
+        assert await db.get_record(AccessToken, only_id) is None
+        kept = await db.get_record(AccessToken, two_id)
+        assert kept is not None
+        assert kept.workspaces == ["a"]
+
+        bad_only, bad_two = await _write_leftovers(db, hub.clock, "bad")
+        with pytest.raises(DatabaseError):
+            await ops.import_workspace(ImportWorkspaceRequest(file=bad, name="bad"))
+        await _assert_leftovers_gone(db, "bad")
+        assert await db.get_record(AccessToken, bad_only) is None
+        kept_bad = await db.get_record(AccessToken, bad_two)
+        assert kept_bad is not None
+        assert kept_bad.workspaces == ["a"]
+        assert await db.list_records(Workspace, RecordQuery(where={"name": "bad"}, limit=1)) == []
+
+        missing_only, missing_two = await _write_leftovers(db, hub.clock, "missing")
+        with pytest.raises(DoesNotExist):
+            await ops.import_workspace(ImportWorkspaceRequest(file=missing, name="missing"))
+        assert await db.list_records(Membership, RecordQuery(where={"workspace": "missing"})) != []
+        assert await db.list_records(Invite, RecordQuery(where={"workspace": "missing"})) != []
+        assert await db.get_record(AccessToken, missing_only) is not None
+        assert await db.get_record(AccessToken, missing_two) is not None
+
+
+async def test_create_workspace_cleans_up_when_forget_fails_and_resume_does_not_wake_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        db = services.hub
+        await _write_leftovers(db, hub.clock, "reused")
+        real_delete = db.delete_record
+
+        async def fail_delete(kind: Any, record_id: UUID) -> bool:
+            if kind is Membership:
+                raise DatabaseError("hub write failed during forget")
+            return await real_delete(kind, record_id)
+
+        monkeypatch.setattr(db, "delete_record", fail_delete)
+        steps: list[str] = []
+        real_drop_secrets = ops._drop_secrets  # pyright: ignore[reportPrivateUsage]
+        real_drop_databases = ops._drop_databases  # pyright: ignore[reportPrivateUsage]
+
+        async def spy_drop_secrets(name: str) -> None:
+            steps.append("secrets")
+            await real_drop_secrets(name)
+
+        async def spy_drop_databases(workspace: Workspace) -> None:
+            steps.append("databases")
+            await real_drop_databases(workspace)
+
+        monkeypatch.setattr(ops, "_drop_secrets", spy_drop_secrets)
+        monkeypatch.setattr(ops, "_drop_databases", spy_drop_databases)
+        with pytest.raises(DatabaseError, match="hub write failed during forget"):
+            await ops.create_workspace(CreateWorkspaceRequest(name="reused", title="Reused"))
+        assert steps == []
+        found = await db.list_records(Workspace, RecordQuery(where={"name": "reused"}, limit=1))
+        assert found
+        assert found[0].status is WorkspaceStatus.DELETING
+        with pytest.raises(NotAllowed):
+            await ops.resume_workspace(WorkspaceRequest(name="reused"))
+        monkeypatch.setattr(db, "delete_record", real_delete)
+        await ops.delete_workspace(DeleteWorkspaceRequest(name="reused", confirm="reused"))
+        assert await db.list_records(Workspace, RecordQuery(where={"name": "reused"})) == []
+
+
+async def test_create_workspace_cleanup_keeps_another_workspaces_shared_storage_and_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.secrets.base import SecretRef
+
+    hub = Hub(tmp_path)
+    shared = f"sqlite:///{tmp_path / 'shared.db'}"
+    hub.settings = hub.settings.model_copy(
+        update={"hub": hub.settings.hub.model_copy(update={"workspace_db": shared})}
+    )
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        db = services.hub
+        service = await services.get("a")
+        await service.secrets.set(SecretRef("accounts/acme/token"), SecretStr("kept-secret"))
+        await service.db.upsert_site(Site(key="kept.example"))
+        await _write_leftovers(db, hub.clock, "reused")
+        real_delete = db.delete_record
+
+        async def fail_delete(kind: Any, record_id: UUID) -> bool:
+            if kind is Membership:
+                raise DatabaseError("hub write failed during forget")
+            return await real_delete(kind, record_id)
+
+        monkeypatch.setattr(db, "delete_record", fail_delete)
+        with pytest.raises(DatabaseError, match="hub write failed during forget"):
+            await ops.create_workspace(CreateWorkspaceRequest(name="reused", title="Reused"))
+        again = await services.get("a")
+        assert await again.db.get_site("kept.example") is not None
+        assert await again.secrets.get(SecretRef("accounts/acme/token")) is not None
+
+
+async def test_import_workspace_cleans_up_when_forget_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    file = tmp_path / "export.db"
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        db = services.hub
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        await _write_leftovers(db, hub.clock, "copy")
+        real_delete = db.delete_record
+
+        async def fail_delete(kind: Any, record_id: UUID) -> bool:
+            if kind is Membership:
+                raise DatabaseError("hub write failed during forget")
+            return await real_delete(kind, record_id)
+
+        monkeypatch.setattr(db, "delete_record", fail_delete)
+        steps: list[str] = []
+        real_drop_secrets = ops._drop_secrets  # pyright: ignore[reportPrivateUsage]
+        real_drop_databases = ops._drop_databases  # pyright: ignore[reportPrivateUsage]
+
+        async def spy_drop_secrets(name: str) -> None:
+            steps.append("secrets")
+            await real_drop_secrets(name)
+
+        async def spy_drop_databases(workspace: Workspace) -> None:
+            steps.append("databases")
+            await real_drop_databases(workspace)
+
+        monkeypatch.setattr(ops, "_drop_secrets", spy_drop_secrets)
+        monkeypatch.setattr(ops, "_drop_databases", spy_drop_databases)
+        with pytest.raises(DatabaseError, match="hub write failed during forget"):
+            await ops.import_workspace(ImportWorkspaceRequest(file=file, name="copy"))
+        assert steps == ["secrets", "databases"]
+        found = await db.list_records(Workspace, RecordQuery(where={"name": "copy"}, limit=1))
+        assert found
+        assert found[0].status is WorkspaceStatus.DELETING
+        monkeypatch.setattr(db, "delete_record", real_delete)
+        await ops.delete_workspace(DeleteWorkspaceRequest(name="copy", confirm="copy"))
+        assert await db.list_records(Workspace, RecordQuery(where={"name": "copy"})) == []
+
+
+async def test_an_import_failure_before_storing_leaves_a_new_workspace_of_that_name_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"this is not a sqlite database")
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        db = services.hub
+        await db.upsert_record(
+            User(
+                handle="late-owner",
+                display_name="Late Owner",
+                email="late@example.com",
+                status=UserStatus.ACTIVE,
+                default_workspace="late",
+            )
+        )
+        original = ops._shares_the_hubs_database  # pyright: ignore[reportPrivateUsage]
+
+        async def racing_shares(workspace: Workspace) -> bool:
+            shared = await original(workspace)
+            await db.upsert_record(Workspace(name="late", title="Someone else's"))
+            await db.upsert_record(Membership(user="late-owner", workspace="late", role=Role.OWNER))
+            return shared or True
+
+        monkeypatch.setattr(ops, "_shares_the_hubs_database", racing_shares)
+        with pytest.raises(NotAllowed):
+            await ops.import_workspace(ImportWorkspaceRequest(file=bad, name="late"))
+        found = await db.list_records(Workspace, RecordQuery(where={"name": "late"}, limit=1))
+        assert found
+        assert found[0].title == "Someone else's"
+        assert found[0].status is WorkspaceStatus.ACTIVE
+        assert await db.list_records(Membership, RecordQuery(where={"workspace": "late"})) != []
+        owner = next(
+            one for one in await db.list_records(User, RecordQuery()) if one.handle == "late-owner"
+        )
+        assert owner.default_workspace == "late"
+
+
+async def test_workspace_operations_clear_the_given_oauth_server_memory(tmp_path: Path) -> None:
+    hub = Hub(tmp_path, public_url="https://hub.example")
+    await hub.seed()
+    async with await hub.services() as services:
+        server = OAuthServer(services.hub, hub.settings, clock=hub.clock)
+        ops = HubOperations(services, oauth_server=lambda: server)
+        now = hub.clock.now()
+
+        def request_for(workspace: str) -> UUID:
+            request_id = uuid4()
+            server._requests[request_id] = AuthorizationRequest(  # pyright: ignore[reportPrivateUsage]
+                id=request_id,
+                client_id="client",
+                client_name="Client",
+                redirect_uri="http://localhost/cb",
+                state=None,
+                code_challenge="challenge",
+                resource=f"https://hub.example/w/{workspace}/mcp",
+                scopes=("read",),
+                expires_at=now + timedelta(minutes=10),
+            )
+            return request_id
+
+        deleted = request_for("a")
+        await ops.delete_workspace(DeleteWorkspaceRequest(name="a", confirm="a"))
+        assert deleted not in server._requests  # pyright: ignore[reportPrivateUsage]
+
+        created = request_for("reused")
+        await ops.create_workspace(CreateWorkspaceRequest(name="reused"))
+        assert created not in server._requests  # pyright: ignore[reportPrivateUsage]
+
+        file = tmp_path / "export.db"
+        await ops.export_workspace(ExportWorkspaceRequest(name="default", file=file))
+        imported = request_for("copy")
+        await ops.import_workspace(ImportWorkspaceRequest(file=file, name="copy"))
+        assert imported not in server._requests  # pyright: ignore[reportPrivateUsage]
+
+        bad = tmp_path / "bad.db"
+        bad.write_bytes(b"this is not a sqlite database")
+        failed = request_for("bad")
+        with pytest.raises(DatabaseError):
+            await ops.import_workspace(ImportWorkspaceRequest(file=bad, name="bad"))
+        assert failed not in server._requests  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_export_refuses_an_existing_file_and_leaves_the_workspace_untouched(
