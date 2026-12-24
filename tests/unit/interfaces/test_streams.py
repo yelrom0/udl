@@ -9,6 +9,7 @@ caller may no longer have it, and closes its source when it ends.
 
 # System Imports
 import asyncio
+import contextlib
 from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import Any
@@ -367,3 +368,68 @@ async def test_a_signal_that_leaves_access_in_place_keeps_the_stream_open(
     finally:
         await stream.aclose()
     assert closed
+
+
+@pytest.mark.parametrize("group", [False, True])
+async def test_an_open_mcp_get_stream_ends_when_the_app_swallows_the_send_error(
+    group: bool,
+) -> None:
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.errors import Unauthorized
+    from udl.interfaces.streams import McpAccessStream
+
+    started = asyncio.Event()
+    trigger = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        started.set()
+        await trigger.wait()
+
+        async def send_event() -> None:
+            await send({"type": "http.response.body", "body": b"event", "more_body": True})
+
+        if group:
+            with contextlib.suppress(ExceptionGroup):
+                async with asyncio.TaskGroup() as tasks:
+                    tasks.create_task(send_event())
+        else:
+            with contextlib.suppress(Exception):
+                await send_event()
+
+    async def recheck(_watcher: Any) -> Principal | Unauthorized | NotAllowed:
+        return Unauthorized("This credential is no longer valid")
+
+    async def refuse(_error: Any) -> None:
+        return None
+
+    async def receive() -> Message:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.body" and not message.get("more_body", False):
+            finished.set()
+
+    scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/mcp",
+        "raw_path": b"/mcp",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8765),
+    }
+    stream = McpAccessStream(inner, scope, receive, "GET", send, recheck, refuse, lambda: None)
+    serving = asyncio.create_task(stream.run())
+    await asyncio.wait_for(started.wait(), 2)
+    stream.watcher.changed = True
+    trigger.set()
+    await asyncio.wait_for(serving, 2)
+    assert finished.is_set()
