@@ -664,12 +664,19 @@ async def find_found(
     raw = await asyncio.to_thread(_scan_found, local_known, agents, proc)
     existing = {one.id: one for one in await stored.FoundTestRecords(records).all()}
     by_key = {
-        (one.task, one.name, tuple(one.pids), tuple(one.starts)): one for one in existing.values()
+        (
+            one.project,
+            one.task,
+            one.name,
+            one.pids[0] if one.pids else 0,
+            one.starts[0] if one.starts else 0,
+        ): one
+        for one in existing.values()
     }
     found: list[FoundTestRecord] = []
     seen: set[UUID] = set()
     for task, name, command, unit, agent, pids, starts, worktree, minutes in raw:
-        key = (task.key, name, tuple(pids), tuple(starts))
+        key = (task.project, task.key, name, pids[0] if pids else 0, starts[0] if starts else 0)
         record = by_key.get(key)
         if record is None:
             record = stored.FoundTest(
@@ -689,6 +696,10 @@ async def find_found(
                 minutes=minutes,
             )
             record = await stored.FoundTestRecords(records).save(record)
+        elif record.pids != pids or record.starts != starts:
+            record = await stored.FoundTestRecords(records).save(
+                record.model_copy(update={"pids": pids, "starts": starts})
+            )
         seen.add(record.id)
         found.append(record)
     for found_id in set(existing) - seen:

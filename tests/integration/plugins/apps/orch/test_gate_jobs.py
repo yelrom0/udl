@@ -4,6 +4,7 @@
 import asyncio
 import contextlib
 import os
+import shutil
 import subprocess
 from collections.abc import (
     AsyncGenerator,
@@ -1851,6 +1852,7 @@ def _fake_proc(
     cwd: Path | None = None,
     argv: bytes = b"sleep\x0060\x00",
     start: int = 0,
+    ppid: int = 0,
 ) -> Path:
     proc = root / "proc"
     pid_dir = proc / str(pid)
@@ -1858,6 +1860,7 @@ def _fake_proc(
     (pid_dir / "cmdline").write_bytes(argv)
     (pid_dir / "cgroup").write_text(cgroup)
     fields = ["0"] * 20
+    fields[0] = str(ppid)
     fields[18] = str(start)
     stat = f"{pid} (sleep) S " + " ".join(fields) + "\n"
     (pid_dir / "stat").write_text(stat)
@@ -2144,6 +2147,48 @@ async def test_found_tests_treat_the_same_pids_with_other_starts_as_a_new_run(
     assert second[0].first_seen == later
     stored = await FoundTestRecords(AppRecords(service.db)).all()
     assert [one.id for one in stored] == [second[0].id]
+
+
+async def test_found_tests_keep_a_run_by_its_topmost_process_as_children_change(
+    service: UDLService, worktree: Path, tmp_path: Path
+) -> None:
+    from udl.plugins.apps.orch import reaper as reaper_module
+
+    await _managed_session(service)
+    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    now = datetime.now(UTC)
+    proc = _fake_proc(tmp_path, worktree, pid=1234, start=100)
+    _fake_proc(tmp_path, worktree, pid=1235, start=200, ppid=1234)
+    first = await reaper_module.find_found(service, AppRecords(service.db), now, proc=proc)
+    assert len(first) == 1
+    assert first[0].pids == [1234, 1235]
+    shutil.rmtree(proc / "1235")
+    _fake_proc(tmp_path, worktree, pid=1236, start=300, ppid=1234)
+    later = now + timedelta(minutes=1)
+    second = await reaper_module.find_found(service, AppRecords(service.db), later, proc=proc)
+    assert len(second) == 1
+    assert second[0].id == first[0].id
+    assert second[0].first_seen == now
+    assert second[0].pids == [1234, 1236]
+    assert second[0].starts == [100, 300]
+    stored = await FoundTestRecords(AppRecords(service.db)).all()
+    assert [one.id for one in stored] == [first[0].id]
+    due_time = now + timedelta(minutes=2)
+    assert (
+        reaper_module.due(
+            reaper_module.FoundJob(second[0], waited=False),
+            reaper_module.Measures(cpu_ns=10_000_000_000, window_seconds=600, quiet_minutes=10),
+            due_time,
+        )
+        == "time"
+    )
+    shutil.rmtree(proc / "1234")
+    after = now + timedelta(minutes=3)
+    third = await reaper_module.find_found(service, AppRecords(service.db), after, proc=proc)
+    assert len(third) == 1
+    assert third[0].id != first[0].id
+    assert third[0].first_seen == after
+    assert third[0].pids == [1236]
 
 
 async def test_found_tests_keep_a_record_for_each_topmost_run(
