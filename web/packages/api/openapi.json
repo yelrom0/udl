@@ -4023,7 +4023,8 @@
           "provider_unavailable",
           "login_by_hand",
           "request_too_large",
-          "server_busy"
+          "server_busy",
+          "confirmation_required"
         ],
         "title": "ErrorCode",
         "type": "string"

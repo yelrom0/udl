@@ -50,6 +50,7 @@ from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
     ConfigError,
+    ConfirmationRequired,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
@@ -122,6 +123,7 @@ from udl.people.records import (
     Membership,
     OAuthClient,
     OAuthGrant,
+    PersonSession,
     Role,
     SignInReset,
     User,
@@ -342,6 +344,26 @@ class HubOperations:
                 f"{name} is done in a browser",
                 hint=_browser_hint(self.settings, name),
             )
+        if op.hints.browser_only and who is not None and who.kind is PrincipalKind.USER:
+            from udl.interfaces.web.sessions import CONFIRMED_FOR
+
+            session = None
+            if who.credential is not None:
+                try:
+                    session = await self.services.hub.get_record(
+                        PersonSession, UUID(who.credential)
+                    )
+                except ValueError:
+                    session = None
+            if (
+                session is None
+                or session.confirmed_at is None
+                or self.services.clock.now() - session.confirmed_at > CONFIRMED_FOR
+            ):
+                raise ConfirmationRequired(
+                    "Confirm it's you before changing how you sign in",
+                    hint="Confirm with your password or a passkey.",
+                )
         if who is not None:
             refuse_scopes(who, name, op.hints)
             if who.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):

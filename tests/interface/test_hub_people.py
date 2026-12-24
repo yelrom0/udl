@@ -9,11 +9,13 @@ users and invitations, memberships, sessions and personal tokens.
 
 # System Imports
 import asyncio
+import hashlib
 import json
 import logging
 import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, TypedDict
 from unittest.mock import patch
@@ -244,6 +246,52 @@ async def test_the_api_serves_me_users_invites_and_tokens(hub: Hub) -> None:
         token_id = created.json()["access_token"]["id"]
         removed = await client.delete(f"/hub/tokens/{token_id}")
         assert removed.status_code == 200, removed.text
+
+
+async def test_a_browser_only_operation_needs_a_recent_confirmation(hub: Hub) -> None:
+    from udl.people.records import PersonSession
+
+    services = await hub.services()
+    alice = (
+        await services.hub.list_records(User, RecordQuery(where={"handle": "alice"}, limit=1))
+    )[0]
+    token = await PersonSessions(services.hub, clock=hub.clock).sign_in(
+        alice, signed_in_with="password"
+    )
+    await hub.clock.advance(timedelta(minutes=11))
+    headers = {
+        "Cookie": f"{SESSION_COOKIE}={token}",
+        CSRF_HEADER: CSRF_VALUE,
+        "Origin": "https://hub.example",
+    }
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        refused = await client.post(
+            "/hub/tokens",
+            json={"name": "browser", "scopes": ["read"]},
+            headers=headers,
+        )
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["code"] == "confirmation_required", refused.text
+        stored = (
+            await services.hub.list_records(
+                PersonSession,
+                RecordQuery(
+                    where={"token_hash": hashlib.sha256(token.encode()).hexdigest()},
+                    limit=1,
+                ),
+            )
+        )[0]
+        stored.confirmed_at = hub.clock.now()
+        await services.hub.upsert_record(stored)
+        allowed = await client.post(
+            "/hub/tokens",
+            json={"name": "browser", "scopes": ["read"]},
+            headers=headers,
+        )
+        assert allowed.status_code == 201, allowed.text
+    await services.close_all()
+    await services.hub.close()
 
 
 async def test_a_workspace_admin_token_reaches_their_workspace_but_not_another(

@@ -8,7 +8,8 @@
  */
 
 import { FakeUdl } from "@udl/api/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { pathNames, requestFor, runOperation, saidBy } from "./run";
 import type { GeneratedOperation } from "./spec";
 
@@ -192,6 +193,47 @@ describe("an operation's request", () => {
 			body: {},
 			params: { account: "gmail:work" },
 		});
+	});
+
+	it("asks for confirmation and runs the operation again when udl asks", async () => {
+		confirmations.setState({ asked: [] });
+		let tries = 0;
+		const at = () => {
+			tries += 1;
+			if (tries === 1) {
+				return Promise.reject(
+					Object.assign(new Error("Confirm it's you"), {
+						info: { code: "confirmation_required", message: "Confirm it's you" },
+					}),
+				);
+			}
+			return Promise.resolve({ invited: true });
+		};
+		const fake = new FakeUdl();
+		const running = runOperation({ ...fake.api(), callAt: at }, OPERATION, { account: "a" });
+		await vi.waitFor(() => expect(confirmations.getState().asked).toHaveLength(1));
+		answerConfirmation(true);
+		await expect(running).resolves.toEqual({ invited: true });
+		expect(tries).toBe(2);
+	});
+
+	it("does not run the operation again when the confirmation is cancelled", async () => {
+		confirmations.setState({ asked: [] });
+		let tries = 0;
+		const at = () => {
+			tries += 1;
+			return Promise.reject(
+				Object.assign(new Error("Confirm it's you"), {
+					info: { code: "confirmation_required", message: "Confirm it's you" },
+				}),
+			);
+		};
+		const fake = new FakeUdl();
+		const running = runOperation({ ...fake.api(), callAt: at }, OPERATION, { account: "a" });
+		await vi.waitFor(() => expect(confirmations.getState().asked).toHaveLength(1));
+		answerConfirmation(false);
+		await expect(running).rejects.toThrow("Confirm it's you");
+		expect(tries).toBe(1);
 	});
 
 	it("says udl's message and hint when it refuses the operation", () => {
