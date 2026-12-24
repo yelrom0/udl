@@ -114,7 +114,7 @@ test("the Q&A page shows a question asked while it is open, answers it, and the 
 	expect(decision?.text).toContain("A decision note");
 
 	await page.goto("/ui/p/orch/tasks/29.7");
-	const notes = page.getByRole("list", { name: "Notes" });
+	const notes = page.getByRole("list", { name: "Comments" });
 	// (Its own question's note, on the task's page as well: the list holds every note, and the
 	// note names the question it answers.)
 	const note = notes

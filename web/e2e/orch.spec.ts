@@ -710,7 +710,7 @@ test("the story: a drag, a transcript, a question, an answer, and a pull, throug
 	await page.goto(`/ui/p/orch/tasks/${seeded.story}`);
 	await expect(named(page, "State").getByText("ready")).toBeVisible({ timeout: 30_000 });
 	await expect(named(page, "Pull")).toContainText("Ready to merge");
-	const notes = page.getByRole("list", { name: "Notes" });
+	const notes = page.getByRole("list", { name: "Comments" });
 	await expect(notes).toContainText("The right way.");
 
 	// -- the progress page: the history, drawn (29.11's step) ----------------------------------

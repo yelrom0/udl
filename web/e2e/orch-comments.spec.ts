@@ -53,13 +53,24 @@ test("a comment is written by keyboard alone, wide and on a phone (66.1)", async
 	const box = page.locator('.udl-plugin-slot textarea[aria-label="Comment"]');
 	await expect(box).toBeVisible();
 
+	const mentionable = (await call(page, "list_mentionable", { project: "udl" })) as {
+		models?: readonly { name: string; model: string }[];
+	};
+	const first = mentionable.models?.[0];
+	expect(first).toBeTruthy();
+	if (first === undefined) throw new Error("no model is mentionable");
 	await tabTo(page, "TEXTAREA Comment");
 	await page.keyboard.type("Look at @");
-	const keys = page.locator('.udl-plugin-slot [aria-label="Keys"]');
-	await expect(keys).toBeVisible();
+	await expect(page.locator('.udl-plugin-slot [aria-label="Models"]')).toBeVisible();
 	await page.keyboard.press("Tab");
 	await page.keyboard.press("Enter");
-	await expect(box).toHaveValue(/Look at @/);
+	await expect(
+		page.locator(".udl-plugin-slot .badge").filter({ hasText: `@${first.name}` }),
+	).toBeVisible();
+	await expect(
+		page.getByRole("button", { name: `Remove @${first.name}`, exact: true }),
+	).toBeVisible();
+	await expect(box).toHaveValue("Look at ");
 	await page.keyboard.type(" please");
 	await tabTo(page, "BUTTON ");
 	// (The next stop after the box is "Add comment": the picker closed on the pick.)
@@ -67,11 +78,20 @@ test("a comment is written by keyboard alone, wide and on a phone (66.1)", async
 	await add.focus();
 	await page.keyboard.press("Enter");
 	const list = page.locator('.udl-plugin-slot [aria-label="Comments"]');
-	await expect(list.getByText("Look at @", { exact: false })).toBeVisible();
+	await expect(list.getByText("Look at  please", { exact: false })).toBeVisible();
 	const found = (await call(page, "get_task", { key })) as {
-		notes?: readonly { text?: string }[];
+		notes?: readonly {
+			text?: string;
+			mentions?: readonly { model?: string }[];
+		}[];
 	};
-	expect(found.notes?.some((one) => (one.text ?? "").includes("Look at @"))).toBe(true);
+	expect(
+		found.notes?.some(
+			(one) =>
+				(one.text ?? "").includes("Look at  please") &&
+				(one.mentions ?? []).some((mention) => mention.model === first.model),
+		),
+	).toBe(true);
 	const wideFits = await page.evaluate(
 		() => document.documentElement.scrollWidth <= window.innerWidth,
 	);
