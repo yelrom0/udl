@@ -39,6 +39,9 @@ from udl.plugins.apps.orch.models import (
     PushResult,
 )
 from udl.plugins.apps.orch.models import Principal as Who
+from udl.plugins.apps.orch.models import (
+    TestCommand as RepoTest,
+)
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -1227,6 +1230,28 @@ async def test_time_and_memory_caps_fail_the_job_with_their_words(
 
 async def _shell(real: Any, mode: str) -> Any:
     return _CappedShell(real, mode)
+
+
+async def test_a_test_job_over_its_memory_cap_stops_with_memory(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+) -> None:
+    repos = RepoRecords(AppRecords(service.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(
+        repo.model_copy(update={"tests": {"unit": RepoTest(argv=["true"], minutes=1)}})
+    )
+    real_shell = await service.hosts.shell("local")
+    monkeypatch.setattr(service.hosts, "shell", lambda name: _shell(real_shell, "memory"))
+    gates = _gates(service, settings_=OrchSettings(gate_memory=1024, gate_minutes=1))
+    job = _job(service, purpose=GatePurpose.TEST, check="unit")
+    await GateJobRecords(AppRecords(service.db)).save(job)
+    await gates._execute(job)  # pyright: ignore[reportPrivateUsage]
+    ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
+    assert ended is not None
+    assert ended.state is GateState.STOPPED
+    assert ended.why == "memory"
+    assert "stopped: memory" in ended.output
 
 
 @pytest.mark.parametrize(("state", "role"), [(CANCELLED, "cancel"), (BLOCKED, "block")])
