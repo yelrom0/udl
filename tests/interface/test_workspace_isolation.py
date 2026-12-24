@@ -214,6 +214,7 @@ UNPROVEN: dict[str, str] = {
     "plugin_settings": "only read for a registered plugin with settings; gmail is not here",
     "plugin_state": "an integration watcher's state; no read-only operation returns it",
     "remote_hub": "the node's logged-in hubs; local to the node, never a workspace record",
+    "ui_preference": "the owner's own menu; read by /session/preferences, not by an operation",
     "web_pairing": "one-time pairing codes are never listed; only their hashes are kept",
 }
 

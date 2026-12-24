@@ -19,6 +19,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
+from starlette.requests import Request
 
 # Local Imports
 from support.api import BASE_URL, client_for
@@ -33,9 +34,15 @@ from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.preferences import MAX_KEYS, MAX_VALUE_BYTES, Preferences
 from udl.interfaces.web.records import UIPreference
-from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
+from udl.interfaces.web.sessions import (
+    CSRF_HEADER,
+    CSRF_VALUE,
+    SESSION_COOKIE,
+    _token_route_allowed,  # pyright: ignore[reportPrivateUsage]
+)
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import Membership, PersonPreference, Role, User, UserStatus
+from udl.people.tokens import AccessTokens
 
 KEY = "s3cret"
 ORIGIN = "http://localhost:8765"
@@ -267,6 +274,41 @@ async def test_a_write_with_a_persons_cookie_needs_the_csrf_header_and_origin(
     assert no_csrf.status_code == 403
     assert bad_origin.status_code == 403
     assert read.json() == {}
+
+
+async def test_a_read_token_cannot_reach_preferences(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, app, hub, _harness):
+        await person_cookie(client, app, "alice")
+        token = (await AccessTokens(hub).issue("alice", "test", scopes=("read",))).token
+        headers = {"Authorization": f"Bearer {token}", **WRITE}
+        read = await client.get("/session/preferences", headers=headers)
+        write = await put(client, "one", {"a": 1}, headers=headers)
+        delete = await client.delete("/session/preferences/one", headers=headers)
+
+    assert read.status_code == 403
+    assert write.status_code == 403
+    assert delete.status_code == 403
+
+
+def test_a_route_with_an_endpoint_and_no_route_refuses_a_token() -> None:
+    assert (
+        _token_route_allowed(Request({"type": "http", "method": "GET", "path": "/", "headers": []}))
+        is True
+    )
+    assert (
+        _token_route_allowed(
+            Request(
+                {
+                    "type": "http",
+                    "method": "GET",
+                    "path": "/session/preferences",
+                    "headers": [],
+                    "endpoint": lambda: None,
+                }
+            )
+        )
+        is False
+    )
 
 
 async def test_the_preferences_class_picks_the_kind_and_validates(tmp_path: Path) -> None:
