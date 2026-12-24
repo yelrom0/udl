@@ -29,6 +29,7 @@ from udl.plugins.apps.orch.tokens import OrchTokens, issue_token
 from udl.plugins.registry import APPS, RUNNERS
 
 API_KEY = "s3cret"
+_OTHER_TOKENS: dict[int, str] = {}
 
 
 @pytest.fixture
@@ -72,7 +73,7 @@ async def harness(tmp_path: Path) -> Harness:
         task = await TaskRecords(records).task("udl", "F-1.1")
         assert task is not None
         other = await issue_token(service, "fake-b")
-        found.other_token = other  # type: ignore[attr-defined]
+        _OTHER_TOKENS[id(found)] = other
     return found
 
 
@@ -90,7 +91,7 @@ async def test_the_api_lists_and_stops_a_found_test_and_refuses_another_agent(
         test_id = listed.json()["items"][0]["id"]
         refused = await client.post(
             "/plugins/orch/stop_test",
-            headers={"X-API-Key": harness.other_token},
+            headers={"X-API-Key": _OTHER_TOKENS[id(harness)]},
             json={"test": test_id},
         )
         assert refused.status_code == 403, refused.text
@@ -114,7 +115,7 @@ async def test_mcp_offers_list_and_stop_found_test_and_refuses_another_agent(
         test_id = str(listed.structured_content["items"][0]["id"])
         async with harness.service() as service:
             token = current_principal.set(
-                await OrchTokens(AppRecords(service.db)).principal_for(harness.other_token)
+                await OrchTokens(AppRecords(service.db)).principal_for(_OTHER_TOKENS[id(harness)])
             )
             try:
                 refused = await client.call_tool("orch_stop_test", {"test": test_id})
