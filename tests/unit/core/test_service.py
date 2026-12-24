@@ -9,6 +9,7 @@ model. The CLI, the API and the MCP server only call these (Phase 4).
 
 # System Imports
 import asyncio
+import contextlib
 import json
 import re
 import shutil
@@ -1465,6 +1466,45 @@ async def test_closing_cancels_the_running_downloads(tmp_path: Path) -> None:
     assert job is not None
     assert job.status is JobStatus.CANCELLED
     # The lock went with it: the next udl is alone.
+    assert lock.acquire() is True
+    lock.release()
+
+
+async def test_a_cancelled_checkpoint_task_does_not_stop_close_from_closing(
+    tmp_path: Path,
+) -> None:
+    """(A checkpoint loop that ended cancelled is not a reason to leave the database and the
+    lock open; close does not raise its CancelledError.)"""
+    config = settings(tmp_path, audit={"enabled": True})
+    lock = InstanceLock(tmp_path / "udl.lock")
+    service = UDLService(config, registry=registry(), cookies=StaticCookies(), lock=lock)
+    await service.start()
+    task = asyncio.create_task(asyncio.sleep(60))
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    service._checkpoint_task = task  # pyright: ignore[reportPrivateUsage]
+    await service.close()
+    assert lock.acquire() is True
+    lock.release()
+
+
+async def test_a_cancel_of_close_still_closes_everything_and_comes_out(tmp_path: Path) -> None:
+    """(A cancel of close itself is not swallowed by the checkpoint task it was passed to:
+    it closes the database, lets the lock go, and is then raised.)"""
+    config = settings(tmp_path, audit={"enabled": True})
+    lock = InstanceLock(tmp_path / "udl.lock")
+    service = UDLService(config, registry=registry(), cookies=StaticCookies(), lock=lock)
+    await service.start()
+    service._checkpoint_task = asyncio.create_task(  # pyright: ignore[reportPrivateUsage]
+        asyncio.sleep(60)
+    )
+    closing = asyncio.create_task(service.close())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
     assert lock.acquire() is True
     lock.release()
 

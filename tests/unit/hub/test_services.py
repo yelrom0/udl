@@ -12,6 +12,7 @@ runtimes; and the status reports each workspace's runtime separately.
 
 # System Imports
 import asyncio
+import contextlib
 import inspect
 import logging
 import time
@@ -328,6 +329,53 @@ async def test_a_suspended_workspace_is_not_allowed(tmp_path: Path, clock: FakeC
             await services.get("a")
     finally:
         await services.close_all()
+        await services.hub.close()
+
+
+async def test_a_cancelled_checkpoint_task_does_not_stop_close_all_from_closing(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    """(The hub's checkpoint loop ending cancelled is not a reason to leave a workspace open,
+    and close_all does not raise its CancelledError.)"""
+    services = WorkspaceServices(
+        settings_for(tmp_path, hub_settings(tmp_path)), plugins(), clock=clock
+    )
+    await seed_workspaces(services, Workspace(name="a"))
+    try:
+        await services.get("a")
+        task = asyncio.create_task(asyncio.sleep(60))
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        services._checkpoint_task = task  # pyright: ignore[reportPrivateUsage]
+        await services.close_all()
+        assert services._services == {}  # pyright: ignore[reportPrivateUsage]
+    finally:
+        await services.hub.close()
+
+
+async def test_a_cancel_of_close_all_still_closes_every_workspace_and_comes_out(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    """(A cancel of close_all itself is not swallowed by the checkpoint task it was passed to:
+    every workspace is still closed and the cancel comes out.)"""
+    services = WorkspaceServices(
+        settings_for(tmp_path, hub_settings(tmp_path)), plugins(), clock=clock
+    )
+    await seed_workspaces(services, Workspace(name="a"))
+    try:
+        await services.get("a")
+        services._checkpoint_task = asyncio.create_task(  # pyright: ignore[reportPrivateUsage]
+            asyncio.sleep(60)
+        )
+        closing = asyncio.create_task(services.close_all())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert services._services == {}  # pyright: ignore[reportPrivateUsage]
+    finally:
         await services.hub.close()
 
 

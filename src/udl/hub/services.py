@@ -475,11 +475,10 @@ class WorkspaceServices:
         self._checkpoint_task = None
         try:
             if task is not None:
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    if not task.cancelled():
-                        raise  # (close_all itself was cancelled: still close, then pass it on)
+                # (`asyncio.wait` never raises what the task ended with, a cancel it was given
+                # included; a cancel of close_all itself comes out of it, and the finally still
+                # closes every workspace before it is passed on.)
+                await asyncio.wait({task})
         finally:
             await self._close_workspaces()
 

@@ -627,21 +627,22 @@ class UDLService:
         self._checkpoint_task = None
         try:
             if task is not None:
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    if not task.cancelled():
-                        raise  # (close itself was cancelled: still close, then pass it on)
-            await self.jobs.shutdown()
-            await self.runner.shutdown()
-            await self.fetches.close(closing=True)
-            await self.accounts.close()
-            await close_default_pool()  # (the AI providers udl started)
+                # (`asyncio.wait` never raises what the task ended with, a cancel it was given
+                # included; a cancel of close itself comes out of it, and the finally still
+                # closes everything before it is passed on.)
+                await asyncio.wait({task})
         finally:
             try:
-                await self.db.close()
+                await self.jobs.shutdown()
+                await self.runner.shutdown()
+                await self.fetches.close(closing=True)
+                await self.accounts.close()
+                await close_default_pool()  # (the AI providers udl started)
             finally:
-                self._lock.release()
+                try:
+                    await self.db.close()
+                finally:
+                    self._lock.release()
 
     def allows_local(self) -> bool:
         """Whether operations that run programs or touch files on this machine may run here: on
