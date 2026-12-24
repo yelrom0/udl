@@ -29,6 +29,7 @@ from support.clock import FakeClock
 from support.engine import registry, settings
 from udl.config import APISettings, AutomationsSettings, Settings, data_dir
 from udl.core.jobs import InstanceLock
+from udl.core.models import Deleted
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
@@ -1028,6 +1029,7 @@ async def test_deleting_an_agent_takes_it_out_of_groups(hub: Hub) -> None:
         )
         assert added.status_code in (200, 201), added.text
         deleted = await service.call("orch_delete_agent", {"name": "bot"})
+        assert isinstance(deleted, Deleted)
         assert deleted.deleted is True
         shown = await client.get("/groups/editors")
         assert shown.status_code == 200, shown.text
@@ -1049,6 +1051,7 @@ async def test_deleting_an_agent_gone_already_takes_it_out_of_groups(hub: Hub) -
         assert added.status_code in (200, 201), added.text
         assert await agents.delete_agent("bot") is True
         again = await service.call("orch_delete_agent", {"name": "bot"})
+        assert isinstance(again, Deleted)
         assert again.deleted is False
         shown = await client.get("/groups/editors")
         assert shown.status_code == 200, shown.text
