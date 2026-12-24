@@ -47,7 +47,7 @@ async def invocation_of(shell: LocalShell, unit: str) -> str:
     raise AssertionError(f"no invocation for {unit}")
 
 
-def job_for(unit: str, invocation: str) -> GateJob:
+def fresh_job() -> GateJob:
     now = datetime.now(UTC)
     return GateJob(
         project="udl",
@@ -61,14 +61,14 @@ def job_for(unit: str, invocation: str) -> GateJob:
         started_at=now,
         state=GateState.RUNNING,
         minutes=10,
-        unit=unit,
-        invocation=invocation,
     )
 
 
 async def start_in_unit(
-    shell: LocalShell, unit: str, argv: list[str]
-) -> tuple[asyncio.Task[ProcessResult], str]:
+    shell: LocalShell, argv: list[str]
+) -> tuple[asyncio.Task[ProcessResult], GateJob]:
+    job = fresh_job()
+    unit = f"udl-test-udl-63.7-{job.id.hex[:8]}"
     task = asyncio.ensure_future(
         shell.run(
             argv,
@@ -79,7 +79,7 @@ async def start_in_unit(
         )
     )
     invocation = await invocation_of(shell, unit)
-    return task, invocation
+    return task, job.model_copy(update={"unit": unit, "invocation": invocation})
 
 
 @pytest.mark.parametrize(
@@ -94,10 +94,9 @@ async def test_a_sleeping_or_spinning_unit_is_ended_by_its_invocation(
     tmp_path: Path, argv: list[str]
 ) -> None:
     shell = await unit_shell(tmp_path)
-    unit = f"udl-test-udl-63.7-{datetime.now(UTC).microsecond:08x}"
-    task, invocation = await start_in_unit(shell, unit, argv)
+    task, job = await start_in_unit(shell, argv)
     try:
-        assert await reaper.end_run(shell, job_for(unit, invocation))
+        assert await reaper.end_run(shell, job)
         result = await asyncio.wait_for(task, timeout=20)
         assert result.returncode != 0
     finally:
@@ -107,7 +106,6 @@ async def test_a_sleeping_or_spinning_unit_is_ended_by_its_invocation(
 
 async def test_children_that_ignore_sigterm_end_with_the_unit(tmp_path: Path) -> None:
     shell = await unit_shell(tmp_path)
-    unit = f"udl-test-udl-63.7-{datetime.now(UTC).microsecond:08x}"
     child = (
         "import signal, subprocess, sys, time; "
         "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
@@ -115,9 +113,9 @@ async def test_children_that_ignore_sigterm_end_with_the_unit(tmp_path: Path) ->
         '"import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"]); '
         "time.sleep(60)"
     )
-    task, invocation = await start_in_unit(shell, unit, [sys.executable, "-c", child])
+    task, job = await start_in_unit(shell, [sys.executable, "-c", child])
     try:
-        assert await reaper.end_run(shell, job_for(unit, invocation))
+        assert await reaper.end_run(shell, job)
         result = await asyncio.wait_for(task, timeout=30)
         assert result.returncode != 0
     finally:
@@ -129,10 +127,9 @@ async def test_the_same_command_started_outside_udl_still_runs(tmp_path: Path) -
     shell = await unit_shell(tmp_path)
     code = "import time; time.sleep(60)"
     external = await asyncio.create_subprocess_exec(sys.executable, "-c", code)
-    unit = f"udl-test-udl-63.7-{datetime.now(UTC).microsecond:08x}"
-    task, invocation = await start_in_unit(shell, unit, [sys.executable, "-c", code])
+    task, job = await start_in_unit(shell, [sys.executable, "-c", code])
     try:
-        assert await reaper.end_run(shell, job_for(unit, invocation))
+        assert await reaper.end_run(shell, job)
         await asyncio.wait_for(task, timeout=20)
         assert external.returncode is None
     finally:
