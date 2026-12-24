@@ -2021,6 +2021,22 @@ async def test_found_tests_real_unit_leaves_other_programs_harness_and_outside_a
         pytest.skip("no user systemd here")
     await _managed_session(service)
     await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    await AgentRecords(AppRecords(service.db)).save_agent(
+        Agent(name="other", title="other", runner="opencode", host="local")
+    )
+    tasks = TaskRecords(AppRecords(service.db))
+    other_task = Task(
+        project="udl",
+        feature="F-1",
+        key="F-1.2",
+        title="It 2",
+        repo="udl",
+        assignee="other",
+        worktree=str(worktree),
+        branch="feat/other",
+    )
+    await tasks.save_task(other_task)
+    await tasks.move(other_task, IN_PROGRESS, by=Who(kind="system", role="start"))
     unit = f"udl-session-{AGENT}-found-{uuid4().hex[:8]}"
     child_file = worktree / "child.pid"
     other_file = worktree / "other.pid"
