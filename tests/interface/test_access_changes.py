@@ -417,6 +417,48 @@ async def test_a_change_by_another_process_ends_the_stream_at_the_next_check(
         await end_stream(task, stream)
 
 
+async def test_a_running_mcp_write_finishes_but_its_answer_is_not_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original = HubOperations.create_workspace
+
+    async def slow(self: HubOperations, request: Any) -> Any:
+        entered.set()
+        await release.wait()
+        return await original(self, request)
+
+    import udl.hub.operations as hub_ops_module
+
+    monkeypatch.setattr(HubOperations, "create_workspace", slow)
+    monkeypatch.setattr(hub_ops_module, "_hub_operations", None)
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        user = await add_user(hub, "alice", role=Role.ADMIN)
+        await hub.upsert_record(user.model_copy(update={"hub_admin": True}))
+        token = await token_for(hub, "alice", scopes=("read", "write", "admin"))
+        headers = await _mcp_headers_for(client, token=token)
+        body = (
+            b'{"jsonrpc":"2.0","id":2,"method":"tools/call",'
+            b'"params":{"name":"create_workspace","arguments":{"name":"made"}}}'
+        )
+        task, stream = await open_stream(
+            app,
+            "/mcp",
+            token,
+            method="POST",
+            body=body,
+            extra_headers={**headers, "Accept": "application/json, text/event-stream"},
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+        records = await AccessTokens(hub).list("alice")
+        await AccessTokens(hub).revoke(records[0].id)
+        release.set()
+        await end_stream(task, stream)
+        assert "made" in [one.name for one in await hub.list_records(Workspace, RecordQuery())]
+        assert "result" not in stream.text()
+
+
 async def test_an_open_mcp_get_stream_ends_at_once_when_its_token_is_revoked(
     tmp_path: Path,
 ) -> None:
@@ -523,45 +565,6 @@ async def test_every_way_of_ending_access_ends_an_mcp_get_stream_at_once(
         await asyncio.sleep(0.1)
         await ender(hub, app, user, credential)
         await end_stream(task, stream)
-
-
-async def test_a_running_mcp_write_finishes_but_its_answer_is_not_sent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entered = asyncio.Event()
-    release = asyncio.Event()
-    original = HubOperations.create_workspace
-
-    async def slow(self: HubOperations, request: Any) -> Any:
-        entered.set()
-        await release.wait()
-        return await original(self, request)
-
-    monkeypatch.setattr(HubOperations, "create_workspace", slow)
-    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
-        user = await add_user(hub, "alice", role=Role.ADMIN)
-        await hub.upsert_record(user.model_copy(update={"hub_admin": True}))
-        token = await token_for(hub, "alice", scopes=("read", "write", "admin"))
-        headers = await _mcp_headers_for(client, token=token)
-        body = (
-            b'{"jsonrpc":"2.0","id":2,"method":"tools/call",'
-            b'"params":{"name":"create_workspace","arguments":{"name":"made"}}}'
-        )
-        task, stream = await open_stream(
-            app,
-            "/mcp",
-            token,
-            method="POST",
-            body=body,
-            extra_headers={**headers, "Accept": "application/json, text/event-stream"},
-        )
-        await asyncio.wait_for(entered.wait(), 5)
-        records = await AccessTokens(hub).list("alice")
-        await AccessTokens(hub).revoke(records[0].id)
-        release.set()
-        await end_stream(task, stream)
-        assert "made" in [one.name for one in await hub.list_records(Workspace, RecordQuery())]
-        assert "result" not in stream.text()
 
 
 _ACCESS_WAY_KINDS: Final = (
