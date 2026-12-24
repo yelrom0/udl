@@ -107,7 +107,9 @@ test("Settings gathers every settings page, reachable by keyboard, wide and on a
 	await expect(phoneDetails).toBeVisible();
 	await expect(phoneDetails).toHaveJSProperty("open", false);
 	await expect(phoneDetails.locator("summary")).toHaveText("Settings: Accounts");
-	await expect(page.getByRole("navigation", { name: "Settings" })).toBeHidden();
+	const phoneSettings = page.getByRole("navigation", { name: "Settings" });
+	await expect(phoneSettings).toBeVisible();
+	await expect(phoneSettings.locator("a").first()).toBeHidden();
 	// (Accounts was reached from the main menu; the other pages are reached through the summary.)
 	await goThroughSettingsByKeyboard(page, true, PAGES.slice(1));
 });

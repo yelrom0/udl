@@ -215,16 +215,18 @@ export const preferences = createStore<PreferencesState>((set, get) => ({
 					const current = get().values;
 					const merged: Record<string, PreferenceValue> = { ...values };
 					for (const key of loadState.touched) {
-						if (key in current) {
-							merged[key] = current[key];
+						const kept = current[key];
+						if (kept !== undefined) {
+							merged[key] = kept;
 						} else {
 							delete merged[key];
 						}
 					}
 					const nextAccepted: Record<string, PreferenceValue> = { ...values };
 					for (const key of loadState.taken) {
-						if (key in accepted) {
-							nextAccepted[key] = accepted[key];
+						const kept = accepted[key];
+						if (kept !== undefined) {
+							nextAccepted[key] = kept;
 						} else {
 							delete nextAccepted[key];
 						}
