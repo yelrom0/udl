@@ -1764,6 +1764,45 @@ async def test_an_audit_write_that_takes_too_long_blocks_the_log(
     assert service.audit_state.blocked is not None
 
 
+async def test_two_calls_at_once_when_the_log_can_be_written_again_both_go_through(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make()
+    original = AuditLog.append
+
+    async def fail(self: AuditLog, entry: object) -> object:
+        raise DatabaseError("audit storage is down")
+
+    monkeypatch.setattr(AuditLog, "append", fail)
+    await service.call("download", DownloadRequest(urls=[A]))
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def slow(self: AuditLog, entry: object) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+        return await original(self, entry)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(AuditLog, "append", slow)
+    first = asyncio.create_task(service.call("download", DownloadRequest(urls=[A])))
+    second = asyncio.create_task(service.call("download", DownloadRequest(urls=[B])))
+    await started.wait()
+    await asyncio.sleep(0.05)
+    release.set()
+    await asyncio.gather(first, second)
+    entries = await AuditLog(service.db, "hub").entries()
+    assert len(entries) == 3
+    assert len({entry.id for entry in entries}) == 3
+    assert service.audit_state.pending == []
+    assert service.audit_state.blocked is None
+
+
 async def test_a_successful_read_keeps_an_unwritten_change(
     make: Make, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

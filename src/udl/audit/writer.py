@@ -1,6 +1,7 @@
 """One writer for audit entries: called by `UDLService.call` and `HubOperations.call`."""
 
 # System Imports
+import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -35,6 +36,7 @@ class AuditState:
 
     blocked: str | None = None
     pending: list[AuditEntry] = field(default_factory=list[AuditEntry])
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
 
 def _principal_label(who: Principal | None) -> str:
@@ -82,16 +84,20 @@ async def check_audit(
     """Refuse a change while the log cannot be written; retry the pending entry first."""
     if state.blocked is None or read_only:
         return
-    try:
-        while state.pending:
-            await _append_shielded(db, log_name, state.pending[0])
-            state.pending.pop(0)
-        state.blocked = None
-    except Exception as audit_error:
-        raise DatabaseError(
-            f"{label} audit log cannot be written, so changes are refused: {audit_error}",
-            hint="Fix the audit log's database and try again.",
-        ) from audit_error
+    async with state.lock:
+        if not state.pending:
+            state.blocked = None
+            return
+        try:
+            while state.pending:
+                await _append_shielded(db, log_name, state.pending[0])
+                state.pending.pop(0)
+            state.blocked = None
+        except Exception as audit_error:
+            raise DatabaseError(
+                f"{label} audit log cannot be written, so changes are refused: {audit_error}",
+                hint="Fix the audit log's database and try again.",
+            ) from audit_error
 
 
 async def audit_call(

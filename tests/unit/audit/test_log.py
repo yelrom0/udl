@@ -139,6 +139,40 @@ async def test_a_duplicate_key_from_the_plugin_is_a_conflict(plugin: str, tmp_pa
             await db.upsert_record(first.model_copy(update={"id": AuditEntry.example().id}))
 
 
+async def test_an_entry_stored_before_the_connection_broke_is_answered_as_written(
+    plugin: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        original = db.upsert_record
+        raised = False
+
+        async def store_then_raise(record: AuditEntry) -> AuditEntry:
+            nonlocal raised
+            stored = await original(record)
+            if not raised:
+                raised = True
+                raise DatabaseError("the connection broke after the commit")
+            return stored
+
+        monkeypatch.setattr(db, "upsert_record", store_then_raise)
+        entry = an_entry()
+        with pytest.raises(DatabaseError, match="connection broke"):
+            await log.append(entry)
+
+        monkeypatch.setattr(db, "upsert_record", original)
+        written = await log.append(entry)
+        entries = await log.entries()
+        assert len(entries) == 1
+        assert written == entries[0]
+        assert written.id == entry.id
+        assert written.action == entry.action
+
+        with pytest.raises(Conflict):
+            await log.append(an_entry(id=entry.id, action="changed"))
+        assert len(await log.entries()) == 1
+
+
 async def test_a_record_of_another_log_is_separate(plugin: str, tmp_path: Path) -> None:
     async with await a_manager(plugin, tmp_path) as db:
         hub = await AuditLog(db, "hub").append(an_entry())
@@ -187,4 +221,5 @@ async def test_an_append_loads_only_the_head(
         monkeypatch.setattr(db, "list_records", counting)
         await log.append(an_entry(action="next"))
 
-        assert calls and max(calls) == 1
+        assert calls
+        assert max(calls) == 1

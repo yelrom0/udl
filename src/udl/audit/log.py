@@ -100,7 +100,13 @@ class AuditLog:
             try:
                 stored = await self.db.upsert_record(candidate)
             except Conflict, DuplicateKey:
-                if await self.db.get_record(AuditEntry, candidate.id) is not None:
+                existing = await self.db.get_record(AuditEntry, candidate.id)
+                if existing is not None:
+                    ignored = {"seq", "prev_hash", "hash", "created_at", "updated_at"}
+                    if existing.model_dump(exclude=ignored) == candidate.model_dump(
+                        exclude=ignored
+                    ):
+                        return existing
                     raise Conflict(
                         f"Audit entry {candidate.id} is already stored; audit entries are "
                         "append-only",
