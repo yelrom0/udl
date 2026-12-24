@@ -258,6 +258,21 @@ async def test_rename_refuses_a_passkey_of_a_removed_person_whose_handle_was_tak
     assert stored.name == "Laptop"
 
 
+async def test_rename_refuses_a_passkey_of_a_removed_person_whose_account_is_gone(
+    tmp_path: Path,
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    alice = await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    record = await register(passkeys, authenticator, name="Laptop")
+    await hub.delete_record(User, alice.id)
+
+    assert await passkeys.rename("alice", record.credential_id, "Phone") is False
+    stored = await passkeys.get(record.credential_id)
+    assert stored is not None
+    assert stored.name == "Laptop"
+
+
 async def test_a_sign_in_of_a_removed_passkey_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
