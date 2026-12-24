@@ -5225,13 +5225,8 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def list_tests(self, request: FoundTestsRequest) -> FoundTests:
         """Tests an agent of udl started in its own terminal that udl found (63.8)."""
-        from udl.plugins.apps.orch import reaper as reaper_module
-
         project = await self._project(request.project)
-        service = self.service
-        if service is None:
-            return FoundTests()
-        found = await reaper_module.find_found(service, self.records, self.clock.now())
+        found = await stored.FoundTestRecords(self.records).all()
         items = [
             FoundTestSummary(
                 id=one.id,
