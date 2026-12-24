@@ -44,6 +44,9 @@ const WATCHED: readonly string[] = [
 	// (A key or allowance that crosses into low or out is the line's news: it is what colours it.)
 	"orch.usage.low",
 	"orch.usage.out",
+	"orch.gate.started",
+	"orch.gate.ended",
+	"orch.task.changed",
 ];
 
 /** The agents' page (29.6): the tree, read when the store is made and again when any of the
@@ -129,6 +132,8 @@ const ONE_WATCHED: readonly string[] = [
 	"orch.link.changed",
 	"orch.usage.low",
 	"orch.usage.out",
+	"orch.gate.started",
+	"orch.gate.ended",
 ];
 
 /**

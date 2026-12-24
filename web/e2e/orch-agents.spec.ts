@@ -364,3 +364,15 @@ test("says what each agent has left, from udl's own usage (29.6-usage)", async (
 	// onto a manager, and a row's reports are drawn inside it.)
 	await expect(named(page, agent).getByText(/requests left/)).toHaveCount(0);
 });
+
+test("an agent's page draws each open task and what it waits for (63.5)", async ({
+	page,
+}, testInfo) => {
+	const { agent, task } = await seed(page, run(testInfo));
+	await call(page, "move_task", { project: "udl", key: task, to: "in_progress" });
+
+	await page.goto(`/ui/p/orch/agents/${agent}`);
+	const open = named(page, "Open tasks");
+	await expect(open).toContainText(task);
+	await expect(open).toContainText("working");
+});
