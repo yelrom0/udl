@@ -856,6 +856,25 @@ async def test_a_passkey_added_by_an_admin_is_written_with_its_notice(
     assert notices[0].by == "admin"
 
 
+async def test_a_passkey_removed_by_an_admin_writes_its_notice(tmp_path: Path) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    bob = await add_user(hub, "bob")
+    first = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    second = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    stored = await register(passkeys, first, user="bob")
+    await register(passkeys, second, user="bob")
+    admin = Principal(kind=PrincipalKind.USER, name="admin", user_id=UUID(int=99))
+    token = current_principal.set(admin)
+    try:
+        assert await passkeys.remove("bob", stored.credential_id) is True
+    finally:
+        current_principal.reset(token)
+    notices = await hub.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    removed = [notice for notice in notices if notice.what is AccessNoticeKind.PASSKEY_REMOVED]
+    assert len(removed) == 1
+    assert removed[0].by == "admin"
+
+
 async def test_a_notice_that_cannot_be_written_does_not_undo_a_passkey_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

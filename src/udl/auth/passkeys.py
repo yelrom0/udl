@@ -732,7 +732,7 @@ class Passkeys:
                     await record_access_notice(
                         self._hub,
                         user=user,
-                        user_id=found_user[0].id,
+                        user_id=owner.id,
                         what=AccessNoticeKind.PASSKEY_REMOVED,
                     )
                 except Exception:
