@@ -654,9 +654,10 @@ class SQLAlchemyDatabase(DatabasePlugin):
 
     def _append_only_triggers_current(self, conn: Connection, table: Table) -> bool:
         """Whether `table` has the triggers that refuse an update or an early delete on
-        PostgreSQL and MySQL; SQLite relies on DBManager's checks."""
+        PostgreSQL and SQLite."""
         name = conn.dialect.name
         schema = _current_schema(conn)
+        trigger = _trigger_name(table)
         if name == "postgresql":
             found = conn.execute(
                 sa.text(
@@ -665,34 +666,35 @@ class SQLAlchemyDatabase(DatabasePlugin):
                     "WHERE c.relname = :table AND n.nspname = :schema AND t.tgname = :trigger "
                     "AND NOT t.tgisinternal"
                 ),
-                {"table": table.name, "schema": schema, "trigger": _trigger_name(table)},
+                {"table": table.name, "schema": schema, "trigger": trigger},
             ).first()
             return found is not None
-        if name in ("mysql", "mariadb"):
-            found = conn.execute(
-                sa.text(
-                    "SELECT 1 FROM information_schema.triggers WHERE trigger_schema = :schema "
-                    "AND trigger_name IN (:update_name, :delete_name)"
-                ),
-                {
-                    "schema": schema,
-                    "update_name": _trigger_name(table),
-                    "delete_name": f"{_trigger_name(table)}_delete",
-                },
-            ).first()
-            return found is not None
+        if name == "sqlite":
+            rows = (
+                conn.execute(
+                    sa.text(
+                        "SELECT name FROM sqlite_master WHERE type = 'trigger' "
+                        "AND name IN (:update_name, :delete_name)"
+                    ),
+                    {"update_name": trigger, "delete_name": f"{trigger}_delete"},
+                )
+                .scalars()
+                .all()
+            )
+            return set(rows) == {trigger, f"{trigger}_delete"}
         return True
 
     def _ensure_append_only_triggers(self, conn: Connection, table: Table) -> None:
         """Install (or replace) the triggers that refuse an update or an early delete on
-        PostgreSQL and MySQL."""
+        PostgreSQL and SQLite."""
         name = conn.dialect.name
-        if name not in ("postgresql", "mysql", "mariadb"):
+        if name not in ("postgresql", "sqlite"):
             return
         preparer = conn.dialect.identifier_preparer
         table_sql = preparer.quote(table.name)
         trigger = _trigger_name(table)
         trigger_sql = preparer.quote(trigger)
+        delete_trigger_sql = preparer.quote(f"{trigger}_delete")
         if name == "postgresql":
             conn.exec_driver_sql(
                 """
@@ -717,19 +719,18 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 f"CREATE TRIGGER {trigger_sql} BEFORE UPDATE OR DELETE ON {table_sql} "
                 "FOR EACH ROW EXECUTE FUNCTION udl_append_only_guard()"
             )
-        else:
-            delete_trigger_sql = preparer.quote(f"{trigger}_delete")
-            conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger_sql}")
-            conn.exec_driver_sql(
-                f"CREATE TRIGGER {trigger_sql} BEFORE UPDATE ON {table_sql} FOR EACH ROW "  # noqa: S608
-                "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit records are append-only'"
-            )
-            conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {delete_trigger_sql}")
-            conn.exec_driver_sql(
-                f"CREATE TRIGGER {delete_trigger_sql} BEFORE DELETE ON {table_sql} FOR EACH ROW "
-                "IF OLD.keep_until IS NULL OR OLD.keep_until > NOW() THEN "
-                "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit record is kept'"
-            )
+            return
+        conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger_sql}")
+        conn.exec_driver_sql(
+            f"CREATE TRIGGER {trigger_sql} BEFORE UPDATE ON {table_sql} FOR EACH ROW "
+            "BEGIN SELECT RAISE(ABORT, 'audit records are append-only'); END"
+        )
+        conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {delete_trigger_sql}")
+        conn.exec_driver_sql(
+            f"CREATE TRIGGER {delete_trigger_sql} BEFORE DELETE ON {table_sql} FOR EACH ROW "
+            "WHEN OLD.keep_until IS NULL OR julianday(OLD.keep_until) > julianday('now') "
+            "BEGIN SELECT RAISE(ABORT, 'audit record is kept'); END"
+        )
 
     def _index_present(
         self,
@@ -1184,7 +1185,7 @@ def _sqlite_existing(
 
 
 def _trigger_name(table: Table) -> str:
-    """The name of the append-only trigger of `table` (short enough for PostgreSQL and MySQL)."""
+    """The name of the append-only trigger of `table` (short enough for PostgreSQL and SQLite)."""
     return f"udl_{table.name}_append_only"
 
 

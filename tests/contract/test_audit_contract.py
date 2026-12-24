@@ -101,9 +101,9 @@ async def test_sync_leaves_audit_entries_where_they_are(
         assert "audit_entry" not in result.records
 
 
-async def test_postgresql_refuses_an_update_and_an_early_delete(db: DatabasePlugin) -> None:
-    if not isinstance(db, SQLAlchemyDatabase) or db.connection.plugin != "postgres":
-        pytest.skip("the trigger is PostgreSQL's")
+async def test_the_database_refuses_an_update_and_an_early_delete(db: DatabasePlugin) -> None:
+    if not isinstance(db, SQLAlchemyDatabase) or db.connection.plugin not in ("postgres", "sqlite"):
+        pytest.skip("the trigger is PostgreSQL's and SQLite's")
     now = datetime.now(UTC)
     early = AuditEntry.model_validate(
         {
