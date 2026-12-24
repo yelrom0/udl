@@ -305,10 +305,13 @@ class APISettings(_Frozen):
 
 
 class AuthSettings(_Frozen):
-    """The [hub.auth] table: failed sign-in lockout (32.2)."""
+    """The [hub.auth] table: failed sign-in lockout (32.2, 32.25)."""
 
     max_failures: PositiveInt = 10
-    """How many failures within `lockout` lock an account or client address."""
+    """How many failures within `lockout` lock an account."""
+
+    max_address_failures: PositiveInt = 100
+    """How many failures within `lockout` lock a client address."""
 
     lockout: Duration = timedelta(minutes=15)
     """How long failures are counted over, and how long a lock lasts."""

@@ -283,6 +283,37 @@ def reset_sign_in(
 mark(reset_sign_in, "reset_sign_in")
 
 
+@users.command("locks")
+def list_sign_in_locks(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """List the accounts and client addresses whose sign-in is locked now."""
+    _call(ctx, "list_sign_in_locks", {}, as_json)
+
+
+mark(list_sign_in_locks, "list_sign_in_locks")
+
+
+@users.command("unlock")
+def reset_sign_in_lock(
+    ctx: typer.Context,
+    user: Annotated[
+        str | None,
+        typer.Option("--user", help="The account whose sign-in lock to clear."),
+    ] = None,
+    address: Annotated[
+        str | None,
+        typer.Option("--address", help="The client address whose sign-in lock to clear."),
+    ] = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Clear one account's or one client address's sign-in failures and lock."""
+    if (user is None) == (address is None):
+        usage_error("Name --user or --address, not both")
+    _call(ctx, "reset_sign_in_lock", {"user": user, "address": address}, as_json)
+
+
+mark(reset_sign_in_lock, "reset_sign_in_lock")
+
+
 @users.command("hub-admin")
 def set_hub_admin(
     ctx: typer.Context,

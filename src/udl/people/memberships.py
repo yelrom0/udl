@@ -17,7 +17,8 @@ from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
 from udl.hub.records import WorkspaceName
-from udl.people.records import Membership, Role, UserHandle
+from udl.people.access_changes import notify_access_changed
+from udl.people.records import Membership, Role, User, UserHandle
 
 LAST_OWNER = "A workspace must keep at least one owner"
 """What removing or demoting a workspace's only owner says."""
@@ -93,6 +94,7 @@ class Memberships:
             updated = await self._hub.upsert_record(existing.model_copy(update={"role": wanted}))
             if demoting:
                 await self._ensure_owner(workspace, existing)
+            await self._notify_user(user)
             return updated
 
     async def remove(self, user: UserHandle, workspace: WorkspaceName) -> bool:
@@ -110,7 +112,14 @@ class Memberships:
             removed = await self._hub.delete_record(Membership, existing.id)
             if removed and removing_owner:
                 await self._ensure_owner(workspace, existing)
+            if removed:
+                await self._notify_user(user)
             return removed
+
+    async def _notify_user(self, handle: UserHandle) -> None:
+        found = await self._hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
+        if found:
+            notify_access_changed(user_id=found[0].id)
 
     async def _owners(self, workspace: WorkspaceName) -> list[Membership]:
         return await self._hub.list_records(

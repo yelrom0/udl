@@ -31,6 +31,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.session import ServerSession
 from pydantic import BaseModel, SecretStr
 from starlette.requests import Request as StarletteRequest
+from starlette.types import Message
 
 # Local Imports
 from support.api import BASE_URL
@@ -285,6 +286,7 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("PATCH", "/hub/oauth/clients"): {"json": {"client_id": "x", "approved": True}},
     ("GET", "/hub/invites"): {"params": {"workspace": "default"}},
     ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
+    ("POST", "/hub/sign-in-locks/reset"): {"json": {"user": "alice"}},
     ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
     ("POST", "/hub/workspaces"): {"json": {"name": "x"}},
     ("POST", "/hub/workspaces/import"): {"json": {"file": "/work/x.sqlite", "name": "x"}},
@@ -577,6 +579,39 @@ async def test_an_agent_token_is_its_own_caller(
         assert harness is not None
 
 
+async def test_a_hub_without_an_api_key_accepts_an_agent_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(ROLE_OPERATIONS, AgentRole.IMPLEMENTER, frozenset({"get_status"}))
+    async with hub_client(tmp_path, api_key=None, orch=True) as (
+        client,
+        hub,
+        _harness,
+        _clock,
+        app,
+    ):
+        await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
+        services = app.state.workspace_services
+        assert services is not None
+        ws = await services.get("default")
+        agents = AgentRecords(AppRecords(ws.db))
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
+        )
+        agent_token = await issue_token(ws, "fake-a")
+        headers = {"Authorization": f"Bearer {agent_token}"}
+        who = await client.get("/_whoami", headers=headers)
+        assert who.status_code == 200, who.text
+        assert who.json()["kind"] == "agent"
+        assert who.json()["name"] == "fake-a"
+        assert (await client.get("/status", headers=headers)).status_code == 200
+        assert (await client.get("/status")).status_code == 401
+        assert (
+            await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
+        ).status_code == 200
+        assert (await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)).status_code == 401
+
+
 async def test_current_principal_is_not_left_over_from_the_request_before(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
         await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
@@ -698,7 +733,9 @@ async def test_a_hub_admin_read_token_is_refused_every_mcp_write_tool(
         headers = {"Authorization": f"Bearer {token}"}
         session = await mcp_session(client, headers)
         tools = [
-            op for op in [*app.state.service.operations, *hub_operations().values()] if op.hints.mcp
+            op
+            for op in [*app.state.service.operations, *hub_operations().values()]
+            if op.hints.mcp and not op.hints.browser_only
         ]
         assert len(tools) > 50
         for op in tools:
@@ -1737,7 +1774,9 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
                 assert op.hints.mcp, (caller, name)
                 assert await expected(op, principal) is False, (caller, name)
             for op in operations.values():
-                if not op.hints.mcp:
+                if op.hints.browser_only:
+                    assert server._tool_manager.get_tool(op.name) is None, op.name  # pyright: ignore[reportPrivateUsage]
+                if not op.hints.mcp or op.hints.browser_only:
                     continue
                 expected_answer = await expected(op, principal)
                 api_answer = await api_says(op, principal)
@@ -1877,3 +1916,49 @@ async def test_only_the_owner_and_a_hub_admin_may_switch_the_audit_log(
                 body = called.json()
                 assert body.get("error") or body.get("result", {}).get("isError"), (label, body)
         assert admin.id != plain.id
+
+
+async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read",))
+        started = asyncio.Event()
+        finished = asyncio.Event()
+        gone = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                started.set()
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                finished.set()
+
+        scope: dict[str, Any] = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/events/stream",
+            "raw_path": b"/events/stream",
+            "query_string": b"",
+            "headers": [
+                (b"host", b"127.0.0.1:8765"),
+                (b"authorization", f"Bearer {token}".encode()),
+            ],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 8765),
+        }
+        serving = asyncio.create_task(app(scope, receive, send))
+        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.sleep(0.05)
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await asyncio.wait_for(serving, 2)
+        gone.set()
+        assert finished.is_set()
