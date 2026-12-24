@@ -12,7 +12,6 @@ read refuses the call: it never falls back to more.
 # System Imports
 from collections.abc import Sequence
 from datetime import datetime
-from fnmatch import fnmatchcase
 from typing import Final
 
 # Local Imports
@@ -39,6 +38,7 @@ from udl.people.records import (
     Role,
     RoleBinding,
 )
+from udl.people.resources import HUB, intersect, overlaps
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 
@@ -56,8 +56,6 @@ __all__ = [
     "statements_for",
 ]
 
-_HUB: Final = "hub"
-
 
 def _allow(permissions: tuple[str, ...], resources: tuple[str, ...]) -> Statement:
     return Statement(effect="allow", permissions=permissions, resources=resources)
@@ -70,7 +68,7 @@ def _workspace_everything() -> Statement:
 
 def _everything() -> tuple[Statement, ...]:
     """The server's owner and a hub admin: every workspace and project, and the hub itself."""
-    return (_workspace_everything(), _allow((EVERY,), (_HUB,)))
+    return (_workspace_everything(), _allow((EVERY,), (HUB,)))
 
 
 def _without_hub(statements: Sequence[Statement]) -> tuple[Statement, ...]:
@@ -78,7 +76,7 @@ def _without_hub(statements: Sequence[Statement]) -> tuple[Statement, ...]:
     rights on the hub, whoever they are for."""
     kept: list[Statement] = []
     for statement in statements:
-        resources = tuple(resource for resource in statement.resources if resource != _HUB)
+        resources = tuple(resource for resource in statement.resources if resource != HUB)
         if resources == statement.resources:
             kept.append(statement)
         elif resources:
@@ -86,46 +84,17 @@ def _without_hub(statements: Sequence[Statement]) -> tuple[Statement, ...]:
     return tuple(kept)
 
 
-def _has_glob(pattern: str) -> bool:
-    return any(character in pattern for character in "*?[")
-
-
-def _intersect_resource(pattern: str, resource: str) -> str | None:
-    """A pattern that matches only where both `pattern` and `resource` match (None: nowhere)."""
-    if pattern == _HUB or resource == _HUB:
-        return _HUB if pattern == _HUB and resource == _HUB else None
-    if resource == WORKSPACE:
-        return pattern
-    if resource == EVERY:
-        return pattern
-    if pattern == EVERY:
-        return resource
-    if pattern == WORKSPACE:
-        return resource
-    if pattern == resource:
-        return pattern
-    pattern_glob = _has_glob(pattern)
-    resource_glob = _has_glob(resource)
-    if not pattern_glob and not resource_glob:
-        return None
-    if not pattern_glob:
-        return pattern if fnmatchcase(pattern, resource) else None
-    if not resource_glob:
-        return resource if fnmatchcase(resource, pattern) else None
-    return None
-
-
 def _restrict_statement(statement: Statement, resource: str) -> Statement | None:
     """`statement` limited to where `resource` also matches; None when nowhere.
 
     When the overlap of two globs cannot be named, an allow is dropped (safe) while a deny
     keeps the binding's resource: rather too wide than gone."""
-    if resource == WORKSPACE and all(pattern != _HUB for pattern in statement.resources):
+    if resource == WORKSPACE and all(pattern != HUB for pattern in statement.resources):
         return statement
     kept: list[str] = []
     for pattern in statement.resources:
-        intersected = _intersect_resource(pattern, resource)
-        if intersected is None and statement.effect == "deny":
+        intersected = intersect(pattern, resource)
+        if intersected is None and statement.effect == "deny" and overlaps(pattern, resource):
             intersected = resource
         if intersected is not None and intersected not in kept:
             kept.append(intersected)
@@ -315,8 +284,8 @@ def _areas_allowed(
         area
         for area in areas
         if (
-            evaluate(statements, f"{area}.{action}", _HUB).allowed
-            if area == _HUB
+            evaluate(statements, f"{area}.{action}", HUB).allowed
+            if area == HUB
             else allowed_anywhere(statements, f"{area}.{action}")
         )
     )
@@ -351,8 +320,11 @@ async def require_local_run(service: PermissionService) -> None:
         raise refusal
 
 
-async def require_permission(service: PermissionService, permission: str, resource: str) -> None:
-    """Refuse the current caller unless `statements_for` allows `permission` on `resource`."""
+async def require_permission(
+    service: PermissionService, permission: str, resource: str | Sequence[str]
+) -> None:
+    """Refuse the current caller unless `statements_for` allows `permission` on every resource
+    named (one resource, or several that must all be allowed)."""
     who = current_principal.get()
     if who is None or not needs_permission_check(who):
         return
@@ -363,7 +335,8 @@ async def require_permission(service: PermissionService, permission: str, resour
         db=service.db,
         registry=service.registry,
     )
-    if not evaluate(statements, permission, resource).allowed:
+    resources = (resource,) if isinstance(resource, str) else tuple(resource)
+    if not resources or not all(evaluate(statements, permission, one).allowed for one in resources):
         raise NotAllowed(
             f"{permission} is needed here",
             hint="Ask a workspace owner or admin for access.",
