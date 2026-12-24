@@ -290,6 +290,8 @@ class RecordQuery(BaseModel):
     """At most this many."""
     offset: NonNegativeInt = 0
     """Skip this many first."""
+    order_by: str | None = None
+    """An indexed field to list by, newest (largest) first, instead of created_at."""
 
     def page[T](self, items: list[T]) -> list[T]:
         """The page of `items` (already filtered and in order) that this query asks for."""
@@ -301,6 +303,18 @@ class RecordQuery(BaseModel):
         databases is asked for, to merge their answers)."""
         end = None if self.limit is None else self.offset + self.limit
         return self.model_copy(update={"offset": 0, "limit": end})
+
+    def order_field(self, kind: type[Record]) -> str | None:
+        """The indexed field to order by, or None for created_at; raises ValueError for a
+        field the kind is not looked up by."""
+        if self.order_by is None:
+            return None
+        if self.order_by not in kind.indexed:
+            raise ValueError(
+                f"{kind.kind} records are not looked up by {self.order_by!r} "
+                f"(only by {', '.join(kind.indexed) or 'their id'})"
+            )
+        return self.order_by
 
 
 def newest_first(record: Record) -> tuple[datetime, uuid.UUID]:

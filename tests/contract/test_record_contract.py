@@ -444,6 +444,23 @@ def test_before_refuses_an_indexed_field_that_is_not_a_datetime() -> None:
         DayNote.before({"day": datetime(2026, 1, 2, tzinfo=UTC)})
 
 
+async def test_records_are_listed_newest_by_an_indexed_field(db: DatabasePlugin) -> None:
+    records = await stored(
+        db,
+        note("inbox", "a", count=1),
+        note("inbox", "b", count=3),
+        note("inbox", "c", count=2),
+    )
+
+    listed = await db.list_records(Note, RecordQuery(order_by="count"))
+    latest = await db.list_records(Note, RecordQuery(order_by="count", limit=1))
+
+    assert [record.count for record in listed] == [3, 2, 1]
+    assert latest == [records[1]]
+    with pytest.raises(ValueError, match="not looked up"):
+        await db.list_records(Note, RecordQuery(order_by="body"))
+
+
 async def test_records_are_listed_a_page_at_a_time(db: DatabasePlugin) -> None:
     records = await stored(db, *(note(created_at=T0 - timedelta(seconds=n)) for n in range(5)))
 

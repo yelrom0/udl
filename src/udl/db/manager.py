@@ -307,9 +307,22 @@ class DBManager:
         self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(lambda db: db.list_records(kind, query))
+        field = query.order_field(kind)
         answers = await self._read(lambda db: db.list_records(kind, query.from_start()))
         records = _first_of_each(chain.from_iterable(answers), key=lambda record: record.id)
-        return query.page(sorted(records, key=newest_first, reverse=True))
+        if field is None:
+            ordered = sorted(records, key=newest_first, reverse=True)
+        else:
+            ordered = sorted(
+                records,
+                key=lambda record: (
+                    getattr(record, field) is not None,
+                    getattr(record, field),
+                    record.id,
+                ),
+                reverse=True,
+            )
+        return query.page(ordered)
 
     async def _on_primary[T](self, work: Callable[[DatabasePlugin], Awaitable[T]]) -> T:
         """`work` on the primary connection alone (a runtime's records are there)."""

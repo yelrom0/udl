@@ -77,8 +77,10 @@ class AuditLog:
 
     async def head(self) -> AuditEntry | None:
         """The newest entry of this log, or None before the first."""
-        entries = await self.entries()
-        return entries[-1] if entries else None
+        found = await self.db.list_records(
+            AuditEntry, RecordQuery(where={"log": self.log}, order_by="seq", limit=1)
+        )
+        return found[0] if found else None
 
     async def append(self, entry: AuditEntry) -> AuditEntry:
         """Store `entry` at the head of this log, with its sequence number, previous hash and

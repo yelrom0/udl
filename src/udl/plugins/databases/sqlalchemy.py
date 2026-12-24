@@ -922,7 +922,12 @@ class SQLAlchemyDatabase(DatabasePlugin):
         where = kind.where(query.where)
         before = kind.before(query.before)
         table = await self._records_of(kind)
-        statement = sa.select(table).order_by(table.c.created_at.desc(), table.c.id.desc())
+        field = query.order_field(kind)
+        if field is None:
+            ordering = [table.c.created_at.desc(), table.c.id.desc()]
+        else:
+            ordering = [sa.desc(table.c[field]).nulls_last(), table.c.id.desc()]
+        statement = sa.select(table).order_by(*ordering)
         for name, value in where.items():
             statement = statement.where(table.c[name] == _column_value(value))
         for name, value in before.items():

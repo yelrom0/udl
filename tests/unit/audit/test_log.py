@@ -168,3 +168,23 @@ async def test_sync_leaves_audit_entries_where_they_are() -> None:
         assert "audit_entry" not in result.records
         assert await target.list_records(AuditEntry, RecordQuery()) == []
         assert await source.list_records(AuditEntry, RecordQuery()) == [stored]
+
+
+async def test_an_append_loads_only_the_head(
+    plugin: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        await db.upsert_records([an_entry(seq=number) for number in range(1, 1001)])
+        calls: list[int] = []
+        original = db.list_records
+
+        async def counting(kind: type, query: RecordQuery) -> list:
+            found = await original(kind, query)
+            calls.append(len(found))
+            return found
+
+        monkeypatch.setattr(db, "list_records", counting)
+        await log.append(an_entry(action="next"))
+
+        assert calls and max(calls) == 1

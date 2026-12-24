@@ -587,11 +587,9 @@ class MongoDBPlugin(DatabasePlugin):
         if made:
             found["created_at"] = made
         collection = await self._records_of(kind)
-        cursor = (
-            collection.find(found)
-            .sort([("created_at", _DESCENDING), ("_id", _DESCENDING)])
-            .skip(query.offset)
-        )
+        field = query.order_field(kind)
+        order = [("created_at", _DESCENDING)] if field is None else [(field, _DESCENDING)]
+        cursor = collection.find(found).sort([*order, ("_id", _DESCENDING)]).skip(query.offset)
         if query.limit is not None:
             cursor = cursor.limit(query.limit)
         with self._errors():
