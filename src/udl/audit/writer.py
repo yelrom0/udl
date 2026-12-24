@@ -3,7 +3,7 @@
 # System Imports
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 # Package Imports
@@ -30,7 +30,7 @@ class AuditState:
     """What a service or the hub remembers when its audit log cannot be written."""
 
     blocked: str | None = None
-    pending: AuditEntry | None = None
+    pending: list[AuditEntry] = field(default_factory=list[AuditEntry])
 
 
 def _principal_label(who: Principal | None) -> str:
@@ -69,11 +69,12 @@ async def check_audit(
     """Refuse a change while the log cannot be written; retry the pending entry first."""
     if state.blocked is None or read_only:
         return
+    log_instance = AuditLog(db, log_name)
     try:
-        if state.pending is not None:
-            await AuditLog(db, log_name).append(state.pending)
+        while state.pending:
+            await log_instance.append(state.pending[0])
+            state.pending.pop(0)
         state.blocked = None
-        state.pending = None
     except Exception as audit_error:
         raise DatabaseError(
             f"{label} audit log cannot be written, so changes are refused: {audit_error}",
@@ -145,12 +146,19 @@ async def audit_call(
     for attempt in range(2):
         try:
             await AuditLog(db, log_name).append(entry)
-            state.blocked = None
-            state.pending = None
+            if not state.pending:
+                state.blocked = None
             return
         except Exception as audit_error:  # noqa: BLE001 - (the call result stands)
             if attempt == 0:
                 continue
-            log.error("Could not write the audit entry for %s: %s", op.name, audit_error)
+            log.error(
+                "Could not write the audit entry for %s by %s at %s (%s): %s",
+                op.name,
+                entry.actor,
+                entry.at.isoformat(),
+                entry.outcome.value,
+                audit_error,
+            )
             state.blocked = str(audit_error)
-            state.pending = entry
+            state.pending.append(entry)

@@ -398,6 +398,11 @@ class UDLService:
         standalone, or `hub`."""
         return self.workspace_id or self.workspace or "hub"
 
+    @property
+    def audit_state(self) -> AuditState:
+        """What this service remembers while its audit log cannot be written."""
+        return self._audit_state
+
     def use_workspace_lock(self, workspace: str) -> None:
         """Hold this workspace's own instance lock (a service a hub made for it)."""
         self._lock.release()

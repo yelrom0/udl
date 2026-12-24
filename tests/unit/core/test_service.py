@@ -1688,6 +1688,110 @@ async def test_a_read_is_recorded_only_when_asked(make: Make, tmp_path: Path) ->
     assert [entry.action for entry in await AuditLog(reading.db, "hub").entries()] == ["get_config"]
 
 
+async def test_two_failed_audit_writes_are_kept_in_order(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.writer import audit_call
+
+    service = await make()
+    original = AuditLog.append
+
+    async def fail(self: AuditLog, entry: object) -> object:
+        raise DatabaseError("audit storage is down")
+
+    monkeypatch.setattr(AuditLog, "append", fail)
+    state = service.audit_state
+    changing = [op for op in service.operations if not op.hints.read_only]
+    first, second = changing[0], changing[1]
+    await asyncio.gather(
+        audit_call(
+            state=state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            clock=service.clock,
+            op=first,
+            who=None,
+            request=None,
+            result=None,
+            error=None,
+        ),
+        audit_call(
+            state=state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            clock=service.clock,
+            op=second,
+            who=None,
+            request=None,
+            result=None,
+            error=None,
+        ),
+    )
+
+    assert [entry.action for entry in state.pending] == [first.name, second.name]
+    assert state.blocked is not None
+
+    monkeypatch.setattr(AuditLog, "append", original)
+    await service.call("download", DownloadRequest(urls=[A]))
+    entries = await AuditLog(service.db, "hub").entries()
+    assert [entry.action for entry in entries] == [first.name, second.name, first.name]
+    assert state.pending == []
+    assert state.blocked is None
+
+
+async def test_a_successful_read_keeps_an_unwritten_change(
+    make: Make, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make(settings(tmp_path, audit={"reads": True}))
+    original = AuditLog.append
+
+    async def fail(self: AuditLog, entry: object) -> object:
+        raise DatabaseError("audit storage is down")
+
+    monkeypatch.setattr(AuditLog, "append", fail)
+    await service.call("download", DownloadRequest(urls=[A]))
+    assert [entry.action for entry in service.audit_state.pending] == ["download"]
+    assert service.audit_state.blocked is not None
+
+    monkeypatch.setattr(AuditLog, "append", original)
+    await service.call("get_config", GetConfigRequest())
+
+    assert [entry.action for entry in service.audit_state.pending] == ["download"]
+    assert service.audit_state.blocked is not None
+    await service.call("download", DownloadRequest(urls=[B]))
+    entries = await AuditLog(service.db, "hub").entries()
+    assert [entry.action for entry in entries] == ["get_config", "download", "download"]
+    assert service.audit_state.pending == []
+    assert service.audit_state.blocked is None
+
+
+async def test_a_failed_audit_write_names_the_actor_action_time_and_outcome(
+    make: Make, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make()
+    original = AuditLog.append
+
+    async def fail(self: AuditLog, entry: object) -> object:
+        raise DatabaseError("audit storage is down")
+
+    monkeypatch.setattr(AuditLog, "append", fail)
+    with caplog.at_level("ERROR", logger="udl.audit.writer"):
+        await service.call("download", DownloadRequest(urls=[A]))
+    monkeypatch.setattr(AuditLog, "append", original)
+    message = caplog.text
+    assert "download" in message
+    assert "system:udl" in message
+    assert "2026" in message or "T" in message
+    assert "ok" in message
+
+
 async def test_an_unwritten_entry_refuses_changes_until_the_log_can_be_written(
     make: Make, monkeypatch: pytest.MonkeyPatch
 ) -> None:
