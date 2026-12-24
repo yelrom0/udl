@@ -61,8 +61,8 @@ describe("OpenTasks", () => {
 		const live = task({ since: new Date(now - 4 * 60_000).toISOString() });
 		render(<OpenTasks label="Open tasks" tasks={[live]} />);
 		expect(screen.getByText("local tests, 4 min")).toBeTruthy();
-		expect(screen.getByRole("link", { name: "job output" }).getAttribute("href")).toContain(
-			"job-1",
+		expect(screen.getByRole("link", { name: "job output" }).getAttribute("href")).toBe(
+			"/ui/p/orch/tasks/57.3#tests",
 		);
 		expect(screen.getByRole("link", { name: "pull" }).getAttribute("href")).toBe(
 			"https://github.com/yelrom0/udl/pull/9",

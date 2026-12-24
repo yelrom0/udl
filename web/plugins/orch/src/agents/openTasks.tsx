@@ -49,9 +49,9 @@ export function waitWords(task: OpenTask, now: number): string {
 	}
 }
 
-/** The link to a gate job's output (63.5). */
-export function gateHref(job: string): string {
-	return `/ui/p/orch/gates/${encodeURIComponent(job)}`;
+/** Where a gate job's output is read: its task's Tests section (63.5). */
+export function gateHref(taskKey: string): string {
+	return `/ui/p/orch/tasks/${encodeURIComponent(taskKey)}#tests`;
 }
 
 /** One open task's line: its key, what it waits for in words, and its job and pull (63.5). */
@@ -70,7 +70,7 @@ export function OpenTaskLine({ task, now }: { readonly task: OpenTask; readonly 
 				<span className="opacity-60">{`stacked on ${task.stacked_on}`}</span>
 			)}
 			{task.job !== null && (
-				<a className="link link-hover" href={gateHref(task.job)}>
+				<a className="link link-hover" href={gateHref(task.key)}>
 					job output
 				</a>
 			)}

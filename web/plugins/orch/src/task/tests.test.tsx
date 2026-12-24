@@ -179,6 +179,20 @@ describe("TestsHere", () => {
 		expect(fake.calls.length).toBe(0);
 	});
 
+	it("uses the project's only repo for a task without one of its own", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_gates" || name === "orch_list_tests") {
+				return { items: [] };
+			}
+			if (name === "orch_get_project") {
+				return { repos: [{ name: "udl", checks: { e2e: ["make"] } }] };
+			}
+			return {};
+		});
+		render(<TestsHere ctx={fake.ctx} project="udl" repo="" task="1" />);
+		await waitFor(() => expect(screen.getByRole("button", { name: "Run the gate" })).toBeTruthy());
+	});
+
 	it("names every job state in words", () => {
 		expect(stateWords("waiting")).toBe("Waiting its turn");
 		expect(stateWords("running")).toBe("Running");
