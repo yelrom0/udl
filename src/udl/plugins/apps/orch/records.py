@@ -64,8 +64,9 @@ from udl.errors import (
     InUse,
     NotAllowed,
 )
+from udl.people.access_changes import notify_access_changed
 from udl.people.records import ProjectRole, UserHandle
-from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.base import AppRecords, watch_records
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import (
     AgentRole,
@@ -200,6 +201,14 @@ class ProjectMember(Record):
     @classmethod
     def example(cls) -> Self:
         return cls(project="udl", user="alice", role=ProjectRole.CONTRIBUTOR)
+
+
+def _project_member_changed(record: ProjectMember) -> None:
+    """Tell waiting streams when a project member's role changes or the member is removed."""
+    notify_access_changed(handle=record.user)
+
+
+watch_records(ProjectMember, _project_member_changed)
 
 
 class Repo(Record):
@@ -2465,6 +2474,7 @@ class AgentTokenRecords:
         digest = hash_token(token)
         for old in await self.for_agent(agent):
             await self._records.delete(AgentToken, old.id)
+            notify_access_changed(credential=str(old.id))
         return await self._records.save(AgentToken(agent=agent, hash=digest, created_at=utcnow()))
 
     async def for_agent(self, agent: str) -> list[AgentToken]:
@@ -2488,6 +2498,7 @@ class AgentTokenRecords:
         found = await self.for_agent(agent)
         for token in found:
             await self._records.delete(AgentToken, token.id)
+            notify_access_changed(credential=str(token.id))
         return bool(found)
 
 
@@ -2550,6 +2561,7 @@ class ChatTokenRecords:
         working at once)."""
         for old in await self.for_chat(chat.id):
             await self._records.delete(ChatToken, old.id)
+            notify_access_changed(credential=str(old.id))
         return await self._records.save(
             ChatToken(chat=chat.id, owner=chat.owner, hash=hash_token(token), created_at=utcnow())
         )
@@ -2568,6 +2580,7 @@ class ChatTokenRecords:
         found = await self.for_chat(chat)
         for token in found:
             await self._records.delete(ChatToken, token.id)
+            notify_access_changed(credential=str(token.id))
         return bool(found)
 
 
@@ -2612,9 +2625,14 @@ class SessionRecords:
         return waiting[0] if waiting else None
 
     async def of_task(self, agent: str, task: str, project: str) -> AgentSession | None:
-        """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3)."""
+        """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3).
+        A session recorded before projects were kept (empty `project`) belongs to any."""
         for one in await self.sessions(agent):
-            if one.task == task and one.project == project and one.state is not SessionState.ENDED:
+            if (
+                one.task == task
+                and one.project in ("", project)
+                and one.state is not SessionState.ENDED
+            ):
                 return one
         return None
 

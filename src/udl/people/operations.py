@@ -13,13 +13,21 @@ from typing import Final
 from uuid import UUID
 
 # Package Imports
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 # Local Imports
+from udl.auth.addresses import locked_address
 from udl.core.operations import ui_field
 from udl.hub.records import WorkspaceName
 from udl.people.principals import PrincipalKind
-from udl.people.records import OAuthClientSource, Role, TokenScope, UserHandle, UserStatus
+from udl.people.records import (
+    AccessNoticeKind,
+    OAuthClientSource,
+    Role,
+    TokenScope,
+    UserHandle,
+    UserStatus,
+)
 
 _CONFIG: Final = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
@@ -215,6 +223,58 @@ class SignInResetLink(_Frozen):
     expires_at: AwareDatetime = Field(description="When the link stops working.")
 
 
+class ListSignInLocksRequest(_Frozen):
+    """The sign-in locks held now."""
+
+
+class LockedAccount(_Frozen):
+    """An account whose sign-in is locked now."""
+
+    user: UserHandle = Field(description="The account's handle.")
+    until: AwareDatetime = Field(description="When its lock ends.")
+
+
+class LockedAddress(_Frozen):
+    """A client address whose sign-in is locked now."""
+
+    address: str = Field(description="The address, as the lockout counts it.")
+    until: AwareDatetime = Field(description="When its lock ends.")
+
+
+class SignInLocks(_Frozen):
+    """The accounts and addresses whose sign-in is locked now."""
+
+    accounts: list[LockedAccount] = Field(description="Locked accounts, by handle.")
+    addresses: list[LockedAddress] = Field(description="Locked client addresses.")
+
+
+class ResetSignInLockRequest(_Frozen):
+    """Clear one account's or one address's sign-in failures and lock."""
+
+    user: UserHandle | None = Field(
+        default=None,
+        description="The account to clear.",
+        json_schema_extra=ui_field(label="User", placeholder="alice"),
+    )
+    address: str | None = Field(
+        default=None,
+        description="The client address to clear.",
+        json_schema_extra=ui_field(label="Address", placeholder="203.0.113.1"),
+    )
+
+    @field_validator("address")
+    @classmethod
+    def _address(cls, value: str | None) -> str | None:
+        return None if value is None else locked_address(value)
+
+
+class SignInLockCleared(_Frozen):
+    """Which account or address was cleared."""
+
+    user: UserHandle | None = Field(default=None, description="The account cleared, if one was.")
+    address: str | None = Field(default=None, description="The address cleared, if one was.")
+
+
 class SetMembershipRequest(_Frozen):
     """Give a user a role in a workspace."""
 
@@ -317,6 +377,39 @@ class SessionRevoked(_Frozen):
     """Whether a session was ended."""
 
     revoked: bool = Field(description="True when the session existed and was ended.")
+
+
+class ListAccessNoticesRequest(_Frozen):
+    """The caller's own access notices."""
+
+
+class AccessNoticeSummary(_Frozen):
+    """One change somebody else made to the caller's access."""
+
+    id: UUID = Field(description="The notice's id.")
+    what: AccessNoticeKind = Field(description="What changed.")
+    workspace: str | None = Field(default=None, description="The workspace, when it was one.")
+    by: str = Field(description="Who made the change.")
+    at: AwareDatetime = Field(description="When the change was made.")
+    seen: bool = Field(default=False, description="Whether the caller has seen it.")
+
+
+class AccessNoticeList(_Frozen):
+    """The caller's access notices and how many are unseen."""
+
+    notices: list[AccessNoticeSummary] = Field(description="The notices, newest first.")
+    unseen: int = Field(description="How many notices have not been seen yet.")
+
+
+class MarkAccessNoticesSeenRequest(_Frozen):
+    """Mark all of the caller's access notices as seen."""
+
+
+class AccessNoticesSeen(_Frozen):
+    """How many access notices were marked seen."""
+
+    marked: int = Field(description="How many notices were marked seen.")
+    unseen: int = Field(default=0, description="How many are still unseen.")
 
 
 class ListTokensRequest(_Frozen):

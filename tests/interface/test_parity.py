@@ -125,7 +125,11 @@ MATRIX: dict[str, tuple[str | tuple[str, ...], str]] = {
     "enable_user": ("users enable", "POST /hub/users/{user}/enable"),
     "set_hub_admin": ("users hub-admin", "PUT /hub/users/{user}/hub-admin"),
     "reset_sign_in": ("users reset-sign-in", "POST /hub/users/{user}/reset-sign-in"),
+    "list_sign_in_locks": ("users locks", "GET /hub/sign-in-locks"),
+    "reset_sign_in_lock": ("users unlock", "POST /hub/sign-in-locks/reset"),
     "list_my_sessions": ("sessions", "GET /hub/sessions"),
+    "list_access_notices": ("notices", "GET /hub/notices"),
+    "mark_access_notices_seen": ("notices seen", "POST /hub/notices/seen"),
     "revoke_session": ("sessions revoke", "DELETE /hub/sessions/{session_id}"),
     "list_tokens": ("tokens", "GET /hub/tokens"),
     "create_token": ("tokens create", "POST /hub/tokens"),
@@ -264,5 +268,7 @@ async def test_every_operation_has_its_mcp_tool() -> None:
 
     hub_server = create_server(no_service, hub_operations=lambda: None)
     assert {tool.name for tool in await hub_server.list_tools()} == {
-        op.name for op in [*operations().values(), *hub_operations().values()] if op.hints.mcp
+        op.name
+        for op in [*operations().values(), *hub_operations().values()]
+        if op.hints.mcp and not op.hints.browser_only
     }

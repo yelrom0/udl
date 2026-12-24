@@ -51,6 +51,7 @@ class ErrorCode(StrEnum):
     LOGIN_BY_HAND = "login_by_hand"
     REQUEST_TOO_LARGE = "request_too_large"
     SERVER_BUSY = "server_busy"
+    CONFIRMATION_REQUIRED = "confirmation_required"
 
 
 class ErrorInfo(BaseModel):
@@ -250,6 +251,12 @@ class DoesNotExist(UDLError):
     """What was asked for (a download job, a site) does not exist."""
 
     code = ErrorCode.DOES_NOT_EXIST
+
+
+class ConfirmationRequired(UDLError):
+    """The signed-in person must confirm it is them before this change."""
+
+    code = ErrorCode.CONFIRMATION_REQUIRED
 
 
 class NotAllowed(UDLError):

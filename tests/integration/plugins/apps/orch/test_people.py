@@ -836,3 +836,39 @@ async def test_the_inbox_asks_whether_an_assignee_is_active_once_per_handle(
     assert isinstance(found, Inbox)
     assert [one.key for one in found.actions] == ["A-1", "A-2"]
     assert calls == ["ghost"]
+
+
+async def test_a_hub_without_an_api_key_issues_an_agent_token_through_the_operation(
+    tmp_path: Path,
+) -> None:
+    registry = orch_registry()
+    config = hub_settings()
+    async with (
+        hub_manager(config, registry) as hub,
+        UDLService(
+            settings(tmp_path, hub=config, api=APISettings()),
+            registry=registry,
+            workspace="acme",
+            hub_db=hub,
+        ) as service,
+    ):
+        await add_user(hub, "alice", role=Role.ADMIN)
+        await AgentRecords(AppRecords(service.db)).save_agent(
+            Agent(name="doer", title="Doer", runner="fake", owner="alice")
+        )
+        alice = current_principal.set(
+            Principal(kind=PrincipalKind.USER, name="alice", role="admin", workspace="acme")
+        )
+        try:
+            issued = await service.call("orch_issue_token", {"agent": "doer"})
+        finally:
+            current_principal.reset(alice)
+        assert isinstance(issued, IssueTokenResponse)
+        assert issued.agent == "doer"
+        assert issued.token.startswith("udl_agent_")
+        found = await tokens_for(service).principal_for(issued.token)
+        assert found is not None
+        assert found.kind is PrincipalKind.AGENT
+        assert found.name == "doer"
+        assert found.on_behalf_of is not None
+        assert found.on_behalf_of.name == "alice"
