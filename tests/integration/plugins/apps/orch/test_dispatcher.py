@@ -737,7 +737,8 @@ async def test_a_task_waiting_on_tests_is_skipped_for_the_next_queued(
     await WaitRecords(records).opening(first.id, "tests", at=datetime.now(UTC))
     await scripted(service, "F-1.2")
     await ran(service, clock=FakeClock())
-    assert PROMPTS and "F-1.2" in PROMPTS[0]
+    assert PROMPTS
+    assert "F-1.2" in PROMPTS[0]
 
 
 async def test_a_standing_clock_does_not_spin_when_every_open_task_waits(
@@ -1782,7 +1783,7 @@ async def test_a_session_whose_pull_is_only_waiting_holds_no_turn(service: UDLSe
     assert prompts == 1, "the first turn, and then no turn while the checks run"
     session = await session_of(service)
     assert session is not None
-    assert session.state is SessionState.IDLE
+    assert session.state is SessionState.WAITING
     # (27.10: how long it waited on the checks is a `Wait`, not the agent's work — one record,
     # not one a tick, and it is still open.)
     task = (await tasks_of(service))["F-1.1"]

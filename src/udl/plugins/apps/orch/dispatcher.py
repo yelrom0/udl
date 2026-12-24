@@ -1740,9 +1740,16 @@ class Dispatcher:
         task: stored.Task,
         kind: WaitKind,
     ) -> stored.AgentSession:
-        """Open `task`'s wait of `kind` (63.3); the open wait record is what holds it."""
+        """Set `session` waiting and open `task`'s wait of `kind` (63.3): the wait record holds
+        the task, and the session is set aside until another task or news takes it up."""
         await stored.WaitRecords(self._records).opening(task.id, kind, at=self._clock.now())
-        return session
+        if session.state is SessionState.ENDED:
+            return session
+        sessions = stored.SessionRecords(self._records)
+        fresh = await sessions.session(session.id) or session
+        if fresh.state is SessionState.WAITING:
+            return fresh
+        return await sessions.save_session(fresh.model_copy(update={"state": SessionState.WAITING}))
 
     async def _beside(self, agent: stored.Agent, task: stored.Task) -> str:
         """What a first prompt says of the agent's other open tasks (63.3)."""
