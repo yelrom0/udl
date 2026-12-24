@@ -190,6 +190,7 @@ class McpAccessStream:
             fresh = await self.recheck(self.watcher)
             if not isinstance(fresh, Principal):
                 if self.method == "GET":
+                    await self._end_access(fresh, now=False)
                     raise _McpAccessEnded(fresh)
                 await self._end_access(fresh, now=False)
                 return
@@ -236,8 +237,9 @@ class McpAccessStream:
                 if other_done:
                     try:
                         await app_task
-                    except _McpAccessEnded as error:
-                        await self._end_access(error.args[0], now=True)
+                    except* _McpAccessEnded as ended:
+                        first = ended.exceptions[0]
+                        await self._end_access(first.args[0], now=True)
                     if self.ended and not self.finished:
                         await self._finish_end()
                     return
