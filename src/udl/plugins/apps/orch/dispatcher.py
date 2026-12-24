@@ -384,9 +384,9 @@ async def choose_model(
     return models.choose(shape, outages, allowances, now)
 
 
-async def _by_key(tasks: stored.TaskRecords, task: stored.Task) -> dict[str, stored.Task]:
-    """Every task of `task`'s project, by key (for the stack chain)."""
-    return {one.key: one for one in await tasks.tasks(task.project)}
+async def _by_key(tasks: stored.TaskRecords, project: str) -> dict[str, stored.Task]:
+    """Every task of `project`, by key (for the stack chain)."""
+    return {one.key: one for one in await tasks.tasks(project)}
 
 
 class Dispatcher:
@@ -1231,6 +1231,7 @@ class Dispatcher:
             entries, by_key = await self._open_entries(agent, projects)
         queued: list[choosing.QueuedTask] = []
         for project in projects:
+            every = await _by_key(tasks, project)
             for one in await queues.queue_of(tasks, project=project, agent=agent.name):
                 if one.task_kind in ("review", "merge"):
                     continue
@@ -1239,7 +1240,7 @@ class Dispatcher:
                         project=one.project,
                         key=one.key,
                         position=one.position,
-                        allowed=await self._allowed(tasks, one),
+                        allowed=await self._allowed(tasks, one, every),
                     )
                 )
                 by_key.setdefault((one.project, one.key), one)
@@ -1254,15 +1255,21 @@ class Dispatcher:
             return list(agent.projects)
         return [one.name for one in await stored.ProjectRecords(self._records).projects()]
 
-    async def _allowed(self, tasks: stored.TaskRecords, task: stored.Task) -> bool:
+    async def _allowed(
+        self,
+        tasks: stored.TaskRecords,
+        task: stored.Task,
+        by_key: dict[str, stored.Task] | None = None,
+    ) -> bool:
         """Whether `task` may start: every need is done, merged or cancelled, or with the
         project's stack switch on, exactly one unmerged need is ready or only waiting."""
         for key in task.needs:
             if await tasks.task(task.project, key) is None:
                 return False
-        if not stack.unfinished_needs(task, await _by_key(tasks, task)):
+        every = by_key if by_key is not None else await _by_key(tasks, task.project)
+        if not stack.unfinished_needs(task, every):
             return True
-        return await self._stack_below(task, tasks) is not None
+        return await self._stack_below(task, tasks, by_key=every) is not None
 
     async def _stackable(self, below: stored.Task) -> bool:
         """Whether `below` may have a task started on its branch: it has a pull, its gate
@@ -1283,20 +1290,24 @@ class Dispatcher:
         return await self._waiting_of(below, session) in ("tests", "limit", "ci", "bot")
 
     async def _stack_below(
-        self, task: stored.Task, tasks: stored.TaskRecords
+        self,
+        task: stored.Task,
+        tasks: stored.TaskRecords,
+        *,
+        by_key: dict[str, stored.Task] | None = None,
     ) -> stored.Task | None:
         """The one unmerged need `task` may start on, or None."""
         project = await stored.ProjectRecords(self._records).project(task.project)
         if project is None or not project.stack:
             return None
-        by_key = await _by_key(tasks, task)
-        unfinished = stack.unfinished_needs(task, by_key)
+        every = by_key if by_key is not None else await _by_key(tasks, task.project)
+        unfinished = stack.unfinished_needs(task, every)
         if len(unfinished) != 1:
             return None
         below = unfinished[0]
         if not below.branch or not await self._stackable(below):
             return None
-        return stack.stack_below(task, by_key, stack=True, stackable={below.key})
+        return stack.stack_below(task, every, stack=True, stackable={below.key})
 
     async def _started(self, agent: stored.Agent, task: stored.Task) -> stored.Task:
         """`task` with its worktree made, and moved to `in_progress` if it was only queued."""
@@ -1328,7 +1339,8 @@ class Dispatcher:
         updates: dict[str, object] = {"branch": found.branch, "worktree": found.path}
         if below is not None:
             made = await shell.run(
-                ["git", "-C", found.path, "rev-parse", "HEAD"], within=space.GIT_QUIET
+                ["git", "-C", found.path, "merge-base", "HEAD", f"origin/{below.branch}"],
+                within=space.GIT_QUIET,
             )
             updates["stacked_on"] = below.key
             updates["base_sha"] = made.stdout.strip()

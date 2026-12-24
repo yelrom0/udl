@@ -399,6 +399,41 @@ describe("a plugin's generated page", () => {
 		expect(screen.getByText("second")).toBeDefined();
 	});
 
+	it("draws the stack switch of a project's form and sends it", async () => {
+		const fake = draw(
+			plugin({
+				operations: [
+					operation("orch_set_project", {
+						title: "Set project",
+						hints: { ...HINTS, read_only: false },
+						ui: { ...UI, view: "form" },
+						request_schema: {
+							type: "object",
+							title: "Request",
+							properties: {
+								name: { type: "string", title: "Name" },
+								stack: {
+									anyOf: [{ type: "boolean" }, { type: "null" }],
+									title: "Stack",
+									"x-udl-ui": { label: "Stack tasks" },
+								},
+							},
+							required: ["name"],
+						},
+					}),
+				],
+			}),
+		);
+		fake.handle("orch_set_project", () => ({ ok: true }));
+
+		fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "udl" } });
+		fireEvent.click(screen.getByLabelText("Stack tasks"));
+		fireEvent.click(screen.getByRole("button", { name: "Run" }));
+
+		await waitFor(() => expect(fake.calls).toHaveLength(1));
+		expect(fake.calls[0]?.body).toEqual({ name: "udl", stack: true });
+	});
+
 	it("asks before a destructive operation, and runs it only when told to", async () => {
 		const fake = draw(
 			plugin({

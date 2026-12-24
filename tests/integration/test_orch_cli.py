@@ -23,7 +23,7 @@ from udl.config import Settings
 from udl.core.service import UDLService
 from udl.interfaces.cli.app import app
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.records import StateChange, TaskRecords
+from udl.plugins.apps.orch.records import ProjectRecords, StateChange, TaskRecords
 from udl.plugins.registry import PluginRegistry
 
 PULL = "https://github.com/yelrom0/udl/pull/57"
@@ -50,6 +50,36 @@ def config(tmp_path: Path) -> Path:
         )
     )
     return path
+
+
+async def test_the_cli_turns_a_projects_stack_switch_on(tmp_path: Path) -> None:
+    """(63.4: `udl orch projects set --name udl --stack` sets the project's stack switch.)"""
+    settings = Settings.load(config(tmp_path))
+    plugins = PluginRegistry.discover(builtin_only=True)
+    async with UDLService(settings, registry=plugins) as service:
+        await service.call("orch_set_project", {"name": "udl", "title": "udl"})
+        runner = CliRunner(env={"COLUMNS": "200"})
+        result = await asyncio.to_thread(
+            runner.invoke,
+            app,
+            [
+                "--config",
+                str(config(tmp_path)),
+                "orch",
+                "projects",
+                "set",
+                "--name",
+                "udl",
+                "--title",
+                "udl",
+                "--stack",
+                "--json",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        project = await ProjectRecords(AppRecords(service.db)).project("udl")
+        assert project is not None
+        assert project.stack is True
 
 
 async def test_the_cli_keeps_a_repos_named_checks(tmp_path: Path) -> None:
