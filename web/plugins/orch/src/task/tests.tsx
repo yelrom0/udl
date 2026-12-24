@@ -164,9 +164,7 @@ export function TestsHere({
 		}
 		const items = Array.isArray(foundObject.items) ? foundObject.items : [];
 		setTests(items.map(testOf));
-		setRepos(
-			checksOf(info).filter((one) => repo !== "" && one.name === repo),
-		);
+		setRepos(checksOf(info).filter((one) => repo !== "" && one.name === repo));
 	}, [ctx, task, project, repo]);
 	useEffect(() => {
 		let stopped = false;
