@@ -275,6 +275,60 @@ async def test_ending_a_test_that_ignores_sigterm_does_not_block_the_loop(
             await process.wait()
 
 
+async def test_end_found_removes_each_reader_once_its_process_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(reaper, "FOUND_KILL_AFTER", 0.5)
+    script = "sleep 60 & sh -c \"trap '' TERM; exec sleep 60\" & wait"
+    process = await asyncio.create_subprocess_exec("sh", "-c", script, cwd=tmp_path)
+    try:
+        pids: list[int] = []
+        for _ in range(50):
+            pids = reaper.descendants(process.pid, Path("/proc"))
+            if len(pids) >= 3:
+                break
+            await asyncio.sleep(0.05)
+        assert len(pids) >= 3
+        record = FoundTest(
+            host="local",
+            agent="deepseek-b",
+            project="udl",
+            task="63.8",
+            name="unit",
+            command=" ".join(["sh", "-c", script]),
+            argv=["sh", "-c", script],
+            first_seen=datetime.now(UTC),
+            pids=pids,
+            starts=[reaper.start_ticks(pid, Path("/proc")) or 0 for pid in pids],
+            worktree=str(tmp_path),
+            unit=_current_unit(),
+            uid=os.getuid(),
+        )
+        loop = asyncio.get_running_loop()
+        counts: dict[int, int] = {}
+        original = loop.add_reader
+
+        def counting(fd: int, callback: object, *args: object) -> None:
+            assert callable(callback)
+
+            def wrapped(*a: object) -> None:
+                counts[fd] = counts.get(fd, 0) + 1
+                callback(*a)
+
+            original(fd, wrapped, *args)
+
+        monkeypatch.setattr(loop, "add_reader", counting)
+        assert await reaper.end_found(record)
+        await asyncio.wait_for(process.wait(), timeout=5)
+        assert len(counts) == 2
+        assert sum(counts.values()) == 2
+        assert all(count == 1 for count in counts.values())
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
 def test_found_unit_is_never_empty_and_left_counts_from_first_seen_gone(tmp_path: Path) -> None:
     assert not reaper.segment_in_unit("0::/user.slice/udl-session-a-1.service\n", "")
     now = datetime.now(UTC)

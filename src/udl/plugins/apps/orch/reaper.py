@@ -829,6 +829,7 @@ async def end_found(found: FoundTestRecord) -> bool:
             future: asyncio.Future[None] = loop.create_future()
 
             def _ready(_fd: int = fd, _future: asyncio.Future[None] = future) -> None:
+                loop.remove_reader(_fd)
                 if not _future.done():
                     _future.set_result(None)
 
