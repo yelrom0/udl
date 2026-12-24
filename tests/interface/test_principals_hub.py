@@ -577,6 +577,39 @@ async def test_an_agent_token_is_its_own_caller(
         assert harness is not None
 
 
+async def test_a_hub_without_an_api_key_accepts_an_agent_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(ROLE_OPERATIONS, AgentRole.IMPLEMENTER, frozenset({"get_status"}))
+    async with hub_client(tmp_path, api_key=None, orch=True) as (
+        client,
+        hub,
+        _harness,
+        _clock,
+        app,
+    ):
+        await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
+        services = app.state.workspace_services
+        assert services is not None
+        ws = await services.get("default")
+        agents = AgentRecords(AppRecords(ws.db))
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
+        )
+        agent_token = await issue_token(ws, "fake-a")
+        headers = {"Authorization": f"Bearer {agent_token}"}
+        who = await client.get("/_whoami", headers=headers)
+        assert who.status_code == 200, who.text
+        assert who.json()["kind"] == "agent"
+        assert who.json()["name"] == "fake-a"
+        assert (await client.get("/status", headers=headers)).status_code == 200
+        assert (await client.get("/status")).status_code == 401
+        assert (
+            await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
+        ).status_code == 200
+        assert (await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)).status_code == 401
+
+
 async def test_current_principal_is_not_left_over_from_the_request_before(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
         await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
