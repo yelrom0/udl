@@ -26,12 +26,13 @@ from starlette.types import Message
 # Local Imports
 from support.api import BASE_URL
 from support.clock import FakeClock
-from support.interfaces import Harness
+from support.engine import script
+from support.interfaces import SLOW, A, Harness
 from udl.automations.bus import NewEvent
 from udl.config import APISettings, DBConnectionConfig, DBSettings, WebSettings
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.hub.config import HubSettings
+from udl.hub.config import HubSettings, WorkspaceSettings
 from udl.hub.operations import HubOperations
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
@@ -577,13 +578,32 @@ _ACCESS_WAY_KINDS: Final = (
 # Named like access records but not credentials or memberships: an agent's run and its log.
 _ACCESS_KINDS: Final = (*_ACCESS_WAY_KINDS, "AgentSession", "SessionEvent")
 _RECORD_CALLS: Final = {"delete_record", "delete", "swap_record", "swap", "upsert_record", "save"}
-# Places that remove an already-expired record, so no live access ends there.
-_EXPIRY_SWEEPS: Final = {
-    ("people/sessions.py", "check_and_slide"),
-    ("people/sessions.py", "_check_after_lost_swap"),
-    ("people/sessions.py", "_sweep"),
-    ("interfaces/web/sessions.py", "check"),
-    ("interfaces/web/sessions.py", "_sweep_sessions"),
+# Functions that name an access record and call one of the six but do not end access.
+_NO_SIGNAL_NEEDED: Final[dict[tuple[str, str], str]] = {
+    ("auth/passkeys.py", "remove"): "removes a second factor, not a live session",
+    ("hub/operations.py", "invite_user"): "a new invitation is made",
+    ("people/memberships.py", "_ensure_owner"): "a new owner membership is made",
+    ("people/oauth_server.py", "sweep_unused_clients"): "expired already",
+    ("people/oauth_server.py", "_evict_registered"): "unused already",
+    ("people/oauth_server.py", "_new_grant"): "a new grant is made",
+    ("people/oauth_server.py", "refresh_grant"): "signals through _delete_grant",
+    ("people/oauth_server.py", "_note_grant_used"): "only last used",
+    ("people/sessions.py", "sign_in"): "a new session is made",
+    ("people/sessions.py", "check_and_slide"): "expired already",
+    ("people/sessions.py", "_check_after_lost_swap"): "expired already",
+    ("people/sessions.py", "_sweep"): "expired already",
+    ("people/tokens.py", "issue"): "a new token is made",
+    ("people/tokens.py", "use"): "only last used",
+    ("plugins/apps/orch/name_rewrite.py", "rewrite"): "renames a handle, keeps access",
+    (
+        "plugins/apps/orch/plugin.py",
+        "person_removed",
+    ): "removes project members in bulk; each delete signals",
+    ("plugins/apps/orch/records.py", "touch"): "only last used",
+    ("interfaces/web/people.py", "create_invited_account"): "a new account is made",
+    ("interfaces/web/sessions.py", "sign_in"): "a new session is made",
+    ("interfaces/web/sessions.py", "check"): "expired already",
+    ("interfaces/web/sessions.py", "_sweep_sessions"): "expired already",
 }
 
 
@@ -599,20 +619,37 @@ def test_every_access_record_change_is_in_a_function_that_signals() -> None:
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            if (relative, node.name) in _EXPIRY_SWEEPS:
+            if (relative, node.name) in _NO_SIGNAL_NEEDED:
                 continue
-            body = ast.get_source_segment(text, node) or ""
-            for inner in ast.walk(node):
-                if not (isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute)):
-                    continue
-                if inner.func.attr not in _RECORD_CALLS or not inner.args:
-                    continue
-                first = inner.args[0]
-                if not (isinstance(first, ast.Name) and first.id in _ACCESS_WAY_KINDS):
-                    continue
-                if "notify_access_changed" in body or "_notify_user" in body:
-                    continue
-                missing.append((relative, node.name, first.id))
+            named = any(
+                isinstance(inner, ast.Name) and inner.id in _ACCESS_WAY_KINDS
+                for inner in ast.walk(node)
+            )
+            if not named:
+                continue
+            calls = [
+                inner.func.attr
+                for inner in ast.walk(node)
+                if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute)
+            ]
+            if not any(name in _RECORD_CALLS for name in calls):
+                continue
+            signals = any(
+                isinstance(inner, ast.Call)
+                and (
+                    (
+                        isinstance(inner.func, ast.Attribute)
+                        and inner.func.attr in ("notify_access_changed", "_notify_user")
+                    )
+                    or (
+                        isinstance(inner.func, ast.Name)
+                        and inner.func.id == "notify_access_changed"
+                    )
+                )
+                for inner in ast.walk(node)
+            )
+            if not signals:
+                missing.append((relative, node.name, "record call without signal"))
     assert missing == []
 
 
@@ -626,3 +663,46 @@ def test_every_record_kind_named_like_access_is_in_the_access_kinds() -> None:
         if any(word in name.lower() for word in ("token", "session", "grant", "member"))
     }
     assert access <= set(_ACCESS_KINDS), access - set(_ACCESS_KINDS)
+
+
+async def test_an_open_download_stream_ends_at_once_when_its_token_is_revoked(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock()
+    hub_config = hub_settings(tmp_path).model_copy(
+        update={"workspaces": {"default": WorkspaceSettings(local=True)}}
+    )
+    harness = Harness(
+        tmp_path,
+        clock=clock,
+        api=APISettings(api_key=SecretStr(KEY), allowed_output_roots=[tmp_path]),
+        hub=hub_config,
+        web=WebSettings(enabled=True),
+        probe_order=["http"],
+        tools={"http": {**script({A: SLOW}), "chunk_size": 20}},
+    )
+    harness.registry.register(DATABASES, SQLitePlugin)
+    app = create_app(harness.settings, make_service=harness.service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
+    ):
+        hub = app.state.workspace_services.hub
+        await hub.upsert_record(Workspace(name="default"))
+        user = await add_user(hub, "alice", role=Role.ADMIN)
+        await hub.upsert_record(user.model_copy(update={"hub_admin": True}))
+        token = await token_for(hub, "alice", scopes=("read", "write", "admin"))
+        posted = await client.post(
+            "/downloads", json={"urls": [A]}, headers={"Authorization": f"Bearer {token}"}
+        )
+        assert posted.status_code == 202, posted.text
+        [job] = posted.json()["jobs"]
+        task, stream = await open_stream(app, f"/downloads/{job['id']}/events", token)
+        await wait_for_text(stream, "queued")
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await end_stream(task, stream)
+        later = await client.get(f"/downloads/{job['id']}", headers={"X-API-Key": KEY})
+        assert later.status_code == 200
+        assert later.json()["status"] != "cancelled"
