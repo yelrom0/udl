@@ -57,6 +57,7 @@ from udl.errors import (
 from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
+from udl.people.groups import Groups
 from udl.people.leaving import forget_workspace
 from udl.people.lockout import Lockout
 from udl.people.memberships import Memberships
@@ -118,6 +119,7 @@ from udl.people.records import (
     INVITE_LIFETIME,
     RESET_LIFETIME,
     AccessToken,
+    Group,
     Invite,
     Membership,
     OAuthClient,
@@ -277,6 +279,10 @@ def browser_hint(settings: Settings, name: str) -> str:
         where = f"{base}/ui/p/{page}/" if base else f"/ui/p/{page}/"
         return f"Open {where} in a browser and sign in to do this."
     return "Sign in to the hub in a browser to do this."
+
+
+async def _no_agents(_: str) -> bool:
+    return False
 
 
 class HubOperations:
@@ -449,9 +455,24 @@ class HubOperations:
         return Memberships(self.services.hub, on_removed=self._forget_person)
 
     async def _forget_person(self, user: UserHandle, workspace: WorkspaceName) -> None:
+        await self._remove_person_from_groups(workspace, user)
         await self.services.forget_person(workspace, user)
-        service = await self.services.get(workspace)
-        await service.groups().remove_member_everywhere(f"user:{user}")
+
+    async def _remove_person_from_groups(self, workspace: str, user: str) -> None:
+        """Take `user` out of the workspace's groups in the hub's database, without starting
+        the workspace's service (it may be suspended or unable to start)."""
+
+        async def changed(group: Group, added: list[str], removed: list[str]) -> None:
+            await self.services.publish_group_changed(workspace, group.name, added, removed)
+
+        groups = Groups(
+            self.services.hub,
+            hub=True,
+            workspace=workspace,
+            agent_exists=_no_agents,
+            on_changed=changed,
+        )
+        await groups.remove_member_everywhere(f"user:{user}")
 
     async def _user(self, handle: str) -> User:
         found = await self.hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
