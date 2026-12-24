@@ -684,7 +684,7 @@ def test_has_fails_loudly_when_grep_fails(tmp_path: Path) -> None:
 
 def test_no_script_grep_takes_a_variable_pattern_without_a_separator() -> None:
     pattern = re.compile(r"""\bgrep\s+(?:-[A-Za-z]+\s+)*"\$""")
-    offenders = []
+    offenders: list[str] = []
     for script in sorted((ROOT / "scripts").glob("*.sh")):
         for number, line in enumerate(script.read_text().splitlines(), 1):
             if pattern.search(line) and " -- " not in line:
