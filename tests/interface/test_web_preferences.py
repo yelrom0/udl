@@ -290,6 +290,116 @@ async def test_a_read_token_cannot_reach_preferences(tmp_path: Path) -> None:
     assert delete.status_code == 403
 
 
+async def test_a_token_reaches_mcp_at_the_hub_and_a_workspace_but_not_preferences(
+    tmp_path: Path,
+) -> None:
+    mcp_headers = {"Accept": "application/json, text/event-stream"}
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }
+    async with hub_client(tmp_path) as (client, _app, hub, _harness):
+        token = (await AccessTokens(hub).issue("alice", "test", scopes=("read",))).token
+        headers = {"Authorization": f"Bearer {token}", **mcp_headers}
+        for path in ("/mcp", "/w/default/mcp"):
+            init = await client.post(path, json=initialize, headers=headers)
+            assert init.status_code == 200, (path, init.text)
+        prefs = await client.get(
+            "/session/preferences", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert prefs.status_code == 403
+
+
+async def test_every_plain_route_without_a_token_declaration_is_named(tmp_path: Path) -> None:
+    from fastapi.routing import APIRoute
+    from starlette.routing import Route
+
+    async with hub_client(tmp_path) as (_client, app, _hub, _harness):
+        plain: set[str] = set()
+        for route in app.router.routes:
+            inner = getattr(route, "original_router", None)
+            routes = inner.routes if inner is not None else [route]
+            for one in routes:
+                if not isinstance(one, Route) or isinstance(one, APIRoute):
+                    continue
+                if getattr(one, "operation_id", None) or getattr(one, "allows_tokens", False):
+                    continue
+                for method in getattr(one, "methods", None) or {"GET"}:
+                    if method not in ("HEAD", "OPTIONS"):
+                        plain.add(f"{method} {one.path}")
+        assert plain == {
+            "DELETE /auth/account/oauth/grants/{grant_id}",
+            "DELETE /auth/account/passkeys/{credential_id}",
+            "DELETE /auth/account/sessions/{session_id}",
+            "DELETE /auth/account/tokens/{token_id}",
+            "DELETE /session",
+            "DELETE /session/preferences/{key}",
+            "GET /",
+            "GET /.well-known/oauth-authorization-server",
+            "GET /.well-known/oauth-protected-resource",
+            "GET /.well-known/oauth-protected-resource/{rest:path}",
+            "GET /accounts/callback",
+            "GET /api-docs/{path:path}",
+            "GET /auth/account",
+            "GET /auth/account/oauth/grants",
+            "GET /auth/account/passkeys",
+            "GET /auth/account/sessions",
+            "GET /auth/account/tokens",
+            "GET /auth/methods",
+            "GET /auth/oauth/device",
+            "GET /auth/oauth/requests/{request_id}",
+            "GET /docs",
+            "GET /healthz",
+            "GET /oauth/authorize",
+            "GET /openapi.json",
+            "GET /readyz",
+            "GET /redoc",
+            "GET /session/preferences",
+            "GET /ui/assets/{path:path}",
+            "GET /ui/generated.json",
+            "GET /ui/plugins.json",
+            "GET /ui/plugins/{name}/{path:path}",
+            "GET /ui/{path:path}",
+            "PATCH /auth/account/passkeys/{credential_id}",
+            "POST /auth/account/confirm",
+            "POST /auth/account/confirm/options",
+            "POST /auth/account/password",
+            "POST /auth/account/sessions/sign-out-others",
+            "POST /auth/account/tokens",
+            "POST /auth/account/totp/confirm",
+            "POST /auth/account/totp/setup",
+            "POST /auth/invite/accept",
+            "POST /auth/invite/lookup",
+            "POST /auth/invite/passkey/options",
+            "POST /auth/invite/passkey/verify",
+            "POST /auth/invite/password/options",
+            "POST /auth/oauth/device",
+            "POST /auth/oauth/requests/{request_id}",
+            "POST /auth/passkeys/register/options",
+            "POST /auth/passkeys/register/verify",
+            "POST /auth/passkeys/sign-in/options",
+            "POST /auth/passkeys/sign-in/verify",
+            "POST /auth/reset/lookup",
+            "POST /auth/reset/passkey/options",
+            "POST /auth/reset/passkey/verify",
+            "POST /auth/reset/password/accept",
+            "POST /auth/reset/password/options",
+            "POST /auth/sign-in",
+            "POST /oauth/device_authorization",
+            "POST /oauth/register",
+            "POST /oauth/revoke",
+            "POST /oauth/token",
+            "POST /session",
+            "PUT /session/preferences/{key}",
+        }
+
+
 def test_a_route_with_an_endpoint_and_no_route_refuses_a_token() -> None:
     assert (
         _token_route_allowed(Request({"type": "http", "method": "GET", "path": "/", "headers": []}))
