@@ -67,6 +67,13 @@ def test_redirect_uri_rules_allow_https_and_loopback_http_only() -> None:
         assert redirect_uri_problem(bad) is not None, bad
 
 
+def test_redirect_uri_has_a_2048_character_limit() -> None:
+    base = "https://example.com/"
+    at_limit = base + "a" * (2048 - len(base))
+    assert redirect_uri_problem(at_limit) is None
+    assert redirect_uri_problem(at_limit + "a") is not None
+
+
 def test_redirect_matches_is_exact_for_https_and_hosts() -> None:
     assert redirect_matches("https://example.com/cb", "https://example.com/cb")
     assert not redirect_matches("https://example.com/cb", "https://example.com:8443/cb")

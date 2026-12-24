@@ -11,7 +11,7 @@ import re
 import secrets
 import socket
 import ssl
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Protocol, TypeGuard
@@ -22,6 +22,7 @@ import httpcore
 from httpcore import SOCKET_OPTION, AnyIOBackend, AsyncNetworkStream
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
+from udl.auth.addresses import address_key
 from udl.clock import Clock, SystemClock
 from udl.config import Settings
 from udl.db.manager import DBManager
@@ -59,6 +60,9 @@ DOCUMENT_FETCH_WINDOW: Final = timedelta(minutes=1)
 DOCUMENT_CONCURRENCY: Final = 5
 FETCH_TIMEOUT: Final = 5.0
 REQUEST_CAPACITY: Final = 1024
+REGISTERED_MAX: Final = 1000
+REGISTERED_LOW_WATER: Final = 900
+REDIRECT_URI_MAX: Final = 2048
 PER_ADDRESS_REQUESTS: Final = 20
 CLIENT_SWEEP: Final = timedelta(hours=24)
 SWEEP_INTERVAL: Final = timedelta(hours=1)
@@ -73,21 +77,10 @@ RELAY_ANYCAST: Final = ipaddress.ip_network("192.88.99.0/24")
 _WORKSPACE_PATH = re.compile(r"^/w/([^/]+)/mcp$")
 
 
-def _address_key(address: str) -> str:
-    """The address a rate limit counts: an IPv6 address by its /64, everything else itself."""
-    try:
-        parsed = ipaddress.ip_address(address)
-    except ValueError:
-        return address
-    if isinstance(parsed, ipaddress.IPv6Address):
-        if parsed.ipv4_mapped is not None:
-            return str(parsed.ipv4_mapped)
-        return str(ipaddress.ip_network((parsed, 64), strict=False))
-    return str(parsed)
-
-
 def _oldest_of_busiest[Item](
     entries: Sequence[tuple[str, Item, datetime]],
+    *,
+    protected: Callable[[Item], bool] | None = None,
 ) -> Item | None:
     """The oldest item in the address group holding the most items (ties: the older group)."""
     groups: dict[str, list[tuple[datetime, Item]]] = {}
@@ -95,11 +88,15 @@ def _oldest_of_busiest[Item](
         groups.setdefault(key, []).append((oldest, item))
     if not groups:
         return None
-    busiest = min(
+    ordered = sorted(
         groups,
         key=lambda key: (-len(groups[key]), min(at for at, _item in groups[key])),
     )
-    return min(groups[busiest], key=lambda pair: pair[0])[1]
+    for key in ordered:
+        candidates = [pair for pair in groups[key] if protected is None or not protected(pair[1])]
+        if candidates:
+            return min(candidates, key=lambda pair: pair[0])[1]
+    return None
 
 
 class OAuthError(Exception):
@@ -404,6 +401,8 @@ def redirect_uri_problem(value: object) -> str | None:
     plain HTTP on a loopback host, with a host, no fragment, and no embedded credentials."""
     if not isinstance(value, str) or not value:
         return "A redirect address must be a non-empty string"
+    if len(value) > REDIRECT_URI_MAX:
+        return "A redirect address must be at most 2048 characters"
     try:
         parts = urlsplit(value)
         _ = parts.port
@@ -476,6 +475,8 @@ class OAuthServer:
         self._document_in_flight = 0
         self._last_sweep: datetime | None = None
         self._registration = settings.hub.oauth.registration
+        self._register_lock = asyncio.Lock()
+        self._client_addresses: dict[str, str] = {}
 
     def forget_workspace(self, workspace: str) -> None:
         """Drop this server's in-memory requests, codes and approved devices for `workspace`."""
@@ -726,10 +727,13 @@ class OAuthServer:
                 and last <= cutoff
                 and await self._hub.delete_record(OAuthClient, client.id)
             ):
+                self._client_addresses.pop(client.client_id, None)
                 removed += 1
         return removed
 
-    async def register_client(self, body: Mapping[str, object]) -> dict[str, object]:
+    async def register_client(
+        self, body: Mapping[str, object], *, address: str
+    ) -> dict[str, object]:
         if self._registration is OAuthRegistration.CLOSED:
             raise OAuthError("invalid_client_metadata", "Registration is closed", 403)
         raw_uris = _string_list(body.get("redirect_uris"))
@@ -765,29 +769,76 @@ class OAuthServer:
             raise OAuthError(
                 "invalid_client_metadata", "client_name must be 1 to 80 printable characters"
             )
-        now = self._now()
-        if self._last_sweep is None or now - self._last_sweep >= SWEEP_INTERVAL:
-            self._last_sweep = now
-            await self.sweep_unused_clients()
-        client_id = f"udl_oc_{secrets.token_urlsafe(24)}"
-        client = OAuthClient(
-            client_id=client_id,
-            name=name,
-            redirect_uris=redirect_uris,
-            source=OAuthClientSource.REGISTERED,
-            approved=self._registration is OAuthRegistration.OPEN,
-            last_used_at=self._now(),
+        async with self._register_lock:
+            now = self._now()
+            if self._last_sweep is None or now - self._last_sweep >= SWEEP_INTERVAL:
+                self._last_sweep = now
+                await self.sweep_unused_clients()
+            client_id = f"udl_oc_{secrets.token_urlsafe(24)}"
+            client = OAuthClient(
+                client_id=client_id,
+                name=name,
+                redirect_uris=redirect_uris,
+                source=OAuthClientSource.REGISTERED,
+                approved=self._registration is OAuthRegistration.OPEN,
+                last_used_at=self._now(),
+            )
+            await self._hub.upsert_record(client)
+            self._client_addresses[client_id] = address
+            await self._evict_registered(keep=client_id)
+            return {
+                "client_id": client_id,
+                "client_name": name,
+                "redirect_uris": redirect_uris,
+                "token_endpoint_auth_method": PUBLIC_AUTH_METHOD,
+                "grant_types": grant_types,
+                "response_types": response_types,
+                "client_id_issued_at": int(self._now().timestamp()),
+            }
+
+    async def _evict_registered(self, *, keep: str | None = None) -> None:
+        """Keep at most `REGISTERED_MAX` registered clients without a grant (32.21)."""
+        over = await self._hub.list_records(
+            OAuthClient,
+            RecordQuery(
+                where={"source": OAuthClientSource.REGISTERED},
+                offset=REGISTERED_MAX,
+                limit=1,
+            ),
         )
-        await self._hub.upsert_record(client)
-        return {
-            "client_id": client_id,
-            "client_name": name,
-            "redirect_uris": redirect_uris,
-            "token_endpoint_auth_method": PUBLIC_AUTH_METHOD,
-            "grant_types": grant_types,
-            "response_types": response_types,
-            "client_id_issued_at": int(self._now().timestamp()),
-        }
+        if not over:
+            return
+        now = self._now()
+        granted: set[str] = set()
+        for grant in await self._hub.list_records(OAuthGrant, RecordQuery()):
+            if grant.refresh_expires_at > now:
+                granted.add(grant.client_id)
+        found = await self._hub.list_records(
+            OAuthClient, RecordQuery(where={"source": OAuthClientSource.REGISTERED})
+        )
+        evictable: list[OAuthClient] = [one for one in found if one.client_id not in granted]
+        if len(evictable) <= REGISTERED_MAX:
+            return
+        while len(evictable) > REGISTERED_LOW_WATER:
+            busy = {one.client_id for one in self._requests.values()}
+            busy.update(one.client_id for one in self._codes.values())
+            busy.update(one.client_id for one in self._devices.values())
+            victim = _oldest_of_busiest(
+                [
+                    (
+                        self._client_addresses.get(one.client_id, ""),
+                        one,
+                        one.last_used_at or one.created_at,
+                    )
+                    for one in evictable
+                ],
+                protected=lambda one, busy=busy: one.client_id == keep or one.client_id in busy,
+            )
+            if victim is None:
+                return
+            await self._hub.delete_record(OAuthClient, victim.id)
+            self._client_addresses.pop(victim.client_id, None)
+            evictable = [one for one in evictable if one.id != victim.id]
 
     # -- authorization code flow --------------------------------------------------------------
 
@@ -826,7 +877,7 @@ class OAuthServer:
         own = [
             one
             for one in self._requests.values()
-            if _address_key(one.address) == _address_key(address) and not one.answered
+            if address_key(one.address) == address_key(address) and not one.answered
         ]
         if len(own) >= PER_ADDRESS_REQUESTS:
             oldest = min(own, key=lambda one: one.expires_at)
@@ -834,7 +885,7 @@ class OAuthServer:
         if len(self._requests) >= REQUEST_CAPACITY:
             victim = _oldest_of_busiest(
                 [
-                    (_address_key(one.address), one.id, one.expires_at)
+                    (address_key(one.address), one.id, one.expires_at)
                     for one in self._requests.values()
                 ]
             )
@@ -1410,7 +1461,7 @@ class OAuthServer:
         own = [
             one
             for one in self._devices.values()
-            if _address_key(one.address) == _address_key(address)
+            if address_key(one.address) == address_key(address)
         ]
         if len(own) >= PER_ADDRESS_REQUESTS:
             oldest = min(own, key=lambda one: one.expires_at)
@@ -1419,7 +1470,7 @@ class OAuthServer:
         if len(self._devices) >= REQUEST_CAPACITY:
             victim = _oldest_of_busiest(
                 [
-                    (_address_key(one.address), one.device_hash, one.expires_at)
+                    (address_key(one.address), one.device_hash, one.expires_at)
                     for one in self._devices.values()
                 ]
             )

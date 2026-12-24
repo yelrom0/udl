@@ -39,6 +39,7 @@ from udl.people.records import (
     AccessToken,
     Membership,
     OAuthClient,
+    OAuthClientSource,
     OAuthGrant,
     Role,
     User,
@@ -2643,3 +2644,119 @@ async def test_auth_methods_says_whether_oauth_is_on(tmp_path: Path) -> None:
         answer = await client.get("/auth/methods")
         assert answer.status_code == 200
         assert answer.json() == {"people": True, "oauth": True}
+
+
+async def test_a_redirect_uri_has_a_length_limit_at_registration(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, _app):
+        base = "https://example.com/"
+        at_limit = base + "a" * (2048 - len(base))
+        ok = await client.post(
+            "/oauth/register",
+            json={"client_name": "ok", "redirect_uris": [at_limit]},
+        )
+        assert ok.status_code == 201, ok.text
+        too_long = await client.post(
+            "/oauth/register",
+            json={"client_name": "long", "redirect_uris": [at_limit + "a"]},
+        )
+        assert too_long.status_code == 400, too_long.text
+
+
+async def test_registered_clients_are_capped_and_evict_the_busiest_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (_client, clock, app):
+        hub = _hub(app)
+        server = app.state.oauth_server
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 3)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 2)
+
+        async def register(address: str) -> str:
+            answer = await server.register_client(
+                {"client_name": "x", "redirect_uris": ["https://example.com/cb"]},
+                address=address,
+            )
+            return str(answer["client_id"])
+
+        quiet = await register("198.51.100.1")
+        await clock.advance(timedelta(seconds=1))
+        busy = []
+        for _ in range(3):
+            busy.append(await register("203.0.113.1"))
+            await clock.advance(timedelta(seconds=1))
+        found = [
+            one
+            for one in await hub.list_records(OAuthClient, RecordQuery())
+            if one.source is OAuthClientSource.REGISTERED
+        ]
+        ids = {one.client_id for one in found}
+        assert len(ids) == 2
+        assert quiet in ids
+        assert busy[-1] in ids
+        assert busy[0] not in ids
+
+
+async def test_concurrent_registrations_do_not_pass_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (_client, _clock, app):
+        hub = _hub(app)
+        server = app.state.oauth_server
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 2)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 1)
+
+        async def register() -> None:
+            await server.register_client(
+                {"client_name": "x", "redirect_uris": ["https://example.com/cb"]},
+                address="203.0.113.1",
+            )
+
+        await asyncio.gather(*(register() for _ in range(6)))
+        found = [
+            one
+            for one in await hub.list_records(OAuthClient, RecordQuery())
+            if one.source is OAuthClientSource.REGISTERED
+        ]
+        assert len(found) <= 2
+
+
+async def test_granted_clients_do_not_count_toward_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (_client, clock, app):
+        hub = _hub(app)
+        server = app.state.oauth_server
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 10)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 5)
+
+        async def register(address: str) -> str:
+            answer = await server.register_client(
+                {"client_name": "x", "redirect_uris": ["https://example.com/cb"]},
+                address=address,
+            )
+            return str(answer["client_id"])
+
+        granted = [await register(f"198.51.100.{index}") for index in range(1, 5)]
+        for client_id in granted:
+            example = OAuthGrant.example()
+            await hub.upsert_record(
+                example.model_copy(
+                    update={
+                        "client_id": client_id,
+                        "family_hash": secrets.token_hex(32),
+                        "access_hash": secrets.token_hex(32),
+                        "refresh_hash": secrets.token_hex(32),
+                        "access_expires_at": clock.now() + timedelta(hours=1),
+                        "refresh_expires_at": clock.now() + timedelta(hours=1),
+                    }
+                )
+            )
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 2)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 1)
+        fresh = await register("203.0.113.1")
+        found = [
+            one
+            for one in await hub.list_records(OAuthClient, RecordQuery())
+            if one.source is OAuthClientSource.REGISTERED
+        ]
+        assert {one.client_id for one in found} == {*granted, fresh}

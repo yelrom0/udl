@@ -9,10 +9,10 @@ live in this process's memory: a restart clears them, and separate processes do 
 """
 
 # System Imports
-import ipaddress
 from datetime import datetime
 
 # Local Imports
+from udl.auth.addresses import address_key
 from udl.clock import Clock
 from udl.config import AuthSettings
 
@@ -30,13 +30,7 @@ class Lockout:
     @staticmethod
     def _client_key(client: str) -> str:
         """A client address as counted: an IPv6 address is counted by its /64."""
-        try:
-            address = ipaddress.ip_address(client)
-        except ValueError:
-            return client
-        if address.version == 6:
-            return str(ipaddress.IPv6Network((address, 64), strict=False))
-        return str(address)
+        return address_key(client)
 
     def _keys(self, user: str, client: str) -> tuple[tuple[str, str], tuple[str, str]]:
         return (("user", user), ("client", self._client_key(client)))
