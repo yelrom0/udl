@@ -28,6 +28,7 @@ from pydantic import BaseModel, JsonValue
 
 # Local Imports
 from udl.audit.models import AuditEntryView, GetAuditEntryRequest
+from udl.audit.operations import StreamAuditRequest
 from udl.audit.writer import AuditState, audit_call, audit_enabled, check_audit, sync_audit_config
 from udl.automations.apps import AppSupervisor
 from udl.automations.bus import EventBus, NewEvent
@@ -530,6 +531,32 @@ class UDLService:
             keys_db=self.db,
         )
         return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
+
+    async def audit_stream(self, opened: bool, request: StreamAuditRequest) -> None:
+        """Write the entry for a stream opening or closing, when the audit log is on."""
+        from udl.audit.operations import STREAM_CLOSED, STREAM_OPENED
+        from udl.audit.writer import audit_call, audit_enabled
+
+        state = self._audit_state
+        audit = self.settings.audit
+        if not await audit_enabled(state, audit):
+            return
+        await audit_call(
+            state=state,
+            db=self.db,
+            log_name=self.audit_log,
+            audit=audit,
+            enabled=True,
+            clock=self.clock,
+            op=STREAM_OPENED if opened else STREAM_CLOSED,
+            who=current_principal.get(),
+            request=request,
+            result=None,
+            error=None,
+            workspace=self.workspace or "default",
+            key_store=self.audit_key_store or self.secrets,
+            hub_key=await self._audit_hub_key(),
+        )
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
         from udl.audit.contents import entry_view

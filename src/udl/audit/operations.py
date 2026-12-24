@@ -1,5 +1,7 @@
 """The audit log's two operations, shared by a hub and a single udl."""
 
+from pydantic import BaseModel
+
 from udl.audit.models import (
     AuditEntryView,
     GetAuditEntryRequest,
@@ -66,3 +68,48 @@ def audit_operations(
             ),
         ),
     )
+
+
+class StreamAuditRequest(BaseModel):
+    """A stream's own entry: what opened or closed, and what went out."""
+
+    stream: str
+    permission: str
+    items: int = 0
+    digest: str = ""
+
+
+class StreamAuditResponse(BaseModel):
+    """The stream entry was written."""
+
+    ok: bool = True
+
+
+async def _record_stream(_service: object, _request: StreamAuditRequest) -> StreamAuditResponse:
+    """A stream's own audit entry."""
+    return StreamAuditResponse()
+
+
+STREAM_OPENED = Operation(
+    name="stream.opened",
+    title="A stream opened",
+    request=StreamAuditRequest,
+    response=StreamAuditResponse,
+    summary="A stream opened",
+    description="A server-sent-events stream opened.",
+    method=_record_stream,
+    hints=OperationHints(read_only=True, sensitive=True, mcp=False),
+)
+
+STREAM_CLOSED = Operation(
+    name="stream.closed",
+    title="A stream closed",
+    request=StreamAuditRequest,
+    response=StreamAuditResponse,
+    summary="A stream closed",
+    description=(
+        "A server-sent-events stream closed, with how many items went out and their digest."
+    ),
+    method=_record_stream,
+    hints=OperationHints(read_only=True, sensitive=True, mcp=False),
+)

@@ -455,6 +455,7 @@ async def test_a_stream_writes_one_entry_when_it_opens_and_one_when_it_closes(
 ) -> None:
     from collections.abc import AsyncGenerator
     from types import SimpleNamespace
+    from typing import Any
 
     from fastapi.sse import ServerSentEvent
 
@@ -473,7 +474,7 @@ async def test_a_stream_writes_one_entry_when_it_opens_and_one_when_it_closes(
 
     monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
     monkeypatch.setattr(streams, "require_permission", require)
-    request = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+    request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
 
     async def source() -> AsyncGenerator[ServerSentEvent]:
         yield ServerSentEvent(event="event", data="one")

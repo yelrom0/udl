@@ -11,13 +11,19 @@ stream stops.
 # System Imports
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator, Awaitable, Callable
+import hashlib
+import logging
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from typing import TypeIs
 
 # Package Imports
 from fastapi import Request
+from pydantic import BaseModel, JsonValue
 
 # Local Imports
+from udl.audit.jcs import jcs
 from udl.core.contracts import PermissionService
+from udl.core.service import UDLService
 from udl.errors import UDLError
 from udl.interfaces.api.deps import ServiceDep
 from udl.people.grants import require_permission
@@ -25,6 +31,65 @@ from udl.people.policy import WORKSPACE
 
 STREAM_RECHECK_SECONDS = 60.0
 """How often an open stream asks for its permission again."""
+
+log = logging.getLogger(__name__)
+
+
+def _is_list(value: object) -> TypeIs[list[object]]:
+    return isinstance(value, list)
+
+
+def _is_tuple(value: object) -> TypeIs[tuple[object, ...]]:
+    return isinstance(value, tuple)
+
+
+def _is_dict(value: object) -> TypeIs[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+def _jsonable(value: object) -> JsonValue:
+    if isinstance(value, BaseModel):
+        return _jsonable(value.model_dump(mode="json"))
+    if isinstance(value, float):
+        return str(value)
+    if isinstance(value, (str, bool, int)) or value is None:
+        return value
+    if _is_list(value) or _is_tuple(value):
+        return [_jsonable(one) for one in value]
+    if _is_dict(value):
+        return {str(key): _jsonable(one) for key, one in value.items()}
+    return str(value)
+
+
+def stream_digest(items: Sequence[object]) -> str:
+    """The SHA-256 of every item a stream sent, in order."""
+    hasher = hashlib.sha256()
+    for item in items:
+        hasher.update(jcs(_jsonable(item)))
+    return hasher.hexdigest()
+
+
+def _stream_name(request: Request, permission: str) -> str:
+    url: object = getattr(request, "url", None)
+    path: object = getattr(url, "path", None)
+    return path if isinstance(path, str) else permission
+
+
+async def _audit_stream(
+    service: PermissionService,
+    opened: bool,
+    name: str,
+    permission: str,
+    *,
+    items: int = 0,
+    digest: str = "",
+) -> None:
+    from udl.audit.operations import StreamAuditRequest
+
+    if not isinstance(service, UDLService):
+        return
+    request = StreamAuditRequest(stream=name, permission=permission, items=items, digest=digest)
+    await service.audit_stream(opened, request)
 
 
 type ResourceFor = Callable[[Request, PermissionService], Awaitable[str]]
@@ -78,6 +143,10 @@ async def guarded_stream[T](
 ) -> AsyncGenerator[T]:
     """Yield from `source`, re-asking the stream's permission at least once a minute."""
     iterator = source
+    name = _stream_name(request, permission)
+    await _audit_stream(service, True, name, permission)
+    count = 0
+    digest = hashlib.sha256()
 
     async def next_item() -> T:
         return await anext(iterator)
@@ -111,6 +180,8 @@ async def guarded_stream[T](
                 item = next_task.result()
             except StopAsyncIteration:
                 return
+            count += 1
+            digest.update(jcs(_jsonable(item)))
             yield item
             next_task = asyncio.create_task(next_item())
     finally:
@@ -120,3 +191,9 @@ async def guarded_stream[T](
                 await next_task
         with contextlib.suppress(Exception):
             await iterator.aclose()
+        try:
+            await _audit_stream(
+                service, False, name, permission, items=count, digest=digest.hexdigest()
+            )
+        except Exception as error:  # noqa: BLE001 - a close entry failure must not break closing
+            log.warning("Could not write the audit entry for closing %s: %s", name, error)
