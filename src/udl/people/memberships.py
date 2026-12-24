@@ -130,11 +130,11 @@ class Memberships:
             removing_owner = existing.role is Role.OWNER
             if removing_owner:
                 await self._keep_owner(workspace)
+            await self._on_removed(user, workspace)
             removed = await self._hub.delete_record(Membership, existing.id)
             if not removed:
                 return False
             await self._drop_person_access(user, workspace)
-            await self._on_removed(user, workspace)
             if removing_owner:
                 await self._ensure_owner(workspace, existing)
             return True
