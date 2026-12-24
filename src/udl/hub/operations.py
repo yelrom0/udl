@@ -51,7 +51,6 @@ from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
     ConfigError,
-    DatabaseError,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
@@ -403,66 +402,25 @@ class HubOperations:
             )
 
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
-        from udl.audit.writer import audit_enabled
+        from udl.audit.switch import audit_status
 
-        configured = self.settings.audit.enabled
-        enabled = (
-            configured
-            if configured is not None
-            else await audit_enabled(self.services.audit_state, self.settings.audit)
-        )
+        enabled, configured = await audit_status(self.services.audit_state, self.settings)
         return AuditStatus(enabled=enabled, configured=configured)
 
     async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
-        from udl.audit.writer import audit_enabled, audit_switch_change, set_audit_switch
+        from udl.audit.switch import switch_audit
         from udl.people.principals import current_principal
 
-        if self.settings.audit.enabled is not None:
-            raise ConfigError(
-                "The audit log's switch is set in the config file",
-                hint="Change [audit] enabled in the config file.",
-            )
-        who = current_principal.get()
-        state = self.services.audit_state
-        currently = await audit_enabled(state, self.settings.audit)
-        if currently == request.enabled:
-            return AuditEnabledChanged(enabled=currently, recorded=False)
-        if request.enabled:
-            try:
-                await audit_switch_change(
-                    self.services.hub,
-                    "hub",
-                    action="audit.turned_on",
-                    who=who,
-                    clock=self.services.clock,
-                    audit=self.settings.audit,
-                )
-            except Exception as error:
-                raise DatabaseError(
-                    f"The audit log could not be written, so it stays off: {error}",
-                    hint="Fix the audit log's database and try again.",
-                ) from error
-            await set_audit_switch(self.services.hub, True)
-            state.last_enabled = True
-            return AuditEnabledChanged(enabled=True, recorded=True)
-        await set_audit_switch(self.services.hub, False)
-        state.last_enabled = False
-        recorded = False
-        try:
-            await audit_switch_change(
-                self.services.hub,
-                "hub",
-                action="audit.turned_off",
-                who=who,
-                clock=self.services.clock,
-                audit=self.settings.audit,
-            )
-            recorded = True
-        except Exception:  # noqa: BLE001 - (a broken log can still be turned off)
-            recorded = False
-        state.blocked = None
-        state.pending.clear()
-        return AuditEnabledChanged(enabled=False, recorded=recorded)
+        recorded = await switch_audit(
+            self.services.hub,
+            "hub",
+            state=self.services.audit_state,
+            who=current_principal.get(),
+            clock=self.services.clock,
+            audit=self.settings.audit,
+            enabled=request.enabled,
+        )
+        return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
 
     async def _require_hub(self, who: Principal, name: str) -> None:
         """Refuse `who` unless they hold hub.admin on the hub."""

@@ -277,25 +277,44 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     # (The event stream before the generated routes: /events/stream is not /events/{id}.)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)
+    if not settings.hub.enabled:
+        from udl.core.operations import APISpec, Operation, OperationHints
+        from udl.people.operations import (
+            AuditEnabledChanged,
+            AuditStatus,
+            GetAuditStatusRequest,
+            SetAuditEnabledRequest,
+        )
+
+        service.operations.add(
+            Operation(
+                name="get_audit_status",
+                title="Show the audit log's state",
+                request=GetAuditStatusRequest,
+                response=AuditStatus,
+                summary="Show the audit log's state",
+                description="Whether the audit log is on, and whether the config file decides it.",
+                method=UDLService.audit_status,
+                api=APISpec("GET", "/hub/audit", status=200),
+                hints=OperationHints(read_only=True, idempotent=True, admin=True),
+            )
+        )
+        service.operations.add(
+            Operation(
+                name="set_audit_enabled",
+                title="Turn the audit log on or off",
+                request=SetAuditEnabledRequest,
+                response=AuditEnabledChanged,
+                summary="Turn the audit log on or off",
+                description="Turn the audit log on or off, recording the change in the log.",
+                method=UDLService.set_audit_enabled,
+                api=APISpec("POST", "/hub/audit", status=200),
+                hints=OperationHints(idempotent=True, admin=True, mcp=False),
+            )
+        )
     add_routes(app, service.operations)  # (the operations plugins add)
     if settings.hub.enabled:
         add_hub_routes(app, hub_operations())  # (the hub's workspace operations)
-    else:
-        from udl.people.operations import AuditEnabledChanged, AuditStatus, SetAuditEnabledRequest
-
-        @app.get("/hub/audit", response_model=AuditStatus, tags=["hub"])
-        async def standalone_audit_status() -> AuditStatus:
-            result = await service.audit_status()
-            if not isinstance(result, AuditStatus):
-                raise TypeError("audit_status returned the wrong model")
-            return result
-
-        @app.post("/hub/audit", response_model=AuditEnabledChanged, tags=["hub"])
-        async def standalone_set_audit(body: SetAuditEnabledRequest) -> AuditEnabledChanged:
-            result = await service.set_audit_enabled(body)
-            if not isinstance(result, AuditEnabledChanged):
-                raise TypeError("set_audit_enabled returned the wrong model")
-            return result
 
     # (A route rather than a mount, which would answer only /mcp/...)
     tokens = _WorkspaceTokens(service, workspace_services)

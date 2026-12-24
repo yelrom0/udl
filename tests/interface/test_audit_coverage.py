@@ -297,3 +297,70 @@ async def test_every_changing_operation_that_takes_a_key_names_it(
                     assert "MARKER" in target.key, (op.name, target)
     finally:
         await service.close()
+
+
+async def test_switched_off_no_operation_writes_an_entry(tmp_path: Path) -> None:
+    harness = Harness(tmp_path, audit={"enabled": False})
+    service = harness.service()
+    await service.start()
+    try:
+        for op in service.operations:
+            original = op.method
+
+            async def stub(_service: UDLService, request: BaseModel) -> BaseModel:
+                return Dummy()
+
+            object.__setattr__(op, "method", stub)
+            try:
+                await service.call(op.name, op.request.model_construct())
+            finally:
+                object.__setattr__(op, "method", original)
+        assert await _entries(service) == []
+    finally:
+        await service.close()
+
+
+async def test_switched_off_a_broken_log_does_not_stop_operations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = Harness(tmp_path, audit={"enabled": False})
+    service = harness.service()
+    await service.start()
+    try:
+
+        async def broken(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("log is down")
+
+        monkeypatch.setattr(AuditLog, "append", broken)
+        await service.call("get_config", {})
+    finally:
+        await service.close()
+
+
+def test_an_old_config_without_audit_defaults_to_off(tmp_path: Path) -> None:
+    from udl.config import Settings
+
+    settings = Settings.model_validate({})
+    assert settings.audit.enabled is None
+
+
+async def test_a_second_service_follows_the_switch(tmp_path: Path) -> None:
+    from udl.audit.writer import audit_enabled
+    from udl.people.operations import SetAuditEnabledRequest
+    from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path)
+    first = harness.service()
+    await first.start()
+    second = harness.service()
+    await second.start()
+    try:
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name=OWNER.name))
+        try:
+            await first.set_audit_enabled(SetAuditEnabledRequest(enabled=True))
+        finally:
+            current_principal.reset(token)
+        assert await audit_enabled(second._audit_state, second.settings.audit) is True
+    finally:
+        await second.close()
+        await first.close()
