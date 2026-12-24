@@ -17,10 +17,26 @@ import pytest
 
 # Local Imports
 from support.clock import FakeClock
+from udl.config import AuthSettings
 from udl.errors import RateLimited, Unauthorized
 from udl.hub.config import HubSettings
 from udl.people import lockout as lockout_module
 from udl.people.lockout import Lockout
+
+
+def auth(
+    *,
+    max_failures: int = 10,
+    max_address_failures: int = 100,
+    lockout: str | None = None,
+) -> AuthSettings:
+    values: dict[str, object] = {
+        "max_failures": max_failures,
+        "max_address_failures": max_address_failures,
+    }
+    if lockout is not None:
+        values["lockout"] = lockout
+    return HubSettings.model_validate({"auth": values}).auth
 
 
 async def failed(
@@ -73,7 +89,7 @@ async def test_ten_failures_in_fifteen_minutes_lock_the_account_for_fifteen_minu
 async def test_failures_are_counted_per_user_and_per_client_address() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 10}}).auth,
+        auth(max_failures=10, max_address_failures=10),
         clock,
     )
 
@@ -105,7 +121,7 @@ async def test_failures_older_than_the_lockout_window_fall_off() -> None:
 async def test_a_successful_sign_in_clears_only_the_users_failures() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 10}}).auth,
+        auth(max_failures=10, max_address_failures=10),
         clock,
     )
 
@@ -141,7 +157,7 @@ async def test_a_successful_sign_in_does_not_clear_an_active_lock() -> None:
 async def test_an_unknown_name_is_counted_like_a_known_one() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 10}}).auth,
+        auth(max_failures=10, max_address_failures=10),
         clock,
     )
 
@@ -174,7 +190,7 @@ async def test_expired_failures_for_untouched_names_and_addresses_are_dropped() 
 async def test_ipv6_addresses_are_counted_by_their_64() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 10}}).auth,
+        auth(max_failures=10, max_address_failures=10),
         clock,
     )
 
@@ -188,7 +204,7 @@ async def test_ipv6_addresses_are_counted_by_their_64() -> None:
 async def test_the_settings_choose_the_limit_and_duration() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 2, "lockout": "30s"}}).auth,
+        auth(max_failures=2, lockout="30s"),
         clock,
     )
 
@@ -201,7 +217,7 @@ async def test_the_settings_choose_the_limit_and_duration() -> None:
 
 async def test_attempts_in_progress_never_pass_the_limit_and_refusal_starts_no_lock() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 2}}).auth, clock)
+    lockout = Lockout(auth(max_failures=2), clock)
 
     first = lockout.attempt("alice", "203.0.113.1")
     second = lockout.attempt("alice", "203.0.113.1")
@@ -222,7 +238,7 @@ async def test_attempts_in_progress_never_pass_the_limit_and_refusal_starts_no_l
 
 async def test_a_successful_attempt_clears_the_users_failures_and_gives_its_place_back() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 2}}).auth, clock)
+    lockout = Lockout(auth(max_failures=2), clock)
 
     async with lockout.attempt("alice", "203.0.113.1") as attempt:
         attempt.failed()
@@ -230,12 +246,13 @@ async def test_a_successful_attempt_clears_the_users_failures_and_gives_its_plac
     async with lockout.attempt("alice", "203.0.113.1") as attempt:
         attempt.succeeded()
     assert ("user", "alice") not in vars(lockout)["_failures"]
-    assert vars(lockout)["_in_progress"] == {}
+    async with lockout.attempt("alice", "203.0.113.1") as again:
+        again.succeeded()
 
 
 async def test_a_caller_that_hangs_up_counts_as_a_failure() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 1}}).auth, clock)
+    lockout = Lockout(auth(max_failures=1), clock)
 
     with pytest.raises(asyncio.CancelledError):
         async with lockout.attempt("alice", "203.0.113.1"):
@@ -246,7 +263,7 @@ async def test_a_caller_that_hangs_up_counts_as_a_failure() -> None:
 
 async def test_an_error_of_udls_own_gives_the_place_back_without_a_failure() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 1}}).auth, clock)
+    lockout = Lockout(auth(max_failures=1), clock)
 
     with pytest.raises(Unauthorized):
         async with lockout.attempt("alice", "203.0.113.1"):
@@ -259,7 +276,7 @@ async def test_an_error_of_udls_own_gives_the_place_back_without_a_failure() -> 
 
 async def test_a_success_clears_failures_but_not_another_attempts_place() -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 3}}).auth, clock)
+    lockout = Lockout(auth(max_failures=3), clock)
     async with lockout.attempt("alice", "203.0.113.9") as earlier:
         earlier.failed()
 
@@ -269,7 +286,6 @@ async def test_a_success_clears_failures_but_not_another_attempts_place() -> Non
     await second.__aenter__()
     first.succeeded()
     assert ("user", "alice") not in vars(lockout)["_failures"]
-    assert vars(lockout)["_in_progress"][("user", "alice")] == 1
 
     third = lockout.attempt("alice", "203.0.113.1")
     fourth = lockout.attempt("alice", "203.0.113.1")
@@ -304,7 +320,7 @@ async def test_the_cap_never_drops_an_accounts_failures_or_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 2}}).auth, clock)
+    lockout = Lockout(auth(max_failures=2), clock)
     monkeypatch.setattr(lockout_module, "MAX_NAMES", 2)
 
     await failed(lockout, "alice", "203.0.113.1")
@@ -325,7 +341,7 @@ async def test_a_name_first_seen_unknown_is_removed_from_the_cap_when_it_has_an_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 2}}).auth, clock)
+    lockout = Lockout(auth(max_failures=2), clock)
     monkeypatch.setattr(lockout_module, "MAX_NAMES", 2)
 
     await failed(lockout, "carol", "203.0.113.1", known=False)
@@ -344,7 +360,7 @@ async def test_an_expired_name_pushed_out_of_the_cap_takes_nothing_else_with_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = FakeClock()
-    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 2}}).auth, clock)
+    lockout = Lockout(auth(max_failures=2), clock)
     monkeypatch.setattr(lockout_module, "MAX_NAMES", 2)
 
     await failed(lockout, "old", "203.0.113.1", known=False)
@@ -366,7 +382,7 @@ async def test_an_expired_name_pushed_out_of_the_cap_takes_nothing_else_with_it(
 async def test_ipv4_and_its_mapped_form_share_a_count() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 10}}).auth,
+        auth(max_failures=10, max_address_failures=10),
         clock,
     )
     for _ in range(9):
@@ -417,7 +433,7 @@ async def test_an_account_and_an_address_lock_at_their_own_limits() -> None:
 async def test_the_address_limit_comes_from_the_settings() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 2}}).auth,
+        auth(max_failures=10, max_address_failures=2),
         clock,
     )
     await failed(lockout, "alice", "203.0.113.1")
@@ -429,7 +445,7 @@ async def test_the_address_limit_comes_from_the_settings() -> None:
 async def test_locks_lists_only_locked_known_accounts_and_addresses_with_their_ends() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 2, "max_address_failures": 2}}).auth,
+        auth(max_failures=2, max_address_failures=2),
         clock,
     )
     for index in range(2):
@@ -455,7 +471,7 @@ async def test_locks_lists_only_locked_known_accounts_and_addresses_with_their_e
 async def test_reset_of_an_account_clears_its_failures_and_lock_and_leaves_the_address() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 2, "max_address_failures": 2}}).auth,
+        auth(max_failures=2, max_address_failures=2),
         clock,
     )
     for index in range(2):
@@ -475,7 +491,7 @@ async def test_reset_of_an_account_clears_its_failures_and_lock_and_leaves_the_a
 async def test_reset_of_an_address_clears_its_failures_and_lock_and_leaves_the_account() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 2, "max_address_failures": 2}}).auth,
+        auth(max_failures=2, max_address_failures=2),
         clock,
     )
     for index in range(2):
@@ -494,7 +510,7 @@ async def test_reset_of_an_address_clears_its_failures_and_lock_and_leaves_the_a
 async def test_reset_of_an_account_clears_its_failures_below_the_lock() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 3, "max_address_failures": 10}}).auth,
+        auth(max_failures=3, max_address_failures=10),
         clock,
     )
     await failed(lockout, "alice", "203.0.113.1")
@@ -508,7 +524,7 @@ async def test_reset_of_an_account_clears_its_failures_below_the_lock() -> None:
 async def test_reset_holds_for_attempts_in_progress_and_never_goes_below_zero() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 2, "max_address_failures": 10}}).auth,
+        auth(max_failures=2, max_address_failures=10),
         clock,
     )
     first = lockout.attempt("alice", "203.0.113.1")
@@ -517,32 +533,50 @@ async def test_reset_holds_for_attempts_in_progress_and_never_goes_below_zero() 
     await second.__aenter__()
 
     lockout.reset_user("alice")
-    assert vars(lockout)["_in_progress"].get(("user", "alice"), 0) == 0
-
+    # the reset gives the account its full number of places again
     third = lockout.attempt("alice", "203.0.113.1")
+    fourth = lockout.attempt("alice", "203.0.113.1")
     await third.__aenter__()
-    # the old attempts ending do not take the new attempt's place or go below zero
+    await fourth.__aenter__()
+    with pytest.raises(RateLimited):
+        async with lockout.attempt("alice", "203.0.113.1"):
+            pass
+    # the old attempts ending do not free one more place or go below zero
     first.succeeded()
     second.succeeded()
-    assert vars(lockout)["_in_progress"][("user", "alice")] == 1
-    third.failed()
-    assert vars(lockout)["_in_progress"] == {}
+    with pytest.raises(RateLimited):
+        async with lockout.attempt("alice", "203.0.113.1"):
+            pass
+    third.succeeded()
+    fourth.failed()
     assert not lockout.is_locked("alice", "203.0.113.1")
+    async with lockout.attempt("alice", "203.0.113.1") as again:
+        again.succeeded()
 
 
 async def test_reset_of_an_address_holds_for_attempts_in_progress() -> None:
     clock = FakeClock()
     lockout = Lockout(
-        HubSettings.model_validate({"auth": {"max_failures": 10, "max_address_failures": 2}}).auth,
+        auth(max_failures=10, max_address_failures=2),
         clock,
     )
     first = lockout.attempt("alice", "203.0.113.1")
     await first.__aenter__()
     lockout.reset_address("203.0.113.1")
-    assert vars(lockout)["_in_progress"].get(("client", "203.0.113.1"), 0) == 0
+    # the reset gives the address its full number of places again
     second = lockout.attempt("bob", "203.0.113.1")
+    third = lockout.attempt("carol", "203.0.113.1")
     await second.__aenter__()
+    await third.__aenter__()
+    with pytest.raises(RateLimited):
+        async with lockout.attempt("dave", "203.0.113.1"):
+            pass
+    # the old attempt ending does not free one more place
     first.succeeded()
-    assert vars(lockout)["_in_progress"][("client", "203.0.113.1")] == 1
+    with pytest.raises(RateLimited):
+        async with lockout.attempt("dave", "203.0.113.1"):
+            pass
     second.succeeded()
-    assert vars(lockout)["_in_progress"] == {}
+    third.succeeded()
+    async with lockout.attempt("dave", "203.0.113.1") as again:
+        again.succeeded()

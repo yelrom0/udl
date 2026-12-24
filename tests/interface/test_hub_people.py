@@ -10,6 +10,7 @@ users and invitations, memberships, sessions and personal tokens.
 # System Imports
 import asyncio
 import json
+import logging
 import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -27,6 +28,7 @@ from typer.testing import CliRunner
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import registry, settings
+from support.interfaces import Harness
 from udl.config import APISettings, AutomationsSettings, Settings, data_dir
 from udl.core.jobs import InstanceLock
 from udl.core.operations import operations
@@ -39,7 +41,9 @@ from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
 from udl.interfaces.remote import RemoteHub, RemoteService
+from udl.interfaces.web.generated import generated
 from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
+from udl.people.lockout import Lockout
 from udl.people.records import (
     Membership,
     OAuthClient,
@@ -611,10 +615,7 @@ def test_the_cli_lists_and_clears_sign_in_locks_through_a_running_hub(tmp_path: 
 
     async def issue() -> str:
         found = await seeded.services()
-        from udl.db.records import RecordQuery as _Query
-        from udl.people.records import User as _User
-
-        alice = (await found.hub.list_records(_User, _Query(where={"handle": "alice"})))[0]
+        alice = (await found.hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
         await found.hub.upsert_record(alice.model_copy(update={"hub_admin": True}))
         token = await AccessTokens(found.hub, clock=seeded.clock).issue(
             "alice", "hub-admin", scopes=["admin"]
@@ -848,8 +849,6 @@ ALL_OPS = HUB_ONLY | WORKSPACE_ADMIN | OWN | {"list_users"}
 
 
 async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
-    from udl.hub.operations import hub_operations
-
     assert set(hub_operations()) == ALL_OPS
     hub.registry.register(APPS, Orch)
     async with hub.client() as client:
@@ -1024,8 +1023,6 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
 
 
 async def test_an_admin_lists_and_resets_sign_in_locks(hub: Hub) -> None:
-    from udl.people.lockout import Lockout
-
     async with hub.client() as client:
         client.headers.pop("X-API-Key", None)
         admin = {"X-API-Key": "s3cret"}
@@ -1078,10 +1075,93 @@ async def test_an_admin_lists_and_resets_sign_in_locks(hub: Hub) -> None:
         assert after_address["addresses"] == []
 
 
-async def hub_session(hub: Hub, handle: str) -> str:
-    from udl.people.records import User
-    from udl.people.sessions import PersonSessions
+async def test_reset_sign_in_lock_logs_the_person_and_the_target(
+    hub: Hub, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        services = hub.app.state.workspace_services
+        alice = (await services.hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+        alice = await services.hub.upsert_record(alice.model_copy(update={"hub_admin": True}))
+        session = await PersonSessions(services.hub, clock=hub.clock).sign_in(alice)
+        headers = {
+            "Cookie": f"{SESSION_COOKIE}={session}",
+            CSRF_HEADER: CSRF_VALUE,
+            "Origin": BASE_URL,
+            "X-UDL-Workspace": "a",
+        }
+        with caplog.at_level(logging.INFO, logger="udl.hub.operations"):
+            one = await client.post(
+                "/hub/sign-in-locks/reset", headers=headers, json={"user": "bob"}
+            )
+            two = await client.post(
+                "/hub/sign-in-locks/reset", headers=headers, json={"address": "198.51.100.7"}
+            )
+        assert one.status_code == 200, one.text
+        assert two.status_code == 200, two.text
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("alice" in one and "bob" in one for one in messages), messages
+        assert any("alice" in one and "198.51.100.7" in one for one in messages), messages
 
+
+async def test_reset_sign_in_lock_accepts_trimmed_unknown_and_ipv6_64_and_refuses_others(
+    hub: Hub,
+) -> None:
+    async with hub.client() as client:
+        admin = {"X-API-Key": "s3cret"}
+        for bad in ("203.0.113", "a name", "2001:db8:1:2::/48"):
+            refused = await client.post(
+                "/hub/sign-in-locks/reset", headers=admin, json={"address": bad}
+            )
+            assert refused.status_code == 422, (bad, refused.text)
+        for given, expected in (
+            (" 198.51.100.7 ", "198.51.100.7"),
+            ("unknown", "unknown"),
+            ("2001:db8:1:2::/64", "2001:db8:1:2::/64"),
+            ("2001:db8:1:2::5", "2001:db8:1:2::/64"),
+        ):
+            cleared = await client.post(
+                "/hub/sign-in-locks/reset", headers=admin, json={"address": given}
+            )
+            assert cleared.status_code == 200, (given, cleared.text)
+            assert cleared.json() == {"user": None, "address": expected}
+
+
+async def test_an_ipv6_lock_is_listed_as_its_64_and_reset_by_its_listed_or_other_form(
+    hub: Hub,
+) -> None:
+    async with hub.client() as client:
+        admin = {"X-API-Key": "s3cret"}
+        lockout = hub.app.state.lockout
+        for index in range(100):
+            async with lockout.attempt(f"ghost{index}", "2001:db8:1:2::1", known=False) as attempt:
+                attempt.failed()
+        listed = (await client.get("/hub/sign-in-locks", headers=admin)).json()
+        assert [one["address"] for one in listed["addresses"]] == ["2001:db8:1:2::/64"]
+
+        cleared = await client.post(
+            "/hub/sign-in-locks/reset", headers=admin, json={"address": "2001:db8:1:2::/64"}
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json() == {"user": None, "address": "2001:db8:1:2::/64"}
+        assert (await client.get("/hub/sign-in-locks", headers=admin)).json()["addresses"] == []
+
+        for index in range(100):
+            async with lockout.attempt(
+                f"ghost{index}", "2001:db8:1:2:abcd::9", known=False
+            ) as attempt:
+                attempt.failed()
+        listed = (await client.get("/hub/sign-in-locks", headers=admin)).json()
+        assert [one["address"] for one in listed["addresses"]] == ["2001:db8:1:2::/64"]
+        cleared = await client.post(
+            "/hub/sign-in-locks/reset", headers=admin, json={"address": "2001:db8:1:2::5"}
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json() == {"user": None, "address": "2001:db8:1:2::/64"}
+        assert (await client.get("/hub/sign-in-locks", headers=admin)).json()["addresses"] == []
+
+
+async def hub_session(hub: Hub, handle: str) -> str:
     services = hub.app.state.workspace_services
     found = await services.hub.list_records(User, RecordQuery(where={"handle": handle}))
     return await PersonSessions(services.hub, clock=hub.clock).sign_in(found[0])
@@ -1103,8 +1183,6 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
             "set_membership",
             "remove_member",
             "reset_sign_in",
-            "list_sign_in_locks",
-            "reset_sign_in_lock",
         ]
         invitations = plugins["hub-invitations"]
         assert (invitations["title"], invitations["area"], invitations["needs"]) == (
@@ -1135,10 +1213,16 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
             "disable_user",
             "enable_user",
             "set_hub_admin",
+            "list_sign_in_locks",
+            "reset_sign_in_lock",
             "list_oauth_clients",
             "set_oauth_client",
             "delete_oauth_client",
         ]
+        by_name = {op["name"]: op for op in admin["operations"]}
+        assert by_name["set_hub_admin"]["ui"]["group"] == "People"
+        assert by_name["list_sign_in_locks"]["ui"]["group"] == "Sign-in locks"
+        assert by_name["reset_sign_in_lock"]["ui"]["group"] == "Sign-in locks"
         listed = {op["name"] for page in plugins.values() for op in page["operations"]}
         assert "get_me" not in listed
         get_me_ui = hub_operations()["get_me"].ui
@@ -1172,9 +1256,6 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
 
 async def test_generated_ui_has_no_hub_pages_without_a_hub(tmp_path: Path) -> None:
     # (Standalone udl's generated UI has only its own and its plugins' pages.)
-    from support.interfaces import Harness
-    from udl.interfaces.web.generated import generated
-
     harness = Harness(tmp_path)
     service = harness.service()
     found = generated(service.operations, harness.registry)

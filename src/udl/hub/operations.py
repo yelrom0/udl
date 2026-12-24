@@ -113,7 +113,7 @@ from udl.people.operations import (
     UserList,
     UserSummary,
 )
-from udl.people.principals import OWNER, Principal, PrincipalKind
+from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import (
     INVITE_LIFETIME,
     RESET_LIFETIME,
@@ -786,17 +786,17 @@ class HubOperations:
         )
 
     async def reset_sign_in_lock(self, request: ResetSignInLockRequest) -> SignInLockCleared:
-        from udl.auth.addresses import address_key
-
         lockout = self._sign_in_lockout()
+        who = current_principal.get() or OWNER
         if request.user is not None:
             lockout.reset_user(request.user)
+            log.info("%s cleared the sign-in lock for account %s", who.name, request.user)
             return SignInLockCleared(user=request.user)
         if request.address is None:
             raise ConfigError("Name an account or an address")
-        address = address_key(request.address)
-        lockout.reset_address(address)
-        return SignInLockCleared(address=address)
+        lockout.reset_address(request.address)
+        log.info("%s cleared the sign-in lock for address %s", who.name, request.address)
+        return SignInLockCleared(address=request.address)
 
     async def list_invites(self, request: ListInvitesRequest) -> InviteList:
         await self._workspace(request.workspace)
