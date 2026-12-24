@@ -1708,10 +1708,18 @@ class Orch(AppPlugin[OrchSettings]):
                 session_projects=session_projects,
             )
         waiting = await stored.GateJobRecords(self.records).jobs(state=GateState.WAITING)
+        held_hosts = {one.host for one in await stored.HostIssueRecords(self.records).open()}
+        by_host: dict[str, int] = {}
+        for one in waiting:
+            by_host[one.host] = by_host.get(one.host, 0) + 1
+        busy = [
+            f"{host} has {count} gate jobs waiting"
+            for host, count in sorted(by_host.items())
+            if count > 2 and host not in held_hosts
+        ]
         note = (
-            f"{len(waiting)} gate jobs are waiting: raise gates_per_host to let a host run "
-            "more than one at a time."
-            if len(waiting) > 2
+            f"{'; '.join(busy)}: raise gates_per_host to let a host run more than one at a time."
+            if busy
             else ""
         )
         return Agents(items=items, note=note)
