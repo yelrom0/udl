@@ -14,6 +14,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from udl.auth.addresses import address_key
 from udl.config import Settings
 from udl.errors import DoesNotExist, RateLimited, UDLError, Unauthorized
 from udl.interfaces.security import no_tokens
@@ -99,7 +100,7 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
         return JSONResponse(server.authorization_server_metadata(), headers=_NO_STORE)
 
     async def register(request: Request) -> Response:
-        address = client_of(request)
+        address = address_key(client_of(request))
         if not registration_by_address.allowed(address):
             raise RateLimited("Too many registrations: try again in a minute")
         registration_by_address.record(address)
@@ -110,13 +111,13 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
                 OAuthError("invalid_client_metadata", "The body must be a JSON object")
             )
         try:
-            answer = await server.register_client(body)
+            answer = await server.register_client(body, address=address)
         except OAuthError as error:
             return _oauth_error(error)
         return JSONResponse(answer, 201, headers=_NO_STORE)
 
     async def authorize(request: Request) -> Response:
-        address = client_of(request)
+        address = address_key(client_of(request))
         if not authorize_by_address.allowed(address):
             raise RateLimited("Too many authorization requests: try again in a minute")
         authorize_by_address.record(address)
@@ -146,7 +147,9 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
         if request_id is None:
             return JSONResponse({"detail": "Not Found"}, 404, headers=_NO_STORE)
         try:
-            answer = await server.page_request(request_id, user, address=client_of(request))
+            answer = await server.page_request(
+                request_id, user, address=address_key(client_of(request))
+            )
         except OAuthClientError as error:
             return JSONResponse({"detail": error.message}, 400, headers=_NO_STORE)
         except OAuthError as error:
@@ -184,7 +187,7 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
                 allow=allow,
                 workspace=workspace,
                 scopes=scopes,
-                address=client_of(request),
+                address=address_key(client_of(request)),
             )
         except OAuthClientError as error:
             return JSONResponse({"detail": error.message}, 400, headers=_NO_STORE)
@@ -206,14 +209,14 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
                     redirect_uri=data.get("redirect_uri", ""),
                     code_verifier=data.get("code_verifier", ""),
                     resource=data.get("resource"),
-                    address=client_of(request),
+                    address=address_key(client_of(request)),
                 )
             elif grant_type == "refresh_token":
                 result = await server.refresh_grant(
                     refresh_token=data.get("refresh_token", ""),
                     client_id=data.get("client_id", ""),
                     resource=data.get("resource"),
-                    address=client_of(request),
+                    address=address_key(client_of(request)),
                 )
             elif grant_type == "urn:ietf:params:oauth:grant-type:device_code":
                 result = await server.device_token(
@@ -233,7 +236,7 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
         return JSONResponse({}, headers=_NO_STORE)
 
     async def device_authorization(request: Request) -> Response:
-        address = client_of(request)
+        address = address_key(client_of(request))
         if not device_start_by_address.allowed(address):
             raise RateLimited("Too many device authorization requests: try again in a minute")
         device_start_by_address.record(address)
@@ -251,7 +254,7 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
 
     def _check_device_attempt(user: User, request: Request) -> tuple[str, str]:
         person_key = str(user.id)
-        address = client_of(request)
+        address = address_key(client_of(request))
         if not device_by_person.allowed(person_key) or not device_by_address.allowed(address):
             raise RateLimited("Too many wrong device codes: try again in a minute")
         return person_key, address
