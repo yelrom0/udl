@@ -9,8 +9,13 @@ from pathlib import Path
 import pytest
 
 # Local Imports
+from support.clock import FakeClock
+from udl.core.service import UDLService
+from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import reaper
-from udl.plugins.apps.orch.records import FoundTest
+from udl.plugins.apps.orch.gate_jobs import GateJobs
+from udl.plugins.apps.orch.models import GatePurpose, GateState
+from udl.plugins.apps.orch.records import FoundTest, GateJobRecords, Repo, Task
 
 
 def _current_unit() -> str:
@@ -155,3 +160,34 @@ def test_cpu_ns_counts_ended_children(tmp_path: Path) -> None:
     (pid / "stat").write_text("42 (sh) S " + " ".join(fields) + "\n")
     expected = int(17 * 1_000_000_000 / os.sysconf("SC_CLK_TCK"))
     assert reaper.cpu_ns(42, proc) == expected
+
+
+async def test_telling_the_agent_writes_an_ended_test_job_with_why_and_output(
+    service: UDLService, tmp_path: Path
+) -> None:
+    now = datetime.now(UTC)
+    record = _record(1, 1, tmp_path)
+    records = AppRecords(service.db)
+    clock = FakeClock(now)
+
+    async def repo_of(_task: Task) -> Repo:
+        raise AssertionError("not needed")
+
+    gates = GateJobs(
+        records, service=service, clock=clock, settings=service.settings, repo_of=repo_of
+    )
+    instance = reaper.Reaper(
+        records=records,
+        clock=clock,
+        settings=service.settings,
+        service=service,
+        gates=gates,
+    )
+    await instance._tell_found(record, "quiet")  # pyright: ignore[reportPrivateUsage]
+    latest = await GateJobRecords(AppRecords(service.db)).latest("udl", "63.8")
+    assert latest is not None
+    assert latest.purpose is GatePurpose.TEST
+    assert latest.state is GateState.STOPPED
+    assert "unit" in latest.why
+    assert "quiet" in latest.why
+    assert "orch_run_test keeps the output" in latest.why

@@ -440,13 +440,37 @@ class Reaper:
                 log.warning("reaping found test %s", one.id, exc_info=True)
 
     async def _tell_found(self, found: FoundTestRecord, reason: str) -> None:
-        """Tell the agent which test was ended, why, and that orch_run_test keeps its output."""
+        """Tell the agent which test was ended, why, and that orch_run_test keeps its output.
+
+        The notice is an ended test job on the task, so the dispatcher tells the agent's session
+        the same way it tells it of a gate or test job udl ended (63.7).
+        """
+        from udl.plugins.apps.orch import records as stored
+
+        why = f"the test {found.name!r} was ended ({reason}); orch_run_test keeps the output"
         log.warning(
             "ended found test %s of %s on %s: %s (orch_run_test keeps the output)",
             found.name,
             found.agent,
             found.task,
             reason,
+        )
+        now = self._clock.now()
+        await stored.GateJobRecords(self._records).save(
+            stored.GateJob(
+                id=found.id,
+                project=found.project,
+                task=found.task,
+                agent=found.agent,
+                host=found.host,
+                purpose=GatePurpose.TEST,
+                check=found.name,
+                state=GateState.STOPPED,
+                queued_at=found.first_seen,
+                started_at=found.first_seen,
+                ended_at=now,
+                why=why,
+            )
         )
 
     async def report_unstarted(self) -> list[Unstarted]:
