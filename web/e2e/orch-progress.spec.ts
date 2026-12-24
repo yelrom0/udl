@@ -191,8 +191,7 @@ async function seedLong(page: Page, run: string): Promise<void> {
 		project: "udl",
 		key,
 		feature,
-		title:
-			"A merged task whose title is long enough to wrap onto more than one line in the table",
+		title: "A merged task whose title is long enough to wrap onto more than one line in the table",
 		size: "M",
 	});
 	await call(page, "move_task", { project: "udl", key, to: "merged" });
@@ -226,9 +225,7 @@ test("the hours stay on one line at every width, light and dark (45.5)", async (
 	}
 });
 
-test("the pointer over three days matches the table's rows (45.5)", async ({
-	page,
-}, testInfo) => {
+test("the pointer over three days matches the table's rows (45.5)", async ({ page }, testInfo) => {
 	await seed(page, `${testInfo.project.name}-days`);
 	await page.goto("/ui/p/orch/progress?project=udl");
 	const chart = named(page, "The burn-up's chart");
