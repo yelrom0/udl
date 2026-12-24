@@ -16,7 +16,6 @@ from typing import Any, Final
 
 # Package Imports
 import httpx
-import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
 
@@ -174,9 +173,7 @@ async def test_an_integrations_operations_answer_the_same_over_the_api_and_mcp_i
                 assert not answer.get("isError"), (workspace, name, answer)
                 structured = answer.get("structuredContent")
                 assert structured is not None, (workspace, name, answer)
-                if name == "fake_version":
-                    assert structured == api.json(), (workspace, name)
-                elif name == "fake_list_things":
+                if name == "fake_version" or name == "fake_list_things":
                     assert structured == api.json(), (workspace, name)
                 else:
                     assert structured["account"] == api.json()["account"]
