@@ -2819,14 +2819,29 @@ async def _check_permission(
     (`request` is None) and on its own resource afterwards."""
     if statements is None:
         return
-    from udl.people.grants import allowed_anywhere, permitted
+    from udl.people.grants import allowed_anywhere, ceiling_for, owner_refusal, permitted
     from udl.people.permissions import required_permission
     from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
+    from udl.people.principals import current_principal
+
+    who = current_principal.get()
+    ceiling = (
+        None
+        if who is None
+        else await ceiling_for(
+            who,
+            service.workspace,
+            hub=service.hub_db,
+            db=service.db,
+            registry=service.registry,
+        )
+    )
 
     permission = required_permission(op)
     checked: tuple[str, ...] = ()
     if request is None:
-        allowed = allowed_anywhere(statements, permission)
+        own_ok = allowed_anywhere(statements, permission)
+        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
     else:
         resources: str | Sequence[str] | Touches
         if op.hints.resource_async is not None:
@@ -2837,7 +2852,8 @@ async def _check_permission(
             resources = WORKSPACE
         if resources == ANYWHERE:
             checked = ()
-            allowed = allowed_anywhere(statements, permission)
+            own_ok = allowed_anywhere(statements, permission)
+            ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
         else:
             touches: Touches | None
             if isinstance(resources, Touches):
@@ -2847,17 +2863,22 @@ async def _check_permission(
                 touches = Touches(on=on) if on else None
             if touches is None:
                 checked = ()
-                allowed = False
+                own_ok = False
+                ceiling_ok = True
             else:
                 checked = touches.on
-                allowed = permitted(statements, permission, touches)
+                own_ok = permitted(statements, permission, touches)
+                ceiling_ok = ceiling is None or permitted(ceiling, permission, touches)
     if (
-        not allowed
+        not own_ok
         and request is not None
         and op.hints.filters_itself
         and allowed_anywhere(statements, permission)
     ):
-        allowed = True
+        own_ok = True
+        if ceiling is not None:
+            ceiling_ok = allowed_anywhere(ceiling, permission)
+    allowed = own_ok and ceiling_ok
     if not allowed:
         from udl.people.permissions import area_of
 
@@ -2865,14 +2886,31 @@ async def _check_permission(
         # (A named thing the caller cannot even read is not there, as far as they can tell;
         # one they may read but not change is a plain refusal, 57.3.)
         specific = [one for one in checked if one not in (ANYWHERE, WORKSPACE, "*")]
+
+        def readable(one: str) -> bool:
+            return evaluate(statements, read_permission, one).allowed and (
+                ceiling is None or evaluate(ceiling, read_permission, one).allowed
+            )
+
         if specific and (
-            permission == read_permission
-            or not all(evaluate(statements, read_permission, one).allowed for one in specific)
+            permission == read_permission or not all(readable(one) for one in specific)
         ):
             raise DoesNotExist(
                 f"There is nothing called that here ({op.name})",
                 hint="It may not exist, or you may not see it.",
             )
+        if not own_ok:
+            if who is not None and who.is_agent:
+                raise NotAllowed(
+                    f"agent `{who.name}` may not call {op.name} ({permission})",
+                    hint="An agent's access roles decide which operations it may call.",
+                )
+            raise NotAllowed(
+                f"{op.name} needs the {permission} permission",
+                hint="Ask a workspace owner or admin for access.",
+            )
+        if who is not None:
+            raise owner_refusal(who, permission, statements)
         raise NotAllowed(
             f"{op.name} needs the {permission} permission",
             hint="Ask a workspace owner or admin for access.",

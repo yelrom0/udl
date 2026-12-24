@@ -55,9 +55,11 @@ __all__ = [
     "LOCAL_RUN_MESSAGE",
     "ResourceFilter",
     "allowed_anywhere",
+    "ceiling_for",
     "local_run_refusal",
     "manageable_areas",
     "needs_permission_check",
+    "owner_refusal",
     "permitted",
     "readable",
     "readable_areas",
@@ -191,7 +193,25 @@ async def statements_for(
     The last owner of a workspace is never denied by a rule or a custom role. Any other kind
     gets nothing.
     """
-    if principal.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT, PrincipalKind.SYSTEM):
+    if principal.kind is PrincipalKind.AGENT:
+        # (57.4: what an agent holds itself: its access roles and the custom roles, bindings and
+        # rules of `agent:<name>` and its groups. Its owner's ceiling is checked beside this.)
+        from udl.people.permissions import agent_access_roles
+
+        roles = (
+            principal.roles if principal.roles is not None else agent_access_roles(principal.role)
+        )
+        own_statements: list[Statement] = []
+        for name in roles:
+            own_statements.extend(workspace_statements(name))
+        if hub is not None and workspace is not None:
+            current = now or utcnow()
+            subjects = await _subjects_for(hub, workspace, f"agent:{principal.name}")
+            own_statements.extend(
+                await _custom_statements_for_subjects(hub, workspace, subjects, current)
+            )
+        return _without_hub(own_statements)
+    if principal.kind is PrincipalKind.CHAT:
         if principal.on_behalf_of is None:
             return ()
         owner = await statements_for(
@@ -202,16 +222,24 @@ async def statements_for(
             registry=registry,
             now=now,
         )
-        if principal.kind is not PrincipalKind.AGENT or hub is None or workspace is None:
-            return _without_hub(owner)
-        current = now or utcnow()
-        subjects = await _subjects_for(hub, workspace, f"agent:{principal.name}")
-        own = await _custom_statements_for_subjects(hub, workspace, subjects, current)
-        # (57.4 gives an agent what it holds itself. Until then it has all its owner's
-        # statements, so its own allows add nothing; its own denies and its groups' denies
-        # still count.)
-        own_denies = [statement for statement in own if statement.effect == "deny"]
-        return _without_hub((*owner, *own_denies))
+        return _without_hub(owner)
+    if principal.kind is PrincipalKind.SYSTEM:
+        if principal.roles is not None:
+            own_statements = []
+            for name in principal.roles:
+                own_statements.extend(workspace_statements(name))
+            return _without_hub(own_statements)
+        if principal.on_behalf_of is None:
+            return ()
+        owner = await statements_for(
+            principal.on_behalf_of,
+            workspace,
+            hub=hub,
+            db=db,
+            registry=registry,
+            now=now,
+        )
+        return _without_hub(owner)
     if principal.kind is PrincipalKind.OWNER or principal.is_hub_admin:
         return _everything()
     if principal.kind is not PrincipalKind.USER:
@@ -243,10 +271,8 @@ async def statements_for(
     return tuple(statements)
 
 
-def permitted(statements: Sequence[Statement], permission: str, touches: Touches) -> bool:
-    """Whether `statements` allow `permission` on every `on` resource and deny none of
-    `beside` (the one check used by the service and by `require_permission`). `ANYWHERE` counts
-    only when it is the whole `on`, never as one of several."""
+def _permitted_by(statements: Sequence[Statement], permission: str, touches: Touches) -> bool:
+    """Whether `statements` alone allow `permission` on `touches`."""
     if not touches.on:
         return False
     if ANYWHERE in touches.on:
@@ -260,6 +286,30 @@ def permitted(statements: Sequence[Statement], permission: str, touches: Touches
 
     return all(evaluate(statements, permission, one).allowed for one in touches.on) and not any(
         denied(one) for one in touches.beside
+    )
+
+
+def permitted(
+    statements: Sequence[Statement],
+    permission: str,
+    touches: Touches,
+    ceiling: Sequence[Statement] | None = None,
+) -> bool:
+    """Whether `statements` allow `permission` on every `on` resource and deny none of
+    `beside` (the one check used by the service and by `require_permission`), and the ceiling
+    (the owner's statements, when there is one) allows it too. `ANYWHERE` counts only when it is
+    the whole `on`, never as one of several."""
+    if not _permitted_by(statements, permission, touches):
+        return False
+    return ceiling is None or _permitted_by(ceiling, permission, touches)
+
+
+def owner_refusal(who: Principal, permission: str, statements: Sequence[Statement]) -> NotAllowed:
+    """The refusal for an agent or automation whose own statements allow it but whose owner's
+    do not (57.4)."""
+    return NotAllowed(
+        f"`{who.name}` may, but its owner may not use {permission}",
+        hint="Its owner's rights are the ceiling: ask the owner for access, or have it do this.",
     )
 
 
@@ -299,12 +349,15 @@ class ResourceFilter:
     statements: Sequence[Statement]
     permission: str
     unrestricted: bool = False
+    ceiling: Sequence[Statement] | None = None
 
     def allows(self, resource: str) -> bool:
         """Whether the caller may read `resource` itself."""
         if self.unrestricted:
             return True
-        return evaluate(self.statements, self.permission, resource).allowed
+        if not evaluate(self.statements, self.permission, resource).allowed:
+            return False
+        return self.ceiling is None or evaluate(self.ceiling, self.permission, resource).allowed
 
     def may_see(self, resource: str) -> bool:
         """Whether the caller may see `resource` itself or anything under it in a list."""
@@ -312,7 +365,9 @@ class ResourceFilter:
             return True
         if self.unrestricted:
             return True
-        return _has_allowed(self.statements, self.permission, resource)
+        if not _has_allowed(self.statements, self.permission, resource):
+            return False
+        return self.ceiling is None or _has_allowed(self.ceiling, self.permission, resource)
 
 
 async def readable(
@@ -335,15 +390,49 @@ async def readable(
         hub = hub if hub is not None else service.hub_db
         db = db if db is not None else service.db
         registry = registry if registry is not None else service.registry
+    where = workspace if workspace is not None else principal.workspace
     statements = await statements_for(
         principal,
-        workspace if workspace is not None else principal.workspace,
+        where,
         hub=hub,
         db=db,
         registry=registry,
         now=now,
     )
-    return ResourceFilter(statements, permission)
+    ceiling = await ceiling_for(
+        principal,
+        where,
+        hub=hub,
+        db=db,
+        registry=registry,
+        now=now,
+    )
+    return ResourceFilter(statements, permission, ceiling=ceiling)
+
+
+async def ceiling_for(
+    principal: Principal,
+    workspace: str | None,
+    *,
+    hub: DBManager | None,
+    db: DBManager | None,
+    registry: PluginRegistry | None = None,
+    now: datetime | None = None,
+) -> tuple[Statement, ...] | None:
+    """The ceiling an agent or automation is held under (57.4): its owner's statements now, or
+    None when the caller has no owner (or is not an agent or automation)."""
+    if principal.kind not in (PrincipalKind.AGENT, PrincipalKind.SYSTEM):
+        return None
+    if principal.on_behalf_of is None:
+        return None
+    return await statements_for(
+        principal.on_behalf_of,
+        workspace,
+        hub=hub,
+        db=db,
+        registry=registry,
+        now=now,
+    )
 
 
 async def readable_for(service: PermissionService, permission: str) -> ResourceFilter:
@@ -351,20 +440,29 @@ async def readable_for(service: PermissionService, permission: str) -> ResourceF
     return await readable(current_principal.get(), permission, service=service)
 
 
-def allowed_anywhere(statements: Sequence[Statement], permission: str) -> bool:
-    """Whether `statements` allow `permission` somewhere in the workspace: on the workspace, a
-    project, a feature, a host or an agent (the check before a request is validated, so a
-    stranger learns nothing from it)."""
-    return _has_allowed(statements, permission, WORKSPACE)
+def allowed_anywhere(
+    statements: Sequence[Statement],
+    permission: str,
+    ceiling: Sequence[Statement] | None = None,
+) -> bool:
+    """Whether `statements` (and the ceiling, when there is one) allow `permission` somewhere in
+    the workspace: on the workspace, a project, a feature, a host or an agent (the check before
+    a request is validated, so a stranger learns nothing from it)."""
+    if not _has_allowed(statements, permission, WORKSPACE):
+        return False
+    return ceiling is None or _has_allowed(ceiling, permission, WORKSPACE)
 
 
 def needs_permission_check(who: Principal | None) -> bool:
-    """Whether `who` is held to the policy for an operation: udl's own Python (None) and an agent
-    or chat without a person behind it (its role table is the check) pass; every other caller is
-    checked, and an unknown kind is refused by `statements_for` giving it nothing."""
+    """Whether `who` is held to the policy for an operation: udl's own Python (None) and a chat
+    without a person behind it pass; every other caller is checked (an agent by its own
+    statements and its owner's ceiling), and an unknown kind is refused by `statements_for`
+    giving it nothing."""
     if who is None:
         return False
-    return not (who.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT) and who.on_behalf_of is None)
+    if who.kind is PrincipalKind.AGENT:
+        return not (who.on_behalf_of is None and who.roles is None and who.role is None)
+    return not (who.kind is PrincipalKind.CHAT and who.on_behalf_of is None)
 
 
 LOCAL_RUN_MESSAGE: Final = (
@@ -444,6 +542,13 @@ async def require_permission(
         db=service.db,
         registry=service.registry,
     )
+    ceiling = await ceiling_for(
+        who,
+        service.workspace,
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
     touches: Touches | None
     if isinstance(resource, Touches):
         touches = resource
@@ -452,16 +557,26 @@ async def require_permission(
     else:
         values = tuple(resource)
         touches = Touches(on=values) if values else None
-    allowed = (
-        allowed_anywhere(statements, permission)
-        if isinstance(resource, str) and resource == ANYWHERE
-        else touches is not None and permitted(statements, permission, touches)
-    )
-    if not allowed:
+    if isinstance(resource, str) and resource == ANYWHERE:
+        own_ok = allowed_anywhere(statements, permission)
+        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
+    else:
+        own_ok = touches is not None and permitted(statements, permission, touches)
+        ceiling_ok = ceiling is None or (
+            touches is not None and permitted(ceiling, permission, touches)
+        )
+    if not own_ok:
+        if who.is_agent:
+            raise NotAllowed(
+                f"agent `{who.name}` may not use {permission}",
+                hint="An agent's access roles decide which operations it may call.",
+            )
         raise NotAllowed(
             f"{permission} is needed here",
             hint="Ask a workspace owner or admin for access.",
         )
+    if not ceiling_ok:
+        raise owner_refusal(who, permission, statements)
 
 
 async def require_permission_anywhere(service: PermissionService, permission: str) -> None:
@@ -476,8 +591,22 @@ async def require_permission_anywhere(service: PermissionService, permission: st
         db=service.db,
         registry=service.registry,
     )
+    ceiling = await ceiling_for(
+        who,
+        service.workspace,
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
     if not allowed_anywhere(statements, permission):
+        if who.is_agent:
+            raise NotAllowed(
+                f"agent `{who.name}` may not use {permission}",
+                hint="An agent's access roles decide which operations it may call.",
+            )
         raise NotAllowed(
             f"{permission} is needed here",
             hint="Ask a workspace owner or admin for access.",
         )
+    if ceiling is not None and not allowed_anywhere(ceiling, permission):
+        raise owner_refusal(who, permission, statements)

@@ -202,6 +202,9 @@ class Agent(_Model):
     """The host it runs on (udl.hosts; local is where udl runs)."""
     role: AgentRole = AgentRole.IMPLEMENTER
     """What it does: implements, manages, or reviews."""
+    access: list[str] | None = None
+    """The built-in or custom access roles it holds (57.4). None: the old shape, read from
+    `role` and `manages`; an empty list gives nothing."""
     manager: Name | None = None
     """The agent it reports to (None: the humans), whose role must be manager."""
     manages: ManagerPowers = Field(default_factory=ManagerPowers)
@@ -230,6 +233,20 @@ class Agent(_Model):
         if value <= timedelta(0):
             raise ValueError(f"{info.field_name} must be greater than zero")
         return value
+
+    def access_roles(self) -> tuple[str, ...]:
+        """The access roles it holds (57.4): its `access` list, or the built-in roles its old
+        `role` and `manages` give it. An unknown or empty role gives nothing, never a default."""
+        if self.access is not None:
+            return tuple(self.access)
+        from udl.people.permissions import agent_access_roles
+
+        powers = tuple(
+            power
+            for power in ("assign", "answer", "review", "plan")
+            if getattr(self.manages, power)
+        )
+        return agent_access_roles(str(self.role), powers)
 
     def status(
         self,
@@ -448,6 +465,9 @@ class SetAgentRequest(_Model):
     """The host it runs on."""
     role: AgentRole | None = None
     """What it does: implements, manages, or reviews."""
+    access: list[str] | None = None
+    """The built-in or custom access roles it holds (57.4). Left out: kept (for a new agent,
+    the roles its `role` and `manages` give it); an empty list gives nothing."""
     manager: str | None = None
     """The agent it reports to, or `""` for the humans."""
     manages: ManagerPowers | None = None

@@ -31,6 +31,7 @@ __all__ = [
     "MCP_CONNECT",
     "NAMED_PERMISSIONS",
     "PermissionInfo",
+    "agent_access_roles",
     "area_of",
     "catalogue",
     "connect_refusal_message",
@@ -320,9 +321,54 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
     "agent-plans": (_allow(("orch.plan",)),),
     "agent-reviewer": (_allow(_AGENT_NON_ADMIN),),
     "agent-admin": (_allow(("orch.admin", *_AGENT_NON_ADMIN, "github.read")),),
+    # An automation's default access (57.4): what an `operation` action may call today, every
+    # operation that is neither admin nor mcp=False (the mcp=False ones refuse automation
+    # callers themselves).
+    "automation-basic": (
+        _allow(
+            (
+                "*.read",
+                "*.write",
+                "decide.answer",
+                "decide.assign",
+                "decide.merge",
+                "decide.done",
+                "orch.work",
+                "orch.supervise",
+                "orch.review",
+                "orch.plan",
+                "github.pull",
+            )
+        ),
+    ),
 }
 """The built-in workspace roles' statements: only allows (a deny would hold for a stronger
 role too)."""
+
+_AGENT_POWER_ROLES: Final[Mapping[str, str]] = {
+    "assign": "agent-assigns",
+    "answer": "agent-answers",
+    "review": "agent-reviews",
+    "plan": "agent-plans",
+}
+
+
+def agent_access_roles(role: str | None, powers: Iterable[str] = ()) -> tuple[str, ...]:
+    """The built-in access roles an agent of the old `role` (and `powers`) holds (57.4). An
+    unknown or empty role gets nothing, never a default role."""
+    if role == "implementer":
+        return ("agent-worker",)
+    if role == "reviewer":
+        return ("agent-reviewer",)
+    if role == "manager":
+        names = ["agent-supervisor"]
+        given = set(powers)
+        for power, name in _AGENT_POWER_ROLES.items():
+            if power in given:
+                names.append(name)
+        return tuple(names)
+    return ()
+
 
 _STANDALONE_PERMISSIONS: Final = (MCP_CONNECT,)
 """Named permissions with no operation of their own, shown in the role table."""

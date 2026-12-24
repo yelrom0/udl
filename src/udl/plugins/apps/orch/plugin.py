@@ -80,6 +80,7 @@ from udl.plugins.apps.orch.agents import (
     GetAgentRequest,
     GetSessionRequest,
     ListAgentsRequest,
+    ManagerPowers,
     PauseAgentRequest,
     ResumeAgentRequest,
     SendRequest,
@@ -2173,6 +2174,8 @@ class Orch(AppPlugin[OrchSettings]):
         if found is not None:
             await self._may_control_agent(found)
         given = request.model_dump(exclude={"name", "manager", "owner"}, exclude_none=True)
+        if request.access is not None:
+            given["access"] = list(request.access)
         owner_given = request.owner is not None
         new_owner: str | None = None
         if owner_given:
@@ -2217,6 +2220,20 @@ class Orch(AppPlugin[OrchSettings]):
                 given["owner"] = new_owner
             elif maker is not None:
                 given["owner"] = maker
+            if "access" not in given:
+                from udl.people.permissions import agent_access_roles
+
+                powers = request.manages or ManagerPowers()
+                given["access"] = list(
+                    agent_access_roles(
+                        str(request.role or AgentRole.IMPLEMENTER),
+                        tuple(
+                            power
+                            for power in ("assign", "answer", "review", "plan")
+                            if getattr(powers, power)
+                        ),
+                    )
+                )
             found = stored.Agent(name=request.name, **given)
         else:
             if owner_given and new_owner != found.owner:

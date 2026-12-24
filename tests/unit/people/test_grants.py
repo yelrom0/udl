@@ -109,17 +109,25 @@ def test_an_agent_or_chat_never_gets_a_statement_on_the_hub(tmp_path: Path) -> N
             hub_manager(hub_settings(), registry) as hub,
             DBManager(settings(tmp_path).db, registry) as db,
         ):
-            for kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
-                for behalf in (
-                    OWNER,
-                    Principal(kind=PrincipalKind.USER, name="root", hub_admin=True),
-                ):
-                    who = Principal(kind=kind, name="agent", on_behalf_of=behalf)
-                    statements = await statements_for(
-                        who, "acme", hub=hub, db=db, registry=registry
-                    )
-                    assert evaluate(statements, "downloads.read", WORKSPACE).allowed
-                    assert not evaluate(statements, "hub.admin", "hub").allowed
+            for behalf in (
+                OWNER,
+                Principal(kind=PrincipalKind.USER, name="root", hub_admin=True),
+            ):
+                chat = Principal(kind=PrincipalKind.CHAT, name="agent", on_behalf_of=behalf)
+                chat_statements = await statements_for(
+                    chat, "acme", hub=hub, db=db, registry=registry
+                )
+                assert evaluate(chat_statements, "downloads.read", WORKSPACE).allowed
+                assert not evaluate(chat_statements, "hub.admin", "hub").allowed
+                agent = Principal(
+                    kind=PrincipalKind.AGENT, name="agent", role="implementer", on_behalf_of=behalf
+                )
+                agent_statements = await statements_for(
+                    agent, "acme", hub=hub, db=db, registry=registry
+                )
+                assert evaluate(agent_statements, "orch.work", WORKSPACE).allowed
+                assert not evaluate(agent_statements, "hub.admin", "hub").allowed
+                assert not evaluate(agent_statements, "downloads.read", WORKSPACE).allowed
 
     asyncio.run(run())
 
@@ -151,11 +159,16 @@ def test_no_principal_without_a_rule_is_ever_allowed_anything(
         assert evaluate(statements, "downloads.read", WORKSPACE).allowed
         assert evaluate(statements, "hub.admin", "hub").allowed
         return
-    if kind in (PrincipalKind.AGENT, PrincipalKind.CHAT, PrincipalKind.SYSTEM) and (
-        behalf is OWNER
-    ):
+    if kind is PrincipalKind.CHAT and behalf is OWNER:
         assert evaluate(statements, "downloads.read", WORKSPACE).allowed
         assert not evaluate(statements, "hub.admin", "hub").allowed
+        return
+    if kind in (PrincipalKind.AGENT, PrincipalKind.SYSTEM) and behalf is OWNER:
+        assert not evaluate(statements, "hub.admin", "hub").allowed
+        if kind is PrincipalKind.SYSTEM:
+            assert evaluate(statements, "downloads.read", WORKSPACE).allowed
+        else:
+            assert statements == ()
         return
     assert statements == ()
     assert not evaluate(statements, "downloads.read", WORKSPACE).allowed
@@ -338,6 +351,7 @@ async def test_an_agent_without_a_person_passes_the_policy_to_its_role_table(
     tmp_path: Path,
 ) -> None:
     from udl.core.service import UDLService
+    from udl.errors import NotAllowed
     from udl.people.grants import require_permission
     from udl.people.principals import current_principal
 
@@ -346,7 +360,9 @@ async def test_an_agent_without_a_person_passes_the_policy_to_its_role_table(
         agent = Principal(kind=PrincipalKind.AGENT, name="fake-a", role="implementer")
         token = current_principal.set(agent)
         try:
-            await require_permission(service, "downloads.read", WORKSPACE)
+            await require_permission(service, "orch.work", WORKSPACE)
+            with pytest.raises(NotAllowed, match=r"may not use downloads\.read"):
+                await require_permission(service, "downloads.read", WORKSPACE)
         finally:
             current_principal.reset(token)
 

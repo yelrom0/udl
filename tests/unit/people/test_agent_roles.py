@@ -88,8 +88,7 @@ def test_the_new_agent_roles_match_the_old_table_operation_by_operation() -> Non
     """(57.4: nothing changes in what today's agents may do.)"""
     from udl.core.operations import OperationRegistry
     from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers
-    from udl.plugins.apps.orch.managers import POWER_OPERATIONS, switched_on
-    from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, agent_allowed
+    from udl.plugins.apps.orch.tokens import agent_allowed
     from udl.plugins.registry import PluginRegistry
 
     ops = list(OperationRegistry.discover(PluginRegistry.discover(builtin_only=True)))
@@ -101,9 +100,24 @@ def test_the_new_agent_roles_match_the_old_table_operation_by_operation() -> Non
             if powers is not None and role is not AgentRole.MANAGER:
                 continue
             for op in ops:
+                old_set = {
+                    AgentRole.IMPLEMENTER: IMPLEMENTER,
+                    AgentRole.MANAGER: MANAGER,
+                    AgentRole.REVIEWER: frozenset(),
+                }[role]
+                switched: frozenset[str] = frozenset()
+                if role is AgentRole.MANAGER and powers is not None:
+                    if powers.assign:
+                        switched |= frozenset(POWERS["agent-assigns"])
+                    if powers.answer:
+                        switched |= frozenset(POWERS["agent-answers"])
+                    if powers.review:
+                        switched |= frozenset(POWERS["agent-reviews"])
+                    if powers.plan:
+                        switched |= frozenset(POWERS["agent-plans"])
                 old = (
-                    op.name in ROLE_OPERATIONS.get(role, frozenset())
-                    or (role is AgentRole.MANAGER and op.name in switched_on(powers))
+                    op.name in old_set
+                    or (role is AgentRole.MANAGER and op.name in switched)
                     or (
                         role is AgentRole.REVIEWER
                         and op.name.startswith("orch_")
@@ -112,4 +126,4 @@ def test_the_new_agent_roles_match_the_old_table_operation_by_operation() -> Non
                 )
                 new = agent_allowed(role, op.name, admin=op.hints.admin, powers=powers)
                 assert new == old, (role, powers, op.name, op.hints.admin)
-    assert "assign" in POWER_OPERATIONS
+    assert "agent-assigns" in POWERS
