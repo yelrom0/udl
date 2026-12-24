@@ -152,13 +152,12 @@ test("the burn-up can be questioned with the keyboard alone (45.5)", async ({ pa
 
 	const chart = named(page, "The burn-up's chart");
 	await chart.focus();
-	await page.keyboard.press("ArrowLeft");
-	await expect(named(page, "The burn-up's readout")).toContainText("merged");
-	await page.keyboard.press("End");
 	await page.keyboard.press("Enter");
 	const day = page.locator('.udl-plugin-slot section[aria-label^="Merged on "]');
 	await expect(day).toBeVisible();
 	await expect(day.getByRole("link", { name: new RegExp(merged[0] ?? "") })).toBeVisible();
+	await page.keyboard.press("ArrowLeft");
+	await expect(named(page, "The burn-up's readout")).toContainText("merged");
 });
 
 test.describe("touch", () => {
@@ -173,7 +172,7 @@ test.describe("touch", () => {
 		if (box === null) {
 			throw new Error("the burn-up is not drawn");
 		}
-		await page.touchscreen.tap(box.x + box.width - 4, box.y + box.height / 2);
+		await page.touchscreen.tap(box.x + box.width * 0.5, box.y + box.height / 2);
 		await expect(page.locator('.udl-plugin-slot section[aria-label^="Merged on "]')).toBeVisible();
 	});
 });
@@ -274,4 +273,124 @@ test("the burn-up goes back to today on leaving and on Escape (45.5)", async ({
 	await expect(page.getByRole("group", { name: /^Merged by / })).toBeVisible();
 	await page.keyboard.press("Escape");
 	await expect(page.getByRole("group", { name: "Merged", exact: true })).toBeVisible();
+});
+
+/** The y of a polyline at x, linearly between its points (its last y past the end). */
+function lineYAt(points: string, x: number): number {
+	const pairs = points
+		.trim()
+		.split(/\s+/)
+		.map((one) => one.split(",").map(Number) as [number, number]);
+	if (pairs.length === 0) {
+		throw new Error("an empty line");
+	}
+	for (let index = 0; index < pairs.length - 1; index += 1) {
+		const [x1, y1] = pairs[index] as [number, number];
+		const [x2, y2] = pairs[index + 1] as [number, number];
+		if (x >= x1 && x <= x2 && x2 !== x1) {
+			return y1 + ((x - x1) / (x2 - x1)) * (y2 - y1);
+		}
+	}
+	const last = pairs[pairs.length - 1] as [number, number];
+	return last[1];
+}
+
+test("the chosen day's numbers sit on their lines, in the past, today and the forecast (45.5)", async ({
+	page,
+}, testInfo) => {
+	await seed(page, `${testInfo.project.name}-lines`);
+	// (More open work, so the scope line is well above the merged line and the forecast runs on.)
+	for (let index = 0; index < 8; index += 1) {
+		await call(page, "set_task", {
+			project: "udl",
+			key: `e2e-${testInfo.project.name}-lines.${index + 4}`,
+			feature: `e2e-${testInfo.project.name}-lines`,
+			title: `Open ${index}`,
+			size: "XL",
+		});
+	}
+	await page.route("**/plugins/orch/progress", async (route) => {
+		const response = await route.fetch();
+		const answer = (await response.json()) as {
+			series: { day: string; points: number }[];
+			forecast: { unsized?: number };
+		};
+		const today = new Date(`${answer.series.at(-1)?.day ?? ""}T00:00:00Z`);
+		const scope = answer.series.at(-1)?.points ?? 0;
+		const at = (days: number) =>
+			new Date(today.getTime() + days * 86_400_000).toISOString().replace(".000Z", "Z");
+		await route.fulfill({
+			response,
+			json: {
+				...answer,
+				// (A history whose scope was already there, so the two lines are apart in the past.)
+				series: answer.series.map((one) => ({ ...one, points: scope })),
+				forecast: {
+					likely: at(4),
+					early: at(2),
+					late: at(6),
+					unsized: answer.forecast.unsized ?? 0,
+				},
+			},
+		});
+	});
+	for (const size of [
+		{ width: 1280, height: 900 },
+		{ width: 390, height: 844 },
+	]) {
+		await page.setViewportSize(size);
+		await page.goto("/ui/p/orch/progress?project=udl");
+		const chart = named(page, "The burn-up's chart");
+		await chart.focus();
+		const checks: { name: string; merged: number; scope: number; legend: string }[] = [];
+		const check = async (name: string) => {
+			const found = await named(page, "The burn-up's lines").evaluate((svg) => {
+				const cross = svg.querySelector('line[aria-label="crosshair"]');
+				const x = Number(cross?.getAttribute("x1") ?? Number.NaN);
+				const texts = Array.from(svg.querySelectorAll("text"));
+				const merged = texts.find(
+					(one) => one.getAttribute("font-weight") === "600" && /^\d+$/.test(one.textContent ?? ""),
+				);
+				const scope = texts.find((one) => one.textContent?.startsWith("scope "));
+				const points = (label: string) =>
+					svg.querySelector(`polyline[aria-label="${label}"]`)?.getAttribute("points") ?? "";
+				return {
+					x,
+					mergedY: Number(merged?.getAttribute("y") ?? Number.NaN),
+					scopeY: Number(scope?.getAttribute("y") ?? Number.NaN),
+					merged: points("merged"),
+					forecast: points("forecast"),
+					scope: points("scope"),
+				};
+			});
+			const legend =
+				(await page
+					.getByRole("group", { name: /^Merged|^Expected/ })
+					.locator("legend")
+					.textContent()) ?? "";
+			const mergedLine = legend.startsWith("Expected") ? found.forecast : found.merged;
+			const scopeLine = found.scope;
+			expect(Math.abs(found.x), name).toBeGreaterThan(0);
+			expect(
+				Math.abs(lineYAt(mergedLine, found.x) - found.mergedY - 8),
+				`${name} merged`,
+			).toBeLessThan(1.5);
+			expect(
+				Math.abs(lineYAt(scopeLine, found.x) - found.scopeY - 6),
+				`${name} scope`,
+			).toBeLessThan(1.5);
+			checks.push({ name, merged: found.mergedY, scope: found.scopeY, legend });
+		};
+		await page.keyboard.press("ArrowLeft");
+		await check("past");
+		await page.keyboard.press("ArrowRight");
+		await check("today");
+		await page.keyboard.press("ArrowRight");
+		await page.keyboard.press("ArrowRight");
+		await check("forecast");
+		await page.keyboard.press("ArrowRight");
+		await check("after forecast");
+		expect(checks.some((one) => one.legend.startsWith("Expected by "))).toBe(true);
+		expect(checks.some((one) => one.legend.startsWith("Merged by "))).toBe(true);
+	}
 });

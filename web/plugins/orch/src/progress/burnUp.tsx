@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Forecast, ProgressReport, SeriesPoint } from "../model";
 
 /** The chart's own size, in its viewBox's units (it is scaled to the card it sits in). */
@@ -35,7 +35,7 @@ export interface DayPoint {
 export interface Plotted {
 	readonly width: number;
 	readonly height: number;
-	/** The series' days, in order, and where each is on the chart. */
+	/** Every day from the series' first through the forecast's end, and where each is. */
 	readonly days: readonly DayPoint[];
 	/** The points merged by the end of each day of the series, in order. */
 	readonly merged: readonly Point[];
@@ -47,6 +47,8 @@ export interface Plotted {
 	readonly band: readonly Point[];
 	/** Today's own place, and the points merged by then (the baseline's included). */
 	readonly today: Point;
+	/** Today's day, as `YYYY-MM-DD`. */
+	readonly todayDay: string;
 	/** The points merged by today, baseline and all. */
 	readonly todayPoints: number;
 	/** The scope's points at its end (the number the forecast aims at). */
@@ -182,6 +184,7 @@ export function plot(
 	});
 
 	const todayDay = dayOf(today.toISOString());
+	const todayKey = todayDay.toISOString().slice(0, 10);
 	const todayX = Math.min(Math.max(x(todayDay), PAD.left), PAD.left + wide);
 	const upToToday = series.filter((one) => dayOf(one.day).getTime() <= todayDay.getTime());
 	const mergedToday = baseline + upToToday.reduce((total, one) => total + one.merged, 0);
@@ -200,27 +203,32 @@ export function plot(
 		yTicks.push({ at: y(value), value });
 	}
 
-	const days = Math.round((end.getTime() - start.getTime()) / DAY);
-	const every = Math.max(1, Math.ceil(days / 8));
+	const dayCount = Math.round((end.getTime() - start.getTime()) / DAY);
+	const every = Math.max(1, Math.ceil(dayCount / 8));
 	const xTicks: DayTick[] = [];
-	for (let index = 0; index <= days; index += every) {
+	const dayPoints: DayPoint[] = [];
+	for (let index = 0; index <= dayCount; index += 1) {
 		const day = new Date(start.getTime() + index * DAY);
-		const lastOne = index + every > days;
-		xTicks.push({
-			at: x(day),
-			label: index === 0 || lastOne ? dayLabel(day) : `${day.getUTCDate()}`,
-		});
+		dayPoints.push({ day: day.toISOString().slice(0, 10), at: x(day) });
+		if (index % every === 0) {
+			const lastOne = index + every > dayCount;
+			xTicks.push({
+				at: x(day),
+				label: index === 0 || lastOne ? dayLabel(day) : `${day.getUTCDate()}`,
+			});
+		}
 	}
 
 	return {
 		width: size.width,
 		height: size.height,
-		days: series.map((one) => ({ day: one.day, at: x(dayOf(one.day)) })),
+		days: dayPoints,
 		merged,
 		scope,
 		forecast: forecastLine,
 		band,
 		today: todayPoint,
+		todayDay: todayKey,
 		todayPoints: mergedToday,
 		scopeAtEnd,
 		yTicks,
@@ -324,6 +332,8 @@ export interface BurnUpProps {
 	readonly onDay?: (day: string | null) => void;
 	/** The numbers for the chosen day, from `numbersAt` (45.5). */
 	readonly numbers?: DayNumbers | undefined;
+	/** The day chosen from outside, or null for today (45.5). */
+	readonly day?: string | null;
 }
 
 /**
@@ -331,27 +341,41 @@ export interface BurnUpProps {
  * band it is likely to land in — two lines and a band, so no chart library. A pointer or the
  * arrow keys move a crosshair from day to day, and a click (or Enter) opens that day (45.5).
  */
-export function BurnUp({
+export function BurnUp(props: BurnUpProps) {
+	const drawnUp = plot(props.series, props.forecast, props.today, SIZE, props.baseline ?? 0);
+	if (drawnUp === null) {
+		return <p className="text-sm opacity-70">Nothing is sized yet, so there is no burn-up.</p>;
+	}
+	return <BurnUpChart {...props} drawnUp={drawnUp} />;
+}
+
+/** The drawn chart, with its pointer, keys, touch and readout. */
+function BurnUpChart({
 	series,
 	forecast,
-	today,
 	baseline = 0,
 	visible = ["merged", "scope", "forecast"],
 	onOpenDay,
 	onDay,
 	numbers,
-}: BurnUpProps) {
+	day = null,
+	drawnUp,
+}: BurnUpProps & { readonly drawnUp: Plotted }) {
 	const svgRef = useRef<SVGSVGElement>(null);
-	const [activeDay, setActiveDay] = useState<string | null>(null);
-	const drawnUp = plot(series, forecast, today, SIZE, baseline);
-	if (drawnUp === null) {
-		return <p className="text-sm opacity-70">Nothing is sized yet, so there is no burn-up.</p>;
-	}
+	const figureRef = useRef<HTMLElement>(null);
 	const shows = new Set<BurnUpSeries>(visible);
 	const days = drawnUp.days;
-	const active = days.find((one) => one.day === activeDay) ?? days[days.length - 1] ?? null;
+	const todayDay = drawnUp.todayDay;
+	const activeDay = day ?? todayDay;
+	const active =
+		days.find((one) => one.day === activeDay) ??
+		days.find((one) => one.day === todayDay) ??
+		days[days.length - 1] ??
+		null;
 	const activeIndex = active === null ? -1 : days.findIndex((one) => one.day === active.day);
-	const activePoint = series[activeIndex];
+	const activeSeriesIndex =
+		active === null ? -1 : series.findIndex((one) => one.day === active.day);
+	const activePoint = activeSeriesIndex >= 0 ? series[activeSeriesIndex] : undefined;
 	const likelyDay = forecast.likely === "" ? null : dayOf(forecast.likely);
 	const earlyDay = forecast.early === "" ? null : dayOf(forecast.early);
 	const lateDay = forecast.late === "" ? null : dayOf(forecast.late);
@@ -372,15 +396,15 @@ export function BurnUp({
 		}
 		return dayAt(drawnUp, ((clientX - rect.left) / rect.width) * drawnUp.width);
 	};
-	const choose = (day: string | null): void => {
-		setActiveDay(day);
-		onDay?.(day);
+	const choose = (next: string | null): void => {
+		onDay?.(next);
 	};
 	const move = (by: number): void => {
 		if (days.length === 0) {
 			return;
 		}
-		const next = Math.min(Math.max(activeIndex + by, 0), days.length - 1);
+		const from = activeIndex < 0 ? days.length - 1 : activeIndex;
+		const next = Math.min(Math.max(from + by, 0), days.length - 1);
 		const found = days[next];
 		if (found !== undefined) {
 			choose(found.day);
@@ -389,20 +413,56 @@ export function BurnUp({
 	const readout: string[] = [];
 	if (active !== null) {
 		readout.push(longDayLabel(dayOf(active.day)));
-		if (activePoint !== undefined && shows.has("merged")) {
-			const total =
-				baseline + series.slice(0, activeIndex + 1).reduce((sum, point) => sum + point.merged, 0);
-			readout.push(`merged ${activePoint.merged} that day, ${total} in all`);
+		if (shows.has("merged")) {
+			if (activePoint !== undefined) {
+				const total =
+					numbers === undefined
+						? baseline +
+							series.slice(0, activeSeriesIndex + 1).reduce((sum, point) => sum + point.merged, 0)
+						: Math.round(numbers.total);
+				readout.push(`merged ${activePoint.merged} that day, ${total} in all`);
+			} else if (numbers !== undefined) {
+				readout.push(`expected ${Math.round(numbers.total)} in all`);
+			}
 		}
-		if (activePoint !== undefined && shows.has("scope")) {
-			readout.push(`scope ${activePoint.points}`);
+		if (shows.has("scope")) {
+			if (activePoint !== undefined) {
+				readout.push(`scope ${activePoint.points}`);
+			} else if (numbers !== undefined) {
+				readout.push(`scope ${Math.round(numbers.scope)}`);
+			}
 		}
 		if (shows.has("forecast") && likelyDay !== null) {
 			readout.push(`likely done ${longDayLabel(likelyDay)}`);
 		}
 	}
+	const readoutText = readout.join(" · ");
+	const [announced, setAnnounced] = useState("");
+	useEffect(() => {
+		const timer = setTimeout(() => setAnnounced(readoutText), 500);
+		return () => clearTimeout(timer);
+	}, [readoutText]);
+	useEffect(() => {
+		const outside = (event: PointerEvent): void => {
+			const figure = figureRef.current;
+			if (figure !== null && event.target instanceof Node && figure.contains(event.target)) {
+				return;
+			}
+			onDay?.(null);
+		};
+		document.addEventListener("pointerdown", outside);
+		return () => document.removeEventListener("pointerdown", outside);
+	}, [onDay]);
+	const chosen = day !== null && numbers !== undefined;
+	const mergedLineY = numbers === undefined ? drawnUp.today.y : drawnUp.y(numbers.total);
+	const scopeLineY =
+		numbers === undefined ? drawnUp.y(drawnUp.scopeAtEnd) : drawnUp.y(numbers.scope);
+	const mergedTextY = chosen ? mergedLineY - 8 : drawnUp.today.y - 8;
+	const scopeTextY = chosen ? scopeLineY - 6 : drawnUp.y(drawnUp.scopeAtEnd) - 6;
+	const mergedTextYAdjusted =
+		chosen && Math.abs(mergedTextY - scopeTextY) < 18 ? mergedLineY + 16 : mergedTextY;
 	return (
-		<figure className="flex flex-col gap-2">
+		<figure className="flex flex-col gap-2" ref={figureRef}>
 			<button
 				aria-label="The burn-up's chart"
 				className="w-full cursor-crosshair border-0 bg-transparent p-0 text-left"
@@ -411,7 +471,9 @@ export function BurnUp({
 					const found = dayOfPointer(event.clientX);
 					if (found !== null) {
 						choose(found);
-						onOpenDay?.(found);
+						if (found <= todayDay) {
+							onOpenDay?.(found);
+						}
 					}
 				}}
 				onKeyDown={(event) => {
@@ -432,10 +494,16 @@ export function BurnUp({
 						choose(null);
 					} else if ((event.key === "Enter" || event.key === " ") && active !== null) {
 						event.preventDefault();
-						onOpenDay?.(active.day);
+						if (active.day <= todayDay) {
+							onOpenDay?.(active.day);
+						}
 					}
 				}}
-				onPointerLeave={() => choose(null)}
+				onPointerLeave={(event) => {
+					if (event.pointerType !== "touch") {
+						choose(null);
+					}
+				}}
 				onPointerMove={(event) => {
 					const found = dayOfPointer(event.clientX);
 					if (found !== null) {
@@ -532,7 +600,7 @@ export function BurnUp({
 								? drawnUp.today.x
 								: Math.min(Math.max(active.at, PAD.left + 20), drawnUp.width - PAD.right - 20)
 						}
-						y={drawnUp.today.y - 8}
+						y={mergedTextYAdjusted}
 					>
 						{numbers === undefined ? drawnUp.todayPoints : Math.round(numbers.total)}
 					</text>
@@ -545,7 +613,7 @@ export function BurnUp({
 									? drawnUp.width - PAD.right
 									: Math.min(Math.max(active.at, PAD.left + 50), drawnUp.width - PAD.right)
 							}
-							y={drawnUp.y(drawnUp.scopeAtEnd) - 6}
+							y={scopeTextY}
 						>
 							{`scope ${numbers === undefined ? drawnUp.scopeAtEnd : Math.round(numbers.scope)}`}
 						</text>
@@ -571,25 +639,34 @@ export function BurnUp({
 								y1={PAD.top}
 								y2={drawnUp.height - PAD.bottom}
 							/>
-							{shows.has("merged") && drawnUp.merged[activeIndex] !== undefined && (
-								<circle
-									className="fill-primary stroke-base-100"
-									cx={drawnUp.merged[activeIndex].x}
-									cy={drawnUp.merged[activeIndex].y}
-									r={4}
-									strokeWidth={2}
-								/>
-							)}
+							{shows.has("merged") &&
+								activeSeriesIndex >= 0 &&
+								drawnUp.merged[activeSeriesIndex] !== undefined && (
+									<circle
+										className="fill-primary stroke-base-100"
+										cx={drawnUp.merged[activeSeriesIndex].x}
+										cy={drawnUp.merged[activeSeriesIndex].y}
+										r={4}
+										strokeWidth={2}
+									/>
+								)}
 						</>
 					)}
 				</svg>
 			</button>
 			<output
 				aria-label="The burn-up's readout"
-				aria-live="polite"
+				aria-live="off"
 				className="text-xs tabular-nums opacity-70"
 			>
-				{readout.join(" · ")}
+				{readoutText}
+			</output>
+			<output
+				aria-label="The burn-up's readout announcement"
+				aria-live="polite"
+				className="sr-only"
+			>
+				{announced}
 			</output>
 			<figcaption className="flex flex-wrap items-center gap-4 text-xs opacity-70">
 				{shows.has("merged") && (

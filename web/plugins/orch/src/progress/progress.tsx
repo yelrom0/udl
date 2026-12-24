@@ -202,7 +202,7 @@ function ModelRowView({ row }: { readonly row: ModelRow }) {
 				{row.hours_per_point.toFixed(1)}
 			</td>
 			{["S", "M", "L", "XL"].map((size) => (
-				<td className="hidden text-right tabular-nums sm:table-cell" key={size}>
+				<td className="hidden whitespace-nowrap text-right tabular-nums sm:table-cell" key={size}>
 					{row.hours_per_size[size] === undefined ? "–" : row.hours_per_size[size].toFixed(1)}
 				</td>
 			))}
@@ -245,10 +245,15 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 		dayRequest.current += 1;
 		setDay(null);
 		setDayError(null);
+		setCursorDay(null);
 	}, [activeProject, range]);
 	const openDay = (chosen: string): void => {
 		const wanted = report?.project ?? "";
 		if (wanted === "") {
+			return;
+		}
+		const todayDay = report?.series.at(-1)?.day ?? "";
+		if (todayDay !== "" && chosen > todayDay) {
 			return;
 		}
 		const request = ++dayRequest.current;
@@ -288,7 +293,10 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 		merged - (report?.series ?? []).reduce((total, one) => total + one.merged, 0),
 	);
 	const forecast = report?.forecast;
+	const todayDay = report?.series.at(-1)?.day ?? "";
 	const shownDay = cursorDay ?? report?.series.at(-1)?.day ?? null;
+	const futureDay =
+		cursorDay !== null && shownDay !== null && todayDay !== "" && shownDay > todayDay;
 	const numbers =
 		report === null || report === undefined || forecast === undefined
 			? null
@@ -372,7 +380,14 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 							</label>
 						))}
 					</div>
-					<button className="btn btn-sm" onClick={() => setAsTable(!asTable)} type="button">
+					<button
+						className="btn btn-sm"
+						onClick={() => {
+							setAsTable(!asTable);
+							setCursorDay(null);
+						}}
+						type="button"
+					>
 						{asTable ? "Show as a chart" : "Show as a table"}
 					</button>
 				</div>
@@ -386,25 +401,35 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 				<>
 					<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
 						<Stat
-							label={cursorDay === null ? "Merged" : `Merged by ${chosenLabel}`}
+							label={
+								cursorDay === null
+									? "Merged"
+									: futureDay
+										? `Expected by ${chosenLabel}`
+										: `Merged by ${chosenLabel}`
+							}
 							note={`of ${Math.round(scopeShown)} points · ${shareShown} %`}
 							value={`${Math.round(mergedShown)}`}
 						>
 							<progress
 								aria-label="Points merged"
-								className={`progress mt-2 h-1.5 ${cursorDay !== null && (shownDay ?? "") > (report.series.at(-1)?.day ?? "") ? "progress-primary/50" : "progress-primary"}`}
+								className={`progress mt-2 h-1.5 progress-primary${futureDay ? " opacity-50" : ""}`}
 								max={Math.max(scopeShown, 1)}
 								value={mergedShown}
 							/>
 						</Stat>
 						<Stat
 							label="Forecast"
-							note={`±${spread} days · ${Math.round(left)} points left${cursorDay === null ? "" : " · today"}`}
+							note={`±${spread} days${cursorDay === null ? "" : " from today"} · ${Math.round(left)} points left${cursorDay === null ? "" : ` on ${chosenLabel}`}`}
 							value={forecast.likely === "" ? "–" : longDayLabel(new Date(forecast.likely))}
 						/>
 						<Stat
 							label="Pace"
-							note={`points merged a day, over the last 7${cursorDay === null ? "" : " · today"}`}
+							note={
+								cursorDay === null
+									? "points merged a day, over the last 7"
+									: `points merged a day, over the 7 days up to ${chosenLabel}`
+							}
 							value={
 								numbers?.pace === null
 									? "–"
@@ -413,7 +438,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 						/>
 						<Stat
 							label="Estimates"
-							note={`actual ÷ estimate, last 20${cursorDay === null ? "" : " · today"}`}
+							note="actual ÷ estimate, last 20"
 							value={times(report.estimate_ratio)}
 						/>
 					</div>
@@ -436,9 +461,13 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 												return (
 													<tr key={one.day}>
 														<td>{longDayLabel(new Date(`${one.day}T00:00:00Z`))}</td>
-														<td className="text-right tabular-nums">{one.merged}</td>
-														<td className="text-right tabular-nums">{total}</td>
-														<td className="text-right tabular-nums">{one.points}</td>
+														<td className="whitespace-nowrap text-right tabular-nums">
+															{one.merged}
+														</td>
+														<td className="whitespace-nowrap text-right tabular-nums">{total}</td>
+														<td className="whitespace-nowrap text-right tabular-nums">
+															{one.points}
+														</td>
 													</tr>
 												);
 											})}
@@ -447,6 +476,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 								) : (
 									<BurnUp
 										baseline={mergedBefore}
+										day={cursorDay}
 										forecast={report.forecast}
 										numbers={numbers ?? undefined}
 										onDay={setCursorDay}
@@ -533,7 +563,10 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 												<th>Model</th>
 												<th className="text-right">H/pt</th>
 												{["S", "M", "L", "XL"].map((size) => (
-													<th className="hidden text-right sm:table-cell" key={size}>
+													<th
+														className="hidden whitespace-nowrap text-right sm:table-cell"
+														key={size}
+													>
 														{size}
 													</th>
 												))}

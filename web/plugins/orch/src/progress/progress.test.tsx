@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { RouteProps } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Forecast, SeriesPoint } from "../model";
 import { fakeCtx, settle } from "../testing/fake";
+import { plot } from "./burnUp";
 import { ProgressPage } from "./progress";
 
 /** When the page is drawn: the day the fixture's history ends (its series runs to 27 Nov), so
@@ -99,6 +101,19 @@ const ANSWERS: Record<string, unknown> = {
 		estimate_ratio: 1.12,
 	},
 };
+
+/** The chart's x for one of the fixture's days, so a click lands on it. */
+function xOf(day: string): number {
+	const answer = ANSWERS.orch_progress as {
+		series: SeriesPoint[];
+		forecast: Forecast;
+	};
+	const drawn = plot(answer.series, answer.forecast, NOW);
+	if (drawn === null) {
+		throw new Error("the fixture has days");
+	}
+	return drawn.x(new Date(day));
+}
 
 /** The page, drawn with a fake udl behind it and the search it was opened with. */
 function drawn(search: Record<string, string> = {}) {
@@ -397,7 +412,7 @@ describe("the progress page (29.11)", () => {
 			left: 0,
 			toJSON: () => ({}),
 		});
-		fireEvent.click(svg, { clientX: 300 });
+		fireEvent.click(svg, { clientX: xOf("2026-11-14") });
 		await read();
 		const opened = screen.getByLabelText("Merged on 14 Nov");
 		expect(within(opened).getByRole("link", { name: /27\.6 Readiness/ })).toBeTruthy();
@@ -466,7 +481,7 @@ describe("the progress page (29.11)", () => {
 			left: 0,
 			toJSON: () => ({}),
 		});
-		fireEvent.click(svg, { clientX: 300 });
+		fireEvent.click(svg, { clientX: xOf("2026-11-14") });
 		await read();
 
 		const opened = screen.getByLabelText("Merged on 14 Nov");
@@ -509,7 +524,7 @@ describe("the progress page (29.11)", () => {
 			left: 0,
 			toJSON: () => ({}),
 		});
-		fireEvent.click(svg, { clientX: 300 });
+		fireEvent.click(svg, { clientX: xOf("2026-11-14") });
 		fireEvent.click(svg, { clientX: 40 });
 		answerDay13?.({
 			project: "udl",
@@ -570,7 +585,7 @@ describe("the progress page (29.11)", () => {
 			left: 0,
 			toJSON: () => ({}),
 		});
-		fireEvent.click(svg, { clientX: 300 });
+		fireEvent.click(svg, { clientX: xOf("2026-11-14") });
 		await read();
 		expect(screen.getByLabelText("Merged on 14 Nov")).toBeTruthy();
 
@@ -609,7 +624,7 @@ describe("the progress page (29.11)", () => {
 			left: 0,
 			toJSON: () => ({}),
 		});
-		fireEvent.click(svg, { clientX: 300 });
+		fireEvent.click(svg, { clientX: xOf("2026-11-14") });
 		rerender(view({ project: "other" }));
 		await read();
 		answerDay?.({
@@ -641,5 +656,101 @@ describe("the progress page (29.11)", () => {
 		expect(last.checked).toBe(true);
 		expect(last.disabled).toBe(true);
 		expect(fake.navigations).toHaveLength(1);
+	});
+});
+
+describe("the progress page's chosen day (45.5)", () => {
+	it("follows a forecast day, says Expected by, and opens nothing on it", async () => {
+		drawn();
+		await read();
+		const svg = screen.getByLabelText("The burn-up's lines");
+		fireEvent.keyDown(svg, { key: "ArrowRight" });
+		fireEvent.keyDown(svg, { key: "ArrowRight" });
+		await read();
+
+		expect(screen.getByText("Expected by Sun 29 Nov", { selector: "legend" })).toBeTruthy();
+		expect(screen.getByLabelText("Points merged").className).toContain("opacity-50");
+		const forecast = within(
+			screen.getByText("Forecast", { selector: "legend" }).closest("fieldset") as HTMLElement,
+		);
+		expect(forecast.getByText("±2 days from today · 0 points left on Sun 29 Nov")).toBeTruthy();
+		const pace = within(
+			screen.getByText("Pace", { selector: "legend" }).closest("fieldset") as HTMLElement,
+		);
+		expect(pace.getByText("points merged a day, over the 7 days up to Sun 29 Nov")).toBeTruthy();
+		const estimates = within(
+			screen.getByText("Estimates", { selector: "legend" }).closest("fieldset") as HTMLElement,
+		);
+		expect(estimates.getByText("actual ÷ estimate, last 20")).toBeTruthy();
+		fireEvent.keyDown(svg, { key: "Enter" });
+		await read();
+		expect(screen.queryByRole("region", { name: /^Merged on / })).toBeNull();
+	});
+
+	it("says the pace is over the seven days up to a past day", async () => {
+		drawn();
+		await read();
+		const svg = screen.getByLabelText("The burn-up's lines");
+		fireEvent.keyDown(svg, { key: "ArrowLeft" });
+		await read();
+
+		expect(screen.getByText("Merged by Thu 26 Nov", { selector: "legend" })).toBeTruthy();
+		expect(screen.getByLabelText("Points merged").className).not.toContain("opacity-50");
+		const pace = within(
+			screen.getByText("Pace", { selector: "legend" }).closest("fieldset") as HTMLElement,
+		);
+		expect(pace.getByText("points merged a day, over the 7 days up to Thu 26 Nov")).toBeTruthy();
+		const forecast = within(
+			screen.getByText("Forecast", { selector: "legend" }).closest("fieldset") as HTMLElement,
+		);
+		expect(forecast.getByText(/±2 days from today · .* points left on Thu 26 Nov/)).toBeTruthy();
+	});
+
+	it("puts the day back to today for the table, a new range and a new project", async () => {
+		const fake = fakeCtx((name, request) =>
+			name === "orch_progress"
+				? ({ ...(ANSWERS.orch_progress as object), project: request.project } as never)
+				: (ANSWERS[name] as never),
+		);
+		const view = (search: Record<string, string>) => (
+			<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={search} />
+		);
+		const { rerender } = render(view({}));
+		await read();
+		const svg = screen.getByLabelText("The burn-up's lines");
+		fireEvent.keyDown(svg, { key: "ArrowLeft" });
+		await read();
+		expect(screen.getByText("Merged by Thu 26 Nov", { selector: "legend" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Show as a table" }));
+		await read();
+		expect(screen.getByText("Merged", { selector: "legend" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Show as a chart" }));
+		await read();
+		const again = screen.getByLabelText("The burn-up's lines");
+		fireEvent.keyDown(again, { key: "ArrowLeft" });
+		await read();
+		expect(screen.getByText("Merged by Thu 26 Nov", { selector: "legend" })).toBeTruthy();
+		rerender(view({ range: "2w" }));
+		await read();
+		expect(screen.getByText("Merged", { selector: "legend" })).toBeTruthy();
+		fireEvent.keyDown(screen.getByLabelText("The burn-up's lines"), { key: "ArrowLeft" });
+		await read();
+		expect(screen.getByText("Merged by Thu 26 Nov", { selector: "legend" })).toBeTruthy();
+		rerender(view({ range: "2w", project: "other" }));
+		await read();
+		expect(screen.getByText("Merged", { selector: "legend" })).toBeTruthy();
+	});
+
+	it("keeps the numbers and the size cells on one line", async () => {
+		drawn();
+		await read();
+		fireEvent.click(screen.getByRole("button", { name: "Show as a table" }));
+		await read();
+		const table = within(screen.getByLabelText("The burn-up as a table"));
+		const total = table.getByText("148").closest("td") as HTMLElement;
+		expect(total.className).toContain("whitespace-nowrap");
+		const models = within(screen.getByLabelText("Hours per point"));
+		const cell = models.getByText("4.4").closest("td") as HTMLElement;
+		expect(cell.className).toContain("whitespace-nowrap");
 	});
 });
