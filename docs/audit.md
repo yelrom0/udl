@@ -28,16 +28,20 @@ without the entry, and turning on warns and refuses changes until the entry can 
 - For an AI call the entry also carries `asked` and `answered`: the SHA-256 of the
   canonical JSON (RFC 8785) of what was asked and what came back, after redaction. The
   contents themselves are stored once per log, compressed, in an append-only table. Equal
-  contents are stored once. Changing, removing or swapping a stored content makes
-  verification fail at the entry that names it.
+  contents are stored once. They are kept whole, however long, so they take up room
+  (roughly a compressed copy of every AI request and answer while the log is on).
+  Changing, removing or swapping a stored content makes verification fail at the entry
+  that names it.
 
 ## Redaction
 
 Requests and answers are redacted before they are hashed or stored: secret fields,
 one-time values such as a new token or an invitation's link, the values in udl's secret
 store, and well-known token shapes are replaced with `<secret>`. A file is its name, size
-and SHA-256. Long text is bounded. A request that does not validate is recorded by field
-names and error places and types only, never by value.
+and SHA-256. In the entry's own `request`, long text is cut to a head, its length and a
+SHA-256 (`[audit] max_field`); the stored contents of what an AI asked and was answered
+are kept whole, with secrets still masked. A request that does not validate is recorded
+by field names and error places and types only, never by value.
 
 ## Reading and verifying
 

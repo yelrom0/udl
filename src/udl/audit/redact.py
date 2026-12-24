@@ -98,7 +98,7 @@ def _file(path: Path) -> JsonValue:
     return {"path": str(path), "size": size}
 
 
-def _value(value: object, *, max_field: int, secrets: Sequence[str] = ()) -> JsonValue:
+def _value(value: object, *, max_field: int | None, secrets: Sequence[str] = ()) -> JsonValue:
     if isinstance(value, (SecretStr, SecretRef)):
         return MASK
     if isinstance(value, BaseModel):
@@ -107,7 +107,7 @@ def _value(value: object, *, max_field: int, secrets: Sequence[str] = ()) -> Jso
         return _file(value)
     if isinstance(value, str):
         value = mask_secrets(clean_text(value), secrets)
-        if len(value) > max_field:
+        if max_field is not None and len(value) > max_field:
             return {
                 "sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
                 "length": len(value),
@@ -132,13 +132,16 @@ def _value(value: object, *, max_field: int, secrets: Sequence[str] = ()) -> Jso
     return str(value)
 
 
-def redact_string(value: str, *, max_field: int = 4096, secrets: Sequence[str] = ()) -> JsonValue:
-    """A string as an audit entry keeps it: cleaned, secrets masked, long strings hashed."""
+def redact_string(
+    value: str, *, max_field: int | None = 4096, secrets: Sequence[str] = ()
+) -> JsonValue:
+    """A string as an audit entry keeps it: cleaned, secrets masked, long strings hashed unless
+    `max_field` is None (contents are kept whole)."""
     return _value(value, max_field=max_field, secrets=secrets)
 
 
 def redact_object(
-    value: Mapping[str, object], *, max_field: int = 4096, secrets: Sequence[str] = ()
+    value: Mapping[str, object], *, max_field: int | None = 4096, secrets: Sequence[str] = ()
 ) -> dict[str, JsonValue]:
     """An object of plain values as an audit entry keeps it: keys and strings cleaned and
     secrets masked, long strings hashed, floats as strings."""
@@ -151,7 +154,7 @@ def redact_object(
 
 
 def _model(
-    model: BaseModel, *, max_field: int, secrets: Sequence[str] = ()
+    model: BaseModel, *, max_field: int | None, secrets: Sequence[str] = ()
 ) -> dict[str, JsonValue]:
     out: dict[str, JsonValue] = {}
     for name, info in type(model).model_fields.items():
@@ -168,7 +171,7 @@ def _model(
 
 
 def redact(
-    request: BaseModel, *, max_field: int = 4096, secrets: Sequence[str] = ()
+    request: BaseModel, *, max_field: int | None = 4096, secrets: Sequence[str] = ()
 ) -> dict[str, JsonValue]:
     """A request as an audit entry keeps it: secrets masked, long strings hashed, files named
     with their size, and floats as strings."""

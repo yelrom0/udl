@@ -137,7 +137,7 @@ async def test_an_ai_read_is_recorded_with_what_it_asked_and_got(tmp_path: Path)
         from udl.audit.redact import redact
 
         assert await load_content(service.db, "hub", entry.answered) == redact(
-            result, max_field=service.settings.audit.max_field
+            result, max_field=None
         )
     finally:
         await service.close()
@@ -627,9 +627,7 @@ async def test_an_errors_text_is_redacted_and_left_out_when_the_store_cannot_be_
         assert entries[0].answered
         answered = await load_content(service.db, "hub", entries[0].answered)
         assert secret not in str(answered)
-        expected = redact_string(
-            long_text, max_field=service.settings.audit.max_field, secrets=[secret]
-        )
+        expected = redact_string(long_text, max_field=None, secrets=[secret])
         assert answered == {
             "code": ErrorCode.DOES_NOT_EXIST.value,
             "message": expected,
@@ -1281,5 +1279,140 @@ async def test_invalid_request_field_names_and_error_places_are_masked(
         ):
             loaded = await load_content(service.db, "hub", content.digest)
             assert "supersecret" not in str(loaded)
+    finally:
+        await service.close()
+
+
+async def test_a_long_request_and_answer_are_kept_whole_in_contents_while_the_entry_stays_cut(
+    tmp_path: Path,
+) -> None:
+    from pydantic import BaseModel, SecretStr
+
+    from support.interfaces import Harness
+    from udl.audit.operations import audit_operations
+    from udl.audit.writer import audit_call
+    from udl.people.principals import Principal, PrincipalKind
+    from udl.plugins.secrets.base import SecretRef
+
+    secret = "stored-secret-value-123"  # noqa: S105 - (a test value)
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    for op in audit_operations(
+        type(service).audit_status, type(service).set_audit_enabled, type(service).get_audit_entry
+    ):
+        if op.name not in service.operations:
+            service.operations.add(op)
+    await service.start()
+    await service.secrets.set(SecretRef.of("test", "value"), SecretStr(secret))
+    op = service.operations.get("get_config")
+
+    class Ask(BaseModel):
+        note: str
+
+    class Answer(BaseModel):
+        text: str
+
+    asked_text = "a" * 99_000 + secret + "b" * 900
+    answered_text = "c" * 99_000 + secret + "d" * 900
+    masked_asked = asked_text.replace(secret, "<secret>")
+    masked_answered = answered_text.replace(secret, "<secret>")
+    try:
+        await audit_call(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=op,
+            who=Principal(kind=PrincipalKind.AGENT, name="bot"),
+            request=Ask(note=asked_text),
+            result=Answer(text=answered_text),
+            error=None,
+            workspace="default",
+            secret_store=service.secrets,
+        )
+        entries = [
+            one for one in await AuditLog(service.db, "hub").entries() if one.action == "get_config"
+        ]
+        entry = entries[-1]
+        assert entry.by is DecidedBy.AI
+        assert await load_content(service.db, "hub", entry.asked) == {"note": masked_asked}
+        assert await load_content(service.db, "hub", entry.answered) == {"text": masked_answered}
+        note = entry.request["note"]
+        assert isinstance(note, dict)
+        assert note["length"] == len(masked_asked)
+        assert note["head"] == "a" * 256
+        assert secret not in str(entry.request)
+        assert entry.asked == content_digest({"note": masked_asked})
+        assert entry.answered == content_digest({"text": masked_answered})
+        view = await service.call("get_audit_entry", {"seq": entry.seq})
+        assert view.asked_content == {"note": masked_asked}
+        assert view.answered_content == {"text": masked_answered}
+    finally:
+        await service.close()
+
+
+async def test_long_error_messages_and_invalid_field_names_are_kept_whole_in_contents(
+    tmp_path: Path,
+) -> None:
+    from pydantic import BaseModel
+
+    from support.interfaces import Harness
+    from udl.audit.writer import audit_call
+    from udl.errors import DoesNotExist
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    op = service.operations.get("get_config")
+
+    class Ask(BaseModel):
+        note: str
+
+    long_message = "m" * 100_000
+    long_name = "n" * 5_000
+    agent = Principal(kind=PrincipalKind.AGENT, name="bot")
+    try:
+        await audit_call(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=op,
+            who=agent,
+            request=Ask(note="x"),
+            result=None,
+            error=DoesNotExist(long_message),
+            workspace="default",
+        )
+        await audit_call(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=op,
+            who=agent,
+            request={long_name: 1, "wrong": 2},
+            result=None,
+            error=None,
+            workspace="default",
+        )
+        entries = [
+            one for one in await AuditLog(service.db, "hub").entries() if one.action == "get_config"
+        ]
+        failed, invalid = entries[-2], entries[-1]
+        answered = await load_content(service.db, "hub", failed.answered)
+        assert isinstance(answered, dict)
+        assert answered["message"] == long_message
+        asked = await load_content(service.db, "hub", invalid.asked)
+        assert isinstance(asked, dict)
+        assert long_name in str(asked["fields"])
+        assert invalid.request["fields"] != asked["fields"]
     finally:
         await service.close()

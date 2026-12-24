@@ -750,60 +750,57 @@ async def audit_call(
     secrets_readable = True
     if secret_store is not None:
         secret_values, secrets_readable = await _secret_values(secret_store)
-    recorded: dict[str, JsonValue]
     validation = error if isinstance(error, ValidationError) else None
-    error_list: list[JsonValue] = []
-    if not secrets_readable:
-        recorded = {
-            "left_out": "the secret store could not be read, so the request is not recorded"
-        }
-    elif validation is not None:
-        names: list[str] = (
-            list(request.keys())
-            if isinstance(request, Mapping)
-            else list(type(request).model_fields)
-            if isinstance(request, BaseModel)
-            else []
-        )
-        field_names: list[JsonValue] = []
-        for name in sorted(names):
-            field_names.append(
-                redact_string(str(name), max_field=audit.max_field, secrets=secret_values)
+
+    def record_request(limit: int | None) -> tuple[dict[str, JsonValue], list[JsonValue]]:
+        """The request as the entry keeps it, or whole for the contents (`limit` None)."""
+        if not secrets_readable:
+            return (
+                {"left_out": "the secret store could not be read, so the request is not recorded"},
+                [],
             )
-        for one in validation.errors():
-            places: list[JsonValue] = []
-            for part in one["loc"]:
-                places.append(
-                    redact_string(str(part), max_field=audit.max_field, secrets=secret_values)
-                )
-            error_list.append({"loc": places, "type": str(one["type"])})
-        recorded = {"fields": field_names, "errors": error_list}
-    elif isinstance(request, BaseModel):
-        recorded = redact(request, max_field=audit.max_field, secrets=secret_values)
-    elif isinstance(request, Mapping):
-        try:
-            validated = op.request.model_validate(request)
-        except ValidationError as invalid:
-            invalid_names: list[JsonValue] = []
-            for invalid_name in sorted(request.keys()):
-                invalid_names.append(
-                    redact_string(
-                        str(invalid_name), max_field=audit.max_field, secrets=secret_values
-                    )
-                )
+        if validation is not None:
+            names: list[str] = (
+                list(request.keys())
+                if isinstance(request, Mapping)
+                else list(type(request).model_fields)
+                if isinstance(request, BaseModel)
+                else []
+            )
+            field_names: list[JsonValue] = [
+                redact_string(str(name), max_field=limit, secrets=secret_values)
+                for name in sorted(names)
+            ]
             errors: list[JsonValue] = []
-            for one in invalid.errors():
-                places: list[JsonValue] = []
-                for part in one["loc"]:
-                    places.append(
-                        redact_string(str(part), max_field=audit.max_field, secrets=secret_values)
-                    )
+            for one in validation.errors():
+                places: list[JsonValue] = [
+                    redact_string(str(part), max_field=limit, secrets=secret_values)
+                    for part in one["loc"]
+                ]
                 errors.append({"loc": places, "type": str(one["type"])})
-            recorded = {"fields": invalid_names, "errors": errors}
-        else:
-            recorded = redact(validated, max_field=audit.max_field, secrets=secret_values)
-    else:
-        recorded = {}
+            return {"fields": field_names, "errors": errors}, errors
+        if isinstance(request, BaseModel):
+            return redact(request, max_field=limit, secrets=secret_values), []
+        if isinstance(request, Mapping):
+            try:
+                validated = op.request.model_validate(request)
+            except ValidationError as invalid:
+                invalid_names: list[JsonValue] = [
+                    redact_string(str(name), max_field=limit, secrets=secret_values)
+                    for name in sorted(request.keys())
+                ]
+                errors: list[JsonValue] = []
+                for one in invalid.errors():
+                    places: list[JsonValue] = [
+                        redact_string(str(part), max_field=limit, secrets=secret_values)
+                        for part in one["loc"]
+                    ]
+                    errors.append({"loc": places, "type": str(one["type"])})
+                return {"fields": invalid_names, "errors": errors}, errors
+            return redact(validated, max_field=limit, secrets=secret_values), []
+        return {}, []
+
+    recorded, _ = record_request(audit.max_field)
     via = _audit_via(who, current_caller.get())
     at = clock.now()
     retention = audit.retention
@@ -836,20 +833,22 @@ async def audit_call(
     asked_raw: JsonValue | None = None
     answered_raw: JsonValue | None = None
     if by is DecidedBy.AI and secrets_readable:
-        asked_raw = recorded
+        # (What the AI asked and was answered is kept whole: `max_field` is only for the
+        # entry's own request, so a long text is not replaced by its head and a hash.)
+        asked_raw, whole_errors = record_request(None)
         answered_value: JsonValue
         if error is None and isinstance(result, AuditEntryView) and op.name == "get_audit_entry":
             answered_value = {"entries": [result.seq]}
         elif error is None and result is not None:
-            answered_value = redact(result, max_field=audit.max_field, secrets=secret_values)
+            answered_value = redact(result, max_field=None, secrets=secret_values)
         elif error is None:
             answered_value = None
         elif validation is not None:
-            answered_value = {"validation": error_list}
+            answered_value = {"validation": whole_errors}
         elif isinstance(error, UDLError):
             answered_value = redact_object(
                 error.to_info().model_dump(mode="json"),
-                max_field=audit.max_field,
+                max_field=None,
                 secrets=secret_values,
             )
         else:
