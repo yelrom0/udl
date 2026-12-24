@@ -9,7 +9,7 @@ import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/sh
 import { BASE } from "../router";
 import { safeNext } from "../routes/login";
 import { routeTree } from "../routeTree.gen";
-import { confirmations } from "../stores/confirmation";
+import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { setGenerated } from "../stores/generated";
 import { clear } from "../stores/live";
 import { plugins, setPlugins, type UIPluginInfo } from "../stores/plugins";
@@ -610,6 +610,34 @@ describe("signing in to a hub", () => {
 		expect(session.getState().state).toBe("signed-out");
 	});
 
+	it("shows no alert when a sign-in confirmation is cancelled", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/login");
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "000000" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	});
+
 	it("signs in with a passkey", async () => {
 		const keys = fakePasskeys();
 		let signedIn = false;
@@ -740,6 +768,27 @@ describe("accepting an invitation", () => {
 			token: "bad-token",
 		});
 		expect(screen.queryByLabelText("Handle")).toBeNull();
+	});
+
+	it("shows no alert when an invitation lookup's confirmation is cancelled", async () => {
+		window.history.replaceState({}, "", "/ui/invite#good-token");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/invite/lookup") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/invite");
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 	});
 
 	it("says a link has no token and asks nothing", async () => {
@@ -3381,6 +3430,35 @@ describe("allowing a program to connect", () => {
 		});
 	});
 
+	it("shows no alert when an allow confirmation is cancelled", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-cancel");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-cancel" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-cancel" && call.method === "POST") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	});
+
 	it("sends both scopes when Read and change is chosen", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-both");
 		const assign = fakeAssign();
@@ -3834,6 +3912,36 @@ describe("the device sign-in page", () => {
 			workspace: "acme",
 			scopes: ["read"],
 		});
+	});
+
+	it("shows no alert when a device allow confirmation is cancelled", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "GET") {
+				return answer(200, device());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "POST") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+		fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "CODE-1" } });
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		await screen.findByRole("heading", { name: "Allow laptop to sign in?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 	});
 
 	it("shows an empty code field and asks nothing when opened with #CODE", async () => {
