@@ -1024,6 +1024,32 @@ async def test_saving_and_changing_answer_the_record_as_stored(
     assert changed.updated_at == again.updated_at
 
 
+async def test_a_gone_account_is_not_found_listed_or_got(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = await connected(
+        service,
+        method=ConnectMethod.OAUTH,
+        status=AccountStatus.PENDING,
+        connected_at=None,
+        pending_until=clock.now() - timedelta(seconds=1),
+    )
+    await service.db.delete_record(Account, account.id)  # (as another udl removes it)
+    original = service.db.list_records
+
+    async def stale_list[K: Record](kind: type[K], query: RecordQuery) -> list[K]:
+        if kind is Account:
+            return [account]  # (the list read before the other udl removed it)
+        return await original(kind, query)
+
+    monkeypatch.setattr(service.db, "list_records", stale_list)
+
+    assert await service.accounts.find("fake", "work") is None
+    with pytest.raises(DoesNotExist, match="No fake account called 'work'"):
+        await service.accounts.get("fake:work")
+    assert await service.accounts.list() == []
+
+
 async def test_an_integration_is_made_once_per_service_from_its_settings(
     tmp_path: Path, clock: FakeClock
 ) -> None:

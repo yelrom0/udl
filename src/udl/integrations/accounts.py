@@ -287,7 +287,11 @@ class AccountManager:
         """The accounts (of `integration`, or of every one), by integration and name."""
         where = {} if integration is None else {"integration": integration}
         found = await self._service.db.list_records(Account, RecordQuery(where=where))
-        current = [await self._current(account) for account in found]
+        current: list[Account] = []
+        for account in found:
+            shown = await self._current(account)
+            if shown is not None:
+                current.append(shown)
         return sorted(current, key=lambda account: (account.integration, account.name))
 
     async def names(self) -> dict[UUID, str]:
@@ -774,20 +778,19 @@ class AccountManager:
         log.warning("Connecting %s failed: %s", account.ref, error.message)
         return stored
 
-    async def _current(self, account: Account) -> Account:
-        """`account`, failed if the authorization connecting it expired."""
+    async def _current(self, account: Account) -> Account | None:
+        """`account`, failed if the authorization connecting it expired; None when it is gone."""
         until = account.pending_until
         if until is None or until > self._service.clock.now():
             return account
         await self._forget(account.id)
-        failed = await self._failing(
+        return await self._failing(
             account,
             NotAllowed(
                 f"Connecting {account.ref} did not finish within 10 minutes",
                 hint="Start connecting it again.",
             ),
         )
-        return failed if failed is not None else account
 
     # -- credentials ---------------------------------------------------------------------------
 
