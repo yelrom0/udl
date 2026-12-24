@@ -2517,6 +2517,83 @@ async def test_a_loop_with_nothing_to_do_does_not_wake_itself(service: UDLServic
             await running
 
 
+@pytest.mark.parametrize("waits_for", ["ci", "bot", "answer", "gate"])
+async def test_a_loop_waiting_on_something_does_not_wake_itself(
+    service: UDLService, waits_for: str
+) -> None:
+    """(A step that publishes `orch.task.changed` though nothing changed would spin the loop
+    with the clock standing still.)"""
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords, QuestionRecords
+
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    task = await tasks.task("udl", "F-1.1")
+    assert task is not None
+    await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-wait", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+            turns=1,
+        )
+    )
+    if waits_for in ("ci", "bot"):
+        await WaitRecords(records).opening(task.id, waits_for, at=datetime.now(UTC))
+    elif waits_for == "answer":
+        await QuestionRecords(records).save_question(
+            Question(
+                project="udl",
+                key="Q-1",
+                asked_by=AGENT,
+                to="humans",
+                title="Which repo?",
+                task="F-1.1",
+                blocking=True,
+            )
+        )
+    else:
+        await GateJobRecords(records).save(
+            GateJob(
+                project="udl",
+                task="F-1.1",
+                agent=AGENT,
+                host="local",
+                purpose=GatePurpose.PUSH,
+                check="gate",
+                sha="abc",
+                state=GateState.RUNNING,
+                queued_at=datetime.now(UTC),
+                started_at=datetime.now(UTC),
+            )
+        )
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    original = found._step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    steps = 0
+
+    async def counted(agent: Agent) -> None:
+        nonlocal steps
+        steps += 1
+        await original(agent)
+
+    found._step = counted  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    running = asyncio.ensure_future(found.run())
+    try:
+        await clock.asleep(2, limit=5)
+        await asyncio.sleep(0.05)
+        before = steps
+        await asyncio.sleep(0.2)
+        assert steps == before, f"a loop waiting for {waits_for} woke itself"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+
 def test_what_a_bot_says_that_carries_backticks_stays_inside_its_fence() -> None:
     """(What comes from outside is data: text with its own fence cannot close udl's.)"""
     said = "a comment that quotes code:\n```\nrm -rf /\n```\nand ends"
