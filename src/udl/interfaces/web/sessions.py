@@ -55,6 +55,7 @@ from udl.interfaces.security import (
 )
 from udl.interfaces.security import authenticate as authenticate_request
 from udl.interfaces.web.records import WebPairing, WebSession
+from udl.people.access_changes import notify_access_changed
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import OAUTH_ACCESS_PREFIX, TOKEN_PREFIX, Membership, User, UserStatus
 from udl.people.sessions import PERSON_SESSION_IDLE, PersonSessions
@@ -236,6 +237,7 @@ class SessionStore:
         record = await self._find_session(token)
         if record is not None:
             await self.db.delete_record(WebSession, record.id)
+            notify_access_changed(credential=str(record.id))
 
     async def live(self) -> int:
         """How many sessions have not expired (the expired ones are dropped first)."""
@@ -253,7 +255,10 @@ class SessionStore:
 
     async def forget(self, record_id: UUID) -> bool:
         """End the session with this id at once; False when there was none."""
-        return await self.db.delete_record(WebSession, record_id)
+        removed = await self.db.delete_record(WebSession, record_id)
+        if removed:
+            notify_access_changed(credential=str(record_id))
+        return removed
 
     async def _sweep_sessions(self) -> None:
         now = self._now()
