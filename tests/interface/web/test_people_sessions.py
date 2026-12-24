@@ -28,7 +28,7 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
 from support.webauthn import SoftAuthenticator
-from udl.auth.passwords import hash_password, verify_password
+from udl.auth.passwords import PasswordCheck, hash_password, verify_password
 from udl.auth.recovery import hash_recovery_code
 from udl.auth.totp import totp
 from udl.config import APISettings, WebSettings
@@ -39,6 +39,7 @@ from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
+from udl.people.credentials import consume_totp as real_consume_totp
 from udl.people.records import (
     Invite,
     Membership,
@@ -1616,3 +1617,88 @@ async def test_known_and_unknown_names_answer_alike_before_and_after_a_lock(
             )
         assert after_known.status_code == after_unknown.status_code == 429
         assert after_known.json() == after_unknown.json()
+
+
+async def test_at_most_the_limit_of_account_page_checks_run_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run_place(
+        index: int,
+        place: str,
+        path: str,
+        payload: dict[str, str],
+    ) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        lock = threading.Lock()
+        reached = 0
+        with monkeypatch.context() as patch:
+            async with hub_client(tmp_path / str(index), max_failures=2) as (
+                client,
+                _hub,
+                _harness,
+                clock,
+                _app,
+            ):
+                answer = await sign_in(client, clock)
+                assert answer.status_code == 200, answer.text
+                headers = write_headers(session_cookie(answer))
+                if index == 0:
+                    original = verify_password
+
+                    def blocking_password(password: str, hashed: str) -> PasswordCheck:
+                        nonlocal reached
+                        with lock:
+                            reached += 1
+                            if reached >= 2:
+                                entered.set()
+                        release.wait(timeout=3)
+                        return original(password, hashed)
+
+                    patch.setattr("udl.interfaces.web.people.verify_password", blocking_password)
+                else:
+
+                    async def blocking_code(
+                        db: DBManager,
+                        credential: TotpCredential,
+                        secret: str,
+                        code: str,
+                        *,
+                        at: datetime | None = None,
+                    ) -> TotpCredential | None:
+                        nonlocal reached
+                        with lock:
+                            reached += 1
+                            if reached >= 2:
+                                entered.set()
+                        await asyncio.to_thread(release.wait, 3)
+                        return await real_consume_totp(db, credential, secret, code, at=at)
+
+                    patch.setattr("udl.interfaces.web.people.consume_totp", blocking_code)
+                tasks = [
+                    asyncio.create_task(client.post(path, json=payload, headers=headers))
+                    for _ in range(4)
+                ]
+                for _ in range(100):
+                    if entered.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                assert entered.is_set(), place
+                release.set()
+                answers = await asyncio.gather(*tasks)
+
+        assert reached == 2, place
+        assert sorted(answer.status_code for answer in answers) == [401, 401, 429, 429], place
+        refused = [answer for answer in answers if answer.status_code == 429]
+        assert all(answer.headers.get("retry-after") == "1" for answer in refused), place
+
+    await run_place(
+        0,
+        "password change",
+        "/auth/account/password",
+        {"current_password": "wrong password", "new_password": "a brand new password"},
+    )
+    await run_place(1, "second-factor setup", "/auth/account/totp/setup", {"code": "000000"})
+    await run_place(
+        2, "second-factor confirmation", "/auth/account/totp/confirm", {"code": "000000"}
+    )

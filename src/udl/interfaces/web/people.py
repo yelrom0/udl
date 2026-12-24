@@ -630,7 +630,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         identifier = body.user.strip().lower()
         user = await lookup_user(identifier)
         lockout_key = user.handle if user is not None else identifier
-        async with lockout.attempt(lockout_key, client) as attempt:
+        async with lockout.attempt(lockout_key, client, known=user is not None) as attempt:
             credential = await password_credential(user) if user is not None else None
             stored_hash = credential.hash if credential is not None else _DUMMY_HASH
             checked = await verify_password_off_loop(body.password, stored_hash)

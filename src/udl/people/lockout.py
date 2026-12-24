@@ -9,7 +9,7 @@ live in this process's memory: a restart clears them, and separate processes do 
 
 An attempt holds a place in both counts from the moment it starts until it ends, so attempts
 arriving together cannot pass the limit. An unknown name is counted like a known one, and the
-names kept are capped (the oldest goes first).
+unknown names kept are capped (the oldest goes first); accounts are never dropped by the cap.
 """
 
 # System Imports
@@ -25,7 +25,7 @@ from udl.clock import Clock
 from udl.config import AuthSettings
 from udl.errors import RateLimited
 
-MAX_NAMES: Final[int] = 1024
+MAX_NAMES: Final[int] = 10_000
 
 Key = tuple[str, str]
 
@@ -33,23 +33,24 @@ Key = tuple[str, str]
 class Attempt:
     """One sign-in check, holding a place in the account's and the client's counts."""
 
-    def __init__(self, lockout: Lockout, user: str, keys: tuple[Key, Key]) -> None:
+    def __init__(self, lockout: Lockout, user: str, keys: tuple[Key, Key], *, known: bool) -> None:
         self._lockout = lockout
         self._user = user
         self._keys = keys
+        self._known = known
         self._done = False
 
     async def __aenter__(self) -> Self:
-        self._lockout.start(self._user, self._keys)
+        self._lockout.start(self._user, self._keys, known=self._known)
         return self
 
-    def failed(self) -> None:
+    def failed(self) -> datetime | None:
         """The check failed: its place becomes a failure."""
         if self._done:
-            return
+            return None
         self._done = True
         self._lockout.release(self._keys)
-        self._lockout.record_failure(self._user, self._keys)
+        return self._lockout.record_failure(self._user, self._keys, known=self._known)
 
     def succeeded(self) -> None:
         """The check passed: the account's failures are cleared and the place is given back."""
@@ -69,7 +70,7 @@ class Attempt:
             self._done = True
             self._lockout.release(self._keys)
             if exc_type is not None and issubclass(exc_type, asyncio.CancelledError):
-                self._lockout.record_failure(self._user, self._keys)
+                self._lockout.record_failure(self._user, self._keys, known=self._known)
 
 
 class Lockout:
@@ -140,7 +141,9 @@ class Lockout:
             until = locked if until is None or locked > until else until
         return until
 
-    def _touch_name(self, user: str) -> None:
+    def _touch_name(self, user: str, *, known: bool) -> None:
+        if known:
+            return
         self._names[user] = None
         self._names.move_to_end(user)
         while len(self._names) > MAX_NAMES:
@@ -149,7 +152,18 @@ class Lockout:
             self._failures.pop(key, None)
             self._locked.pop(key, None)
 
-    def start(self, user: str, keys: tuple[Key, Key]) -> None:
+    def account_limit(self) -> int:
+        """The number of failures and attempts in progress an account may have."""
+        return self.settings.max_failures
+
+    def address_limit(self) -> int:
+        """The number of failures and attempts in progress an address may have."""
+        return self.settings.max_failures
+
+    def _limit(self, key: Key) -> int:
+        return self.account_limit() if key[0] == "user" else self.address_limit()
+
+    def start(self, user: str, keys: tuple[Key, Key], *, known: bool) -> None:
         """Check the counts and take the attempt's place, with no await in between."""
         now = self._clock.now()
         self._prune(now)
@@ -160,13 +174,12 @@ class Lockout:
             )
         for key in keys:
             recent = self._recent(key, now)
-            if len(recent) + self._in_progress.get(key, 0) >= self.settings.max_failures:
+            if len(recent) + self._in_progress.get(key, 0) >= self._limit(key):
                 raise RateLimited(
-                    "Too many sign-in attempts: try again later",
-                    hint="Wait for the lock to end before trying again.",
+                    "Too many sign-in attempts: Try again in a moment.",
                     retry_after=1,
                 )
-        self._touch_name(user)
+        self._touch_name(user, known=known)
         for key in keys:
             self._in_progress[key] = self._in_progress.get(key, 0) + 1
 
@@ -178,26 +191,26 @@ class Lockout:
             else:
                 self._in_progress[key] = count - 1
 
-    def record_failure(self, user: str, keys: tuple[Key, Key]) -> datetime | None:
+    def record_failure(self, user: str, keys: tuple[Key, Key], *, known: bool) -> datetime | None:
         now = self._clock.now()
         self._prune(now)
         if self._active_lock(keys, now) is not None:
             return None
-        self._touch_name(user)
+        self._touch_name(user, known=known)
         until: datetime | None = None
         for key in keys:
             recent = [*self._recent(key, now), now]
             self._failures[key] = recent
-            if len(recent) >= self.settings.max_failures:
+            if len(recent) >= self._limit(key):
                 locked = now + self.settings.lockout
                 self._locked[key] = locked
                 self._failures.pop(key, None)
                 until = locked if until is None or locked > until else until
         return until
 
-    def attempt(self, user: str, client: str) -> Attempt:
+    def attempt(self, user: str, client: str, *, known: bool = True) -> Attempt:
         """One attempt as `user` from `client`: it holds a place until it succeeds or fails."""
-        return Attempt(self, user, self._keys(user, client))
+        return Attempt(self, user, self._keys(user, client), known=known)
 
     def locked_until(self, user: str, client: str) -> datetime | None:
         """When the lock ends, or None if neither the user nor the client is locked."""
@@ -208,21 +221,6 @@ class Lockout:
     def is_locked(self, user: str, client: str) -> bool:
         """Whether a sign-in as `user` from `client` is refused now."""
         return self.locked_until(user, client) is not None
-
-    def fail(self, user: str, client: str) -> datetime | None:
-        """Record a failed sign-in and return the lock's end when one starts (or is active)."""
-        now = self._clock.now()
-        self._prune(now)
-        keys = self._keys(user, client)
-        existing = self._active_lock(keys, now)
-        if existing is not None:
-            return existing
-        return self.record_failure(user, keys)
-
-    def succeeded(self, user: str, client: str) -> None:
-        """A successful sign-in clears the user's failures, not the client address's; an active
-        lock stays until it expires."""
-        self.clear_user(user)
 
     def clear_user(self, user: str) -> None:
         """Clear the user's failures (for example after an admin reset)."""
