@@ -1354,7 +1354,7 @@ async def test_a_person_with_mcp_connect_in_one_of_two_workspaces_is_offered_tha
         assert "mcp.connect" in refused.text
 
 
-async def test_losing_mcp_connect_refuses_the_codeexchange(tmp_path: Path) -> None:
+async def test_losing_mcp_connect_refuses_the_code_exchange(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, _clock, app):
         hub = _hub(app)
         user = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
