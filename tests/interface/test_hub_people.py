@@ -2320,3 +2320,51 @@ async def test_deleting_a_group_with_an_access_rule_refuses_or_forces_the_rule(h
         assert gone.json()["deleted"] is False
         # A new group of the same name has none of the old rule.
         assert (await client.put("/groups/g", json={}, headers=a)).status_code == 200
+
+
+async def test_adding_someone_who_was_not_a_member_clears_their_leftover_access(
+    hub: Hub,
+) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        # bob is a member in the fixture; remove and add a non-member (carol) with a leftover
+        # binding made directly in the hub database.
+        assert (
+            await client.put(
+                "/roles/merger",
+                json={
+                    "statements": [
+                        {
+                            "effect": "allow",
+                            "permissions": ["decide.merge"],
+                            "resources": ["workspace"],
+                        }
+                    ]
+                },
+                headers=a,
+            )
+        ).status_code == 200
+        services = hub.app.state.workspace_services
+        from udl.people.records import RoleBinding, User, UserStatus
+
+        await services.hub.upsert_record(
+            User(handle="carol", email="carol@example.com", status=UserStatus.ACTIVE)
+        )
+        await services.hub.upsert_record(
+            RoleBinding(
+                workspace="a",
+                subject="user:carol",
+                role="merger",
+                resource="workspace",
+                expires_at=None,
+                created_by="owner",
+            )
+        )
+        assert (
+            await client.put(
+                "/hub/members/carol", json={"workspace": "a", "role": "guest"}, headers=a
+            )
+        ).status_code == 200
+        bindings = await client.get("/bindings", params={"subject": "user:carol"}, headers=a)
+        assert bindings.status_code == 200, bindings.text
+        assert bindings.json()["bindings"] == []

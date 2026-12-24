@@ -106,9 +106,11 @@ class Memberships:
         async with self._lock_for(workspace):
             existing = await self.get(user, workspace)
             if existing is None:
-                return await self._hub.upsert_record(
+                created = await self._hub.upsert_record(
                     Membership(user=user, workspace=workspace, role=wanted)
                 )
+                await self._drop_person_access(user, workspace)
+                return created
             demoting = existing.role is Role.OWNER and wanted is not Role.OWNER
             if demoting:
                 await self._keep_owner(workspace)
@@ -128,12 +130,14 @@ class Memberships:
             removing_owner = existing.role is Role.OWNER
             if removing_owner:
                 await self._keep_owner(workspace)
-            await self._on_removed(user, workspace)
-            await self._drop_person_access(user, workspace)
             removed = await self._hub.delete_record(Membership, existing.id)
-            if removed and removing_owner:
+            if not removed:
+                return False
+            await self._drop_person_access(user, workspace)
+            await self._on_removed(user, workspace)
+            if removing_owner:
                 await self._ensure_owner(workspace, existing)
-            return removed
+            return True
 
     async def _drop_person_access(self, user: UserHandle, workspace: WorkspaceName) -> None:
         """Take away a departing member's own bindings and access rules in the workspace."""
