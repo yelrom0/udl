@@ -489,6 +489,104 @@ def test_the_cli_reset_sign_in_prints_a_one_use_link(tmp_path: Path) -> None:
     assert body["expires_at"]
 
 
+def test_the_cli_sign_in_lock_commands_need_a_running_hub(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    asyncio.run(Hub(tmp_path).seed())
+    locks = runner.invoke(cli_app, ["--config", str(config), "users", "locks"])
+    assert locks.exit_code == 2, locks.output
+    assert "running hub" in locks.output
+    unlock = runner.invoke(
+        cli_app,
+        ["--config", str(config), "users", "unlock", "--user", "alice"],
+    )
+    assert unlock.exit_code == 2, unlock.output
+    assert "running hub" in unlock.output
+
+
+class _LockedRemote(_RemoteTo):
+    lock_first: bool = False
+
+    async def __aenter__(self) -> RemoteService:
+        remote = await super().__aenter__()
+        if self.lock_first:
+            lockout = self.made.state.lockout
+            for index in range(10):
+                async with lockout.attempt("alice", f"203.0.113.{index + 1}") as attempt:
+                    attempt.failed()
+        return remote
+
+
+def test_the_cli_lists_and_clears_sign_in_locks_through_a_running_hub(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+
+    async def issue() -> str:
+        found = await seeded.services()
+        from udl.db.records import RecordQuery as _Query
+        from udl.people.records import User as _User
+
+        alice = (await found.hub.list_records(_User, _Query(where={"handle": "alice"})))[0]
+        await found.hub.upsert_record(alice.model_copy(update={"hub_admin": True}))
+        token = await AccessTokens(found.hub, clock=seeded.clock).issue(
+            "alice", "hub-admin", scopes=["admin"]
+        )
+        await found.close_all()
+        await found.hub.close()
+        return token.token
+
+    admin_token = asyncio.run(issue())
+
+    first = [True]
+
+    def opened(
+        settings: Settings,
+        make_service: object,
+        name: str,
+        workspace: str | None = None,
+    ) -> _RemoteTo:
+        made = _LockedRemote(seeded, admin_token, name, workspace)
+        made.lock_first = first[0]
+        first[0] = False
+        return made
+
+    with patch("udl.interfaces.remote.open_remote", opened):
+        listed = runner.invoke(
+            cli_app,
+            ["--config", str(config), "-W", "a", "--hub", "hub", "users", "locks", "--json"],
+        )
+        assert listed.exit_code == 0, listed.output
+        body = json.loads(listed.output)
+        assert [one["user"] for one in body["accounts"]] == ["alice"]
+        assert body["addresses"] == []
+        cleared = runner.invoke(
+            cli_app,
+            [
+                "--config",
+                str(config),
+                "-W",
+                "a",
+                "--hub",
+                "hub",
+                "users",
+                "unlock",
+                "--user",
+                "alice",
+                "--json",
+            ],
+        )
+        assert cleared.exit_code == 0, cleared.output
+        assert json.loads(cleared.output) == {"user": "alice", "address": None}
+        after = runner.invoke(
+            cli_app,
+            ["--config", str(config), "-W", "a", "--hub", "hub", "users", "locks", "--json"],
+        )
+        assert after.exit_code == 0, after.output
+        assert json.loads(after.output)["accounts"] == []
+
+
 def test_the_cli_says_me_is_not_a_hub_on_standalone(tmp_path: Path) -> None:
     config = tmp_path / "standalone.toml"
     config.write_text("")
