@@ -47,3 +47,9 @@ async def test_ensure_keys_records_the_current_key(tmp_path: Path) -> None:
         stored = await db.list_records(AuditSigningKeys, RecordQuery())
         assert len(stored) == 1
         assert stored[0].id == UUID(int=0)
+
+
+def test_signing_keys_example_is_a_valid_record() -> None:
+    example = AuditSigningKeys.example()
+    assert example.current
+    assert example.keys == []
