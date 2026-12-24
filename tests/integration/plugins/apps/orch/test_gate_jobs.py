@@ -2166,6 +2166,22 @@ async def test_found_tests_treat_the_same_pids_with_other_starts_as_a_new_run(
     assert [one.id for one in stored] == [second[0].id]
 
 
+async def test_found_tests_keep_a_record_for_each_topmost_run(
+    service: UDLService, worktree: Path, tmp_path: Path
+) -> None:
+    from udl.plugins.apps.orch import reaper as reaper_module
+
+    await _managed_session(service)
+    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    _fake_proc(tmp_path, worktree, pid=1234, start=10)
+    proc = _fake_proc(tmp_path, worktree, pid=2345, start=20)
+    now = datetime.now(UTC)
+    found = await reaper_module.find_found(service, AppRecords(service.db), now, proc=proc)
+    assert len(found) == 2
+    assert sorted(one.pids[0] for one in found) == [1234, 2345]
+    assert {one.first_seen for one in found} == {now}
+    assert len({one.id for one in found}) == 2
+
 
 async def test_found_tests_match_the_agent_unit_by_its_whole_name(
     service: UDLService, worktree: Path, tmp_path: Path

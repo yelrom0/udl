@@ -865,13 +865,8 @@ def _scan_found(
         if parent in matches and matches[parent][0].key == match[0].key:
             continue
         topmost[pid] = match
-    groups: dict[tuple[str, str, str, str], list[int]] = {}
-    for pid, (task, name, _command, _unit, agent, _minutes) in topmost.items():
-        groups.setdefault((task.project, task.key, agent, name), []).append(pid)
     found: list[tuple[TaskRecord, str, list[str], str, str, list[int], list[int], str, int]] = []
-    for (_project, _key, agent, name), tops in groups.items():
-        top = min(tops)
-        task, _n, command, unit, _a, minutes = topmost[top]
+    for top, (task, name, command, unit, agent, minutes) in topmost.items():
         pids = [one for one in descendants(top, proc) if start_ticks(one, proc) is not None]
         starts = [start_ticks(pid, proc) or 0 for pid in pids]
         found.append((task, name, command, unit, agent, pids, starts, task.worktree or "", minutes))
