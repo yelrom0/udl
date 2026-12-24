@@ -131,6 +131,25 @@ class GateJobs:
                 now = self._clock.now()
                 if existing is not None:
                     if existing.sha == sha:
+                        same = existing.purpose is purpose and existing.check == check
+                        promote = (
+                            existing.purpose is GatePurpose.CHECKS
+                            and existing.check == "gate"
+                            and purpose is GatePurpose.PUSH
+                        )
+                        answer = (
+                            existing.purpose is GatePurpose.PUSH
+                            and purpose is GatePurpose.CHECKS
+                            and check == "gate"
+                        )
+                        if not (same or promote or answer):
+                            raise NotAllowed(
+                                f"The task already has a {existing.purpose.value} job "
+                                f"{existing.id} ({existing.check})",
+                                hint="Wait for it to end, or stop it with `orch_stop_gate`.",
+                            )
+                        if answer:
+                            return existing
                         updated = updated_from(existing)
                         for _ in range(5):
                             if await self._records.swap(existing, updated):
@@ -585,9 +604,9 @@ class GateJobs:
         fresh = await self._jobs.job(running.id)
         if fresh is None or fresh.state is not GateState.RUNNING:
             return
-        if running.purpose is GatePurpose.CHECKS:
+        if fresh.purpose is GatePurpose.CHECKS:
             await self._end(
-                running,
+                fresh,
                 state=GateState.PASSED,
                 exit_code=ran.exit_code,
                 output=ran.output,
@@ -596,9 +615,9 @@ class GateJobs:
         check = workspace.PushCheck(
             path=task.worktree or "",
             branch=task.branch or "",
-            origin_sha=running.origin_sha,
-            sha=running.sha,
-            base=running.base,
+            origin_sha=fresh.origin_sha,
+            sha=fresh.sha,
+            base=fresh.base,
         )
         result = await workspace.finish_push(
             task,
@@ -607,12 +626,12 @@ class GateJobs:
             shell=shell,
             service=self._service,
             records=self._records,
-            title=running.title or None,
-            body=running.body or None,
+            title=fresh.title or None,
+            body=fresh.body or None,
             ran=ran,
         )
         await self._end(
-            running,
+            fresh,
             state=GateState.PASSED,
             exit_code=ran.exit_code,
             output=ran.output,
