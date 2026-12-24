@@ -731,7 +731,9 @@ async def test_a_hub_admin_read_token_is_refused_every_mcp_write_tool(
         headers = {"Authorization": f"Bearer {token}"}
         session = await mcp_session(client, headers)
         tools = [
-            op for op in [*app.state.service.operations, *hub_operations().values()] if op.hints.mcp
+            op
+            for op in [*app.state.service.operations, *hub_operations().values()]
+            if op.hints.mcp and not op.hints.browser_only
         ]
         assert len(tools) > 50
         for op in tools:
@@ -1770,7 +1772,9 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
                 assert op.hints.mcp, (caller, name)
                 assert await expected(op, principal) is False, (caller, name)
             for op in operations.values():
-                if not op.hints.mcp:
+                if op.hints.browser_only:
+                    assert server._tool_manager.get_tool(op.name) is None, op.name  # pyright: ignore[reportPrivateUsage]
+                if not op.hints.mcp or op.hints.browser_only:
                     continue
                 expected_answer = await expected(op, principal)
                 api_answer = await api_says(op, principal)
