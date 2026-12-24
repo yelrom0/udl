@@ -474,6 +474,21 @@ def test_the_cli_hub_admin_command_needs_its_flag(tmp_path: Path) -> None:
     assert json.loads(changed.output)["hub_admin"] is True
 
 
+def test_the_cli_reset_sign_in_prints_a_one_use_link(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    asyncio.run(Hub(tmp_path).seed())
+    result = runner.invoke(
+        cli_app,
+        ["--config", str(config), "users", "reset-sign-in", "alice", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.output)
+    assert body["user"] == "alice"
+    assert body["link"].startswith("https://hub.example/ui/reset#")
+    assert body["expires_at"]
+
+
 def test_the_cli_says_me_is_not_a_hub_on_standalone(tmp_path: Path) -> None:
     config = tmp_path / "standalone.toml"
     config.write_text("")
@@ -571,6 +586,8 @@ def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
             "/hub/users/nobody/hub-admin",
             {"json": {"hub_admin": True}},
         )
+    if name == "reset_sign_in":
+        return "POST", "/hub/users/nobody/reset-sign-in", {"json": {}}
     if name == "list_my_sessions":
         return "GET", "/hub/sessions", {}
     if name == "revoke_session":
@@ -615,6 +632,7 @@ HUB_ONLY = {
     "disable_user",
     "enable_user",
     "set_hub_admin",
+    "reset_sign_in",
     "list_oauth_clients",
     "delete_oauth_client",
     "set_oauth_client",
@@ -830,6 +848,7 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
             "list_users",
             "set_membership",
             "remove_member",
+            "reset_sign_in",
         ]
         invitations = plugins["hub-invitations"]
         assert (invitations["title"], invitations["area"], invitations["needs"]) == (

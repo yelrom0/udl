@@ -219,6 +219,7 @@ owner	preview_schedule	automations.read	workspace	True
 owner	probe_url	downloads.read	workspace	True
 owner	remove_member	people.admin	workspace	True
 owner	replay_event	events.admin	workspace	True
+owner	reset_sign_in	hub.admin	hub	False
 owner	resume_workspace	hub.admin	hub	False
 owner	retry_fetch	downloads.write	workspace	True
 owner	revoke_invite	people.admin	workspace	True
@@ -467,6 +468,7 @@ admin	preview_schedule	automations.read	workspace	True
 admin	probe_url	downloads.read	workspace	True
 admin	remove_member	people.admin	workspace	True
 admin	replay_event	events.admin	workspace	True
+admin	reset_sign_in	hub.admin	hub	False
 admin	resume_workspace	hub.admin	hub	False
 admin	retry_fetch	downloads.write	workspace	True
 admin	revoke_invite	people.admin	workspace	True
@@ -715,6 +717,7 @@ member	preview_schedule	automations.read	workspace	True
 member	probe_url	downloads.read	workspace	True
 member	remove_member	people.admin	workspace	False
 member	replay_event	events.admin	workspace	False
+member	reset_sign_in	hub.admin	hub	False
 member	resume_workspace	hub.admin	hub	False
 member	retry_fetch	downloads.write	workspace	True
 member	revoke_invite	people.admin	workspace	False
@@ -963,6 +966,7 @@ guest	preview_schedule	automations.read	workspace	False
 guest	probe_url	downloads.read	workspace	False
 guest	remove_member	people.admin	workspace	False
 guest	replay_event	events.admin	workspace	False
+guest	reset_sign_in	hub.admin	hub	False
 guest	resume_workspace	hub.admin	hub	False
 guest	retry_fetch	downloads.write	workspace	False
 guest	revoke_invite	people.admin	workspace	False
@@ -1211,6 +1215,7 @@ guest (project demo)	preview_schedule	automations.read	workspace	False
 guest (project demo)	probe_url	downloads.read	workspace	False
 guest (project demo)	remove_member	people.admin	workspace	False
 guest (project demo)	replay_event	events.admin	workspace	False
+guest (project demo)	reset_sign_in	hub.admin	hub	False
 guest (project demo)	resume_workspace	hub.admin	hub	False
 guest (project demo)	retry_fetch	downloads.write	workspace	False
 guest (project demo)	revoke_invite	people.admin	workspace	False
@@ -1459,6 +1464,7 @@ maintainer (project demo)	preview_schedule	automations.read	workspace	False
 maintainer (project demo)	probe_url	downloads.read	workspace	False
 maintainer (project demo)	remove_member	people.admin	workspace	False
 maintainer (project demo)	replay_event	events.admin	workspace	False
+maintainer (project demo)	reset_sign_in	hub.admin	hub	False
 maintainer (project demo)	resume_workspace	hub.admin	hub	False
 maintainer (project demo)	retry_fetch	downloads.write	workspace	False
 maintainer (project demo)	revoke_invite	people.admin	workspace	False
@@ -1707,6 +1713,7 @@ contributor (project demo)	preview_schedule	automations.read	workspace	False
 contributor (project demo)	probe_url	downloads.read	workspace	False
 contributor (project demo)	remove_member	people.admin	workspace	False
 contributor (project demo)	replay_event	events.admin	workspace	False
+contributor (project demo)	reset_sign_in	hub.admin	hub	False
 contributor (project demo)	resume_workspace	hub.admin	hub	False
 contributor (project demo)	retry_fetch	downloads.write	workspace	False
 contributor (project demo)	revoke_invite	people.admin	workspace	False
@@ -1955,6 +1962,7 @@ viewer (project demo)	preview_schedule	automations.read	workspace	False
 viewer (project demo)	probe_url	downloads.read	workspace	False
 viewer (project demo)	remove_member	people.admin	workspace	False
 viewer (project demo)	replay_event	events.admin	workspace	False
+viewer (project demo)	reset_sign_in	hub.admin	hub	False
 viewer (project demo)	resume_workspace	hub.admin	hub	False
 viewer (project demo)	retry_fetch	downloads.write	workspace	False
 viewer (project demo)	revoke_invite	people.admin	workspace	False
