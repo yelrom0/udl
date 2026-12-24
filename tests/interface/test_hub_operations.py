@@ -355,6 +355,34 @@ async def test_a_hub_workspace_writes_to_a_log_named_by_its_id(tmp_path: Path) -
         await service.close()
 
 
+async def test_a_hub_operation_whose_audit_cannot_be_written_refuses_changes_until_it_can(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        original = AuditLog.append
+        fail = True
+
+        async def failing(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+            if fail:
+                raise DatabaseError("audit storage is down")
+            return await original(self, entry)
+
+        monkeypatch.setattr(AuditLog, "append", failing)
+        created = await ops.call("create_workspace", CreateWorkspaceRequest(name="audited"))
+        assert isinstance(created, Workspace)
+        with pytest.raises(DatabaseError, match="audit log cannot be written"):
+            await ops.call("create_workspace", CreateWorkspaceRequest(name="second"))
+
+        fail = False
+        second = await ops.call("create_workspace", CreateWorkspaceRequest(name="second"))
+        assert isinstance(second, Workspace)
+        entries = await AuditLog(services.hub, "hub").entries()
+        assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
+
+
 async def test_deleting_a_workspace_moves_its_log_and_a_new_one_starts_its_own(
     tmp_path: Path,
 ) -> None:
