@@ -7,7 +7,9 @@ rules of priority are pure (`bugs.py`), and the records are `records.py`'s.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -60,6 +62,7 @@ from udl.plugins.apps.orch.records import (
 )
 
 _MAX_TRIES = 5
+_log = logging.getLogger(__name__)
 
 
 def _now(clock: Clock | None) -> datetime:
@@ -349,84 +352,100 @@ async def report(
                         previous = pointed
                     else:
                         target = pointed
-        new_task: Task | None = None
-        report: BugReport | None = None
-        try:
-            if target is not None:
+        if target is not None:
+            try:
                 return await _add_report(records, project, target, request, rules, clock=clock)
-            feature = await _bugs_feature(records, project, found_project)
-            title = previous.title if previous is not None else request.title
-            key = await _next_key(tasks, project, feature)
-            hold = TRIAGE_HOLD if request.start == "held" else None
-            new_task = Task(
+            except DuplicateKey:
+                continue
+        feature = await _bugs_feature(records, project, found_project)
+        title = previous.title if previous is not None else request.title
+        key = await _next_key(tasks, project, feature)
+        hold = TRIAGE_HOLD if request.start == "held" else None
+        new_task = Task(
+            project=project,
+            feature=feature,
+            key=key,
+            title=title,
+            priority=None,
+            priority_by="reports",
+            tags=["bug"],
+            hold=hold,
+        )
+        report = _bug_report(project, key, request, received=received)
+        claim: BugFingerprint | None = None
+        if request.fingerprint:
+            round_no = (current_fp.round + 1) if current_fp is not None else 1
+            claim = BugFingerprint(
                 project=project,
-                feature=feature,
-                key=key,
-                title=title,
-                priority=None,
-                priority_by="reports",
-                tags=["bug"],
-                hold=hold,
+                fingerprint=request.fingerprint,
+                task=key,
+                round=round_no,
             )
-            report = _bug_report(project, key, request, received=received)
-            also: list[Record] = []
-            if request.fingerprint:
-                round_no = (current_fp.round + 1) if current_fp is not None else 1
-                also.append(
-                    BugFingerprint(
-                        project=project,
-                        fingerprint=request.fingerprint,
-                        task=key,
-                        round=round_no,
-                    )
-                )
-            also.append(report)
-            if previous is not None:
-                url = f"udl:task/{project}/{previous.key}"
-                also.append(
-                    Link(
-                        project=project,
-                        owner_kind=OwnerKind.TASK,
-                        owner=key,
-                        link_kind="task",
-                        url=url,
-                        title=previous.title,
-                        added_by="udl",
-                    )
-                )
-                also.append(
-                    Note(
-                        owner_kind=OwnerKind.TASK,
-                        owner=new_task.id,
-                        note_kind=NoteKind.SYSTEM,
-                        text=f"Reported again after {previous.key} ({previous.state}).",
-                        author="udl",
-                    )
-                )
-            await tasks.save_all([new_task], also=also)
-            await _emit(
-                records,
-                BUG_REPORTED,
-                BugReported(
+            try:
+                await records.save(claim)
+            except DuplicateKey:
+                # The winner has written its claim and is about to write its task; wait for
+                # that task so this retry does not mistake the winner's claim for a crash's.
+                deadline = asyncio.get_running_loop().time() + 1.0
+                while True:
+                    winning = await bug_records.fingerprint(project, request.fingerprint)
+                    if winning is None or await tasks.task(project, winning.task) is not None:
+                        break
+                    if asyncio.get_running_loop().time() >= deadline:
+                        break
+                    await asyncio.sleep(0.01)
+                continue
+        also: list[Record] = [report]
+        if previous is not None:
+            url = f"udl:task/{project}/{previous.key}"
+            also.append(
+                Link(
                     project=project,
-                    task=key,
-                    new=True,
-                    reports=1,
-                    priority=bug_rules.effective_priority(new_task.priority),
-                ),
-                key=f"{project}:{key}:{report.id}",
+                    owner_kind=OwnerKind.TASK,
+                    owner=key,
+                    link_kind="task",
+                    url=url,
+                    title=previous.title,
+                    added_by="udl",
+                )
             )
-            return ReportedBug(task=key, new=True, reports=1)
-        except DuplicateKey:
-            # (A database without transactions writes a batch in order: the task and report
-            # before the fingerprint that lost the race stay behind unless taken back.)
-            if new_task is not None:
-                with contextlib.suppress(Exception):
-                    await records.delete(Task, new_task.id)
-            if report is not None:
-                with contextlib.suppress(Exception):
-                    await records.delete(BugReport, report.id)
-            continue
+            also.append(
+                Note(
+                    owner_kind=OwnerKind.TASK,
+                    owner=new_task.id,
+                    note_kind=NoteKind.SYSTEM,
+                    text=f"Reported again after {previous.key} ({previous.state}).",
+                    author="udl",
+                )
+            )
+        try:
+            await tasks.save_all([new_task], also=also)
+        except Exception:
+            if claim is not None:
+                try:
+                    await records.delete(BugFingerprint, claim.id)
+                except Exception:  # noqa: BLE001 - the original write failure is still raised
+                    _log.exception(
+                        "could not take back fingerprint claim %s for %s:%s",
+                        claim.id,
+                        project,
+                        key,
+                    )
+            _log.exception("could not write the new bug %s in %r", key, project)
+            raise
+        await _emit(
+            records,
+            BUG_REPORTED,
+            BugReported(
+                project=project,
+                task=key,
+                new=True,
+                reports=1,
+                priority=bug_rules.effective_priority(new_task.priority),
+            ),
+            key=f"{project}:{key}:{report.id}",
+        )
+        return ReportedBug(task=key, new=True, reports=1)
     raise DatabaseError(
         f"Could not report the bug in {project!r}: five tries lost to reports at once"
     )

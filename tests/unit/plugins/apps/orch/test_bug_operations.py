@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -280,6 +280,102 @@ async def test_two_reports_at_once_with_one_fingerprint_make_one_bug(
         assert len(reports.reports) == 2
 
 
+async def test_a_lost_race_leaves_one_bug_and_the_feature_status_right_without_transactions(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    from udl.config import DBConnectionConfig
+    from udl.plugins.apps.orch.records import BugFingerprint, FeatureRecords
+    from udl.plugins.databases.memory import MemoryDatabase
+    from udl.plugins.registry import APPS
+
+    class Gate:
+        on: bool = False
+        waiting: int = 0
+        both: asyncio.Event
+
+    gate = Gate()
+    gate.both = asyncio.Event()
+
+    class NoTransactions(MemoryDatabase):
+        name = "no-transactions"
+
+        @property
+        def transactions(self) -> bool:
+            return False
+
+        async def upsert_record[R: Record](self, record: R) -> R:
+            if gate.on and isinstance(record, BugFingerprint):
+                gate.waiting += 1
+                if gate.waiting == 2:
+                    gate.both.set()
+                await asyncio.wait_for(gate.both.wait(), 2)
+            return await super().upsert_record(record)
+
+        async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
+            kept: list[R] = []
+            for record in records:
+                kept.append(await self.upsert_record(record))
+            return kept
+
+    connection = DBConnectionConfig(
+        name="local", plugin=NoTransactions.name, url="memory://", primary=True
+    )
+    plugins = registry(databases=[NoTransactions])
+    plugins.register(APPS, Orch)
+    async with UDLService(
+        settings(tmp_path, connections=[connection]), registry=plugins
+    ) as service:
+        await _seed_bug_project(service)
+        first = await report(service, {"title": "old", "fingerprint": "old-fp"})
+        await _finish(service, first.task)
+        features = FeatureRecords(AppRecords(service.db))
+        done = await features.feature("udl", "bugs")
+        assert done is not None
+        assert done.status == "done"
+        gate.on = True
+        one, two = await asyncio.gather(
+            report(service, {"title": "race", "fingerprint": "race-fp", "external_id": "r-1"}),
+            report(service, {"title": "race", "fingerprint": "race-fp", "external_id": "r-2"}),
+        )
+        assert one.task == two.task
+        assert one.new != two.new
+        bug_tasks = [
+            task
+            for task in await TaskRecords(AppRecords(service.db)).tasks("udl")
+            if "bug" in task.tags
+        ]
+        assert len(bug_tasks) == 2
+        assert len([task for task in bug_tasks if task.state != "done"]) == 1
+        feature = await features.feature("udl", "bugs")
+        assert feature is not None
+        assert feature.status == "active"
+        assert len((await bug_reports(service, {"task": one.task})).reports) == 2
+
+
+async def test_a_failed_new_bug_write_takes_the_claim_back(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from udl.plugins.apps.orch.records import BugRecords
+
+    original = TaskRecords.save_all
+
+    async def fail(
+        self: TaskRecords, tasks: Sequence[Task], *, also: Sequence[Record] = ()
+    ) -> list[Task]:
+        raise RuntimeError("disk said no")
+
+    monkeypatch.setattr(TaskRecords, "save_all", fail)
+    with pytest.raises(RuntimeError, match="disk said no"):
+        await report(service, {"title": "boom", "fingerprint": "cleanup-fp"})
+    assert await BugRecords(AppRecords(service.db)).fingerprint("udl", "cleanup-fp") is None
+    assert "could not write the new bug" in caplog.text
+    monkeypatch.setattr(TaskRecords, "save_all", original)
+    again = await report(service, {"title": "boom", "fingerprint": "cleanup-fp"})
+    assert again.new is True
+
+
 async def test_deleted_bug_can_be_reported_again(service: UDLService) -> None:
     from udl.plugins.apps.orch.records import BugFingerprint, BugRecords, BugReport
 
@@ -541,6 +637,23 @@ async def test_a_missing_fingerprint_target_also_writes_the_next_round(
     again = await report(service, {"title": "two", "fingerprint": "gone-fp"})
     assert again.task == two.task
     assert again.reports == 3
+
+
+async def test_a_claim_left_by_a_crash_makes_a_new_bug(service: UDLService) -> None:
+    from udl.plugins.apps.orch.records import BugFingerprint, BugRecords
+
+    records = AppRecords(service.db)
+    await records.save(
+        BugFingerprint(project="udl", fingerprint="crash-fp", task="bugs.999", round=1)
+    )
+    found = await report(service, {"title": "after crash", "fingerprint": "crash-fp"})
+    assert found.new is True
+    assert found.task != "bugs.999"
+    assert found.reports == 1
+    newest = await BugRecords(records).fingerprint("udl", "crash-fp")
+    assert newest is not None
+    assert newest.task == found.task
+    assert newest.round == 2
 
 
 async def test_set_project_keeps_high_at_at_or_below_urgent(service: UDLService) -> None:
