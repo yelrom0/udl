@@ -5,6 +5,7 @@ from pathlib import Path
 
 # Package Imports
 import pytest
+from pydantic import BaseModel
 
 # Local Imports
 from support.clock import FakeClock
@@ -16,11 +17,20 @@ from udl.audit.contents import (
     store_content,
 )
 from udl.audit.log import AuditLog
-from udl.audit.models import AuditContent, AuditEntry, AuditOutcome, AuditVia, DecidedBy
+from udl.audit.models import (
+    AuditContent,
+    AuditEntry,
+    AuditOutcome,
+    AuditVia,
+    DecidedBy,
+    GetAuditEntryRequest,
+)
 from udl.config import DBConnectionConfig
+from udl.core.operations import Operation
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import Conflict, DatabaseError
+from udl.people.principals import current_principal
 
 
 async def _manager(tmp_path: Path) -> DBManager:
@@ -559,5 +569,169 @@ async def test_audit_call_masks_values_kept_in_the_secret_store_in_request_and_a
         answered = await load_content(service.db, "hub", entries[0].answered)
         assert secret not in str(answered)
         assert answered["text"] == f"answered with {MASK}"
+    finally:
+        await service.close()
+
+
+async def test_entry_view_hides_digests_and_contents_without_permission_but_shows_sizes(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.contents import entry_view
+
+    async with await _manager(tmp_path) as db:
+        log = AuditLog(db, "hub")
+        asked = await store_content(db, "hub", {"question": "hello"})
+        answered = await store_content(db, "hub", {"answer": "world"})
+        entry = await log.append(
+            AuditEntry(
+                log="hub",
+                actor="agent:a",
+                via=AuditVia.MCP,
+                action="orch_get_session",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.AI,
+                asked=asked.digest,
+                answered=answered.digest,
+            )
+        )
+
+        async def no(_entry: AuditEntry) -> bool:
+            return False
+
+        hidden = await entry_view(db, "hub", entry.seq, may_see=no)
+        assert hidden is not None
+        assert hidden.asked is None
+        assert hidden.answered is None
+        assert hidden.asked_content is None
+        assert hidden.answered_content is None
+        assert hidden.asked_size == asked.size
+        assert hidden.answered_size == answered.size
+
+        async def yes(_entry: AuditEntry) -> bool:
+            return True
+
+        shown = await entry_view(db, "hub", entry.seq, may_see=yes)
+        assert shown is not None
+        assert shown.asked == asked.digest
+        assert shown.answered == answered.digest
+        assert shown.asked_content == {"question": "hello"}
+        assert shown.answered_content == {"answer": "world"}
+
+
+async def test_entry_contents_need_the_permission_the_call_needed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typing import ClassVar
+
+    from udl.audit.contents import may_see_entry_contents
+    from udl.core.operations import OperationHints
+    from udl.people.policy import Statement
+    from udl.people.principals import Principal, PrincipalKind
+    from udl.plugins.registry import PluginRegistry
+
+    class SessionRequest(BaseModel):
+        session_id: str
+
+    async def session_op(_service: object, _request: SessionRequest) -> BaseModel:
+        """Read a session."""
+        return BaseModel()
+
+    class Service:
+        workspace = "acme"
+        hub_db = None
+        db = None
+        registry: PluginRegistry | None = None
+        operations: ClassVar[dict[str, Operation]] = {
+            "orch_get_session": Operation(
+                name="orch_get_session",
+                title="Read a session",
+                request=SessionRequest,
+                response=BaseModel,
+                summary="Read a session",
+                description="Read a session",
+                method=session_op,
+                hints=OperationHints(read_only=True, permission="sessions.read", sensitive=True),
+            )
+        }
+
+    statements = (Statement(effect="allow", permissions=("audit.read",), resources=("workspace",)),)
+
+    async def allowed(
+        _principal: Principal, *_args: object, **_kwargs: object
+    ) -> tuple[Statement, ...]:
+        return statements
+
+    monkeypatch.setattr("udl.people.grants.statements_for", allowed)
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="bob"))
+    try:
+        entry = AuditEntry(
+            log="hub",
+            actor="agent:a",
+            via=AuditVia.MCP,
+            action="orch_get_session",
+            outcome=AuditOutcome.OK,
+            by=DecidedBy.AI,
+            request={"session_id": "s1"},
+        )
+        assert not await may_see_entry_contents(
+            Service(), entry, workspace="acme", hub=None, db=None, registry=None
+        )
+    finally:
+        current_principal.reset(token)
+
+
+async def test_an_ai_reading_an_audit_entry_records_its_number_not_its_contents(
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime
+
+    from support.interfaces import Harness
+    from udl.audit.models import AuditEntryView, AuditOrigin
+    from udl.audit.writer import audit_call
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    op = service.operations.get("get_audit_entry")
+    view = AuditEntryView(
+        log="hub",
+        seq=7,
+        at=datetime(2026, 1, 1, tzinfo=UTC),
+        actor="agent:a",
+        via=AuditVia.MCP,
+        origin=AuditOrigin(),
+        action="orch_get_session",
+        outcome=AuditOutcome.OK,
+        by=DecidedBy.AI,
+        asked="a" * 64,
+        answered="b" * 64,
+        asked_content={"transcript": "secret transcript"},
+        answered_content={"transcript": "secret transcript"},
+    )
+    try:
+        await audit_call(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=op,
+            who=Principal(kind=PrincipalKind.AGENT, name="bot"),
+            request=GetAuditEntryRequest(seq=7),
+            result=view,
+            error=None,
+            workspace="default",
+        )
+        entries = [
+            one
+            for one in await AuditLog(service.db, "hub").entries()
+            if one.action == "get_audit_entry"
+        ]
+        assert len(entries) == 1
+        answered = await load_content(service.db, "hub", entries[0].answered)
+        assert answered == {"entries": [7]}
+        assert "secret transcript" not in str(answered)
     finally:
         await service.close()
