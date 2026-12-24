@@ -2,6 +2,7 @@
 
 # System Imports
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
@@ -11,7 +12,7 @@ from pydantic import BaseModel
 # Local Imports
 from support.interfaces import Harness
 from udl.audit.log import AuditLog
-from udl.audit.models import AuditEntry, AuditOutcome
+from udl.audit.models import AuditEntry, AuditOutcome, AuditSwitch
 from udl.core.operations import Operation
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
@@ -32,7 +33,7 @@ async def _entries(service: UDLService) -> list[AuditEntry]:
 async def test_every_operation_that_changes_something_writes_one_audit_entry(
     tmp_path: Path,
 ) -> None:
-    harness = Harness(tmp_path)
+    harness = Harness(tmp_path, audit={"enabled": True})
     service = harness.service()
     await service.start()
     try:
@@ -85,7 +86,7 @@ async def test_reads_are_recorded_only_when_the_setting_says_so(tmp_path: Path) 
 
 
 async def test_reads_setting_records_ordinary_reads(tmp_path: Path) -> None:
-    harness = Harness(tmp_path, audit={"reads": True})
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": True})
     service = harness.service()
     await service.start()
     try:
@@ -128,6 +129,7 @@ async def test_every_hub_operation_that_changes_something_writes_one_audit_entry
         make_service=harness.service,
     )
     async with services:
+        await services.hub.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=True))
         ops = HubOperations(services)
         audited = [
             op for op in hub_operations().values() if not op.hints.read_only or op.hints.sensitive

@@ -51,6 +51,7 @@ from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
     ConfigError,
+    DatabaseError,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
@@ -62,10 +63,13 @@ from udl.people.leaving import forget_workspace
 from udl.people.memberships import Memberships
 from udl.people.oauth_server import OAuthServer
 from udl.people.operations import (
+    AuditEnabledChanged,
+    AuditStatus,
     CreateTokenRequest,
     DeleteOAuthClientRequest,
     DisableUserRequest,
     EnableUserRequest,
+    GetAuditStatusRequest,
     GetMeRequest,
     GetUserRequest,
     InviteLink,
@@ -96,6 +100,7 @@ from udl.people.operations import (
     SessionList,
     SessionRevoked,
     SessionSummary,
+    SetAuditEnabledRequest,
     SetHubAdminRequest,
     SetMembershipRequest,
     SetOAuthClientRequest,
@@ -299,6 +304,7 @@ class HubOperations:
             self.services.hub,
             "hub",
             read_only=op.hints.read_only,
+            audit=self.settings.audit,
             label="The hub's",
         )
         who = current_principal.get()
@@ -393,6 +399,65 @@ class HubOperations:
                 error=outcome_error,
                 workspace=None,
             )
+
+    async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
+        from udl.audit.writer import audit_enabled
+
+        configured = self.settings.audit.enabled
+        enabled = (
+            configured
+            if configured is not None
+            else await audit_enabled(self.services.audit_state, self.settings.audit)
+        )
+        return AuditStatus(enabled=enabled, configured=configured)
+
+    async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
+        from udl.audit.writer import audit_enabled, audit_switch_change, set_audit_switch
+        from udl.people.principals import current_principal
+
+        if self.settings.audit.enabled is not None:
+            raise ConfigError(
+                "The audit log's switch is set in the config file",
+                hint="Change [audit] enabled in the config file.",
+            )
+        who = current_principal.get()
+        state = self.services.audit_state
+        currently = await audit_enabled(state, self.settings.audit)
+        if request.enabled:
+            try:
+                await audit_switch_change(
+                    self.services.hub,
+                    "hub",
+                    action="audit.turned_on",
+                    who=who,
+                    clock=self.services.clock,
+                    audit=self.settings.audit,
+                )
+            except Exception as error:
+                raise DatabaseError(
+                    f"The audit log could not be written, so it stays off: {error}",
+                    hint="Fix the audit log's database and try again.",
+                ) from error
+            await set_audit_switch(self.services.hub, True)
+            return AuditEnabledChanged(enabled=True, recorded=True)
+        recorded = False
+        if currently:
+            try:
+                await audit_switch_change(
+                    self.services.hub,
+                    "hub",
+                    action="audit.turned_off",
+                    who=who,
+                    clock=self.services.clock,
+                    audit=self.settings.audit,
+                )
+                recorded = True
+            except Exception:  # noqa: BLE001 - (a broken log can still be turned off)
+                recorded = False
+        await set_audit_switch(self.services.hub, False)
+        state.blocked = None
+        state.pending.clear()
+        return AuditEnabledChanged(enabled=False, recorded=recorded)
 
     async def _require_hub(self, who: Principal, name: str) -> None:
         """Refuse `who` unless they hold hub.admin on the hub."""
@@ -1766,6 +1831,30 @@ def _make_hub_operations() -> dict[str, Operation]:
             api=APISpec("GET", "/hub/status", status=200),
             hub_rule="hub",
             hints=OperationHints(read_only=True, idempotent=True, admin=True),
+        ),
+        Operation(
+            name="get_audit_status",
+            title="Show the audit log's state",
+            request=GetAuditStatusRequest,
+            response=AuditStatus,
+            summary="Show the audit log's state",
+            description="Whether the audit log is on, and whether the config file decides it.",
+            method=HubOperations.get_audit_status,
+            api=APISpec("GET", "/hub/audit", status=200),
+            hub_rule="hub",
+            hints=OperationHints(read_only=True, idempotent=True, admin=True),
+        ),
+        Operation(
+            name="set_audit_enabled",
+            title="Turn the audit log on or off",
+            request=SetAuditEnabledRequest,
+            response=AuditEnabledChanged,
+            summary="Turn the audit log on or off",
+            description="Turn the audit log on or off, recording the change in the log.",
+            method=HubOperations.set_audit_enabled,
+            api=APISpec("POST", "/hub/audit", status=200),
+            hub_rule="hub",
+            hints=OperationHints(idempotent=True, admin=True),
         ),
         Operation(
             name="get_workspace",

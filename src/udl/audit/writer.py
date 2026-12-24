@@ -15,13 +15,21 @@ from pydantic import BaseModel, JsonValue, ValidationError
 # Local Imports
 from udl.audit.context import current_correlation, current_origin
 from udl.audit.log import AuditLog
-from udl.audit.models import AuditEntry, AuditOrigin, AuditOutcome, AuditTarget, AuditVia
+from udl.audit.models import (
+    AuditEntry,
+    AuditOrigin,
+    AuditOutcome,
+    AuditSwitch,
+    AuditTarget,
+    AuditVia,
+)
 from udl.audit.redact import redact
 from udl.audit.who import decided_by
 from udl.clock import Clock
 from udl.config import AuditSettings
 from udl.core.contracts import PermissionService
 from udl.core.operations import Caller, Operation, current_caller
+from udl.db.records import RecordQuery
 from udl.errors import DatabaseError, ErrorCode, UDLError
 from udl.people.principals import Principal, PrincipalKind
 
@@ -40,6 +48,21 @@ class AuditState:
     blocked: str | None = None
     pending: list[AuditEntry] = field(default_factory=list[AuditEntry])
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+    switch_db: DBManager | None = field(default=None, repr=False, compare=False)
+
+
+async def audit_enabled(state: AuditState, audit: AuditSettings) -> bool:
+    """Whether the audit log is on: the config file when it says, else the stored switch."""
+    if audit.enabled is not None:
+        return audit.enabled
+    db = state.switch_db
+    if db is None:
+        return False
+    try:
+        found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
+    except Exception:  # noqa: BLE001 - (no switch stored yet means off)
+        return False
+    return found[0].enabled if found else False
 
 
 def _principal_label(who: Principal | None) -> str:
@@ -365,15 +388,54 @@ async def _correlation(db: DBManager, who: Principal | None) -> str | None:
     return await _agent_session_correlation(db, who)
 
 
+async def audit_switch_change(
+    db: DBManager,
+    log_name: str,
+    *,
+    action: str,
+    who: Principal | None,
+    clock: Clock,
+    audit: AuditSettings,
+) -> None:
+    """Append one switch entry (audit.turned_on or audit.turned_off) to the log."""
+    via = _audit_via(who, current_caller.get())
+    at = clock.now()
+    retention = audit.retention
+    entry = AuditEntry(
+        log=log_name,
+        at=at,
+        actor=_principal_label(who),
+        on_behalf_of=_on_behalf_of(who),
+        via=via,
+        credential=who.credential if who is not None else None,
+        origin=_origin(who),
+        action=action,
+        request={},
+        target=AuditTarget(kind="audit", key="enabled"),
+        outcome=AuditOutcome.OK,
+        by=decided_by(who, via),
+        keep_until=None if retention is None else at + retention,
+    )
+    await _append_shielded(db, log_name, entry)
+
+
+async def set_audit_switch(db: DBManager, enabled: bool) -> None:
+    """Store the audit log's switch value."""
+    await db.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=enabled))
+
+
 async def check_audit(
     state: AuditState,
     db: DBManager,
     log_name: str,
     *,
     read_only: bool,
+    audit: AuditSettings,
     label: str = "This workspace's",
 ) -> None:
     """Refuse a change while the log cannot be written; retry the pending entry first."""
+    if not await audit_enabled(state, audit):
+        return
     if state.blocked is None or read_only:
         return
     async with state.lock:
@@ -408,6 +470,8 @@ async def audit_call(
     workspace: str | None = None,
 ) -> None:
     """Write one entry for a call after it happened; keep its result if the write still fails."""
+    if not await audit_enabled(state, audit):
+        return
     if op.hints.read_only and not audit.reads and not op.hints.sensitive:
         return
     recorded: dict[str, JsonValue]

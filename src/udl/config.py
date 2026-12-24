@@ -451,6 +451,8 @@ from udl.plugins.settings import FileOnly  # noqa: E402
 class AuditSettings(_Frozen):
     """The [audit] table: what the audit log records and how long it keeps entries."""
 
+    enabled: Annotated[bool | None, FileOnly()] = None
+    """Turn the audit log on (True) or off (False); when unset, the stored setting decides."""
     reads: Annotated[bool, FileOnly()] = False
     """Record reads as well as changes."""
     max_field: Annotated[PositiveInt, FileOnly()] = 4096

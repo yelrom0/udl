@@ -523,3 +523,27 @@ class SetOAuthClientRequest(_Frozen):
             help="Allow the program; turning it off refuses it and deletes its grants.",
         ),
     )
+
+
+class GetAuditStatusRequest(_Frozen):
+    """Ask whether the audit log is on."""
+
+
+class AuditStatus(_Frozen):
+    """Whether the audit log is on, and whether the config file decides it."""
+
+    enabled: bool
+    configured: bool | None = None
+
+
+class SetAuditEnabledRequest(_Frozen):
+    """Turn the audit log on or off."""
+
+    enabled: bool
+
+
+class AuditEnabledChanged(_Frozen):
+    """The audit log's new state, and whether the change was recorded in it."""
+
+    enabled: bool
+    recorded: bool = True

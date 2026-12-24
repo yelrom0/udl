@@ -388,6 +388,7 @@ class UDLService:
             self._lock = InstanceLock(data_dir() / "udl.lock")
         self._secrets = secrets
         self._audit_state = AuditState()
+        self._audit_state.switch_db = hub_db or self.db
         self._plugin_settings = PluginSettingsManager(
             settings, registry, self.db, lambda: self.secrets
         )
@@ -511,7 +512,13 @@ class UDLService:
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
-        await check_audit(self._audit_state, self.db, self.audit_log, read_only=op.hints.read_only)
+        await check_audit(
+            self._audit_state,
+            self.db,
+            self.audit_log,
+            read_only=op.hints.read_only,
+            audit=self.settings.audit,
+        )
         who = principal()
         outcome_error: BaseException | None = None
         result: BaseModel | None = None

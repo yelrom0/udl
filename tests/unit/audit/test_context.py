@@ -16,7 +16,7 @@ from udl.people.principals import Principal, PrincipalKind, current_principal
 
 
 async def test_cli_call_has_no_origin_and_names_its_caller(tmp_path: Path) -> None:
-    harness = Harness(tmp_path, audit={"reads": True})
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": True})
     service = harness.service()
     await service.start()
     try:
@@ -35,7 +35,7 @@ async def test_cli_call_has_no_origin_and_names_its_caller(tmp_path: Path) -> No
 
 
 async def test_the_correlation_comes_from_the_context_and_a_chat(tmp_path: Path) -> None:
-    harness = Harness(tmp_path, audit={"reads": True})
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": True})
     service = harness.service()
     await service.start()
     try:
@@ -67,7 +67,7 @@ async def test_an_agent_call_names_its_open_session(tmp_path: Path) -> None:
     from udl.plugins.apps.orch.records import AgentSession
     from udl.plugins.runners.base import SessionRef
 
-    harness = Harness(tmp_path, audit={"reads": True})
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": True})
     service = harness.service()
     await service.start()
     try:

@@ -3,7 +3,7 @@
 # System Imports
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 # Package Imports
 from pydantic import (
@@ -79,6 +79,23 @@ class AuditTarget(BaseModel):
     @classmethod
     def _text(cls, value: object) -> object:
         return str(value) if value is not None else value
+
+
+class AuditSwitch(Record):
+    """The stored audit log switch, one for the whole udl."""
+
+    kind = "audit_switch"
+    scope = RecordScope.HUB
+    sync = SyncRule.NEVER
+    indexed = ("key",)
+    unique = (("key",),)
+
+    key: str = "global"
+    enabled: bool = False
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(key="global", enabled=True)
 
 
 class AuditEntry(Record):

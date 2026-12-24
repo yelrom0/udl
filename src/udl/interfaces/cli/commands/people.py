@@ -445,3 +445,39 @@ def refuse_oauth_client(
 
 
 mark(refuse_oauth_client, "set_oauth_client")
+
+
+audit = typer.Typer(
+    help="The audit log's switch.",
+    no_args_is_help=False,
+    invoke_without_command=True,
+    rich_markup_mode="markdown",
+)
+
+
+@audit.callback(invoke_without_command=True)
+def audit_status(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Show whether the audit log is on."""
+    if ctx.invoked_subcommand is None:
+        _call(ctx, "get_audit_status", {}, as_json)
+
+
+mark(audit_status, "get_audit_status")
+
+
+@audit.command("on")
+def audit_on(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Turn the audit log on."""
+    _call(ctx, "set_audit_enabled", {"enabled": True}, as_json)
+
+
+mark(audit_on, "set_audit_enabled")
+
+
+@audit.command("off")
+def audit_off(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Turn the audit log off."""
+    _call(ctx, "set_audit_enabled", {"enabled": False}, as_json)
+
+
+mark(audit_off, "set_audit_enabled")

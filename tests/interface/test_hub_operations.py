@@ -33,7 +33,7 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import registry, settings
 from udl.audit.log import AuditLog
-from udl.audit.models import AuditEntry, AuditOutcome, AuditVia, DecidedBy
+from udl.audit.models import AuditEntry, AuditOutcome, AuditSwitch, AuditVia, DecidedBy
 from udl.automations.events import EventRecord
 from udl.automations.models import SetScheduleRequest
 from udl.automations.runtime import AutomationState
@@ -345,6 +345,7 @@ async def test_a_hub_workspace_writes_to_a_log_named_by_its_id(tmp_path: Path) -
     hub = Hub(tmp_path)
     await hub.seed()
     async with await hub.services() as services:
+        await services.hub.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=True))
         workspace = (
             await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
         )[0]
@@ -364,6 +365,7 @@ async def test_a_hub_operation_whose_audit_cannot_be_written_refuses_changes_unt
     hub = Hub(tmp_path)
     await hub.seed()
     async with await hub.services() as services:
+        await services.hub.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=True))
         ops = HubOperations(services)
         original = AuditLog.append
         fail = True
@@ -393,6 +395,7 @@ async def test_a_plain_task_cancellation_still_writes_the_hub_audit_entry(
     hub = Hub(tmp_path)
     await hub.seed()
     async with await hub.services() as services:
+        await services.hub.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=True))
         ops = HubOperations(services)
         original = AuditLog.append
         started = asyncio.Event()
@@ -2073,3 +2076,39 @@ async def test_the_api_refuses_hub_status_on_a_standalone_udl(tmp_path: Path) ->
     ):
         answer = await client.get("/hub/status")
         assert answer.status_code == 404
+
+
+async def test_audit_is_off_by_default_and_can_be_turned_on_and_off(tmp_path: Path) -> None:
+    from udl.people.operations import (
+        AuditEnabledChanged,
+        AuditStatus,
+        GetAuditStatusRequest,
+        SetAuditEnabledRequest,
+    )
+
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        status = await ops.call("get_audit_status", GetAuditStatusRequest())
+        assert isinstance(status, AuditStatus)
+        assert status.enabled is False
+        await ops.call("create_workspace", CreateWorkspaceRequest(name="quiet"))
+        assert await AuditLog(services.hub, "hub").entries() == []
+
+        changed = await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        assert isinstance(changed, AuditEnabledChanged)
+        assert changed.enabled is True
+        entries = await AuditLog(services.hub, "hub").entries()
+        assert [entry.action for entry in entries] == ["audit.turned_on", "set_audit_enabled"]
+        await ops.call("create_workspace", CreateWorkspaceRequest(name="heard"))
+        assert (await AuditLog(services.hub, "hub").entries())[-1].action == "create_workspace"
+
+        changed = await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=False))
+        assert isinstance(changed, AuditEnabledChanged)
+        assert changed.enabled is False
+        entries = await AuditLog(services.hub, "hub").entries()
+        assert entries[-1].action == "audit.turned_off"
+        count = len(entries)
+        await ops.call("create_workspace", CreateWorkspaceRequest(name="silent"))
+        assert len(await AuditLog(services.hub, "hub").entries()) == count

@@ -122,7 +122,7 @@ async def make(tmp_path: Path) -> AsyncIterator[Make]:
         secrets: SecretStore | None = None,
         workspace: str | None = None,
     ) -> UDLService:
-        config = config or settings(tmp_path)
+        config = config or settings(tmp_path, audit={"enabled": True})
         service = UDLService(
             config,
             registry=plugins or registry(),
@@ -1712,7 +1712,7 @@ async def test_a_read_is_recorded_only_when_asked(make: Make, tmp_path: Path) ->
     await service.call("get_config", GetConfigRequest())
     assert await AuditLog(service.db, "hub").entries() == []
 
-    reading = await make(settings(tmp_path, audit={"reads": True}))
+    reading = await make(settings(tmp_path, audit={"enabled": True, "reads": True}))
     await reading.call("get_config", GetConfigRequest())
     assert [entry.action for entry in await AuditLog(reading.db, "hub").entries()] == ["get_config"]
 
@@ -1837,7 +1837,7 @@ async def test_a_successful_read_keeps_an_unwritten_change(
 ) -> None:
     from udl.audit.log import AuditLog
 
-    service = await make(settings(tmp_path, audit={"reads": True}))
+    service = await make(settings(tmp_path, audit={"enabled": True, "reads": True}))
     original = AuditLog.append
 
     async def fail(self: AuditLog, entry: object) -> object:

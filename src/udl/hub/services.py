@@ -185,6 +185,7 @@ class WorkspaceServices:
         self._locks: dict[str, asyncio.Lock] = {}
         self._connected = False
         self.audit_state = AuditState()
+        self.audit_state.switch_db = self._hub
 
     def _lock_for(self, name: str) -> asyncio.Lock:
         lock = self._locks.get(name)
