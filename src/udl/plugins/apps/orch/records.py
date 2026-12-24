@@ -2535,9 +2535,14 @@ class SessionRecords:
         return waiting[0] if waiting else None
 
     async def of_task(self, agent: str, task: str, project: str) -> AgentSession | None:
-        """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3)."""
+        """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3).
+        A session recorded before projects were kept (empty `project`) belongs to any."""
         for one in await self.sessions(agent):
-            if one.task == task and one.project == project and one.state is not SessionState.ENDED:
+            if (
+                one.task == task
+                and one.project in ("", project)
+                and one.state is not SessionState.ENDED
+            ):
                 return one
         return None
 
