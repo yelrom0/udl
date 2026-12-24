@@ -928,9 +928,9 @@ async def _header_principal(
             RecordQuery(where={"user": user.handle, "workspace": workspace}, limit=1),
         )
         if not memberships and not user.hub_admin:
-            raise NotAllowed(
-                f"{user.handle} is not a member of workspace {workspace!r}",
-                hint="Ask a workspace admin for an invitation.",
+            raise DoesNotExist(
+                f"No workspace called {workspace!r}",
+                hint="List the workspaces with `udl workspaces` (or GET /hub/workspaces).",
             )
         role = str(memberships[0].role) if memberships else None
         return Principal(

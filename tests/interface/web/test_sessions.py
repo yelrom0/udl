@@ -54,13 +54,19 @@ def secured(
     session_hours: int = 12,
     pairing_minutes: int = 5,
     clock: FakeClock | None = None,
+    public_url: str | None = None,
 ) -> Harness:
     """A udl that needs its API key (and serves the UI, where sessions live)."""
     return Harness(
         tmp_path,
         clock=clock,
         api=APISettings(api_key=SecretStr(KEY)),
-        web=WebSettings(enabled=True, session_hours=session_hours, pairing_minutes=pairing_minutes),
+        web=WebSettings(
+            enabled=True,
+            session_hours=session_hours,
+            pairing_minutes=pairing_minutes,
+            public_url=public_url,
+        ),
     )
 
 
@@ -683,3 +689,45 @@ async def test_no_code_or_token_is_logged(tmp_path: Path, caplog: pytest.LogCapt
     assert token not in caplog.text
     assert KEY not in caplog.text
     assert keyed.status_code == 204
+
+
+async def test_over_https_the_session_cookie_is_host_prefixed_and_cleared_by_name(
+    tmp_path: Path,
+) -> None:
+    harness = secured(tmp_path, public_url="https://hub.example")
+    app = create_app(harness.settings, make_service=harness.service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="https://hub.example") as client,
+    ):
+        answer = await client.post("/session", json={"api_key": KEY})
+        assert answer.status_code == 204, answer.text
+        header = answer.headers["set-cookie"]
+        assert header.startswith("__Host-udl_session="), header
+        lower = header.lower()
+        assert "secure" in lower
+        assert "path=/" in lower
+        assert "domain=" not in lower
+        token = header.split(";", 1)[0].split("=", 1)[1]
+        client.cookies.set("__Host-udl_session", token)
+        signed_out = await client.delete("/session", headers={"Origin": "https://hub.example"})
+
+    assert signed_out.status_code == 204, signed_out.text
+    cleared = signed_out.headers.get_list("set-cookie")
+    assert any(
+        one.startswith("__Host-udl_session=") and "max-age=0" in one.lower() for one in cleared
+    ), cleared
+
+
+async def test_on_plain_http_localhost_the_session_cookie_keeps_its_plain_name(
+    tmp_path: Path,
+) -> None:
+    harness = secured(tmp_path, public_url="http://localhost:8765")
+    async with client_for(harness) as client:
+        answer = await sign_in(client)
+
+    assert answer.status_code == 204
+    header = answer.headers["set-cookie"]
+    assert header.startswith("udl_session="), header
+    assert "secure" not in header.lower()

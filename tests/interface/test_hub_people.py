@@ -43,7 +43,7 @@ from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
 from udl.interfaces.remote import RemoteHub, RemoteService
 from udl.interfaces.web.generated import generated
-from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
+from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE_HTTPS
 from udl.people.lockout import Lockout
 from udl.people.operations import InviteLink, SignInResetLink, TokenIssued
 from udl.people.records import (
@@ -898,7 +898,7 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
 
         def session_headers(token: str, workspace: str = "a") -> dict[str, str]:
             return {
-                "Cookie": f"{SESSION_COOKIE}={token}",
+                "Cookie": f"{SESSION_COOKIE_HTTPS}={token}",
                 CSRF_HEADER: CSRF_VALUE,
                 "Origin": BASE_URL,
                 "X-UDL-Workspace": workspace,
@@ -1053,7 +1053,7 @@ async def test_an_admin_lists_and_resets_sign_in_locks(hub: Hub) -> None:
         assert [one["address"] for one in answer["addresses"]] == ["198.51.100.7"]
         # (A member may not read or reset the locks.)
         bob = {
-            "Cookie": f"{SESSION_COOKIE}={await hub_session(hub, 'bob')}",
+            "Cookie": f"{SESSION_COOKIE_HTTPS}={await hub_session(hub, 'bob')}",
             CSRF_HEADER: CSRF_VALUE,
             "Origin": BASE_URL,
             "X-UDL-Workspace": "a",
@@ -1097,7 +1097,7 @@ async def test_reset_sign_in_lock_logs_the_person_and_the_target(
         alice = await services.hub.upsert_record(alice.model_copy(update={"hub_admin": True}))
         session = await PersonSessions(services.hub, clock=hub.clock).sign_in(alice)
         headers = {
-            "Cookie": f"{SESSION_COOKIE}={session}",
+            "Cookie": f"{SESSION_COOKIE_HTTPS}={session}",
             CSRF_HEADER: CSRF_VALUE,
             "Origin": BASE_URL,
             "X-UDL-Workspace": "a",
@@ -1272,3 +1272,33 @@ async def test_generated_ui_has_no_hub_pages_without_a_hub(tmp_path: Path) -> No
     service = harness.service()
     found = generated(service.operations, harness.registry)
     assert not any(plugin.name.startswith("hub-") for plugin in found.plugins)
+
+
+async def test_an_absent_workspace_and_one_you_are_not_in_answer_alike(hub: Hub) -> None:
+    services = await hub.services()
+    await services.hub.upsert_record(Workspace(name="b"))
+    token = (
+        await AccessTokens(services.hub, clock=hub.clock).issue(
+            "alice", "everywhere", scopes=["admin"], workspaces=None
+        )
+    ).token
+    await services.close_all()
+    await services.hub.close()
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        headers = {"Authorization": f"Bearer {token}"}
+        absent = await client.get("/hub/users", params={"workspace": "nope"}, headers=headers)
+        outside = await client.get("/hub/users", params={"workspace": "b"}, headers=headers)
+        absent_sites = await client.get("/sites", headers={**headers, "X-UDL-Workspace": "nope"})
+        outside_sites = await client.get("/sites", headers={**headers, "X-UDL-Workspace": "b"})
+
+    assert absent.status_code == outside.status_code, (
+        absent.status_code,
+        outside.status_code,
+        absent.text,
+        outside.text,
+    )
+    assert absent.json()["message"] == outside.json()["message"], (absent.text, outside.text)
+    assert absent_sites.status_code == outside_sites.status_code == 404
+    assert absent_sites.json()["message"] == "No workspace called 'nope'"
+    assert outside_sites.json()["message"] == "No workspace called 'b'"
