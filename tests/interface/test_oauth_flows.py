@@ -31,7 +31,7 @@ from udl.config import APISettings, WebSettings
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
-from udl.hub.records import Workspace
+from udl.hub.records import Workspace, WorkspaceStatus
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
 from udl.people.oauth_server import OAuthClientError, OAuthError, OAuthFetchError, OAuthServer
