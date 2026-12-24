@@ -19,6 +19,7 @@ from udl.plugins.apps.orch.models import (
     Bug,
     BugReports,
     Bugs,
+    BugSource,
     MergedBugs,
     Principal,
     Project,
@@ -449,7 +450,7 @@ async def test_a_planted_report_without_a_task_makes_a_new_bug(
         orphan = BugReport(
             project="udl",
             task="bugs.999",
-            source="email",
+            source=BugSource.EMAIL,
             external_id="orphan-mail",
             summary="left by a writer that died",
         )
@@ -509,7 +510,7 @@ async def test_a_report_whose_task_appears_after_100_ms_answers_that_task(
             BugReport(
                 project="udl",
                 task="bugs.7",
-                source="email",
+                source=BugSource.EMAIL,
                 external_id="appears-mail",
                 summary="waiting for its task",
             )
