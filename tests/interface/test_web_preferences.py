@@ -230,6 +230,33 @@ async def test_the_101st_key_is_refused(tmp_path: Path) -> None:
     assert over.status_code == 400
 
 
+async def test_two_new_keys_at_once_at_the_limit_leave_only_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (client, app, hub, _harness):
+        await person_cookie(client, app, "alice")
+        for index in range(MAX_KEYS - 1):
+            answer = await put(client, f"key{index}", {"n": index})
+            assert answer.status_code == 204
+        original = hub.list_records
+        barrier = asyncio.Barrier(2)
+
+        async def synced(kind: type[PersonPreference], query: RecordQuery) -> list[PersonPreference]:
+            found = await original(kind, query)
+            if kind is PersonPreference and "key" not in query.where and len(found) == MAX_KEYS - 1:
+                await barrier.wait()
+            return found
+
+        monkeypatch.setattr(hub, "list_records", synced)
+        answers = await asyncio.gather(
+            put(client, "new.a", {"n": 1}), put(client, "new.b", {"n": 2})
+        )
+        stored = await original(PersonPreference, RecordQuery())
+
+    assert sorted(answer.status_code for answer in answers) == [204, 400]
+    assert len(stored) == MAX_KEYS
+
+
 async def test_two_writes_of_one_key_at_the_same_time_leave_one_record(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, app, hub, _harness):
         await person_cookie(client, app, "alice")
