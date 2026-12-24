@@ -454,3 +454,70 @@ async def test_an_open_mcp_get_stream_ends_at_once_when_its_token_is_revoked(
         records = await AccessTokens(hub).list("alice")
         assert await AccessTokens(hub).revoke(records[0].id)
         await end_stream(task, stream)
+
+
+async def _mcp_headers_for(
+    client: httpx.AsyncClient,
+    *,
+    token: str | None = None,
+    cookie: str | None = None,
+) -> dict[str, str]:
+    headers: dict[str, str] = dict(MCP_HEADERS)
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    if cookie is not None:
+        headers["Cookie"] = f"{SESSION_COOKIE}={cookie}"
+    init = await client.post("/mcp", json=INITIALIZE, headers=headers)
+    assert init.status_code == 200, init.text
+    session_id = init.headers.get("mcp-session-id")
+    assert session_id is not None
+    headers["mcp-session-id"] = session_id
+    headers["MCP-Protocol-Version"] = "2025-06-18"
+    await client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        headers=headers,
+    )
+    return headers
+
+
+MCP_GET_WAYS: Final[list[tuple[str, Opener, Ender]]] = [
+    way
+    for way in WAYS
+    if way[0] != "browser session"
+    and way[0] != "sign out everywhere"
+    and way[0] != "owner's browser"
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "opener", "ender"), MCP_GET_WAYS, ids=[way[0] for way in MCP_GET_WAYS]
+)
+async def test_every_way_of_ending_access_ends_an_mcp_get_stream_at_once(
+    tmp_path: Path,
+    name: str,
+    opener: Opener,
+    ender: Ender,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        user = await add_user(hub, "alice", role=Role.MEMBER)
+        mode, credential = await opener(hub, app, user)
+        if mode == "cookie":
+            headers = await _mcp_headers_for(client, cookie=credential)
+            task, stream = await open_stream(
+                app,
+                "/mcp",
+                cookie=credential,
+                extra_headers={"Accept": "text/event-stream", **headers},
+            )
+        else:
+            headers = await _mcp_headers_for(client, token=credential)
+            task, stream = await open_stream(
+                app,
+                "/mcp",
+                credential,
+                extra_headers={"Accept": "text/event-stream", **headers},
+            )
+        await asyncio.sleep(0.1)
+        await ender(hub, app, user, credential)
+        await end_stream(task, stream)
