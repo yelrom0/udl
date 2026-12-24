@@ -78,10 +78,30 @@ def _wait_for_exit(
     except subprocess.TimeoutExpired:
         with suppress(ProcessLookupError):
             started.send_signal(signal.SIGUSR1)
-        time.sleep(0.2)
+        collected: list[str] = []
+        ready = threading.Event()
+
+        def read() -> None:
+            stream = started.stdout
+            if stream is None:
+                ready.set()
+                return
+            try:
+                for line in stream:
+                    collected.append(line)
+                    if "Current thread" in line:
+                        ready.set()
+            finally:
+                ready.set()
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        ready.wait(5)
         if started.poll() is None:
             started.kill()
-        output, _ = started.communicate(timeout=10)
+        started.wait(timeout=10)
+        reader.join(timeout=10)
+        output = "".join(collected)
         raise AssertionError(
             f"{what} did not end in {timeout:g}s; it printed:\n{output or '(nothing)'}"
         ) from None
@@ -979,7 +999,7 @@ def test_a_process_that_does_not_end_shows_its_stack() -> None:
         "faulthandler.register(signal.SIGUSR1, all_threads=True)\n"
         "print('ready', flush=True)\n"
         "def stuck():\n"
-        "    time.sleep(60)\n"
+        "    time.sleep(3600)\n"
         "stuck()\n"
     )
     started = subprocess.Popen(  # noqa: S603 - a process under test
@@ -1011,8 +1031,8 @@ def test_the_fixture_site_stops_with_a_request_that_never_ends() -> None:
         with FixtureSite.serve() as site:
             port = int(site.url(Page.NO_MEDIA).split(":", 2)[2].split("/", 1)[0])
             connection = socket.create_connection(("127.0.0.1", port))
-            connection.sendall(b"GET /text.html HTTP/1.1\r\nHost: x\r\n")
-            time.sleep(0.1)
+            connection.sendall(b"GET /media/slow.mp4 HTTP/1.1\r\nHost: x\r\n\r\n")
+            assert connection.recv(1), "the fixture site did not answer"
     finally:
         if connection is not None:
             connection.close()
@@ -1023,7 +1043,7 @@ def test_main_ends_when_the_fixture_site_stop_hangs() -> None:
     extra = (
         "import time\n"
         "import support.fixture_site as fixture_site\n"
-        "fixture_site.HTTPServer.stop = lambda self: time.sleep(60)\n"
+        "fixture_site.HTTPServer.stop = lambda self: time.sleep(3600)\n"
     )
     started = subprocess.Popen(  # noqa: S603 - the module under test
         [sys.executable, "-c", _harness_script(extra)],
@@ -1049,7 +1069,7 @@ def test_main_ends_when_the_fixture_site_stop_hangs() -> None:
 
 
 def test_main_ends_when_the_control_server_stop_hangs() -> None:
-    extra = "import time\ne2e.ThreadingHTTPServer.shutdown = lambda self: time.sleep(60)\n"
+    extra = "import time\ne2e.ThreadingHTTPServer.shutdown = lambda self: time.sleep(3600)\n"
     started = subprocess.Popen(  # noqa: S603 - the module under test
         [sys.executable, "-c", _harness_script(extra)],
         cwd=ROOT,
@@ -1075,11 +1095,12 @@ def test_main_ends_when_the_control_server_stop_hangs() -> None:
 
 def test_main_reports_a_restart_that_holds_the_lock_too_long() -> None:
     extra = (
-        "import time\n"
+        "import threading\n"
         "real_stop = e2e.stop\n"
         "def _stop(process, *, within=e2e.STOP_TIMEOUT):\n"
         "    if within > 0.05:\n"
-        "        time.sleep(5)\n"
+        "        print('e2e-restart-holds-the-lock', flush=True)\n"
+        "        threading.Event().wait()\n"
         "        return\n"
         "    real_stop(process, within=within)\n"
         "    print('e2e-cleanup-stopped', flush=True)\n"
@@ -1118,11 +1139,17 @@ def test_main_reports_a_restart_that_holds_the_lock_too_long() -> None:
                     urllib.request.Request(
                         f"http://127.0.0.1:{port}/restart", data=b"{}", method="POST"
                     ),
-                    timeout=6,
                 ).read()
 
         threading.Thread(target=restart, daemon=True).start()
-        time.sleep(0.3)
+        while True:
+            line = started.stdout.readline()
+            if line == "":
+                break
+            lines.append(line)
+            if "e2e-restart-holds-the-lock" in line:
+                break
+        assert any("e2e-restart-holds-the-lock" in one for one in lines), "".join(lines)
         started.send_signal(signal.SIGTERM)
         assert _wait_for_exit(started, 10) == 0
         said = "".join(lines) + started.stdout.read()
