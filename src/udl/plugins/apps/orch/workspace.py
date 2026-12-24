@@ -32,7 +32,7 @@ from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
 from udl.hosts import Host, HostName, HostShell, HostTransport
-from udl.hosts.shell import ResourceLimits, unit_name
+from udl.hosts.shell import ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.links import pull_ref
@@ -818,7 +818,7 @@ async def _gate(
                 await asyncio.gather(watcher, return_exceptions=True)
     except TimeoutError as slow:
         fresh = await job_provider() if job_provider is not None else job
-        said = await _stopped_gate(shell, fresh, cleanup=cleanup, path=path)
+        said = await _stopped_gate(shell, fresh, unit=unit, cleanup=cleanup, path=path)
         raise NotAllowed(
             f"the gate ran past the {within} it gets",
             hint=_said(
@@ -889,10 +889,13 @@ async def _stopped_gate(
     shell: HostShell,
     job: JobLike | None,
     *,
+    unit: str | None = None,
     cleanup: Sequence[str] | None,
     path: str,
 ) -> str:
-    """Stop the job's own unit (when the same invocation still runs) and run the repo's cleanup."""
+    """Stop the job's own unit (when the same invocation still runs) and run the repo's cleanup.
+    A direct run with no job still stops its own generated unit by name when the host enforces
+    caps."""
     said = ""
     if job is not None:
         try:
@@ -901,6 +904,13 @@ async def _stopped_gate(
             if not await reaper.end_run(shell, job):
                 said = "the run was not ended: its unit is no longer the same"
         except (PluginFailed, ToolUnavailable, TimeoutError, NotAllowed) as failed:
+            said = f"stopping it: {failed}"
+    elif unit is not None and await enforces(shell):
+        try:
+            await shell.run(
+                ["systemctl", "--user", "stop", scope_of(unit)], within=STOP_GRACE, check=False
+            )
+        except (PluginFailed, ToolUnavailable, TimeoutError) as failed:
             said = f"stopping it: {failed}"
     if cleanup is None:
         return said
