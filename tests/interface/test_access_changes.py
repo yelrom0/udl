@@ -149,6 +149,7 @@ async def open_stream(
     method: str = "GET",
     query: bytes = b"",
     body: bytes = b"",
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[asyncio.Task[None], Stream]:
     """Open `path` on `app` as an ASGI request, authenticated by a bearer token or a cookie."""
     stream = Stream()
@@ -177,6 +178,8 @@ async def open_stream(
     if body:
         headers.append((b"content-type", b"application/json"))
         headers.append((b"content-length", str(len(body)).encode()))
+    for key, value in (extra_headers or {}).items():
+        headers.append((key.lower().encode(), value.encode()))
     scope: dict[str, Any] = {
         "type": "http",
         "asgi": {"version": "3.0"},
