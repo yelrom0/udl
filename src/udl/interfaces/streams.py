@@ -110,15 +110,11 @@ async def guarded_stream[T](
                 deadline = loop.time() + STREAM_RECHECK_SECONDS
             if not other_done:
                 continue
-            if watcher.changed:
-                if not await allowed():
-                    return
-                deadline = loop.time() + STREAM_RECHECK_SECONDS
             try:
                 item = next_task.result()
             except StopAsyncIteration:
                 return
-            if watcher.changed:
+            while watcher.changed:
                 if not await allowed():
                     return
                 deadline = loop.time() + STREAM_RECHECK_SECONDS
