@@ -360,6 +360,7 @@ class Reaper:
         self._service = service
         self._gates = gates
         self._samples: dict[UUID, list[tuple[datetime, int]]] = {}
+        self._left_seen: dict[UUID, datetime] = {}
 
     async def recover(self) -> None:
         """End units from our own ended jobs of the last day, on every host, when the same
@@ -400,6 +401,9 @@ class Reaper:
                 task = await tasks.task(one.project, one.task)
                 current = await stored.SessionRecords(self._records).current(one.agent)
                 waited = current is None
+                waited_at = self._left_seen.setdefault(one.id, now) if waited else None
+                if not waited:
+                    self._left_seen.pop(one.id, None)
                 cpu_ns = sum(_cpu_ns(pid) for pid in one.pids)
                 samples = self._samples.setdefault(one.id, [])
                 samples.append((now, cpu_ns))
@@ -412,9 +416,10 @@ class Reaper:
                 window_seconds: float | None = None
                 measured: int | None = None
                 if old is not None:
-                    measured = cpu_ns - old[1]
+                    difference = cpu_ns - old[1]
+                    measured = difference if difference >= 0 else None
                     window_seconds = (now - old[0]).total_seconds()
-                job = FoundJob(one, waited=waited)
+                job = FoundJob(one, waited=waited, waited_at=waited_at)
                 measures = Measures(
                     cpu_ns=measured,
                     window_seconds=window_seconds,
@@ -427,6 +432,7 @@ class Reaper:
                     continue
                 ended = await end_found(one)
                 self._samples.pop(one.id, None)
+                self._left_seen.pop(one.id, None)
                 if ended:
                     await stored.FoundTestRecords(self._records).delete(one.id)
                     await self._tell_found(one, reason)
@@ -592,9 +598,12 @@ def _found_match(
 class FoundJob:
     """A found test seen through `JobLike` for `due` (63.8)."""
 
-    def __init__(self, found: FoundTestRecord, *, waited: bool) -> None:
+    def __init__(
+        self, found: FoundTestRecord, *, waited: bool, waited_at: datetime | None = None
+    ) -> None:
         self._found = found
         self._waited = waited
+        self._waited_at = waited_at
 
     @property
     def id(self) -> UUID:
@@ -642,13 +651,15 @@ class FoundJob:
 
     @property
     def waited_at(self) -> datetime | None:
-        return self._found.first_seen if self._waited else None
+        if not self._waited:
+            return None
+        return self._waited_at if self._waited_at is not None else self._found.first_seen
 
 
 def segment_in_unit(cgroup: str, unit: str) -> bool:
     """Whether `unit` is a whole cgroup path segment (not a prefix of another unit)."""
     if not unit:
-        return True
+        return False
     return any(part == unit or part == f"{unit}.service" for part in cgroup.strip().split("/"))
 
 

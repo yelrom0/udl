@@ -13,7 +13,12 @@ from udl.plugins.apps.orch import reaper
 from udl.plugins.apps.orch.records import FoundTest
 
 
-def _record(pid: int, start: int, worktree: Path, unit: str = "") -> FoundTest:
+def _current_unit() -> str:
+    text = Path("/proc/self/cgroup").read_text().strip()
+    return text.split("/")[-1].split(":")[-1] if "/" in text else ""
+
+
+def _record(pid: int, start: int, worktree: Path, unit: str | None = None) -> FoundTest:
     return FoundTest(
         host="local",
         agent="deepseek-b",
@@ -26,7 +31,7 @@ def _record(pid: int, start: int, worktree: Path, unit: str = "") -> FoundTest:
         pids=[pid],
         starts=[start],
         worktree=str(worktree),
-        unit=unit,
+        unit=unit if unit is not None else _current_unit(),
         uid=os.getuid(),
     )
 
@@ -112,7 +117,7 @@ async def test_end_found_kills_descendants_that_ignore_sigterm(
             pids=pids,
             starts=[reaper.start_ticks(pid, Path("/proc")) or 0 for pid in pids],
             worktree=str(tmp_path),
-            unit="",
+            unit=_current_unit(),
             uid=os.getuid(),
         )
         assert await reaper.end_found(record)
