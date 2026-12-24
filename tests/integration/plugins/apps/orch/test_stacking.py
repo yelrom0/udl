@@ -285,7 +285,8 @@ async def test_closing_the_below_pull_blocks_the_upper_task(
     saved = await TaskRecords(records).task("udl", upper.key)
     assert saved is not None
     assert saved.state == BLOCKED
-    assert saved.blocked_on is not None and "closed" in saved.blocked_on
+    assert saved.blocked_on is not None
+    assert "closed" in saved.blocked_on
 
 
 async def test_a_resolved_conflict_does_not_replay_below_commits_on_the_next_push(
