@@ -12,7 +12,6 @@ read refuses the call: it never falls back to more.
 # System Imports
 from collections.abc import Sequence
 from datetime import datetime
-from fnmatch import fnmatchcase
 from typing import Final
 
 # Local Imports
@@ -39,6 +38,7 @@ from udl.people.records import (
     Role,
     RoleBinding,
 )
+from udl.people.resources import HUB, intersect
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 
@@ -86,47 +86,13 @@ def _without_hub(statements: Sequence[Statement]) -> tuple[Statement, ...]:
     return tuple(kept)
 
 
-def _has_glob(pattern: str) -> bool:
-    return any(character in pattern for character in "*?[")
-
-
-def _intersect_resource(pattern: str, resource: str) -> str | None:
-    """A pattern that matches only where both `pattern` and `resource` match (None: nowhere)."""
-    if pattern == _HUB or resource == _HUB:
-        return _HUB if pattern == _HUB and resource == _HUB else None
-    if resource == WORKSPACE:
-        return pattern
-    if resource == EVERY:
-        return pattern
-    if pattern == EVERY:
-        return resource
-    if pattern == WORKSPACE:
-        return resource
-    if pattern == resource:
-        return pattern
-    pattern_glob = _has_glob(pattern)
-    resource_glob = _has_glob(resource)
-    if not pattern_glob and not resource_glob:
-        return None
-    if not pattern_glob:
-        return pattern if fnmatchcase(pattern, resource) else None
-    if not resource_glob:
-        return resource if fnmatchcase(resource, pattern) else None
-    return None
-
-
 def _restrict_statement(statement: Statement, resource: str) -> Statement | None:
-    """`statement` limited to where `resource` also matches; None when nowhere.
-
-    When the overlap of two globs cannot be named, an allow is dropped (safe) while a deny
-    keeps the binding's resource: rather too wide than gone."""
-    if resource == WORKSPACE and all(pattern != _HUB for pattern in statement.resources):
+    """`statement` limited to where `resource` also matches; None when nowhere."""
+    if resource == WORKSPACE and all(pattern != HUB for pattern in statement.resources):
         return statement
     kept: list[str] = []
     for pattern in statement.resources:
-        intersected = _intersect_resource(pattern, resource)
-        if intersected is None and statement.effect == "deny":
-            intersected = resource
+        intersected = intersect(pattern, resource)
         if intersected is not None and intersected not in kept:
             kept.append(intersected)
     if not kept:

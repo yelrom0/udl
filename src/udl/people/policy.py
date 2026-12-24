@@ -15,11 +15,27 @@ from typing import Final, Literal
 # Package Imports
 from pydantic import BaseModel, ConfigDict
 
+# Local Imports
+from udl.people.resources import (
+    EVERY,
+    WORKSPACE,
+    ResourcePattern,
+)
+from udl.people.resources import matches as matches_resource
+
 Effect = Literal["allow", "deny"]
-WORKSPACE: Final = "workspace"
-"""The workspace itself, and the resource for operations that touch no single project."""
-EVERY: Final = "*"
-"""The wildcard permission or resource."""
+
+__all__ = [
+    "ANYWHERE",
+    "EVERY",
+    "NAMED_AREAS",
+    "WORKSPACE",
+    "Decision",
+    "Effect",
+    "Statement",
+    "evaluate",
+    "matches_permission",
+]
 ANYWHERE: Final = "anywhere"
 """The resource of a filtered list: the permission may be held on any project or the workspace."""
 NAMED_AREAS: Final = frozenset(
@@ -37,8 +53,8 @@ class Statement(BaseModel):
     """Whether it allows or denies."""
     permissions: tuple[str, ...]
     """Permission names or globs (e.g. ``*.read``)."""
-    resources: tuple[str, ...] = (EVERY,)
-    """Resource names or globs (default: every resource)."""
+    resources: tuple[ResourcePattern, ...] = (EVERY,)
+    """Resource names or patterns (default: every resource)."""
 
 
 class Decision(BaseModel):
@@ -82,21 +98,8 @@ def matches_permission(pattern: str, permission: str, effect: Effect) -> bool:
 
 
 def _matches_resource(pattern: str, resource: str) -> bool:
-    """Whether a statement on `pattern` covers `resource`.
-
-    A statement on `workspace` or `*` covers every project; one on a project covers only that
-    project. The hub is covered only by a statement naming the resource `hub` itself: `*` never
-    reaches it. A name with glob characters in it is matched literally as the asked resource.
-    """
-    if resource == "hub":
-        return pattern == "hub"
-    if pattern == EVERY:
-        return True
-    if resource == WORKSPACE:
-        return fnmatchcase(WORKSPACE, pattern)
-    if resource.startswith("project:"):
-        return pattern == WORKSPACE or fnmatchcase(resource, pattern)
-    return fnmatchcase(resource, pattern)
+    """Whether a statement on `pattern` covers `resource` (the resource hierarchy)."""
+    return matches_resource(pattern, resource)
 
 
 def _matches(statement: Statement, permission: str, resource: str) -> bool:

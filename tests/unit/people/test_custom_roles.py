@@ -734,9 +734,9 @@ async def test_a_disabled_owner_does_not_count_as_another_owner(tmp_path: Path) 
 
 
 def test_resource_overlap_knows_workspace_covers_projects_in_both_orders() -> None:
-    from udl.people.roles import _resource_overlap
+    from udl.people.resources import overlaps
 
-    assert _resource_overlap("workspace", "project:*")
-    assert _resource_overlap("project:*", "workspace")
-    assert _resource_overlap("workspace", "project:secret*")
-    assert _resource_overlap("project:secret*", "workspace")
+    assert overlaps("workspace", "project:*")
+    assert overlaps("project:*", "workspace")
+    assert overlaps("workspace", "project:secret*")
+    assert overlaps("project:secret*", "workspace")

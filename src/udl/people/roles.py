@@ -11,7 +11,6 @@ A workspace's own roles, role bindings and access rules (57.2): the records behi
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Final
 from uuid import UUID, uuid4
 
@@ -31,7 +30,7 @@ from udl.people.permissions import (
     catalogue,
     validate_role_statements,
 )
-from udl.people.policy import EVERY, WORKSPACE, Statement, matches_permission
+from udl.people.policy import WORKSPACE, Statement, matches_permission
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import (
     AccessRule,
@@ -44,6 +43,7 @@ from udl.people.records import (
     RoleName,
     RoleSubject,
 )
+from udl.people.resources import HUB, covers, intersect, overlaps
 
 if TYPE_CHECKING:
     from udl.automations.bus import EventBus
@@ -62,7 +62,7 @@ __all__ = [
     "subject_touches_owner",
 ]
 
-_HUB: Final = "hub"
+_HUB: Final = HUB
 _BUILT_IN_ORDER: Final = ("owner", "admin", "member", "guest")
 _BUILT_IN_TITLES: Final[Mapping[str, str]] = {
     "owner": "Owner",
@@ -89,100 +89,13 @@ class RoleView:
     statements: list[Statement]
 
 
-def _has_glob(pattern: str) -> bool:
-    return any(character in pattern for character in "*?[")
-
-
-def _resource_matches(pattern: str, resource: str) -> bool:
-    """Whether a resource pattern matches a concrete resource (as the policy engine does)."""
-    if resource == _HUB:
-        return pattern == _HUB
-    if pattern == EVERY:
-        return True
-    if resource == WORKSPACE:
-        return fnmatchcase(WORKSPACE, pattern)
-    if resource.startswith("project:"):
-        return pattern == WORKSPACE or fnmatchcase(resource, pattern)
-    return fnmatchcase(resource, pattern)
-
-
-def _prefix(pattern: str) -> str:
-    for index, character in enumerate(pattern):
-        if character in "*?[":
-            return pattern[:index]
-    return pattern
-
-
-def _covers_resource(saver: str, given: str) -> bool:
-    """Whether every resource `given` matches is also matched by `saver` (the saver's own allow
-    covers the resource pattern being given as a whole)."""
-    if given == _HUB:
-        return saver == _HUB
-    if saver == _HUB:
-        return False
-    if saver == EVERY:
-        return True
-    if given == EVERY:
-        return False
-    if given == WORKSPACE:
-        return saver == WORKSPACE
-    if saver == WORKSPACE:
-        return given.startswith("project:")
-    if not _has_glob(given):
-        return _resource_matches(saver, given)
-    if not _has_glob(saver):
-        return False
-    if saver == given:
-        return True
-    if _has_glob(saver[:-1]) or not saver.endswith("*"):
-        return False
-    # (saver is a simple prefix glob: it covers `given` when everything `given` can match starts
-    # with saver's prefix.)
-    return given.startswith(saver[:-1])
-
-
-def _resource_overlap(first: str, second: str) -> bool:
-    """Whether two resource patterns match at least one common resource."""
-    if first == _HUB or second == _HUB:
-        return first == _HUB and second == _HUB
-    if first == EVERY or second == EVERY:
-        return True
-    # (A statement on `workspace` covers the workspace and every project, so it overlaps any
-    # pattern that can match either. Check this before the glob cases.)
-    if first == WORKSPACE or second == WORKSPACE:
-        other = second if first == WORKSPACE else first
-        if other in (WORKSPACE, EVERY):
-            return True
-        if not _has_glob(other):
-            return other.startswith("project:")
-        other_prefix = _prefix(other)
-        return (
-            _resource_matches(other, WORKSPACE)
-            or other_prefix.startswith("project:")
-            or "project:".startswith(other_prefix)
-        )
-    first_glob = _has_glob(first)
-    second_glob = _has_glob(second)
-    if not first_glob and not second_glob:
-        return first == second
-    if not first_glob:
-        return _resource_matches(second, first)
-    if not second_glob:
-        return _resource_matches(first, second)
-    first_prefix = _prefix(first)
-    second_prefix = _prefix(second)
-    if first_prefix and second_prefix:
-        return first_prefix.startswith(second_prefix) or second_prefix.startswith(first_prefix)
-    return True
-
-
 def _allowed_denies(statements: Sequence[Statement], name: str, given: str) -> bool:
     """Whether the saver's statements cover `name` on `given` with an allow and no deny touches
     it."""
     covered = any(
         statement.effect == "allow"
         and any(matches_permission(pattern, name, "allow") for pattern in statement.permissions)
-        and any(_covers_resource(resource, given) for resource in statement.resources)
+        and any(covers(resource, given) for resource in statement.resources)
         for statement in statements
     )
     if not covered:
@@ -190,7 +103,7 @@ def _allowed_denies(statements: Sequence[Statement], name: str, given: str) -> b
     touched = any(
         statement.effect == "deny"
         and any(matches_permission(pattern, name, "deny") for pattern in statement.permissions)
-        and any(_resource_overlap(resource, given) for resource in statement.resources)
+        and any(overlaps(resource, given) for resource in statement.resources)
         for statement in statements
     )
     return not touched
@@ -338,28 +251,6 @@ async def ensure_may_give(
     await ensure_may_change(service, permissions, [], allows)
 
 
-def _intersect_allow(pattern: str, resource: str) -> str | None:
-    """A resource pattern matching where both `pattern` and `resource` match; None when the
-    overlap cannot be named (for an allow that is safe: it is dropped)."""
-    if pattern == _HUB or resource == _HUB:
-        return _HUB if pattern == _HUB and resource == _HUB else None
-    if resource in (WORKSPACE, EVERY):
-        return pattern
-    if pattern in (EVERY, WORKSPACE):
-        return resource
-    if pattern == resource:
-        return pattern
-    pattern_glob = _has_glob(pattern)
-    resource_glob = _has_glob(resource)
-    if not pattern_glob and not resource_glob:
-        return None
-    if not pattern_glob:
-        return pattern if fnmatchcase(pattern, resource) else None
-    if not resource_glob:
-        return resource if fnmatchcase(resource, pattern) else None
-    return None
-
-
 def effective_allows(statements: Sequence[Statement], resource: str) -> list[Statement]:
     """The allow statements `resource` limits to what it covers (for the giving check of a
     binding)."""
@@ -367,12 +258,12 @@ def effective_allows(statements: Sequence[Statement], resource: str) -> list[Sta
     for statement in statements:
         if statement.effect != "allow":
             continue
-        if resource == WORKSPACE and all(pattern != _HUB for pattern in statement.resources):
+        if resource == WORKSPACE and all(pattern != HUB for pattern in statement.resources):
             effective.append(statement)
             continue
         kept: list[str] = []
         for pattern in statement.resources:
-            intersected = _intersect_allow(pattern, resource)
+            intersected = intersect(pattern, resource)
             if intersected is not None and intersected not in kept:
                 kept.append(intersected)
         if kept:
@@ -386,24 +277,15 @@ def effective_allows(statements: Sequence[Statement], resource: str) -> list[Sta
 
 
 def _effective_statements(statements: Sequence[Statement], resource: str) -> list[Statement]:
-    """`statements` limited to where `resource` also matches, for allows and denies.
-
-    An allow whose glob overlap cannot be named is dropped (safe); a deny whose overlap cannot
-    be named keeps the binding's resource: rather too wide than gone."""
+    """`statements` limited to where `resource` also matches, for allows and denies."""
     effective: list[Statement] = []
     for statement in statements:
-        if resource == WORKSPACE and all(pattern != _HUB for pattern in statement.resources):
+        if resource == WORKSPACE and all(pattern != HUB for pattern in statement.resources):
             effective.append(statement)
             continue
         kept: list[str] = []
         for pattern in statement.resources:
-            intersected = _intersect_allow(pattern, resource)
-            if (
-                intersected is None
-                and statement.effect == "deny"
-                and _resource_overlap(pattern, resource)
-            ):
-                intersected = resource
+            intersected = intersect(pattern, resource)
             if intersected is not None and intersected not in kept:
                 kept.append(intersected)
         if kept:
