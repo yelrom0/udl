@@ -290,8 +290,10 @@ function PasskeysSection({
 		onProblem(null);
 		onNotice(null);
 		void (async () => {
+			let renamed = false;
 			try {
 				await renamePasskey(credentialId, given);
+				renamed = true;
 				setRenaming(null);
 				await reload();
 				onNotice("Passkey renamed.");
@@ -300,7 +302,11 @@ function PasskeysSection({
 			} finally {
 				setBusy(null);
 				requestAnimationFrame(() => {
-					renameButtons.current[credentialId]?.focus();
+					if (renamed) {
+						renameButtons.current[credentialId]?.focus();
+					} else {
+						renameInputs.current[credentialId]?.focus();
+					}
 				});
 			}
 		})();
