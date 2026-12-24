@@ -21,6 +21,7 @@ import {
 import { useEffect, useRef } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
 import { HeaderPoint } from "../components/HeaderPoint";
+import { Menu } from "../components/Menu";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { SettingsNav } from "../components/SettingsNav";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
@@ -28,9 +29,7 @@ import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load
 import { startLive } from "../live/connection";
 import {
 	ACCOUNT_PAGE,
-	firstSettingsPage,
 	isSettingsPath,
-	mainPages,
 	mayReadArea,
 	pageRule,
 	settingsPages,
@@ -111,9 +110,7 @@ function Layout() {
 	const rule = pageRule(path, pages, manifests);
 	const mayRead = mayReadArea(rule.area, reads, hubAdmin, isPerson, rule.needs, manages);
 	const shownPages = visiblePages(pages, reads, hubAdmin, isPerson, manages);
-	const listed = mainPages(shownPages);
 	const settings = settingsPages(shownPages);
-	const firstSettings = firstSettingsPage(shownPages);
 	const onSettings = isSettingsPath(path, [...pages, ACCOUNT_PAGE]);
 	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
 
@@ -277,46 +274,17 @@ function Layout() {
 			</div>
 			<div className="drawer-side z-10">
 				<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
-				<ul className="menu min-h-full w-56 bg-base-200 p-2">
-					{listed.map((page) => (
-						<li key={`${page.plugin.name}:${page.to}`}>
-							<Link
-								to={page.to}
-								activeProps={{ className: "menu-active" }}
-								onClick={() => {
-									// (On a phone the nav covers the page: choosing a page closes it.)
-									if (nav.current !== null) {
-										nav.current.checked = false;
-									}
-								}}
-							>
-								{page.title}
-								{page.count !== undefined && page.count > 0 && (
-									<span className="badge badge-sm" data-testid="nav-count">
-										{page.count}
-										<span className="sr-only"> waiting</span>
-									</span>
-								)}
-							</Link>
-						</li>
-					))}
-					{firstSettings !== undefined && (
-						<li>
-							<Link
-								to={firstSettings.to}
-								className={onSettings ? "menu-active" : undefined}
-								activeProps={{ className: "menu-active" }}
-								onClick={() => {
-									if (nav.current !== null) {
-										nav.current.checked = false;
-									}
-								}}
-							>
-								Settings
-							</Link>
-						</li>
-					)}
-				</ul>
+				<Menu
+					pages={shownPages}
+					path={path}
+					settingsActive={onSettings}
+					onNavigate={() => {
+						// (On a phone the nav covers the page: choosing a page closes it.)
+						if (nav.current !== null) {
+							nav.current.checked = false;
+						}
+					}}
+				/>
 			</div>
 		</div>
 	);

@@ -104,7 +104,7 @@ export interface PageRule {
 }
 
 /** Normalise an address the way the shell's routes see it. */
-function cleanPath(path: string): string {
+export function cleanPath(path: string): string {
 	return path.replace(/^\/ui(?=\/)/, "").replace(/\/+$/, "") || "/";
 }
 
@@ -186,6 +186,60 @@ export function settingsCurrentTitle(path: string, pages: readonly NavEntry[]): 
 	const clean = cleanPath(path);
 	const current = settingsPages(pages).find((page) => under(clean, page.to));
 	return current === undefined ? "Settings" : `Settings: ${settingsTitle(current)}`;
+}
+
+/** A page in the main menu (45.8): the shell's main pages and one Settings entry, which opens
+ * the first settings page this person may use. */
+export interface MenuEntry extends NavEntry {
+	readonly settingsEntry?: boolean;
+}
+
+/** The entries of the main menu, in today's order: the main pages, then Settings. */
+export function menuEntries(pages: readonly NavEntry[]): readonly MenuEntry[] {
+	const entries: MenuEntry[] = [...mainPages(pages)];
+	const first = firstSettingsPage(pages);
+	if (first !== undefined) {
+		entries.push({ ...first, title: "Settings", settingsEntry: true });
+	}
+	return entries;
+}
+
+/** The hidden addresses a `nav` preference holds, ignoring anything else it may contain. */
+export function hiddenOf(value: unknown): readonly string[] {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return [];
+	}
+	const hidden = Reflect.get(value, "hidden");
+	if (!Array.isArray(hidden)) {
+		return [];
+	}
+	return hidden.filter((one): one is string => typeof one === "string");
+}
+
+/** The main menu cut by the addresses hidden in the `nav` preference (45.8). An address that is
+ * no page any more is ignored here (and kept in the preference). `more` is the hidden entries,
+ * `count` adds up their live counts, and `open` is true while the page shown is one of them. */
+export interface MenuView {
+	readonly shown: readonly NavEntry[];
+	readonly more: readonly NavEntry[];
+	readonly count: number;
+	readonly open: boolean;
+}
+
+export function menuOf(pages: readonly NavEntry[], hidden: readonly string[], path = ""): MenuView {
+	const hiddenSet = new Set(hidden.map(cleanPath));
+	const shown: NavEntry[] = [];
+	const more: NavEntry[] = [];
+	for (const page of pages) {
+		(hiddenSet.has(cleanPath(page.to)) ? more : shown).push(page);
+	}
+	const clean = cleanPath(path);
+	return {
+		shown,
+		more,
+		count: more.reduce((sum, page) => sum + (page.count ?? 0), 0),
+		open: more.some((page) => under(clean, page.to)),
+	};
 }
 
 /** The rule a page follows, from its path: an own page's area from the shell's list, a

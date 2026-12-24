@@ -264,6 +264,43 @@ describe("the shell", () => {
 		expect(screen.queryByTestId("nav-count")).toBeNull();
 	});
 
+	it("goes back and shows an alert when hiding a menu entry cannot be saved (45.8)", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+				if (input === "/session") {
+					return Promise.resolve(new Response(null, { status: 204 }));
+				}
+				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
+				}
+				if (path === "/session/preferences") {
+					return Promise.resolve(answer(200, {}));
+				}
+				if (path.startsWith("/session/preferences/") && init?.method === "PUT") {
+					return Promise.resolve(answer(500, { message: "Preferences are away" }));
+				}
+				return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));
+			}),
+		);
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit menu" }));
+		fireEvent.click(screen.getByRole("button", { name: "Chains star" }));
+		expect(screen.getByRole("button", { name: "Chains star" }).getAttribute("aria-pressed")).toBe(
+			"false",
+		);
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain("Preferences are away");
+		await waitFor(() =>
+			expect(screen.getByRole("button", { name: "Chains star" }).getAttribute("aria-pressed")).toBe(
+				"true",
+			),
+		);
+	});
+
 	it("goes to the login page when udl asks for its key", async () => {
 		udl({ signedIn: false });
 		draw("/ui/downloads");

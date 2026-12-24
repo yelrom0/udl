@@ -6,11 +6,15 @@ import type { UIPluginInfo } from "../stores/plugins";
 import {
 	ACCOUNT_PAGE,
 	firstSettingsPage,
+	hiddenOf,
 	isSettingsPath,
 	landingPath,
+	type MenuEntry,
 	mainPages,
 	mayReadArea,
 	mayReadPlugin,
+	menuEntries,
+	menuOf,
 	pageArea,
 	pageRule,
 	pluginArea,
@@ -256,6 +260,59 @@ describe("a page that needs the area's admin permission (32.10)", () => {
 			area: "hub-invitations",
 			needs: "read",
 		});
+	});
+});
+
+describe("the menu and its hidden entries (45.8)", () => {
+	const MENU: readonly MenuEntry[] = [
+		{ plugin: UDL, title: "Dashboard", to: "/", area: "downloads" },
+		{ plugin: UDL, title: "Chains", to: "/chains", area: "downloads", count: 2 },
+		{ plugin: UDL, title: "Events", to: "/events", area: "events", count: 3 },
+		{ plugin: UDL, title: "Settings", to: "/accounts", area: "settings", settingsEntry: true },
+	];
+
+	it("shows today's entries in order when nothing is hidden", () => {
+		const view = menuOf(MENU, []);
+		expect(view.shown).toEqual(MENU);
+		expect(view.more).toEqual([]);
+		expect(view.count).toBe(0);
+		expect(view.open).toBe(false);
+	});
+
+	it("puts some hidden entries under More, in today's order, and adds up their counts", () => {
+		const view = menuOf(MENU, ["/chains", "/events"], "/downloads");
+		expect(view.shown.map((page) => page.title)).toEqual(["Dashboard", "Settings"]);
+		expect(view.more.map((page) => page.title)).toEqual(["Chains", "Events"]);
+		expect(view.count).toBe(5);
+		expect(view.open).toBe(false);
+	});
+
+	it("can hide every entry and opens More while the page is one of them", () => {
+		const all = MENU.map((page) => page.to);
+		const view = menuOf(MENU, all, "/chains");
+		expect(view.shown).toEqual([]);
+		expect(view.more).toEqual(MENU);
+		expect(view.open).toBe(true);
+		expect(menuOf(MENU, all, "/chains/one").open).toBe(true);
+		expect(menuOf(MENU, all, "/nowhere").open).toBe(false);
+	});
+
+	it("ignores an unknown hidden address and shows a new page", () => {
+		const view = menuOf(MENU, ["/gone", "/chains"], "/");
+		expect(view.shown.map((page) => page.title)).toEqual(["Dashboard", "Events", "Settings"]);
+		expect(view.more.map((page) => page.title)).toEqual(["Chains"]);
+		const added = [...MENU, { plugin: UDL, title: "New", to: "/new", area: null }];
+		expect(menuOf(added, ["/chains"], "/").shown.map((page) => page.title)).toContain("New");
+	});
+
+	it("adds a Settings entry at the end of the menu and reads only string hidden addresses", () => {
+		const pages = visiblePages([...ownNav()], [], false, false);
+		const entries = menuEntries(pages);
+		expect(entries.map((page) => page.title).slice(-2)).toEqual(["AI", "Settings"]);
+		expect(entries.at(-1)?.settingsEntry).toBe(true);
+		expect(hiddenOf({ hidden: ["/chains", 3, null] })).toEqual(["/chains"]);
+		expect(hiddenOf({})).toEqual([]);
+		expect(hiddenOf(null)).toEqual([]);
 	});
 });
 
