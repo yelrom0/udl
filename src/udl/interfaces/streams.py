@@ -268,7 +268,10 @@ class McpAccessStream:
                     current_principal.set(fresh)
                     self.deadline = self.loop.time() + STREAM_RECHECK_SECONDS
                 if other_done:
-                    await self._stop_app(app_task)
+                    if self.ended:
+                        await self._stop_app(app_task)
+                    else:
+                        await app_task
                     if self.ended and not self.finished:
                         await self._finish_end()
                     return
