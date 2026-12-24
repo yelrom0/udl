@@ -32,7 +32,7 @@ def audit_operations(
             method=status_method,
             api=APISpec("GET", "/hub/audit", status=200),
             hub_rule="hub",
-            hints=OperationHints(read_only=True, idempotent=True, admin=True, mcp=False),
+            hints=OperationHints(read_only=True, idempotent=True, admin=True),
         ),
         Operation(
             name="set_audit_enabled",
@@ -65,7 +65,6 @@ def audit_operations(
                 admin=True,
                 sensitive=True,
                 permission="audit.read",
-                mcp=False,
             ),
         ),
     )
