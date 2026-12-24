@@ -1,5 +1,7 @@
 """The audit chain: verify names the first bad entry for every kind of tampering."""
 
+from pathlib import Path
+
 import pytest
 
 from udl.audit.chain import verify_entries
@@ -150,3 +152,74 @@ async def test_write_checkpoint_signs_the_head_once() -> None:
         again = await write_checkpoint(db, "hub", private, FakeClock())
         assert again is not None
         assert again.id == first.id
+
+
+def test_the_hash_covers_by_proof_and_keep_until() -> None:
+    from datetime import UTC, datetime
+
+    from udl.audit.log import entry_hash
+    from udl.audit.models import DecidedBy
+
+    base = _entry(1)
+    base = base.model_copy(update={"hash": entry_hash(base)})
+    for change in (
+        {"by": DecidedBy.AI},
+        {"proof": {"signature": "abc"}},
+        {"keep_until": datetime(2030, 1, 1, tzinfo=UTC)},
+        {"by": DecidedBy.RULE},
+    ):
+        changed = base.model_copy(update=change)
+        assert entry_hash(changed) != base.hash, change
+
+
+async def test_an_entry_changed_by_hand_in_sqlite_is_found_at_its_seq(tmp_path: Path) -> None:
+    import json
+
+    import sqlalchemy as sa
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig
+    from udl.db.manager import DBManager
+    from udl.plugins.databases.sqlalchemy import SQLAlchemyDatabase
+    from udl.plugins.databases.sqlite import SQLitePlugin
+
+    url = f"sqlite:///{tmp_path}/audit.db"
+    connection = DBConnectionConfig(name="local", plugin="sqlite", url=url, primary=True)
+    db = DBManager(
+        settings(tmp_path, connections=[connection]).db,
+        registry(databases=(SQLitePlugin,)),
+        clock=FakeClock(),
+    )
+    async with db:
+        log = AuditLog(db, "hub")
+        for _ in range(3):
+            await log.append(_entry(0))
+        genesis = (await log.genesis()).digest()
+        database = db.database(db.primary)
+        assert isinstance(database, SQLAlchemyDatabase)
+        async with database.engine.begin() as conn:
+            triggers = (
+                (
+                    await conn.execute(
+                        sa.text("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for name in triggers:
+                await conn.execute(sa.text(f'DROP TRIGGER "{name}"'))
+            row = (
+                await conn.execute(sa.text("SELECT data FROM record_audit_entry WHERE seq = 2"))
+            ).one()
+            data = json.loads(row[0])
+            data["actor"] = "user:mallory"
+            await conn.execute(
+                sa.text("UPDATE record_audit_entry SET data = :data WHERE seq = 2"),
+                {"data": json.dumps(data)},
+            )
+        entries = await log.entries()
+    with pytest.raises(DatabaseError, match="entry 2"):
+        verify_entries(entries, "hub", genesis)
