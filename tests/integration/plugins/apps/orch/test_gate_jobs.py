@@ -3,6 +3,7 @@
 # System Imports
 import asyncio
 import contextlib
+import os
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -1820,3 +1821,59 @@ async def test_a_relative_gate_script_in_the_worktree_is_found(
     assert ended is not None
     assert ended.state is GateState.FAILED
     assert "not installed" not in ended.why
+
+
+def _fake_proc(
+    root: Path,
+    worktree: Path,
+    *,
+    cgroup: str = "0::/user.slice/udl-session-deepseek-b-abc.scope\n",
+    cwd: Path | None = None,
+    argv: bytes = b"sleep\x0060\x00",
+) -> Path:
+    proc = root / "proc"
+    pid_dir = proc / "1234"
+    pid_dir.mkdir(parents=True)
+    (pid_dir / "cmdline").write_bytes(argv)
+    (pid_dir / "cgroup").write_text(cgroup)
+    stat = "1234 (sleep) S " + " ".join(["0"] * 20) + "\n"
+    (pid_dir / "stat").write_text(stat)
+    (pid_dir / "cwd").symlink_to(cwd or worktree)
+    return proc
+
+
+@pytest.mark.parametrize("missing", ["none", "cgroup", "cwd", "argv", "uid"])
+async def test_found_tests_need_all_four_conditions(
+    service: UDLService,
+    worktree: Path,
+    tmp_path: Path,
+    missing: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from udl.plugins.apps.orch import reaper as reaper_module
+
+    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    cgroup = (
+        "0::/other\n"
+        if missing == "cgroup"
+        else "0::/user.slice/udl-session-deepseek-b-abc.scope\n"
+    )
+    cwd = tmp_path / "elsewhere"
+    cwd.mkdir()
+    proc = _fake_proc(
+        tmp_path,
+        worktree,
+        cgroup=cgroup,
+        cwd=cwd if missing == "cwd" else None,
+        argv=b"other\x00" if missing == "argv" else b"sleep\x0060\x00",
+    )
+    if missing == "uid":
+        real_uid = os.getuid()
+        monkeypatch.setattr("os.getuid", lambda: real_uid + 1)
+    found = await reaper_module.find_found(
+        service, AppRecords(service.db), datetime.now(UTC), proc=proc
+    )
+    if missing == "none":
+        assert [one.task for one in found] == ["F-1.1"]
+    else:
+        assert found == []

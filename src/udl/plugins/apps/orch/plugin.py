@@ -721,6 +721,16 @@ async def _gate_resource(service: PermissionService, request: BaseModel) -> str:
     return WORKSPACE
 
 
+async def _found_test_resource(service: PermissionService, request: BaseModel) -> str:
+    """A found test's own project, or the workspace when it has none (or is missing)."""
+    test_id = getattr(request, "test", None)
+    if isinstance(test_id, UUID):
+        found = await AppRecords(service.db).get(stored.FoundTest, test_id)
+        if found is not None and found.project:
+            return f"project:{found.project}"
+    return WORKSPACE
+
+
 async def _filtered_project_resource(service: PermissionService, request: BaseModel) -> str:
     """A list filtered in the query: a named project, or anywhere (its answer is filtered)."""
     project = getattr(request, "project", None)
@@ -834,6 +844,8 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     # A gate job's own project.
     "get_gate": _gate_resource,
     "stop_gate": _gate_resource,
+    "list_tests": _filtered_project_resource,
+    "stop_test": _found_test_resource,
     # Lists filtered in the query: allowed anywhere, the answer holds only their projects.
     "inbox": _filtered_project_resource,
     "search": _filtered_project_resource,
