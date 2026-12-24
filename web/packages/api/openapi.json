@@ -988,6 +988,14 @@
             "title": "Max Nudges",
             "type": "integer"
           },
+          "max_open_tasks": {
+            "default": 3,
+            "description": "How many tasks it may have in progress at once (63.3): more wait on its queue.",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Max Open Tasks",
+            "type": "integer"
+          },
           "model": {
             "default": "",
             "description": "The model it runs (empty: its runner's default).",
@@ -14857,6 +14865,7 @@
           "starting",
           "running",
           "idle",
+          "waiting",
           "limited",
           "failed",
           "ended"
@@ -15296,6 +15305,19 @@
             ],
             "description": "How many times it may be nudged before a person is asked.",
             "title": "Max Nudges"
+          },
+          "max_open_tasks": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many tasks it may have in progress at once (63.3).",
+            "title": "Max Open Tasks"
           },
           "model": {
             "anyOf": [

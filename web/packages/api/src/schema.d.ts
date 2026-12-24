@@ -4497,6 +4497,12 @@ export interface components {
              */
             max_nudges: number;
             /**
+             * Max Open Tasks
+             * @description How many tasks it may have in progress at once (63.3): more wait on its queue.
+             * @default 3
+             */
+            max_open_tasks: number;
+            /**
              * Model
              * @description The model it runs (empty: its runner's default).
              * @default
@@ -12405,7 +12411,7 @@ export interface components {
          * @description Where a session is: what its dispatcher last saw of it.
          * @enum {string}
          */
-        SessionState: "starting" | "running" | "idle" | "limited" | "failed" | "ended";
+        SessionState: "starting" | "running" | "idle" | "waiting" | "limited" | "failed" | "ended";
         /**
          * SessionSummary
          * @description One of a person's browser sessions (never its token).
@@ -12639,6 +12645,11 @@ export interface components {
              * @description How many times it may be nudged before a person is asked.
              */
             max_nudges?: number | null;
+            /**
+             * Max Open Tasks
+             * @description How many tasks it may have in progress at once (63.3).
+             */
+            max_open_tasks?: number | null;
             /**
              * Model
              * @description The model it runs (empty: its runner's default).

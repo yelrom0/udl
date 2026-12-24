@@ -2504,10 +2504,10 @@ class SessionRecords:
         return sorted(found, key=lambda one: one.created_at, reverse=True)
 
     async def current(self, agent: str) -> AgentSession | None:
-        """The session `agent` is in: its newest one that has not ended, or None when it has
-        none (so it is idle)."""
+        """The session whose turn it is for `agent`: its newest one that is neither ended nor
+        set aside, or None when it has none."""
         for found in await self.sessions(agent):
-            if found.state is not SessionState.ENDED:
+            if found.state not in (SessionState.ENDED, SessionState.WAITING):
                 return found
         return None
 
@@ -2515,10 +2515,24 @@ class SessionRecords:
         """The sessions of `agent` that are set aside (`WAITING`), newest first (63.3)."""
         return [one for one in await self.sessions(agent) if one.state is SessionState.WAITING]
 
-    async def of_task(self, agent: str, task: str) -> AgentSession | None:
-        """`agent`'s newest session on `task` that has not ended, or None (63.3)."""
+    async def current_or_waiting(self, agent: str) -> AgentSession | None:
+        """The session whose turn it is, or else the newest set-aside one (63.3)."""
+        current = await self.current(agent)
+        if current is not None:
+            return current
+        waiting = await self.waiting(agent)
+        return waiting[0] if waiting else None
+
+    async def of_task(
+        self, agent: str, task: str, project: str | None = None
+    ) -> AgentSession | None:
+        """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3)."""
         for one in await self.sessions(agent):
-            if one.task == task and one.state is not SessionState.ENDED:
+            if (
+                one.task == task
+                and (project is None or one.project == project)
+                and one.state is not SessionState.ENDED
+            ):
                 return one
         return None
 

@@ -414,6 +414,17 @@ class Dispatcher:
         self._free_usage: dict[str, usage_of.FreeUsage] = {}
         """The free providers' usage, read once per tick or turn and shared by the choices in
         it (44.1): a turn's events may change it, so `_step` clears it at the start."""
+        self._entries_cache: (
+            tuple[
+                str,
+                tuple[str, ...],
+                list[choosing.OpenTask],
+                dict[tuple[str, str], stored.Task],
+            ]
+            | None
+        ) = None
+        """The open-task entries read once for the current step (63.3), so one tick asks GitHub
+        once per waiting task."""
         self._harnesses = harnesses
         self._turns_made = Turns(
             records=ctx.records,
@@ -694,6 +705,7 @@ class Dispatcher:
         """What one loop does each time it is woken: resume a session udl restarted, or take the
         agent's next task and work it to the point where it moves on."""
         self._free_usage.clear()
+        self._entries_cache = None
         if agent.paused or not agent.enabled:
             return
         if agent.offline:
@@ -756,6 +768,7 @@ class Dispatcher:
             result = await self._work(agent, task, session, resume=False)
             if not result.again:
                 return
+            self._entries_cache = None
 
     async def _idle_told(self, agent: stored.Agent) -> None:
         """Say that `agent` has nothing on its queue (28.5), once per idle stretch: the loop
@@ -984,7 +997,11 @@ class Dispatcher:
         questions = stored.QuestionRecords(self._records)
         found: list[str] = []
         for name in reports:
-            if powers.assign and await sessions.current(name) is None:
+            if (
+                powers.assign
+                and await sessions.current(name) is None
+                and not await sessions.waiting(name)
+            ):
                 waiting = [
                     one
                     for project in await self._projects_of_any()
@@ -1178,6 +1195,9 @@ class Dispatcher:
     async def _open_entries(
         self, agent: stored.Agent, projects: Sequence[str]
     ) -> tuple[list[choosing.OpenTask], dict[tuple[str, str], stored.Task]]:
+        key = (agent.name, tuple(projects))
+        if self._entries_cache is not None and self._entries_cache[:2] == key:
+            return self._entries_cache[2], self._entries_cache[3]
         tasks = stored.TaskRecords(self._records)
         entries: list[choosing.OpenTask] = []
         by_key: dict[tuple[str, str], stored.Task] = {}
@@ -1190,8 +1210,8 @@ class Dispatcher:
                 news_at = await self._news_at(task, session)
                 held = waiting in ("tests", "limit", "ci", "bot")
                 if waiting in ("ci", "bot") and session is not None:
-                    what, _, _ = await self._what_changed(task, session, Telling())
-                    if what is not None and what != "it has no pull yet":
+                    what, _, _, worth = await self._what_changed(task, session, Telling())
+                    if what is not None and worth:
                         held = False
                         now = self._clock.now()
                         news_at = now if news_at is None else min(news_at, now)
@@ -1206,6 +1226,7 @@ class Dispatcher:
                     )
                 )
                 by_key[(task.project, task.key)] = task
+        self._entries_cache = (key[0], key[1], entries, by_key)
         return entries, by_key
 
     async def _pick(self, agent: stored.Agent) -> stored.Task | None:
@@ -1810,7 +1831,7 @@ class Dispatcher:
         running, the bot not done with this head), and a `github.pr.*` event wakes it (the card's
         5)."""
         said = await self._answers(task, session, telling)
-        what, session, waiting = await self._what_changed(task, session, telling)
+        what, session, waiting, _ = await self._what_changed(task, session, telling)
         if said and what is not None:
             what = f"{said}\n\n{what}"
         elif said:
@@ -1845,14 +1866,14 @@ class Dispatcher:
 
     async def _what_changed(
         self, task: stored.Task, session: stored.AgentSession, telling: Telling
-    ) -> tuple[str | None, stored.AgentSession, WaitKind | None]:
+    ) -> tuple[str | None, stored.AgentSession, WaitKind | None, bool]:
         """What is new about `task`'s pull, as a line a session can act on (its checks and the
         bot's open items, or that it may be merged), the session, and — when it is only time that
         stands in the way — which kind of wait that is (27.10's `Wait`: `ci` while its checks
         run, `bot` while the review bot has not answered this head)."""
         jobs = stored.GateJobRecords(self._records)
         if await jobs.active(task.project, task.key) is not None:
-            return None, session, "tests"
+            return None, session, "tests", False
         latest = await jobs.latest(task.project, task.key)
         if (
             latest is not None
@@ -1876,25 +1897,25 @@ class Dispatcher:
                     said += f" ({latest.why})"
                 if latest.output:
                     said += f"\n\n{fenced('gate', latest.output)}"
-            return said, session, None
+            return said, session, None, True
         links = await stored.LinkRecords(self._records).for_owner(
             task.project, OwnerKind.TASK, task.key
         )
         if not any(one.link_kind == "pull" for one in links):
-            return "it has no pull yet", session, None
+            return "it has no pull yet", session, None, False
         try:
             found = await self._service.call("orch_readiness", {"key": task.key})
         except (PluginError, UDLError) as error:
-            return f"its pull could not be read:\n{fenced('udl', str(error))}", session, None
+            return f"its pull could not be read:\n{fenced('udl', str(error))}", session, None, True
         if not isinstance(found, Readiness):
-            return None, session, None
+            return None, session, None, False
         if found.ready:
-            return "its pull is ready to merge: say so with `orch_ready`", session, None
+            return "its pull is ready to merge: say so with `orch_ready`", session, None, True
         if found.blockers and all(one.startswith("its manager ") for one in found.blockers):
             # (Its manager has not reviewed this head: nothing the session can do about it, so it
             # holds no turn, as it does while only time stands in the way, 27.8 — and the wait is
             # the review's, which is the bot's, 27.10.)
-            return None, session, "bot"
+            return None, session, "bot", False
         if found.pending and set(found.pending) == set(found.blockers):
             # (Only time stands in the way, and the rerun that would hurry it needs an operation
             # udl lacks: the session holds no turn, and 28.1's question asks how long to wait.)
@@ -1911,14 +1932,14 @@ class Dispatcher:
                     ),
                     blocking=False,
                 )
-            return None, session, _waiting_kind(found.pending_kinds)
+            return None, session, _waiting_kind(found.pending_kinds), False
         parts = [f"its pull is not ready ({'; '.join(found.blockers)})"]
         if found.open_items:
             items = "\n".join(
                 f"{one.text} ({one.status})" if one.status else one.text for one in found.open_items
             )
             parts.append(f"the review bot still lists:\n\n{fenced('review-bot', items)}")
-        return ". ".join(parts), session, None
+        return ". ".join(parts), session, None, True
 
     async def _stalled(
         self, agent: stored.Agent, task: stored.Task, session: stored.AgentSession

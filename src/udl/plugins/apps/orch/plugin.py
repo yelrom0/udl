@@ -1648,7 +1648,7 @@ class Orch(AppPlugin[OrchSettings]):
             session_projects: dict[str, str] = {}
             sessions = stored.SessionRecords(self.records)
             for one in found:
-                current = await sessions.current(one.name)
+                current = await sessions.current_or_waiting(one.name)
                 if current is not None:
                     session_projects[one.name] = current.project
             items = _redact_agent_list(
@@ -2031,7 +2031,7 @@ class Orch(AppPlugin[OrchSettings]):
         agent = await self._require_agent(request.agent)
         await self._may_control_agent(agent)
         sessions = stored.SessionRecords(self.records)
-        found = await sessions.current(agent.name)
+        found = await sessions.current_or_waiting(agent.name)
         if found is None:
             raise NotAllowed(
                 f"{agent.name!r} has no session to send to",
@@ -2178,7 +2178,7 @@ class Orch(AppPlugin[OrchSettings]):
         operation for the whole list), while `orch_get_agent` passes the line `orch_usage`
         gives, so the two never disagree."""
         sessions = stored.SessionRecords(self.records)
-        session = await sessions.current(agent.name)
+        session = await sessions.current_or_waiting(agent.name)
         assigned = await self.records.list(stored.Task, RecordQuery(where={"assignee": agent.name}))
         queue = sorted(
             (one for one in assigned if one.state in (QUEUED, IN_PROGRESS)),
@@ -3922,7 +3922,7 @@ class Orch(AppPlugin[OrchSettings]):
                 and not (visibility.projects & set(stored_agent.projects))
             ):
                 continue
-            current = await sessions.current(stored_agent.name)
+            current = await sessions.current_or_waiting(stored_agent.name)
             agent = as_shape(agents_shape.Agent, stored_agent)
             task = current.task or None if current is not None else None
             if task is not None and current is not None and not visibility.reads(current.project):

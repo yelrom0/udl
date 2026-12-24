@@ -443,7 +443,7 @@ async def _row(
 async def _limited_until(sessions: SessionRecords, agent: Agent, clock: Clock) -> datetime | None:
     """When the agent's harness quota is back, when its current session says (27.7): a session
     the runner limited carries the time it said, and only a future one counts."""
-    session = await sessions.current(agent.name)
+    session = await sessions.current_or_waiting(agent.name)
     if session is None or session.limited_until is None:
         return None
     return session.limited_until if session.limited_until > clock.now() else None
