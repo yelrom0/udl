@@ -622,22 +622,6 @@ async def audit_call(
         else:
             answered_value = {"error": str(error)}
         answered_digest = (await store_content(db, log_name, answered_value)).digest
-    asked_digest = ""
-    answered_digest = ""
-    if by is DecidedBy.AI:
-        from udl.audit.contents import store_content
-
-        asked_digest = (await store_content(db, log_name, recorded)).digest
-        answered_value: JsonValue
-        if error is None and result is not None:
-            answered_value = redact(result, max_field=audit.max_field)
-        elif error is None:
-            answered_value = None
-        elif isinstance(error, UDLError):
-            answered_value = error.to_info().model_dump(mode="json")
-        else:
-            answered_value = {"error": str(error)}
-        answered_digest = (await store_content(db, log_name, answered_value)).digest
     entry = AuditEntry(
         log=log_name,
         at=at,
