@@ -1605,7 +1605,7 @@ describe("the account page", () => {
 		expect(screen.queryByRole("link", { name: "Account" })).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 		expect(await screen.findByText("Alice")).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Account" }).length).toBeGreaterThan(0);
 	});
 
 	it("a member sees the pages whose area is in reads, and Settings for Account", async () => {
@@ -1626,7 +1626,7 @@ describe("the account page", () => {
 		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
 		expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
 		expect(screen.queryByRole("alert")).toBeNull();
-		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Account" }).length).toBeGreaterThan(0);
 	});
 
 	it("a plugin's page is read by its namespace", async () => {
@@ -3067,8 +3067,8 @@ describe("the hub's generated pages (32.10)", () => {
 		hubAccount({ reads: [], manages: [] });
 		draw("/ui/p/hub-members/");
 		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Tokens" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Tokens" }).length).toBeGreaterThan(0);
+		expect(screen.getAllByRole("link", { name: "Account" }).length).toBeGreaterThan(0);
 		expect(screen.queryByRole("link", { name: "Members" })).toBeNull();
 		expect(screen.queryByRole("link", { name: "Invitations" })).toBeNull();
 		expect(screen.queryByRole("link", { name: "Hub" })).toBeNull();
@@ -3087,7 +3087,7 @@ describe("the hub's generated pages (32.10)", () => {
 		hubAccount({ reads: ["people"], manages: [] });
 		draw("/ui/p/hub-members/");
 		expect(await screen.findByRole("heading", { name: "Members" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Tokens" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Tokens" }).length).toBeGreaterThan(0);
 		expect(screen.queryByRole("link", { name: "Invitations" })).toBeNull();
 		expect(screen.queryByRole("link", { name: "Hub" })).toBeNull();
 		cleanup();
@@ -3103,8 +3103,8 @@ describe("the hub's generated pages (32.10)", () => {
 		hubAccount({ reads: ["people", "hub"], manages: ["people"] });
 		draw("/ui/p/hub-invitations/");
 		expect(await screen.findByRole("heading", { name: "Invitations" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Members" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Tokens" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Members" }).length).toBeGreaterThan(0);
+		expect(screen.getAllByRole("link", { name: "Tokens" }).length).toBeGreaterThan(0);
 		expect(screen.queryByRole("link", { name: "Hub" })).toBeNull();
 		cleanup();
 		draw("/ui/p/hub-admin/");
@@ -3134,7 +3134,7 @@ describe("the hub's generated pages (32.10)", () => {
 		draw("/ui/p/hub-admin/");
 		expect(await screen.findByRole("heading", { name: "Hub" })).toBeTruthy();
 		for (const name of ["Members", "Invitations", "Tokens", "Hub", "Account"]) {
-			expect(screen.getByRole("link", { name })).toBeTruthy();
+			expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
 		}
 	});
 
@@ -3154,7 +3154,7 @@ describe("the hub's generated pages (32.10)", () => {
 		draw("/ui/p/hub-invitations/");
 		expect(await screen.findByRole("heading", { name: "Invitations" })).toBeTruthy();
 		for (const name of ["Members", "Invitations", "Tokens", "Hub"]) {
-			expect(screen.getByRole("link", { name })).toBeTruthy();
+			expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
 		}
 	});
 

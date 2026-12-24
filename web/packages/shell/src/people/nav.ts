@@ -181,6 +181,13 @@ export function settingsTitle(page: NavEntry): string {
 	return cleanPath(page.to) === "/settings" ? "General" : page.title;
 }
 
+/** What the phone's closed Settings list says where one is: "Settings: Accounts" (45.7). */
+export function settingsCurrentTitle(path: string, pages: readonly NavEntry[]): string {
+	const clean = cleanPath(path);
+	const current = settingsPages(pages).find((page) => under(clean, page.to));
+	return current === undefined ? "Settings" : `Settings: ${settingsTitle(current)}`;
+}
+
 /** The rule a page follows, from its path: an own page's area from the shell's list, a
  * plugin's page from its generated entry or its namespace (`null` for the account, sign-in and
  * panel-window pages, and for a UI-only plugin's pages, which every person may open;

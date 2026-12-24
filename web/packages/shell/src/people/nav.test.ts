@@ -14,6 +14,7 @@ import {
 	pageArea,
 	pageRule,
 	pluginArea,
+	settingsCurrentTitle,
 	settingsGroups,
 	settingsPages,
 	settingsTitle,
@@ -408,5 +409,13 @@ describe("the Settings list (45.7)", () => {
 		}
 		expect(isSettingsPath("/p/hub-members/invite", pages)).toBe(true);
 		expect(isSettingsPath("/nowhere", pages)).toBe(false);
+	});
+
+	it("says where one is on a phone, and calls the old Settings page General", () => {
+		const pages = shown(roles.admin);
+		expect(settingsCurrentTitle("/p/hub-members/", pages)).toBe("Settings: Members");
+		expect(settingsCurrentTitle("/p/hub-members/invite", pages)).toBe("Settings: Members");
+		expect(settingsCurrentTitle("/settings", pages)).toBe("Settings: General");
+		expect(settingsCurrentTitle("/nowhere", pages)).toBe("Settings");
 	});
 });

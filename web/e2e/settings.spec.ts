@@ -30,13 +30,34 @@ const PAGES = [
 	{ link: "General", heading: "Settings" },
 ];
 
-async function goThroughSettingsByKeyboard(page: Page): Promise<void> {
-	for (const { link, heading } of PAGES) {
-		await tabTo(page, link);
-		await page.keyboard.press("Enter");
+async function goThroughSettingsByKeyboard(
+	page: Page,
+	phone: boolean,
+	pages: readonly { link: string; heading: string }[] = PAGES,
+): Promise<void> {
+	let current = "Accounts";
+	for (const { link, heading } of pages) {
+		if (phone) {
+			await tabTo(page, `Settings: ${current}`);
+			await page.keyboard.press("Enter");
+			const details = page.locator("details");
+			await expect(details).toHaveJSProperty("open", true);
+			await tabTo(page, link);
+			await page.keyboard.press("Enter");
+		} else {
+			await tabTo(page, link);
+			await page.keyboard.press("Enter");
+		}
 		await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
-		const settings = page.getByRole("navigation", { name: "Settings" });
-		await expect(settings.getByRole("link", { name: link })).toHaveClass(/menu-active/);
+		if (phone) {
+			// (On the next page the phone's list starts closed again, saying where one is.)
+			await expect(page.locator("details")).toHaveJSProperty("open", false);
+			await expect(page.locator("details summary")).toHaveText(`Settings: ${link}`);
+			current = link;
+		} else {
+			const settings = page.getByRole("navigation", { name: "Settings" });
+			await expect(settings.getByRole("link", { name: link })).toHaveClass(/menu-active/);
+		}
 	}
 }
 
@@ -52,9 +73,10 @@ test("Settings gathers every settings page, reachable by keyboard, wide and on a
 	await expect(page).toHaveURL(/\/ui\/accounts\/?$/);
 	await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
 
-	// (At a wide width the Settings list is beside the page.)
+	// (At a wide width the Settings list is beside the page, not a closed phone list.)
 	const wideSettings = page.getByRole("navigation", { name: "Settings" });
 	await expect(wideSettings).toBeVisible();
+	await expect(page.locator("details")).toBeHidden();
 	const wideNav = await wideSettings.boundingBox();
 	const wideMain = await page.getByRole("main").boundingBox();
 	expect(wideNav).not.toBeNull();
@@ -62,7 +84,7 @@ test("Settings gathers every settings page, reachable by keyboard, wide and on a
 	if (wideNav !== null && wideMain !== null) {
 		expect(wideNav.x + wideNav.width).toBeLessThanOrEqual(wideMain.x + 2);
 	}
-	await goThroughSettingsByKeyboard(page);
+	await goThroughSettingsByKeyboard(page, false);
 
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto("/ui/");
@@ -72,19 +94,22 @@ test("Settings gathers every settings page, reachable by keyboard, wide and on a
 	await tabTo(page, "Settings");
 	await page.keyboard.press("Enter");
 	await expect(page).toHaveURL(/\/ui\/accounts\/?$/);
-	await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
+	const phoneHeading = page.getByRole("heading", { level: 1, name: "Accounts" });
+	await expect(phoneHeading).toBeVisible();
 
-	// (On a phone the Settings list is above the page.)
-	const phoneSettings = page.getByRole("navigation", { name: "Settings" });
-	await expect(phoneSettings).toBeVisible();
-	const phoneNav = await phoneSettings.boundingBox();
-	const phoneMain = await page.getByRole("main").boundingBox();
-	expect(phoneNav).not.toBeNull();
-	expect(phoneMain).not.toBeNull();
-	if (phoneNav !== null && phoneMain !== null) {
-		expect(phoneNav.y + phoneNav.height).toBeLessThanOrEqual(phoneMain.y + 2);
+	// (On a phone the page's heading starts in the first 844 px: the list is closed above it.)
+	const headingBox = await phoneHeading.boundingBox();
+	expect(headingBox).not.toBeNull();
+	if (headingBox !== null) {
+		expect(headingBox.y + headingBox.height).toBeLessThanOrEqual(844);
 	}
-	await goThroughSettingsByKeyboard(page);
+	const phoneDetails = page.locator("details");
+	await expect(phoneDetails).toBeVisible();
+	await expect(phoneDetails).toHaveJSProperty("open", false);
+	await expect(phoneDetails.locator("summary")).toHaveText("Settings: Accounts");
+	await expect(page.getByRole("navigation", { name: "Settings" })).toBeHidden();
+	// (Accounts was reached from the main menu; the other pages are reached through the summary.)
+	await goThroughSettingsByKeyboard(page, true, PAGES.slice(1));
 });
 
 test("an old settings address opens inside Settings", async ({ page }) => {

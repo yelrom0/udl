@@ -5,7 +5,7 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { ACCOUNT_PAGE, settingsPages, visiblePages } from "../people/nav";
 import { ownNav } from "../plugins/own";
@@ -50,8 +50,9 @@ const ALL = [...ownNav(), ...HUB_SETTINGS];
 function draw(pages: readonly NavEntry[], path: string): void {
 	const rootRoute = createRootRoute({ component: () => <SettingsNav pages={pages} /> });
 	const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
+	const catchAll = createRoute({ getParentRoute: () => rootRoute, path: "$" });
 	const router = createRouter({
-		routeTree: rootRoute.addChildren([indexRoute]),
+		routeTree: rootRoute.addChildren([indexRoute, catchAll]),
 		history: createMemoryHistory({ initialEntries: [path] }),
 	});
 	render(<RouterProvider router={router} />);
@@ -113,5 +114,24 @@ describe("the Settings list", () => {
 		expect(
 			settingsPages(visiblePages(ALL, [], false, false, [])).map((page) => page.to),
 		).not.toContain("/account");
+	});
+
+	it("is a closed details on a phone whose summary says where one is, opening on a click", async () => {
+		const all = settingsPages(visiblePages(ALL, [], true, true, []));
+		draw(all, "/p/hub-members/");
+
+		const summary = await screen.findByText("Settings: Members");
+		expect(summary.tagName).toBe("SUMMARY");
+		const details = summary.closest("details");
+		expect(details).not.toBeNull();
+		expect(details?.open).toBe(false);
+		expect(within(details as HTMLElement).getByRole("link", { name: "Tokens" })).toBeTruthy();
+
+		fireEvent.click(summary);
+		expect(details?.open).toBe(true);
+
+		fireEvent.click(within(details as HTMLElement).getByRole("link", { name: "Plugins" }));
+		await waitFor(() => expect(screen.getByText("Settings: Plugins")).toBeTruthy());
+		expect(screen.getByText("Settings: Plugins").closest("details")?.open).toBe(false);
 	});
 });
