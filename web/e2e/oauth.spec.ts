@@ -1,4 +1,3 @@
-import { createServer } from "node:net";
 import { expect, type Page, test } from "@playwright/test";
 import {
 	acceptPasswordInvite,
@@ -125,18 +124,6 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 	}
 });
 
-function unusedPort(): Promise<number> {
-	return new Promise((resolvePort, reject) => {
-		const server = createServer();
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const address = server.address();
-			const port = typeof address === "object" && address !== null ? address.port : 0;
-			server.close(() => resolvePort(port));
-		});
-	});
-}
-
 test("a program on this computer stays on udl with a copyable address that finishes the sign-in, wide and on a phone", async ({
 	page,
 	playwright,
@@ -153,8 +140,7 @@ test("a program on this computer stays on udl with a copyable address that finis
 	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 	for (const width of [1280, 360]) {
 		await page.setViewportSize({ width, height: 800 });
-		const port = await unusedPort();
-		const redirectUri = `http://localhost:${port}/callback`;
+		const redirectUri = `http://localhost:43210/callback`;
 		const clientId = await registerClient(playwright, url, { redirectUri });
 		const state = `st-copy-${width}`;
 		const { requestId, verifier } = await startAuthorization(playwright, url, clientId, state, {
