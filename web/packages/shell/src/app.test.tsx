@@ -131,6 +131,15 @@ afterEach(() => {
 	delete document.documentElement.dataset.theme;
 });
 
+/** The Settings list a page shows (one of the two layouts is visible at a time; jsdom keeps both). */
+function settingsNav(): HTMLElement {
+	const [nav] = screen.getAllByRole("navigation", { name: "Settings" });
+	if (nav === undefined) {
+		throw new Error("no Settings navigation");
+	}
+	return nav;
+}
+
 describe("the shell", () => {
 	it("reaches every page of the nav", async () => {
 		udl();
@@ -170,7 +179,7 @@ describe("the shell", () => {
 		// (The key's first settings page is Accounts: it has no Account page.)
 		await screen.findByRole("heading", { level: 1, name: "Accounts" });
 		expect(screen.queryByRole("link", { name: "Dashboard" })).not.toBeNull();
-		const settings = screen.getByRole("navigation", { name: "Settings" });
+		const settings = settingsNav();
 		const links = within(settings)
 			.getAllByRole("link")
 			.map((link) => link.textContent);
@@ -194,7 +203,7 @@ describe("the shell", () => {
 			fireEvent.click(within(settings).getByRole("link", { name: page.link }));
 			await screen.findByRole("heading", { level: 1, name: page.heading });
 			expect(
-				within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", {
+				within(settingsNav()).getByRole("link", {
 					name: page.link,
 				}).className,
 			).toContain("menu-active");
@@ -209,7 +218,7 @@ describe("the shell", () => {
 		draw("/ui/plugins");
 
 		await screen.findByRole("heading", { level: 1, name: "Plugins" });
-		const settings = screen.getByRole("navigation", { name: "Settings" });
+		const settings = settingsNav();
 		expect(within(settings).getByRole("link", { name: "Plugins" }).className).toContain(
 			"menu-active",
 		);
@@ -230,7 +239,7 @@ describe("the shell", () => {
 		const settingsLink = await screen.findByRole("link", { name: "Settings" });
 		fireEvent.click(settingsLink);
 		await screen.findByRole("heading", { level: 1, name: "Account" });
-		const settings = screen.getByRole("navigation", { name: "Settings" });
+		const settings = settingsNav();
 		expect(
 			within(settings)
 				.getAllByRole("link")
