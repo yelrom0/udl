@@ -93,22 +93,25 @@ class Memberships:
         async with self._lock_for(workspace):
             existing = await self.get(user, workspace)
             if existing is None:
-                created = await self._hub.upsert_records(
-                    [Membership(user=user, workspace=workspace, role=wanted), *also]
-                )
-                membership = created[0]
-                if not isinstance(membership, Membership):
-                    raise RuntimeError("the created record is not a membership")
-                return membership
+                new = Membership(user=user, workspace=workspace, role=wanted)
+                if also:
+                    created = await self._hub.upsert_records([new, *also])
+                    membership = created[0]
+                    if not isinstance(membership, Membership):
+                        raise RuntimeError("the created record is not a membership")
+                    return membership
+                return await self._hub.upsert_record(new)
             demoting = existing.role is Role.OWNER and wanted is not Role.OWNER
             if demoting:
                 await self._keep_owner(workspace)
-            stored = await self._hub.upsert_records(
-                [existing.model_copy(update={"role": wanted}), *also]
-            )
-            updated = stored[0]
-            if not isinstance(updated, Membership):
-                raise RuntimeError("the updated record is not a membership")
+            changed = existing.model_copy(update={"role": wanted})
+            if also:
+                stored = await self._hub.upsert_records([changed, *also])
+                updated = stored[0]
+                if not isinstance(updated, Membership):
+                    raise RuntimeError("the updated record is not a membership")
+            else:
+                updated = await self._hub.upsert_record(changed)
             if demoting:
                 await self._ensure_owner(workspace, existing, also=also)
             await self._notify_user(user)
