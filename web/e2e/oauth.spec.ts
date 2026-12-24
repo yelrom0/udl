@@ -70,11 +70,13 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 	}
 
 	await pressByKeyboard(page, "Allow");
-	await expect(page.getByRole("heading", { name: "Almost done" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Where is Test app running?" })).toBeVisible();
 	expect(page.url()).not.toContain("code=");
-	await pressByKeyboard(page, "Continue to Test app");
-	await expect(page).toHaveURL(/\/ui\/account\?code=/);
-	const returned = new URL(page.url());
+	const continueLink = page.getByRole("link", { name: "Continue to Test app" });
+	await expect(continueLink).toHaveAttribute("target", "_blank");
+	const [opened] = await Promise.all([page.context().waitForEvent("page"), continueLink.click()]);
+	await opened.waitForURL(/\/ui\/account\?code=/);
+	const returned = new URL(opened.url());
 	const code = returned.searchParams.get("code") ?? "";
 	expect(code).not.toBe("");
 	expect(returned.searchParams.get("state")).toBe("st-allow");
@@ -113,10 +115,15 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 		await page.goto(`${url}/ui/authorize#${refused.requestId}`);
 		await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
 		await pressByKeyboard(page, "Don't allow");
-		await expect(page.getByRole("heading", { name: "Almost done" })).toBeVisible();
-		await pressByKeyboard(page, "Continue to Test app");
-		await expect(page).toHaveURL(/\/ui\/account\?/);
-		const refusal = new URL(page.url());
+		await expect(page.getByRole("heading", { name: "Not allowed" })).toBeVisible();
+		await expect(page.getByText("Test app gets no access. You can close this page.")).toBeVisible();
+		const refusalLink = page.getByRole("link", { name: "Continue to Test app" });
+		const [refusedPage] = await Promise.all([
+			page.context().waitForEvent("page"),
+			refusalLink.click(),
+		]);
+		await refusedPage.waitForURL(/\/ui\/account\?/);
+		const refusal = new URL(refusedPage.url());
 		expect(refusal.searchParams.get("error")).toBe("access_denied");
 		expect(refusal.searchParams.get("state")).toBe("st-deny");
 	} finally {
@@ -150,7 +157,7 @@ test("a program on this computer stays on udl with a copyable address that finis
 		await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
 		const historyBefore = await page.evaluate(() => window.history.length);
 		await page.getByRole("button", { name: "Allow", exact: true }).click();
-		await expect(page.getByRole("heading", { name: "Almost done" })).toBeVisible();
+		await expect(page.getByRole("heading", { name: "Where is Test app running?" })).toBeVisible();
 		const field = page.getByLabel("Address to paste into the terminal");
 		const address = await field.inputValue();
 		expect(address.startsWith(`${redirectUri}?code=`)).toBe(true);
@@ -164,6 +171,12 @@ test("a program on this computer stays on udl with a copyable address that finis
 		for (const text of storage) {
 			expect(text).not.toContain("code=");
 		}
+		await expect(page.getByText("On this computer")).toBeVisible();
+		await expect(page.getByText("On another computer, for example over SSH")).toBeVisible();
+		await expect(page.getByText(/Whoever has this address can connect as you/)).toBeVisible();
+		await expect(
+			page.getByText(/Did the page not load\? Then Test app runs on another computer/),
+		).toBeVisible();
 		await expect(page.getByText(/This address works for \d+:\d\d/)).toBeVisible();
 		expect(await fits(page)).toBe(true);
 		await page.getByRole("button", { name: "Copy", exact: true }).click();

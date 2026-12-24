@@ -3724,13 +3724,22 @@ describe("allowing a program to connect", () => {
 		fireEvent.click(screen.getByRole("radio", { name: "Read" }));
 		expect((screen.getByRole("radio", { name: "Read" }) as HTMLInputElement).checked).toBe(true);
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		expect(await screen.findByRole("heading", { name: "Almost done" })).toBeTruthy();
+		expect(await screen.findByRole("heading", { name: "Where is Test app running?" })).toBeTruthy();
 		expect(assign).not.toHaveBeenCalled();
 		const field = screen.getByLabelText("Address to paste into the terminal") as HTMLInputElement;
 		expect(field.value).toBe("http://localhost:12345/callback?code=abc&state=xyz");
-		expect(screen.getByText(/Does it run on another computer/)).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: "Continue to Test app" }));
-		expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc&state=xyz");
+		expect(screen.getByText("On this computer")).toBeTruthy();
+		expect(screen.getByText("On another computer, for example over SSH")).toBeTruthy();
+		expect(screen.getByText(/Whoever has this address can connect as you/)).toBeTruthy();
+		const link = screen.getByRole("link", {
+			name: "Continue to Test app",
+		}) as HTMLAnchorElement;
+		expect(link.href).toBe("http://localhost:12345/callback?code=abc&state=xyz");
+		expect(link.target).toBe("_blank");
+		expect(link.rel).toBe("noopener noreferrer");
+		expect(
+			screen.getByText(/Did the page not load\? Then Test app runs on another computer/),
+		).toBeTruthy();
 		expect(calls.find((call) => call.method === "POST")?.body).toEqual({
 			allow: true,
 			workspace: "default",
@@ -3768,7 +3777,7 @@ describe("allowing a program to connect", () => {
 		await waitFor(() => {
 			expect(assign).toHaveBeenCalledWith("https://app.example/callback?code=abc&state=xyz");
 		});
-		expect(screen.queryByRole("heading", { name: "Almost done" })).toBeNull();
+		expect(screen.queryByRole("heading", { name: "Where is Web app running?" })).toBeNull();
 	});
 
 	it("keeps the address out of the address bar, the history and the browser's storage", async () => {
@@ -3796,7 +3805,7 @@ describe("allowing a program to connect", () => {
 		draw("/ui/authorize");
 		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		expect(await screen.findByRole("heading", { name: "Almost done" })).toBeTruthy();
+		expect(await screen.findByRole("heading", { name: "Where is Test app running?" })).toBeTruthy();
 		expect(window.location.href).not.toContain("secret-code-123");
 		expect(window.history.length).toBe(historyBefore);
 		expect(localStorage.length).toBe(0);
@@ -3831,7 +3840,7 @@ describe("allowing a program to connect", () => {
 		draw("/ui/authorize");
 		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		await screen.findByRole("heading", { name: "Almost done" });
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
 		fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 		expect(writeText).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
 		expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
@@ -3862,7 +3871,7 @@ describe("allowing a program to connect", () => {
 		draw("/ui/authorize");
 		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		await screen.findByRole("heading", { name: "Almost done" });
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
 		const field = screen.getByLabelText("Address to paste into the terminal") as HTMLInputElement;
 		fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 		expect(document.activeElement).toBe(field);
@@ -3871,7 +3880,7 @@ describe("allowing a program to connect", () => {
 		expect(screen.getByRole("alert").textContent).toContain("copy it by hand");
 	});
 
-	it("counts down how long the address works and offers Start again when the time is over", async () => {
+	it("counts down how long the address works, then forgets it and says to start again", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-1");
 		const assign = fakeAssign();
 		serve((call) => {
@@ -3895,14 +3904,18 @@ describe("allowing a program to connect", () => {
 		draw("/ui/authorize");
 		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		await screen.findByRole("heading", { name: "Almost done" });
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
 		expect(screen.getByText(/works for 0:03/)).toBeTruthy();
 		await new Promise((resolve) => setTimeout(resolve, 1100));
 		expect(await screen.findByText(/works for 0:02/)).toBeTruthy();
 		await new Promise((resolve) => setTimeout(resolve, 2200));
-		expect(await screen.findByRole("button", { name: "Start again" })).toBeTruthy();
+		expect(
+			await screen.findByText(/This sign-in took too long\. Start it again in Test app\./),
+		).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Start again" })).toBeNull();
 		expect(screen.queryByLabelText("Address to paste into the terminal")).toBeNull();
-		expect(screen.queryByRole("button", { name: "Continue to Test app" })).toBeNull();
+		expect(screen.queryByRole("link", { name: "Continue to Test app" })).toBeNull();
+		expect(document.body.textContent).not.toContain("code=abc");
 		expect(assign).not.toHaveBeenCalled();
 	});
 
@@ -3930,16 +3943,18 @@ describe("allowing a program to connect", () => {
 		draw("/ui/authorize");
 		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
 		fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
-		expect(await screen.findByRole("heading", { name: "Almost done" })).toBeTruthy();
+		expect(await screen.findByRole("heading", { name: "Not allowed" })).toBeTruthy();
+		expect(screen.getByText("Test app gets no access. You can close this page.")).toBeTruthy();
+		expect(screen.queryByText("Almost done")).toBeNull();
 		expect(assign).not.toHaveBeenCalled();
 		const field = screen.getByLabelText("Address to paste into the terminal") as HTMLInputElement;
 		expect(field.value).toBe("http://localhost:12345/callback?error=access_denied&state=xyz");
 		expect(screen.queryByText(/works for/)).toBeNull();
 		expect(screen.queryByText(/code=/)).toBeNull();
-		fireEvent.click(screen.getByRole("button", { name: "Continue to Test app" }));
-		expect(assign).toHaveBeenCalledWith(
-			"http://localhost:12345/callback?error=access_denied&state=xyz",
-		);
+		const link = screen.getByRole("link", {
+			name: "Continue to Test app",
+		}) as HTMLAnchorElement;
+		expect(link.href).toBe("http://localhost:12345/callback?error=access_denied&state=xyz");
 	});
 
 	it("forgets the address when the page is left", async () => {
@@ -3966,16 +3981,16 @@ describe("allowing a program to connect", () => {
 		draw("/ui/authorize");
 		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		expect(await screen.findByRole("heading", { name: "Almost done" })).toBeTruthy();
+		expect(await screen.findByRole("heading", { name: "Where is Test app running?" })).toBeTruthy();
 		cleanup();
 		expect(document.body.textContent).not.toContain("code=abc");
-		expect(document.body.textContent).not.toContain("Almost done");
+		expect(document.body.textContent).not.toContain("Where is Test app running?");
 		vi.restoreAllMocks();
 		window.history.replaceState({}, "", "/ui/authorize");
 		expect(window.location.hash).toBe("");
 		draw("/ui/authorize");
 		await screen.findByRole("heading", { name: "Authorization request" });
-		expect(screen.queryByRole("heading", { name: "Almost done" })).toBeNull();
+		expect(screen.queryByRole("heading", { name: "Where is Test app running?" })).toBeNull();
 		expect(document.body.textContent).not.toContain("code=abc");
 	});
 
@@ -4034,11 +4049,11 @@ describe("allowing a program to connect", () => {
 		fireEvent.click(screen.getByRole("radio", { name: "Read" }));
 		fireEvent.click(screen.getByRole("radio", { name: "Read and change" }));
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		await screen.findByRole("heading", { name: "Almost done" });
-		fireEvent.click(screen.getByRole("button", { name: "Continue to Test app" }));
-		await waitFor(() => {
-			expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
-		});
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
+		const link = screen.getByRole("link", {
+			name: "Continue to Test app",
+		}) as HTMLAnchorElement;
+		expect(link.href).toBe("http://localhost:12345/callback?code=abc");
 		expect(calls.find((call) => call.method === "POST")?.body).toEqual({
 			allow: true,
 			workspace: "default",
@@ -4345,11 +4360,11 @@ describe("allowing a program to connect", () => {
 			);
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		await screen.findByRole("heading", { name: "Almost done" });
-		fireEvent.click(screen.getByRole("button", { name: "Continue to Test app" }));
-		await waitFor(() => {
-			expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
-		});
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
+		const link = screen.getByRole("link", {
+			name: "Continue to Test app",
+		}) as HTMLAnchorElement;
+		expect(link.href).toBe("http://localhost:12345/callback?code=abc");
 	});
 
 	it("keeps Allow disabled when the program asks for a workspace the person is not in", async () => {
