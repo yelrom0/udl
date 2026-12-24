@@ -4821,12 +4821,12 @@ class Orch(AppPlugin[OrchSettings]):
         if ended is None:
             raise NotAllowed(
                 f"The gate job {job.id} is gone",
-                hint="List the gate jobs with `udl orch gates`.",
+                hint="List the gate jobs with `udl orch gates list`.",
             )
         if ended.state in (GateState.WAITING, GateState.RUNNING):
             raise NotAllowed(
                 f"The gate job {job.id} has not ended yet",
-                hint="List the gate jobs with `udl orch gates`.",
+                hint="List the gate jobs with `udl orch gates list`.",
             )
         if ended.state is not GateState.PASSED:
             raise NotAllowed(
@@ -4870,8 +4870,17 @@ class Orch(AppPlugin[OrchSettings]):
                     f"{found.task!r} is not yours to stop: it is {owner}'s",
                     hint="An agent stops only a gate job of its own task.",
                 )
-        if self._gates is not None:
-            stopped = await self._gates.stop(request.job, request.reason)
+        gates = self._gates
+        if gates is None and self.service is not None:
+            gates = gates_jobs.GateJobs(
+                self.records,
+                service=self.service,
+                clock=self.clock,
+                settings=self.settings,
+                repo_of=self._repo_of,
+            )
+        if gates is not None:
+            stopped = await gates.stop(request.job, request.reason)
             if stopped is None:
                 raise DoesNotExist(f"There is no gate job {request.job}")
         else:
@@ -4880,7 +4889,7 @@ class Orch(AppPlugin[OrchSettings]):
                 if found.state not in (GateState.WAITING, GateState.RUNNING):
                     raise NotAllowed(
                         f"The gate job {request.job} has already ended ({found.state.value})",
-                        hint="List the jobs with `udl orch gates`.",
+                        hint="List the jobs with `udl orch gates list`.",
                     )
                 candidate = found.model_copy(
                     update={
@@ -4903,7 +4912,7 @@ class Orch(AppPlugin[OrchSettings]):
             if stopped is None:
                 raise NotAllowed(
                     f"The gate job {request.job} kept changing",
-                    hint="List the jobs with `udl orch gates`.",
+                    hint="List the jobs with `udl orch gates list`.",
                 )
         return gates_jobs.GateJobs.info(stopped)
 

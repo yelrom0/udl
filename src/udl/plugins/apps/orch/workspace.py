@@ -478,11 +478,13 @@ async def run_gate(
         raise NotAllowed(
             f"the gate passed its memory cap of {capped.words}",
             hint=_stopped_hint("memory", ran.output),
+            exit_code=ran.exit_code,
         )
     if gate.returncode != 0:
         raise NotAllowed(
             f"the gate failed with exit code {gate.returncode}",
             hint=ran.output or None,
+            exit_code=gate.returncode,
         )
     return ran
 

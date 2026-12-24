@@ -188,11 +188,9 @@ class GateJobs:
         """How many active jobs are before `job` on its host."""
         if job.state not in (GateState.WAITING, GateState.RUNNING):
             return 0
-        active = [
-            one
-            for one in await self._jobs.jobs(host=job.host)
-            if one.state in (GateState.WAITING, GateState.RUNNING)
-        ]
+        active: list[GateJob] = []
+        for state in (GateState.WAITING, GateState.RUNNING):
+            active.extend(await self._jobs.jobs(host=job.host, state=state))
         order = (job.queued_at, job.created_at)
         return sum(
             1 for one in active if one.id != job.id and (one.queued_at, one.created_at) < order
@@ -240,7 +238,7 @@ class GateJobs:
         if found.state not in (GateState.WAITING, GateState.RUNNING):
             raise NotAllowed(
                 f"The gate job {job_id} has already ended ({found.state.value})",
-                hint="List the jobs with `udl orch gates`.",
+                hint="List the jobs with `udl orch gates list`.",
             )
         stopped = await self._end(
             found, state=GateState.STOPPED, why=reason or "stopped by a person"
@@ -482,6 +480,7 @@ class GateJobs:
                 current,
                 state=GateState.FAILED,
                 why=failed.message,
+                exit_code=failed.exit_code,
                 output=failed.hint or "",
             )
         except Exception as error:
