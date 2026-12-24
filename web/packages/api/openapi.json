@@ -6110,6 +6110,156 @@
         "title": "FreeUsage",
         "type": "object"
       },
+      "GateInfo": {
+        "additionalProperties": false,
+        "description": "One gate job, with the end of what it printed.",
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The agent whose push or check it is."
+          },
+          "attempts": {
+            "default": 0,
+            "description": "How many times it has started.",
+            "minimum": 0.0,
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "check": {
+            "description": "The gate, or the name of a check.",
+            "title": "Check",
+            "type": "string"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it ended.",
+            "title": "Ended At"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The gate's exit code, when it ran to one.",
+            "title": "Exit Code"
+          },
+          "host": {
+            "description": "The host whose lane runs it.",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Host",
+            "type": "string"
+          },
+          "id": {
+            "description": "The job's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "origin_sha": {
+            "description": "Origin's tip of the branch when we looked.",
+            "title": "Origin Sha",
+            "type": "string"
+          },
+          "output": {
+            "default": "",
+            "description": "The end of what it printed, through the service's secret masker.",
+            "title": "Output",
+            "type": "string"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project the task is in."
+          },
+          "pull": {
+            "default": "",
+            "description": "The pull request's URL, when the push opened or updated one.",
+            "title": "Pull",
+            "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/GatePurpose",
+            "description": "Whether it is a push's gate or a named check."
+          },
+          "queued_at": {
+            "description": "When it was queued.",
+            "format": "date-time",
+            "title": "Queued At",
+            "type": "string"
+          },
+          "sha": {
+            "description": "The commit the job runs on.",
+            "title": "Sha",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it began running.",
+            "title": "Started At"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GateState",
+            "description": "Where it is."
+          },
+          "task": {
+            "description": "The task whose gate this is.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Task",
+            "type": "string"
+          },
+          "why": {
+            "default": "",
+            "description": "Why it ended as it did.",
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project",
+          "task",
+          "agent",
+          "host",
+          "purpose",
+          "check",
+          "sha",
+          "origin_sha",
+          "state",
+          "queued_at"
+        ],
+        "title": "GateInfo",
+        "type": "object"
+      },
+      "GatePurpose": {
+        "description": "What a gate job is for (63.1): a push's gate, or a check named by 63.2.",
+        "enum": [
+          "push",
+          "checks"
+        ],
+        "title": "GatePurpose",
+        "type": "string"
+      },
       "GateRun": {
         "additionalProperties": false,
         "description": "The gate a push ran: how it ended, and the end of what it printed.",
@@ -6136,6 +6286,224 @@
           "seconds"
         ],
         "title": "GateRun",
+        "type": "object"
+      },
+      "GateState": {
+        "description": "Where a gate job is (63.1): waiting for a slot, running, or ended one of these ways.",
+        "enum": [
+          "waiting",
+          "running",
+          "passed",
+          "failed",
+          "stopped",
+          "void"
+        ],
+        "title": "GateState",
+        "type": "string"
+      },
+      "GateSummary": {
+        "additionalProperties": false,
+        "description": "One gate job in a list (63.1): what it is for and where it is.",
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The agent whose push or check it is."
+          },
+          "attempts": {
+            "default": 0,
+            "description": "How many times it has started.",
+            "minimum": 0.0,
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "check": {
+            "description": "The gate, or the name of a check.",
+            "title": "Check",
+            "type": "string"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it ended.",
+            "title": "Ended At"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The gate's exit code, when it ran to one.",
+            "title": "Exit Code"
+          },
+          "host": {
+            "description": "The host whose lane runs it.",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Host",
+            "type": "string"
+          },
+          "id": {
+            "description": "The job's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "origin_sha": {
+            "description": "Origin's tip of the branch when we looked.",
+            "title": "Origin Sha",
+            "type": "string"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project the task is in."
+          },
+          "pull": {
+            "default": "",
+            "description": "The pull request's URL, when the push opened or updated one.",
+            "title": "Pull",
+            "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/GatePurpose",
+            "description": "Whether it is a push's gate or a named check."
+          },
+          "queued_at": {
+            "description": "When it was queued.",
+            "format": "date-time",
+            "title": "Queued At",
+            "type": "string"
+          },
+          "sha": {
+            "description": "The commit the job runs on.",
+            "title": "Sha",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it began running.",
+            "title": "Started At"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GateState",
+            "description": "Where it is."
+          },
+          "task": {
+            "description": "The task whose gate this is.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Task",
+            "type": "string"
+          },
+          "why": {
+            "default": "",
+            "description": "Why it ended as it did.",
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project",
+          "task",
+          "agent",
+          "host",
+          "purpose",
+          "check",
+          "sha",
+          "origin_sha",
+          "state",
+          "queued_at"
+        ],
+        "title": "GateSummary",
+        "type": "object"
+      },
+      "Gates": {
+        "additionalProperties": false,
+        "description": "Gate jobs, newest first (63.1).",
+        "properties": {
+          "items": {
+            "description": "The jobs, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/GateSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "Gates",
+        "type": "object"
+      },
+      "GatesRequest": {
+        "additionalProperties": false,
+        "description": "The gate jobs to list (63.1), newest first.",
+        "properties": {
+          "host": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only this host's jobs.",
+            "title": "Host"
+          },
+          "limit": {
+            "default": 50,
+            "description": "How many to list at most.",
+            "exclusiveMinimum": 0.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project whose jobs are listed; name one when the caller may read several."
+          },
+          "task": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only this task's jobs.",
+            "title": "Task"
+          }
+        },
+        "title": "GatesRequest",
         "type": "object"
       },
       "GetAgentRequest": {
@@ -6204,6 +6572,23 @@
           "key"
         ],
         "title": "GetFeatureRequest",
+        "type": "object"
+      },
+      "GetGateRequest": {
+        "additionalProperties": false,
+        "description": "One gate job, with its output (63.1).",
+        "properties": {
+          "job": {
+            "description": "The job's id.",
+            "format": "uuid",
+            "title": "Job",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "GetGateRequest",
         "type": "object"
       },
       "GetProjectRequest": {
@@ -11486,6 +11871,12 @@
             ],
             "description": "The pull's title (None: the task's own).",
             "title": "Title"
+          },
+          "wait": {
+            "default": false,
+            "description": "Hold until the gate job has ended (63.1: without it, the call answers at once with the\nqueued job; a udl that does not serve runs the job itself).",
+            "title": "Wait",
+            "type": "boolean"
           }
         },
         "required": [
@@ -11496,8 +11887,20 @@
       },
       "PushResult": {
         "additionalProperties": false,
-        "description": "What a push did: the branch it pushed, the gate it passed, and the pull it opened (or\nupdated).",
+        "description": "What a push did: the branch it pushed, the gate it passed, and the pull it opened (or\nupdated). Without waiting (63.1), the gate and pull may still be in the queued job.",
         "properties": {
+          "ahead": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many gate jobs are before it on its host (63.1).",
+            "title": "Ahead"
+          },
           "branch": {
             "description": "The branch it pushed.",
             "maxLength": 200,
@@ -11506,8 +11909,28 @@
             "type": "string"
           },
           "gate": {
-            "$ref": "#/components/schemas/GateRun",
-            "description": "The gate it passed first."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateRun"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The gate it passed first (None: a job is still queued or running)."
+          },
+          "job": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The gate job's id (63.1).",
+            "title": "Job"
           },
           "key": {
             "description": "The task whose work it is.",
@@ -11521,17 +11944,33 @@
             "description": "The project the task is of."
           },
           "pull": {
-            "description": "The pull request's URL.",
-            "title": "Pull",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The pull request's URL (None: not opened yet).",
+            "title": "Pull"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The job's state when the call answered."
           }
         },
         "required": [
           "project",
           "key",
-          "branch",
-          "gate",
-          "pull"
+          "branch"
         ],
         "title": "PushResult",
         "type": "object"
@@ -16707,6 +17146,29 @@
           "chat"
         ],
         "title": "StopChatRequest",
+        "type": "object"
+      },
+      "StopGateRequest": {
+        "additionalProperties": false,
+        "description": "Stop a waiting or running gate job (63.1).",
+        "properties": {
+          "job": {
+            "description": "The job's id.",
+            "format": "uuid",
+            "title": "Job",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "description": "Why it was stopped (kept in the job's `why`).",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "title": "StopGateRequest",
         "type": "object"
       },
       "StopSessionRequest": {
@@ -30130,6 +30592,103 @@
         ]
       }
     },
+    "/plugins/orch/gates": {
+      "post": {
+        "description": "The gate jobs of a project, newest first, with their state and result (63.1).",
+        "operationId": "orch_gates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Gates"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The gate jobs of a project, newest first, with their state and result (63.1).",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/get_agent": {
       "post": {
         "description": "One agent, with its queue, its current session and the agents that report to it.\n\nIts usage line is the one `orch_usage` gives (27.14): the same per-provider health and\nthe same account-wide `left`, so the two never disagree.",
@@ -30319,6 +30878,103 @@
           }
         ],
         "summary": "A feature, with its tasks, its links and its notes.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/get_gate": {
+      "post": {
+        "description": "One gate job, with the end of what it printed (63.1).",
+        "operationId": "orch_get_gate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GetGateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "One gate job, with the end of what it printed (63.1).",
         "tags": [
           "orch"
         ]
@@ -35052,6 +35708,103 @@
           }
         ],
         "summary": "Split a task into several: the first keeps its key (so its links and its notes stay",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/stop_gate": {
+      "post": {
+        "description": "Stop a waiting or running gate job (63.1).",
+        "operationId": "orch_stop_gate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopGateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Stop a waiting or running gate job (63.1).",
         "tags": [
           "orch"
         ]

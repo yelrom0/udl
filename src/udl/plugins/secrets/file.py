@@ -65,6 +65,12 @@ class FileSecretStore(SecretStore):
     async def list(self) -> list[SecretRef]:
         return [SecretRef(key) for key in (await asyncio.to_thread(self._read))]
 
+    def known_values(self) -> set[str]:
+        try:
+            return set(self._read().values())
+        except OSError, SecretStoreError:
+            return set()
+
     def _read(self) -> dict[str, str]:
         try:
             text = self.path.read_text(encoding="utf-8")
