@@ -24,9 +24,12 @@ from support.accounts import connected, issued, with_fake_integration
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
+from udl.audit.log import AuditLog
+from udl.audit.models import AuditVia
 from udl.config import APISettings, Settings, WebSettings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
+from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
@@ -178,3 +181,31 @@ async def test_an_integrations_operations_answer_the_same_over_the_api_and_mcp_i
                 else:
                     assert structured["account"] == api.json()["account"]
                     assert structured["thing"]["text"] == api.json()["thing"]["text"]
+
+
+async def test_an_mcp_call_writes_its_audit_entry(tmp_path: Path) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        path = "/w/alpha/mcp"
+        session = await mcp_session(client, path, {"X-API-Key": KEY})
+        log = AuditLog(service.db, str(workspace.id))
+        before = len(await log.entries())
+
+        read = await call_tool(client, path, session, "fake_list_things", {"account": "work"})
+        assert read.status_code == 200
+        assert len(await log.entries()) == before
+
+        changed = await call_tool(
+            client, path, session, "fake_do_thing", {"account": "work", "text": "audited"}
+        )
+        assert changed.status_code == 200
+        entries = await log.entries()
+        assert len(entries) == before + 1
+        assert entries[-1].action == "fake_do_thing"
+        assert entries[-1].via is AuditVia.MCP

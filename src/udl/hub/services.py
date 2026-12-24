@@ -31,6 +31,7 @@ from uuid import UUID
 from pydantic import SecretStr
 
 # Local Imports
+from udl.audit.writer import AuditState
 from udl.automations.runtime import (
     LEASE,
     AutomationRuntime,
@@ -183,6 +184,7 @@ class WorkspaceServices:
         the same name by another process makes a cached service stale)."""
         self._locks: dict[str, asyncio.Lock] = {}
         self._connected = False
+        self.audit_state = AuditState()
 
     def _lock_for(self, name: str) -> asyncio.Lock:
         lock = self._locks.get(name)

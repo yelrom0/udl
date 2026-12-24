@@ -282,81 +282,109 @@ class HubOperations:
 
     async def call(self, name: str, request: BaseModel) -> BaseModel:
         """Run the hub operation called `name`, with `request`, checking its hub rule."""
+        from udl.audit.writer import audit_call, check_audit
         from udl.people.permissions import required_permission
         from udl.people.principals import current_principal
 
         op = hub_operations()[name]
+        await check_audit(
+            self.services.audit_state,
+            self.services.hub,
+            "hub",
+            read_only=op.hints.read_only,
+            label="The hub's",
+        )
         who = current_principal.get()
-        if who is not None:
-            refuse_scopes(who, name, op.hints)
-            if who.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
-                if name != "get_me":
-                    raise NotAllowed(
-                        f"{name} is not one of the operations an agent or a chat may call",
-                        hint="Only the person's own account operations are allowed here.",
-                    )
-                rule = None
-            else:
-                rule = op.hub_rule or "hub"
-            if rule in ("own", "workspace") and who.kind not in (
-                PrincipalKind.OWNER,
-                PrincipalKind.USER,
-            ):
-                raise NotAllowed(
-                    f"{name} is only for a person's own account",
-                    hint="Sign in as a person, or use the server's owner's key.",
-                )
-            if who.workspaces is not None:
-                named = getattr(request, "workspace", None)
-                if isinstance(named, str) and named and named not in who.workspaces:
-                    raise NotAllowed(
-                        f"{name} is not allowed for workspace {named!r}",
-                        hint="This token is limited to other workspaces.",
-                    )
-                if "workspaces" in type(request).model_fields:
-                    wanted = getattr(request, "workspaces", None)
-                    if wanted is None:
+        outcome_error: BaseException | None = None
+        result: BaseModel | None = None
+        try:
+            if who is not None:
+                refuse_scopes(who, name, op.hints)
+                if who.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
+                    if name != "get_me":
                         raise NotAllowed(
-                            f"{name} cannot make a token for all of your workspaces",
-                            hint="Name only the workspaces this token is limited to.",
+                            f"{name} is not one of the operations an agent or a chat may call",
+                            hint="Only the person's own account operations are allowed here.",
                         )
-                    if any(workspace not in who.workspaces for workspace in wanted):
-                        raise NotAllowed(
-                            f"{name} names a workspace outside this token's limit",
-                            hint="Name only the workspaces this token is limited to.",
-                        )
-            if rule == "hub":
-                await self._require_hub(who, name)
-            elif rule == "workspace":
-                workspace = getattr(request, "workspace", None)
-                if isinstance(workspace, str) and workspace:
-                    await self._require_on_workspace(who, workspace, required_permission(op))
+                    rule = None
                 else:
-                    await self._require_hub(who, name)
-            elif rule == "own":
-                target = getattr(request, "user", None)
-                if (
-                    isinstance(target, str)
-                    and target
-                    and not (who.kind is PrincipalKind.USER and target == who.name)
+                    rule = op.hub_rule or "hub"
+                if rule in ("own", "workspace") and who.kind not in (
+                    PrincipalKind.OWNER,
+                    PrincipalKind.USER,
                 ):
-                    await self._require_hub(who, name)
-                if who.workspaces is not None and name != "get_me":
-                    allowed = False
-                    if name == "revoke_token":
-                        token_id = getattr(request, "token_id", None)
-                        if isinstance(token_id, UUID):
-                            token = await self.hub.get_record(AccessToken, token_id)
-                            allowed = token is not None and token.prefix == who.credential
-                    if not allowed:
+                    raise NotAllowed(
+                        f"{name} is only for a person's own account",
+                        hint="Sign in as a person, or use the server's owner's key.",
+                    )
+                if who.workspaces is not None:
+                    named = getattr(request, "workspace", None)
+                    if isinstance(named, str) and named and named not in who.workspaces:
                         raise NotAllowed(
-                            f"{name} is about your whole account, and this token is limited to "
-                            f"{', '.join(sorted(who.workspaces))}",
-                            hint="Use a session or a token that is not limited to a workspace.",
+                            f"{name} is not allowed for workspace {named!r}",
+                            hint="This token is limited to other workspaces.",
                         )
-        if not isinstance(request, op.request):
-            request = op.request.model_validate(request.model_dump())
-        return await op.method(self, request)
+                    if "workspaces" in type(request).model_fields:
+                        wanted = getattr(request, "workspaces", None)
+                        if wanted is None:
+                            raise NotAllowed(
+                                f"{name} cannot make a token for all of your workspaces",
+                                hint="Name only the workspaces this token is limited to.",
+                            )
+                        if any(workspace not in who.workspaces for workspace in wanted):
+                            raise NotAllowed(
+                                f"{name} names a workspace outside this token's limit",
+                                hint="Name only the workspaces this token is limited to.",
+                            )
+                if rule == "hub":
+                    await self._require_hub(who, name)
+                elif rule == "workspace":
+                    workspace = getattr(request, "workspace", None)
+                    if isinstance(workspace, str) and workspace:
+                        await self._require_on_workspace(who, workspace, required_permission(op))
+                    else:
+                        await self._require_hub(who, name)
+                elif rule == "own":
+                    target = getattr(request, "user", None)
+                    if (
+                        isinstance(target, str)
+                        and target
+                        and not (who.kind is PrincipalKind.USER and target == who.name)
+                    ):
+                        await self._require_hub(who, name)
+                    if who.workspaces is not None and name != "get_me":
+                        allowed = False
+                        if name == "revoke_token":
+                            token_id = getattr(request, "token_id", None)
+                            if isinstance(token_id, UUID):
+                                token = await self.hub.get_record(AccessToken, token_id)
+                                allowed = token is not None and token.prefix == who.credential
+                        if not allowed:
+                            raise NotAllowed(
+                                f"{name} is about your whole account, and this token is limited "
+                                f"to {', '.join(sorted(who.workspaces))}",
+                                hint="Use a session or a token that is not limited to a workspace.",
+                            )
+            if not isinstance(request, op.request):
+                request = op.request.model_validate(request.model_dump())
+            result = await op.method(self, request)
+            return result
+        except BaseException as error:
+            outcome_error = error
+            raise
+        finally:
+            await audit_call(
+                state=self.services.audit_state,
+                db=self.services.hub,
+                log_name="hub",
+                audit=self.settings.audit,
+                clock=self.services.clock,
+                op=op,
+                who=who,
+                request=request,
+                result=result,
+                error=outcome_error,
+            )
 
     async def _require_hub(self, who: Principal, name: str) -> None:
         """Refuse `who` unless they hold hub.admin on the hub."""

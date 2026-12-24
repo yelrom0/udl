@@ -13,7 +13,9 @@ from udl.audit.models import AuditEntry
 from udl.core.operations import Operation
 from udl.core.service import UDLService
 from udl.errors import UDLError
-from udl.hub.operations import hub_operations
+from udl.hub.config import HubSettings
+from udl.hub.operations import HubOperations, hub_operations
+from udl.hub.services import WorkspaceServices
 from udl.plugins.apps.orch.plugin import Orch
 
 
@@ -90,3 +92,44 @@ def test_the_reads_that_must_be_recorded_are_sensitive(tmp_path: Path) -> None:
     assert sensitive >= {"export_chain", "get_session", "export_workspace", "list_tokens"}
     assert "get_config" not in sensitive
     assert "get_workspace" not in sensitive
+
+
+async def test_every_hub_operation_that_changes_something_writes_one_audit_entry(
+    tmp_path: Path,
+) -> None:
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+    harness = Harness(tmp_path, hub=hub)
+    services = WorkspaceServices(
+        harness.settings,
+        registry=harness.registry,
+        clock=harness.clock,
+        make_service=harness.service,
+    )
+    async with services:
+        ops = HubOperations(services)
+        audited = [
+            op for op in hub_operations().values() if not op.hints.read_only or op.hints.sensitive
+        ]
+        for op in audited:
+            before = len(await AuditLog(services.hub, "hub").entries())
+            original = op.method
+
+            async def stub(_ops: HubOperations, request: BaseModel) -> BaseModel:
+                return Dummy()
+
+            object.__setattr__(op, "method", stub)
+            try:
+                await ops.call(op.name, op.request.model_construct())
+            except UDLError, ValidationError:
+                pass
+            finally:
+                object.__setattr__(op, "method", original)
+            after = await AuditLog(services.hub, "hub").entries()
+            assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
+            assert after[-1].action == op.name
