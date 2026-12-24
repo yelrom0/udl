@@ -2145,6 +2145,7 @@ class GateJobRecords:
         task: str | None = None,
         host: str | None = None,
         state: GateState | None = None,
+        limit: int | None = None,
     ) -> list[GateJob]:
         """The jobs matching the given fields, newest first by when they were queued."""
         where: dict[str, object] = {}
@@ -2156,22 +2157,31 @@ class GateJobRecords:
             where["host"] = host
         if state is not None:
             where["state"] = state
-        found = await self._records.list(GateJob, RecordQuery(where=where))
+        found = await self._records.list(GateJob, RecordQuery(where=where, limit=limit))
         return sorted(found, key=lambda one: (one.queued_at, one.created_at), reverse=True)
+
+    async def unfinished(self) -> list[GateJob]:
+        """Every waiting or running job, oldest first."""
+        waiting = await self.jobs(state=GateState.WAITING)
+        running = await self.jobs(state=GateState.RUNNING)
+        return sorted(waiting + running, key=lambda one: (one.queued_at, one.created_at))
+
+    async def active_jobs(self, *, project: str, task: str) -> list[GateJob]:
+        """The task's waiting or running jobs, oldest first."""
+        waiting = await self.jobs(project=project, task=task, state=GateState.WAITING)
+        running = await self.jobs(project=project, task=task, state=GateState.RUNNING)
+        return sorted(waiting + running, key=lambda one: (one.queued_at, one.created_at))
 
     async def active(self, project: str, task: str) -> GateJob | None:
         """The task's job that has not ended, if it has one."""
-        for found in sorted(
-            await self.jobs(project=project, task=task),
-            key=lambda one: (one.queued_at, one.created_at),
-        ):
-            if found.state in (GateState.WAITING, GateState.RUNNING):
-                return found
-        return None
+        waiting = await self.jobs(project=project, task=task, state=GateState.WAITING, limit=1)
+        running = await self.jobs(project=project, task=task, state=GateState.RUNNING, limit=1)
+        found = sorted(waiting + running, key=lambda one: (one.queued_at, one.created_at))
+        return found[0] if found else None
 
     async def latest(self, project: str, task: str) -> GateJob | None:
         """The task's newest job, whether or not it has ended."""
-        found = await self.jobs(project=project, task=task)
+        found = await self.jobs(project=project, task=task, limit=1)
         return found[0] if found else None
 
     async def waiting(self, host: str) -> list[GateJob]:

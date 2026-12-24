@@ -502,8 +502,22 @@ async def finish_push(
     """Finish a push after its gate passed: git push with the lease pinned to origin's tip,
     `refs/udl/pushed`, the pull request and its link on the task (27.5)."""
     path, branch = check.path, check.branch
-    await _git(shell, ["-C", path, "push", *_lease(branch, check.origin_sha), "origin", branch])
-    await _git(shell, ["-C", path, "update-ref", _pushed(branch), "HEAD"], within=GIT_QUIET)
+    await _git(
+        shell,
+        [
+            "-C",
+            path,
+            "push",
+            *_lease(branch, check.origin_sha),
+            "origin",
+            f"{check.sha}:refs/heads/{branch}",
+        ],
+    )
+    await _git(
+        shell,
+        ["-C", path, "update-ref", _pushed(branch), check.sha],
+        within=GIT_QUIET,
+    )
     first = not await _has_pull(task, records=records)
     pull = await _as_udl(
         service,

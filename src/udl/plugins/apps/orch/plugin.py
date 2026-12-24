@@ -1071,7 +1071,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "stop_gate",
                 title="Stop a gate job",
-                hints=OperationHints(destructive=True, permission="decide.write"),
+                hints=OperationHints(destructive=True, permission="orch.write"),
                 cli=CLISpec(path=("orch", "gates", "stop"), arguments=("job",)),
             ),
             cls.operation(
@@ -4770,24 +4770,36 @@ class Orch(AppPlugin[OrchSettings]):
                 or "A check found it unhealthy; `udl orch hosts health` says what.",
             )
         shell = await hosts.shell(host.name)
-        if self._gates is None:
-            result = await space.push(
-                task,
-                repo=repo,
-                host=host,
-                shell=shell,
+        gates = self._gates
+        if gates is None:
+            from udl.automations.runtime import automations_state
+
+            state, _ = await automations_state(service)
+            if not state.runs:
+                result = await space.push(
+                    task,
+                    repo=repo,
+                    host=host,
+                    shell=shell,
+                    service=service,
+                    records=self.records,
+                    title=request.title,
+                    body=request.body,
+                    within=timedelta(minutes=self.settings.gate_minutes),
+                    memory=self.settings.gate_memory,
+                    cleanup=repo.gate_cleanup,
+                    slots=self.settings.gates_per_host,
+                )
+                return result.model_copy(update={"ahead": 0})
+            gates = gates_jobs.GateJobs(
+                self.records,
                 service=service,
-                records=self.records,
-                title=request.title,
-                body=request.body,
-                within=timedelta(minutes=self.settings.gate_minutes),
-                memory=self.settings.gate_memory,
-                cleanup=repo.gate_cleanup,
-                slots=self.settings.gates_per_host,
+                clock=self.clock,
+                settings=self.settings,
+                repo_of=self._repo_of,
             )
-            return result.model_copy(update={"ahead": 0})
         checked = await space.check_push(task, repo=repo, shell=shell, records=self.records)
-        job = await self._gates.submit(
+        job = await gates.submit(
             project=task.project,
             task=task.key,
             agent=task.assignee or (who.name if who is not None else "owner"),
@@ -4800,9 +4812,9 @@ class Orch(AppPlugin[OrchSettings]):
             body=request.body or "",
         )
         if not request.wait:
-            ahead = await self._gates.ahead(job)
+            ahead = await gates.ahead(job)
             return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
-        ended = await self._gates.wait(
+        ended = await gates.wait(
             job.id,
             within=timedelta(minutes=self.settings.gate_minutes) + space.GATE_MARGIN,
         )
@@ -4827,9 +4839,12 @@ class Orch(AppPlugin[OrchSettings]):
         """The gate jobs of a project, newest first, with their state and result (63.1)."""
         project = await self._project(request.project)
         found = await stored.GateJobRecords(self.records).jobs(
-            project=project, task=request.task, host=request.host
+            project=project,
+            task=request.task,
+            host=request.host,
+            limit=request.limit,
         )
-        return Gates(items=[gates_jobs.GateJobs.summary(one) for one in found[: request.limit]])
+        return Gates(items=[gates_jobs.GateJobs.summary(one) for one in found])
 
     async def get_gate(self, request: GetGateRequest) -> GateInfo:
         """One gate job, with the end of what it printed (63.1)."""
@@ -4859,20 +4874,37 @@ class Orch(AppPlugin[OrchSettings]):
             stopped = await self._gates.stop(request.job, request.reason)
             if stopped is None:
                 raise DoesNotExist(f"There is no gate job {request.job}")
-        elif found.state not in (GateState.WAITING, GateState.RUNNING):
-            raise NotAllowed(
-                f"The gate job {request.job} has already ended ({found.state.value})",
-                hint="List the jobs with `udl orch gates`.",
-            )
         else:
-            stopped = found.model_copy(
-                update={
-                    "state": GateState.STOPPED,
-                    "ended_at": self.clock.now(),
-                    "why": request.reason or "stopped by a person",
-                }
-            )
-            await jobs.save(stopped)
+            stopped = None
+            for _ in range(5):
+                if found.state not in (GateState.WAITING, GateState.RUNNING):
+                    raise NotAllowed(
+                        f"The gate job {request.job} has already ended ({found.state.value})",
+                        hint="List the jobs with `udl orch gates`.",
+                    )
+                candidate = found.model_copy(
+                    update={
+                        "state": GateState.STOPPED,
+                        "ended_at": self.clock.now(),
+                        "why": (
+                            self.service.mask_secrets(request.reason or "stopped by a person")
+                            if self.service is not None
+                            else (request.reason or "stopped by a person")
+                        ),
+                    }
+                )
+                if await self.records.swap(found, candidate):
+                    stopped = candidate
+                    break
+                fresh = await jobs.job(request.job)
+                if fresh is None:
+                    raise DoesNotExist(f"There is no gate job {request.job}")
+                found = fresh
+            if stopped is None:
+                raise NotAllowed(
+                    f"The gate job {request.job} kept changing",
+                    hint="List the jobs with `udl orch gates`.",
+                )
         return gates_jobs.GateJobs.info(stopped)
 
     async def _repo_of(self, task: stored.Task) -> stored.Repo:

@@ -475,9 +475,9 @@ class UDLService:
 
         collect(self.settings)
         if self._secrets is not None:
-            values.update(self._secrets.known_values())
+            values.update(raw for raw in self._secrets.known_values() if raw)
         masked = text
-        for raw in sorted(values, key=len, reverse=True):
+        for raw in sorted((raw for raw in values if raw), key=len, reverse=True):
             masked = masked.replace(raw, "***")
         return masked
 

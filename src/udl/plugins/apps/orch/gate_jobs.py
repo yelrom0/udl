@@ -10,6 +10,7 @@ import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from typing import Protocol
 from uuid import UUID
 
 # Package Imports
@@ -43,8 +44,17 @@ log = logging.getLogger(__name__)
 POLL_SECONDS: float = 1.0
 """How often the gate worker looks for queued work when it is not woken directly."""
 
+IDLE_SECONDS: float = 10.0
+"""How often an idle gate worker looks for a job another process stored."""
+
 _RepoOf = Callable[[Task], Awaitable[Repo]]
 _Held = Callable[[str], Awaitable[bool]]
+
+
+class _GateSettings(Protocol):
+    gate_minutes: int
+    gate_memory: int | None
+    gates_per_host: int
 
 
 class GateJobs:
@@ -56,7 +66,7 @@ class GateJobs:
         *,
         service: UDLService,
         clock: Clock,
-        settings: object,
+        settings: _GateSettings,
         repo_of: _RepoOf,
         events: AppEvents | None = None,
         held: _Held | None = None,
@@ -71,9 +81,11 @@ class GateJobs:
         self._held = held
         self._wake = asyncio.Event()
         self._events_by_job: dict[UUID, asyncio.Event] = {}
+        self._waiters: dict[UUID, int] = {}
         self._tasks: dict[UUID, asyncio.Task[None]] = {}
         self._task_hosts: dict[UUID, str] = {}
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._lock_waiters: dict[tuple[str, str], int] = {}
 
     def wake(self) -> None:
         """Tell the worker to look for queued jobs now."""
@@ -94,84 +106,85 @@ class GateJobs:
         body: str,
     ) -> GateJob:
         """Queue a gate job, or take the slot of the task's waiting one (63.1)."""
+
+        def updated_from(existing: GateJob) -> GateJob:
+            return existing.model_copy(
+                update={
+                    "agent": agent,
+                    "host": host,
+                    "purpose": purpose,
+                    "check": check,
+                    "title": title,
+                    "body": body,
+                    "origin_sha": origin_sha,
+                }
+            )
+
         key = (project, task)
         lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            existing = await self._jobs.active(project, task)
-            now = self._clock.now()
-            if existing is not None:
-                if existing.sha == sha:
-                    updated = existing.model_copy(
-                        update={
-                            "agent": agent,
-                            "host": host,
-                            "purpose": purpose,
-                            "check": check,
-                            "title": title,
-                            "body": body,
-                            "origin_sha": origin_sha,
-                        }
-                    )
-                    for _ in range(5):
-                        if await self._records.swap(existing, updated):
-                            self.wake()
-                            return updated
-                        fresh = await self._jobs.job(existing.id)
-                        if fresh is None or fresh.state not in (
-                            GateState.WAITING,
-                            GateState.RUNNING,
-                        ):
-                            break
-                        existing = fresh
-                        updated = existing.model_copy(
-                            update={
-                                "agent": agent,
-                                "host": host,
-                                "purpose": purpose,
-                                "check": check,
-                                "title": title,
-                                "body": body,
-                            }
-                        )
-                else:
-                    with contextlib.suppress(NotAllowed):
-                        await self.stop(existing.id, "replaced by a newer push")
-            if existing is None:
-                latest = await self._jobs.latest(project, task)
-                if latest is not None and latest.sha == sha:
-                    return latest
-            job = GateJob(
-                project=project,
-                task=task,
-                agent=agent,
-                host=host,
-                purpose=purpose,
-                check=check,
-                sha=sha,
-                origin_sha=origin_sha,
-                state=GateState.WAITING,
-                title=title,
-                body=body,
-                queued_at=now,
-            )
-            saved = await self._jobs.save(job)
-            active = [
-                one
-                for one in await self._jobs.jobs(project=project, task=task)
-                if one.state in (GateState.WAITING, GateState.RUNNING)
-            ]
-            if len(active) > 1:
-                winner = min(active, key=lambda one: (one.queued_at, one.created_at, one.id))
-                if winner.id != saved.id:
-                    with contextlib.suppress(NotAllowed):
-                        await self.stop(saved.id, f"replaced by {winner.id}")
-                    return winner
-                for other in active:
-                    if other.id != saved.id:
+        self._lock_waiters[key] = self._lock_waiters.get(key, 0) + 1
+        try:
+            async with lock:
+                existing = await self._jobs.active(project, task)
+                now = self._clock.now()
+                if existing is not None:
+                    if existing.sha == sha:
+                        updated = updated_from(existing)
+                        for _ in range(5):
+                            if await self._records.swap(existing, updated):
+                                self.wake()
+                                return updated
+                            fresh = await self._jobs.job(existing.id)
+                            if fresh is None or fresh.state not in (
+                                GateState.WAITING,
+                                GateState.RUNNING,
+                            ):
+                                existing = None
+                                break
+                            existing = fresh
+                            updated = updated_from(existing)
+                    else:
                         with contextlib.suppress(NotAllowed):
-                            await self.stop(other.id, f"replaced by {winner.id}")
-            self.wake()
-            return saved
+                            await self.stop(existing.id, "replaced by a newer push")
+                if existing is None:
+                    latest = await self._jobs.latest(project, task)
+                    if latest is not None and latest.sha == sha:
+                        return latest
+                job = GateJob(
+                    project=project,
+                    task=task,
+                    agent=agent,
+                    host=host,
+                    purpose=purpose,
+                    check=check,
+                    sha=sha,
+                    origin_sha=origin_sha,
+                    state=GateState.WAITING,
+                    title=title,
+                    body=body,
+                    queued_at=now,
+                )
+                saved = await self._jobs.save(job)
+                active = await self._jobs.active_jobs(project=project, task=task)
+                if len(active) > 1:
+                    winner = min(active, key=lambda one: (one.queued_at, one.created_at, one.id))
+                    if winner.id != saved.id:
+                        with contextlib.suppress(NotAllowed):
+                            await self.stop(saved.id, f"replaced by {winner.id}")
+                        return winner
+                    for other in active:
+                        if other.id != saved.id:
+                            with contextlib.suppress(NotAllowed):
+                                await self.stop(other.id, f"replaced by {winner.id}")
+                self.wake()
+                return saved
+        finally:
+            remaining = self._lock_waiters.get(key, 1) - 1
+            if remaining <= 0:
+                self._lock_waiters.pop(key, None)
+                self._locks.pop(key, None)
+            else:
+                self._lock_waiters[key] = remaining
 
     async def ahead(self, job: GateJob) -> int:
         """How many active jobs are before `job` on its host."""
@@ -190,22 +203,32 @@ class GateJobs:
     async def wait(self, job_id: UUID, *, within: timedelta) -> GateJob | None:
         """Wait until `job_id` has ended, or `within` passes; answer its newest record."""
         deadline = self._clock.now() + within
-        while True:
-            found = await self._jobs.job(job_id)
-            if found is None:
-                return None
-            if found.state not in (GateState.WAITING, GateState.RUNNING):
-                return found
-            if self._clock.now() >= deadline:
-                return found
-            event = self._events_by_job.setdefault(job_id, asyncio.Event())
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(event.wait(), timeout=POLL_SECONDS)
-            event.clear()
+        self._waiters[job_id] = self._waiters.get(job_id, 0) + 1
+        try:
+            while True:
+                found = await self._jobs.job(job_id)
+                if found is None:
+                    return None
+                if found.state not in (GateState.WAITING, GateState.RUNNING):
+                    return found
+                if self._clock.now() >= deadline:
+                    return found
+                event = self._events_by_job.setdefault(job_id, asyncio.Event())
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(event.wait(), timeout=POLL_SECONDS)
+                event.clear()
+        finally:
+            remaining = self._waiters.get(job_id, 1) - 1
+            if remaining <= 0:
+                self._waiters.pop(job_id, None)
+                self._events_by_job.pop(job_id, None)
+            else:
+                self._waiters[job_id] = remaining
 
     def _finished(self, job_id: UUID) -> None:
-        event = self._events_by_job.setdefault(job_id, asyncio.Event())
-        event.set()
+        event = self._events_by_job.get(job_id)
+        if event is not None:
+            event.set()
 
     async def stop(self, job_id: UUID, reason: str = "") -> GateJob | None:
         """Stop a waiting or running job, answering its record."""
@@ -240,7 +263,7 @@ class GateJobs:
                 return
             repo = await self._repo_of(task)
             shell = await self._service.hosts.shell(job.host)
-            memory = getattr(self._settings, "gate_memory", None)
+            memory = self._settings.gate_memory
             limits = ResourceLimits(memory=memory) if memory else None
             await workspace.stop_gate_unit(
                 shell,
@@ -254,21 +277,30 @@ class GateJobs:
 
     async def run(self, stop: asyncio.Event) -> None:
         """Run queued jobs until `stop` is set (the dispatcher starts this)."""
-        await self.recover()
         watcher: asyncio.Task[None] | None = None
         if self._events is not None:
             watcher = asyncio.create_task(self._watch_tasks())
+        recovered = False
         try:
             while not stop.is_set():
-                try:
-                    await self._reap_changed()
-                    await self._schedule()
-                except Exception:
-                    log.warning("scheduling gate jobs", exc_info=True)
+                active = False
+                if not recovered:
+                    try:
+                        await self.recover()
+                        recovered = True
+                    except Exception:
+                        log.warning("recovering gate jobs", exc_info=True)
+                if recovered:
+                    try:
+                        active = await self._reap_changed()
+                        await self._schedule()
+                    except Exception:
+                        log.warning("scheduling gate jobs", exc_info=True)
                 self._wake.clear()
                 waiting = asyncio.ensure_future(self._wake.wait())
                 stopping = asyncio.ensure_future(stop.wait())
-                ticking = asyncio.ensure_future(self._clock.sleep(timedelta(seconds=POLL_SECONDS)))
+                delay = POLL_SECONDS if (not recovered or active or self._tasks) else IDLE_SECONDS
+                ticking = asyncio.ensure_future(self._clock.sleep(timedelta(seconds=delay)))
                 try:
                     await asyncio.wait(
                         {waiting, stopping, ticking},
@@ -327,11 +359,12 @@ class GateJobs:
                     )
                 )
 
-    async def _reap_changed(self) -> None:
-        """Stop jobs whose task was cancelled, blocked or moved to another agent."""
-        for job in await self._jobs.jobs():
-            if job.state not in (GateState.WAITING, GateState.RUNNING):
-                continue
+    async def _reap_changed(self) -> bool:
+        """Stop jobs whose task was cancelled, blocked or moved to another agent.
+
+        Answers whether any job is waiting or running (so the worker ticks each second)."""
+        active = await self._jobs.unfinished()
+        for job in active:
             task = await TaskRecords(self._records).task(job.project, job.task)
             reason = ""
             if task is None:
@@ -343,10 +376,11 @@ class GateJobs:
             if reason:
                 with contextlib.suppress(NotAllowed):
                     await self.stop(job.id, reason)
+        return bool(active)
 
     async def _schedule(self) -> None:
         """Start waiting jobs up to the host's slots."""
-        slots = int(getattr(self._settings, "gates_per_host", 1))
+        slots = self._settings.gates_per_host
         waiting = sorted(
             await self._jobs.jobs(state=GateState.WAITING),
             key=lambda one: (one.queued_at, one.created_at),
@@ -354,6 +388,8 @@ class GateJobs:
         if not waiting:
             return
         for job in waiting:
+            if job.id in self._tasks:
+                continue
             if self._held is not None:
                 try:
                     if await self._held(job.host):
@@ -373,25 +409,26 @@ class GateJobs:
             task = asyncio.create_task(self._execute(job))
             self._tasks[job.id] = task
             self._task_hosts[job.id] = job.host
-            task.add_done_callback(lambda _, job_id=job.id: self._forget(job_id))
+            task.add_done_callback(lambda _, job_id=job.id, task=task: self._forget(job_id, task))
 
-    def _forget(self, job_id: UUID) -> None:
-        """Drop a finished job's task from the worker's bookkeeping."""
+    def _forget(self, job_id: UUID, task: asyncio.Task[None]) -> None:
+        """Drop a finished job's task from the worker's bookkeeping, if it is still its own."""
+        if self._tasks.get(job_id) is not task:
+            return
         self._tasks.pop(job_id, None)
         self._task_hosts.pop(job_id, None)
         self.wake()
 
     async def _execute(self, queued: GateJob) -> None:
         """Run one job on its host's lane and record how it ended."""
-        settings = self._settings
-        within = timedelta(minutes=int(getattr(settings, "gate_minutes", 60)))
+        within = timedelta(minutes=self._settings.gate_minutes)
         lane = workspace.GateLane(
             self._service.db,
             host=queued.host,
             holder=f"gate-job:{queued.id}",
             clock=self._clock,
             ttl=within + workspace.GATE_MARGIN,
-            slots=int(getattr(settings, "gates_per_host", 1)),
+            slots=self._settings.gates_per_host,
         )
         try:
             async with lane.held():
@@ -414,69 +451,25 @@ class GateJobs:
                 if running is None:
                     return
                 await self._emit_started(running)
-                task = await TaskRecords(self._records).task(running.project, running.task)
-                if task is None:
-                    await self._end(
-                        running,
-                        state=GateState.VOID,
-                        why="the task is gone",
-                    )
-                    return
-                repo = await self._repo_of(task)
-                host = await self._service.hosts.get(running.host)
-                shell = await self._service.hosts.shell(running.host)
-                problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
-                if problem:
-                    await self._end(running, state=GateState.VOID, why=problem)
-                    return
-                ran = await workspace.run_gate(
-                    task,
-                    repo=repo,
-                    host=host,
-                    shell=shell,
-                    service=self._service,
-                    within=within,
-                    memory=getattr(settings, "gate_memory", None),
-                    cleanup=repo.gate_cleanup,
-                    slots=int(getattr(settings, "gates_per_host", 1)),
-                    unit=unit_name("udl-gate", running.project, running.task, running.id.hex[:8]),
-                    holder=f"gate-job:{running.id}",
-                    lane=lane,
-                )
-                problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
-                if problem:
-                    await self._end(
-                        running,
-                        state=GateState.VOID,
-                        why=problem,
-                        exit_code=ran.exit_code,
-                        output=ran.output,
-                    )
-                    return
-                check = workspace.PushCheck(
-                    path=task.worktree or "",
-                    branch=task.branch or "",
-                    origin_sha=running.origin_sha,
-                    sha=running.sha,
-                )
-                result = await workspace.finish_push(
-                    task,
-                    check=check,
-                    repo=repo,
-                    shell=shell,
-                    service=self._service,
-                    records=self._records,
-                    title=running.title or None,
-                    body=running.body or None,
-                    ran=ran,
-                )
-                await self._end(
-                    running,
-                    state=GateState.PASSED,
-                    exit_code=ran.exit_code,
-                    output=ran.output,
-                    pull=result.pull or "",
-                )
+                work = asyncio.create_task(self._run_running(running, lane, within))
+                watch = asyncio.create_task(self._watch_stopped(running.id))
+                try:
+                    done, _ = await asyncio.wait({work, watch}, return_when=asyncio.FIRST_COMPLETED)
+                    if watch in done and not work.done():
+                        current = await self._jobs.job(running.id)
+                        if current is None or current.state is GateState.STOPPED:
+                            work.cancel()
+                            await asyncio.gather(work, return_exceptions=True)
+                            if current is not None:
+                                await self._stop_unit_for(current)
+                            return
+                    await work
+                finally:
+                    watch.cancel()
+                    await asyncio.gather(watch, return_exceptions=True)
+                current = await self._jobs.job(running.id)
+                if current is not None and current.state is GateState.STOPPED:
+                    await self._stop_unit_for(current)
         except asyncio.CancelledError:
             raise
         except UDLError as failed:
@@ -499,6 +492,81 @@ class GateJobs:
                     why=f"{type(error).__name__}: {error}",
                 )
 
+    async def _watch_stopped(self, job_id: UUID) -> GateJob | None:
+        """Look for a stop written by another process (the CLI), and answer the record."""
+        while True:
+            await self._clock.sleep(timedelta(seconds=POLL_SECONDS))
+            current = await self._jobs.job(job_id)
+            if current is None or current.state not in (GateState.WAITING, GateState.RUNNING):
+                return current
+
+    async def _run_running(
+        self, running: GateJob, lane: workspace.GateLane, within: timedelta
+    ) -> None:
+        """Run a job that is recorded as running, then finish its push if still running."""
+        task = await TaskRecords(self._records).task(running.project, running.task)
+        if task is None:
+            await self._end(running, state=GateState.VOID, why="the task is gone")
+            return
+        repo = await self._repo_of(task)
+        host = await self._service.hosts.get(running.host)
+        shell = await self._service.hosts.shell(running.host)
+        problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
+        if problem:
+            await self._end(running, state=GateState.VOID, why=problem)
+            return
+        ran = await workspace.run_gate(
+            task,
+            repo=repo,
+            host=host,
+            shell=shell,
+            service=self._service,
+            within=within,
+            memory=self._settings.gate_memory,
+            cleanup=repo.gate_cleanup,
+            slots=self._settings.gates_per_host,
+            unit=unit_name("udl-gate", running.project, running.task, running.id.hex[:8]),
+            holder=f"gate-job:{running.id}",
+            lane=lane,
+        )
+        problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
+        if problem:
+            await self._end(
+                running,
+                state=GateState.VOID,
+                why=problem,
+                exit_code=ran.exit_code,
+                output=ran.output,
+            )
+            return
+        fresh = await self._jobs.job(running.id)
+        if fresh is None or fresh.state is not GateState.RUNNING:
+            return
+        check = workspace.PushCheck(
+            path=task.worktree or "",
+            branch=task.branch or "",
+            origin_sha=running.origin_sha,
+            sha=running.sha,
+        )
+        result = await workspace.finish_push(
+            task,
+            check=check,
+            repo=repo,
+            shell=shell,
+            service=self._service,
+            records=self._records,
+            title=running.title or None,
+            body=running.body or None,
+            ran=ran,
+        )
+        await self._end(
+            running,
+            state=GateState.PASSED,
+            exit_code=ran.exit_code,
+            output=ran.output,
+            pull=result.pull or "",
+        )
+
     async def _end(
         self,
         job: GateJob,
@@ -513,20 +581,31 @@ class GateJobs:
         current = await self._jobs.job(job.id)
         if current is not None and current.state not in (GateState.WAITING, GateState.RUNNING):
             return current
-        ended = job.model_copy(
-            update={
-                "state": state,
-                "ended_at": self._clock.now(),
-                "why": self._service.mask_secrets(why),
-                "exit_code": exit_code,
-                "output": self._service.mask_secrets(output),
-                "pull": pull,
-            }
-        )
-        await self._jobs.save(ended)
-        await self._emit_ended(ended)
-        self._finished(job.id)
-        return ended
+        for _ in range(5):
+            if current is None:
+                return job
+            ended = current.model_copy(
+                update={
+                    "state": state,
+                    "ended_at": self._clock.now(),
+                    "why": self._service.mask_secrets(why),
+                    "exit_code": exit_code,
+                    "output": self._service.mask_secrets(output),
+                    "pull": pull,
+                }
+            )
+            if await self._records.swap(current, ended):
+                await self._emit_ended(ended)
+                self._finished(job.id)
+                return ended
+            fresh = await self._jobs.job(job.id)
+            if fresh is None:
+                return ended
+            if fresh.state not in (GateState.WAITING, GateState.RUNNING):
+                return fresh
+            current = fresh
+        current = await self._jobs.job(job.id)
+        return current if current is not None else job
 
     async def _emit_started(self, job: GateJob) -> None:
         """Publish `orch.gate.started` (never the output)."""
