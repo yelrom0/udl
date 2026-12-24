@@ -32,7 +32,7 @@ from udl.db.models import (
     StrategySource,
     strategy_order,
 )
-from udl.db.records import Lease, RecordQuery
+from udl.db.records import Lease, Record, RecordQuery
 from udl.errors import DatabaseError, DoesNotExist, DuplicateKey, PluginError
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.databases.memory import MemoryDatabase
@@ -75,6 +75,14 @@ class BrokenDatabase(MemoryDatabase):
     ) -> Lease | None:
         self._fail("write")
         return await super().claim_lease(name, holder, ttl, now=now)
+
+    async def upsert_record[R: Record](self, record: R) -> R:
+        self._fail("write")
+        return await super().upsert_record(record)
+
+    async def update_record(self, record: Record) -> bool:
+        self._fail("write")
+        return await super().update_record(record)
 
 
 @pytest.fixture
@@ -738,6 +746,65 @@ async def test_records_are_written_by_the_write_policy(registry: PluginRegistry)
 
     assert everywhere == [record, record]
     assert (pruned, gone, deleted) == (1, [None, None], True)
+
+
+async def test_update_record_repairs_a_secondary_that_is_missing_the_record(
+    registry: PluginRegistry,
+) -> None:
+    async with make_manager(
+        registry, conn("a", 0), conn("b", 10), write_policy=WritePolicy.ALL
+    ) as db:
+        stored = await db.upsert_record(note("a", count=1))
+        await db.database("b").delete_record(Note, stored.id)
+        assert await db.database("b").get_record(Note, stored.id) is None
+
+        updated = await db.update_record(stored.model_copy(update={"count": 2}))
+
+        on_a = await db.database("a").get_record(Note, stored.id)
+        on_b = await db.database("b").get_record(Note, stored.id)
+        assert updated is True
+        assert on_a is not None
+        assert on_a.count == 2
+        assert on_b == on_a
+
+
+async def test_update_record_writes_nowhere_when_the_lead_does_not_have_it(
+    registry: PluginRegistry,
+) -> None:
+    async with make_manager(
+        registry, conn("a", 0), conn("b", 10), write_policy=WritePolicy.ALL
+    ) as db:
+        stored = note("a", count=1)
+        await db.database("b").upsert_record(stored)
+
+        updated = await db.update_record(stored.model_copy(update={"count": 2}))
+
+        assert updated is False
+        assert await db.database("a").get_record(Note, stored.id) is None
+        on_b = await db.database("b").get_record(Note, stored.id)
+        assert on_b is not None
+        assert on_b.count == 1
+
+
+async def test_update_record_logs_a_failing_secondary_and_still_answers_true(
+    registry: PluginRegistry, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with make_manager(
+        registry, conn("a", 0), conn("b", 10), write_policy=WritePolicy.ALL
+    ) as db:
+        stored = await db.upsert_record(note("a", count=1))
+
+        async def fail(record: Note) -> Note:
+            raise ConnectionError("b is unreachable")
+
+        monkeypatch.setattr(db.database("b"), "upsert_record", fail)
+        updated = await db.update_record(stored.model_copy(update={"count": 2}))
+
+        on_a = await db.database("a").get_record(Note, stored.id)
+        assert updated is True
+        assert on_a is not None
+        assert on_a.count == 2
+        assert "Skipping the 'b' database, which failed" in caplog.text
 
 
 async def test_a_duplicate_key_in_the_primary_is_raised_as_it_is(

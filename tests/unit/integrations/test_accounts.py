@@ -35,7 +35,7 @@ from udl.automations.models import RunActionRequest, SubscriptionTestRequest
 from udl.automations.subscriptions import Subscription
 from udl.core.models import SetPluginSettingsRequest
 from udl.core.service import UDLService
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import (
     ConfigError,
     DatabaseError,
@@ -46,7 +46,7 @@ from udl.errors import (
     UDLError,
 )
 from udl.integrations.accounts import AccountRef
-from udl.integrations.models import ConnectAccountRequest
+from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.plugins.actions.base import Action
 from udl.plugins.integrations.base import (
     Account,
@@ -857,6 +857,197 @@ async def test_removing_an_account_forgets_its_credentials(
 # ---------------------------------------------------------------------------------------------
 # Integrations
 # ---------------------------------------------------------------------------------------------
+
+
+async def test_a_request_reading_credentials_during_disconnect_sees_it_gone(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = await connected(
+        service, method=ConnectMethod.TOKENS, credentials=FakeTokens(api_key=SecretStr("key-1234"))
+    )
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = service.secrets.delete_prefix
+
+    async def slow_delete(ref: SecretRef) -> None:
+        entered.set()
+        await release.wait()
+        await original(ref)
+
+    monkeypatch.setattr(service.secrets, "delete_prefix", slow_delete)
+    disconnecting = asyncio.create_task(service.accounts.disconnect(account.ref))
+    await entered.wait()
+    handle = await service.accounts.handle(account)
+    reading = asyncio.create_task(handle.credentials())
+    await asyncio.sleep(0)
+    release.set()
+
+    with pytest.raises(ReauthRequired, match="is no longer connected"):
+        await reading
+    assert (await disconnecting).deleted
+    assert await service.accounts.find("fake", "work") is None
+    assert await needs_reauth_events(service) == []
+
+
+async def test_a_token_refresh_that_ends_after_the_disconnect_leaves_nothing_behind(
+    service: UDLService, fakes: Fakes, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = await connected(
+        service, credentials=issued(fakes.server, clock, expires_in=timedelta(0))
+    )
+    handle = await service.accounts.handle(account)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = service.secrets.set
+
+    async def slow_set(ref: SecretRef, value: SecretStr) -> None:
+        entered.set()
+        await release.wait()
+        await original(ref, value)
+
+    monkeypatch.setattr(service.secrets, "set", slow_set)
+    refreshing = asyncio.create_task(handle.credentials())
+    await entered.wait()
+    disconnecting = asyncio.create_task(service.accounts.disconnect(account.ref))
+    await asyncio.sleep(0)
+    release.set()
+    await refreshing
+    assert (await disconnecting).deleted
+    assert await service.accounts.find("fake", "work") is None
+    assert account.secret_ref is not None
+    assert await service.secrets.get(account.secret_ref) is None
+    assert await needs_reauth_events(service) == []
+
+
+async def test_a_connection_that_expires_while_it_is_disconnected_does_not_bring_it_back(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = await connected(
+        service,
+        method=ConnectMethod.OAUTH,
+        status=AccountStatus.PENDING,
+        connected_at=None,
+        pending_until=clock.now() - timedelta(seconds=1),
+    )
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = service.db.list_records
+
+    async def slow_list[K: Record](kind: type[K], query: RecordQuery) -> list[K]:
+        found = await original(kind, query)
+        if kind is Account and not entered.is_set():
+            entered.set()
+            await release.wait()
+        return found
+
+    monkeypatch.setattr(service.db, "list_records", slow_list)
+    expiring = asyncio.create_task(service.accounts.find("fake", "work"))
+    await entered.wait()
+    assert (await service.accounts.disconnect(account.ref)).deleted
+    release.set()
+    await expiring
+
+    assert await service.accounts.find("fake", "work") is None
+    assert await needs_reauth_events(service) == []
+
+
+async def test_set_account_at_the_same_moment_as_disconnect_does_not_bring_it_back(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await connected(
+        service, method=ConnectMethod.TOKENS, credentials=FakeTokens(api_key=SecretStr("key-1234"))
+    )
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = service.accounts.get
+    calls = 0
+
+    async def slow_get(ref: str) -> Account:
+        nonlocal calls
+        calls += 1
+        found = await original(ref)
+        if calls == 1:
+            entered.set()
+            await release.wait()
+        return found
+
+    monkeypatch.setattr(service.accounts, "get", slow_get)
+    changing = asyncio.create_task(
+        service.accounts.change(SetAccountRequest(account="fake:work", enabled=False))
+    )
+    await entered.wait()
+    assert (await service.accounts.disconnect("fake:work")).deleted
+    release.set()
+
+    with pytest.raises(DoesNotExist):
+        await changing
+    assert await service.accounts.find("fake", "work") is None
+
+
+async def test_disconnecting_twice_at_once_deletes_it_once(service: UDLService) -> None:
+    await connected(
+        service, method=ConnectMethod.TOKENS, credentials=FakeTokens(api_key=SecretStr("key-1234"))
+    )
+
+    results = await asyncio.gather(
+        service.accounts.disconnect("fake:work"), service.accounts.disconnect("fake:work")
+    )
+
+    assert sorted(result.deleted for result in results) == [False, True]
+
+
+async def test_keep_credentials_for_a_removed_account_does_not_bring_it_back(
+    service: UDLService,
+) -> None:
+    account = await connected(service, method=ConnectMethod.TOKENS)
+    assert (await service.accounts.disconnect(account.ref)).deleted
+
+    with pytest.raises(DoesNotExist):
+        await service.accounts.keep_credentials(account, FakeTokens(api_key=SecretStr("key-1234")))
+
+    assert await service.accounts.find("fake", "work") is None
+
+
+async def test_saving_and_changing_answer_the_record_as_stored(
+    service: UDLService, clock: FakeClock
+) -> None:
+    account = await connected(service)
+    await clock.advance(timedelta(seconds=2))
+
+    saved = await service.accounts.save(account.model_copy(update={"enabled": False}))
+    in_db = await service.db.get_record(Account, account.id)
+    assert in_db is not None
+    assert saved == in_db
+    assert saved.updated_at == in_db.updated_at
+
+    await clock.advance(timedelta(seconds=2))
+    changed = await service.accounts.change(SetAccountRequest(account=account.ref, enabled=True))
+    again = await service.db.get_record(Account, account.id)
+    assert again is not None
+    assert changed == again
+    assert changed.updated_at == again.updated_at
+
+
+async def test_a_gone_account_is_not_found_listed_or_got(
+    service: UDLService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = await connected(
+        service,
+        method=ConnectMethod.OAUTH,
+        status=AccountStatus.PENDING,
+        connected_at=None,
+        pending_until=clock.now() - timedelta(seconds=1),
+    )
+    await service.db.delete_record(Account, account.id)  # (as another udl removes it)
+    original = service.db.list_records
+
+    async def stale_list(kind: type[Record], query: RecordQuery) -> list[Record]:
+        if kind is Account:
+            return [account]  # (the list read before the other udl removed it)
+        return await original(kind, query)
+
+    monkeypatch.setattr(service.db, "list_records", stale_list)
+
+    assert await service.accounts.find("fake", "work") is None
+    with pytest.raises(DoesNotExist, match="No fake account called 'work'"):
+        await service.accounts.get("fake:work")
+    assert await service.accounts.list() == []
 
 
 async def test_an_integration_is_made_once_per_service_from_its_settings(
