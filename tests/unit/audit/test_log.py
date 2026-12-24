@@ -251,3 +251,26 @@ async def test_move_log_refuses_a_target_with_other_entries(plugin: str, tmp_pat
 
         with pytest.raises(Conflict):
             await move_log(source, target, "hub")
+
+
+async def test_move_log_moves_contents_and_checkpoints_too(plugin: str, tmp_path: Path) -> None:
+    from udl.audit.chain import AuditCheckpoint
+    from udl.audit.contents import load_content, store_content
+    from udl.audit.models import AuditContent
+
+    source = await a_manager(plugin, tmp_path / "source")
+    target = await a_manager(plugin, tmp_path / "target")
+    async with source, target:
+        log = AuditLog(source, "hub")
+        entry = await log.append(an_entry(action="connect_account"))
+        stored = await store_content(source, "hub", {"note": "asked"})
+        checkpoint = await source.upsert_record(
+            AuditCheckpoint(log="hub", seq=entry.seq, hash=entry.hash, at=T0, signature="sig")
+        )
+        assert await move_log(source, target, "hub") == 1
+        assert await load_content(target, "hub", stored.digest) == {"note": "asked"}
+        assert [
+            one.id
+            for one in await target.list_records(AuditCheckpoint, RecordQuery(where={"log": "hub"}))
+        ] == [checkpoint.id]
+        assert len(await target.list_records(AuditContent, RecordQuery(where={"log": "hub"}))) == 1
