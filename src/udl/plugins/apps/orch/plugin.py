@@ -1057,24 +1057,6 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(read_only=True, open_world=True),
             ),
             cls.operation(
-                "gates",
-                title="Gate jobs",
-                hints=OperationHints(read_only=True),
-                cli=CLISpec(path=("orch", "gates", "list")),
-            ),
-            cls.operation(
-                "get_gate",
-                title="One gate job",
-                hints=OperationHints(read_only=True),
-                cli=CLISpec(path=("orch", "gates", "show"), arguments=("job",)),
-            ),
-            cls.operation(
-                "stop_gate",
-                title="Stop a gate job",
-                hints=OperationHints(destructive=True, permission="orch.write"),
-                cli=CLISpec(path=("orch", "gates", "stop"), arguments=("job",)),
-            ),
-            cls.operation(
                 "get_queue",
                 title="An agent's queue",
                 hints=OperationHints(read_only=True),
@@ -1134,6 +1116,24 @@ class Orch(AppPlugin[OrchSettings]):
                 "ready",
                 title="Mark a task's pull ready",
                 hints=OperationHints(open_world=True),
+            ),
+            cls.operation(
+                "gates",
+                title="Gate jobs",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "gates", "list")),
+            ),
+            cls.operation(
+                "get_gate",
+                title="One gate job",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "gates", "show"), arguments=("job",)),
+            ),
+            cls.operation(
+                "stop_gate",
+                title="Stop a gate job",
+                hints=OperationHints(destructive=True, permission="orch.write"),
+                cli=CLISpec(path=("orch", "gates", "stop"), arguments=("job",)),
             ),
             cls.operation(
                 "merge_list",
