@@ -424,7 +424,15 @@ describe("a plugin's generated page", () => {
 				],
 			}),
 		);
-		fake.handle("orch_set_project", () => ({ ok: true }));
+		fake.handle("orch_set_project", () => ({
+			name: "udl",
+			title: "udl",
+			description: "",
+			merge: "human" as const,
+			rules: "",
+			auto_merge: false,
+			stack: true,
+		}));
 
 		fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "udl" } });
 		fireEvent.click(screen.getByLabelText("Stack tasks"));
