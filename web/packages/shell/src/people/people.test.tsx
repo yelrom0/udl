@@ -1698,7 +1698,7 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		const remove = await screen.findByRole("button", { name: "Remove passkey" });
+		const remove = await screen.findByRole("button", { name: "Remove passkey Laptop" });
 		expect((remove as HTMLButtonElement).disabled).toBe(true);
 		expect(screen.getByText(/only way in/)).toBeTruthy();
 		expect(screen.getByText(/Add another passkey first/)).toBeTruthy();
@@ -1734,7 +1734,7 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey Laptop" }));
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).toContain('Remove the passkey "Laptop"');
 		fireEvent.click(within(dialog).getByRole("button", { name: "Remove passkey" }));
@@ -1817,7 +1817,7 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		const rename = await screen.findByRole("button", { name: "Rename" });
+		const rename = await screen.findByRole("button", { name: "Rename Passkey" });
 		expect(screen.getByText(/kept in udl only/)).toBeTruthy();
 		fireEvent.click(rename);
 		const field = screen.getByLabelText("New name for Passkey");
@@ -1830,16 +1830,16 @@ describe("the account page", () => {
 		expect(await screen.findByText("Passkey renamed.")).toBeTruthy();
 		expect(await screen.findByText("1Password")).toBeTruthy();
 		await waitFor(() => {
-			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename" }));
+			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename 1Password" }));
 		});
-		fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+		fireEvent.click(screen.getByRole("button", { name: "Rename 1Password" }));
 		const again = screen.getByLabelText("New name for 1Password");
 		fireEvent.change(again, { target: { value: "Nope" } });
 		fireEvent.keyDown(again, { key: "Escape" });
 		expect(screen.queryByLabelText("New name for 1Password")).toBeNull();
 		expect(screen.getByText("1Password")).toBeTruthy();
 		await waitFor(() => {
-			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename" }));
+			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename 1Password" }));
 		});
 	});
 
@@ -1871,7 +1871,7 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Rename Passkey" }));
 		const field = screen.getByLabelText("New name for Passkey");
 		fireEvent.change(field, { target: { value: "Too long" } });
 		fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -1884,7 +1884,7 @@ describe("the account page", () => {
 		);
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		await waitFor(() => {
-			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename" }));
+			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Passkey" }));
 		});
 	});
 

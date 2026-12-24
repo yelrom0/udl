@@ -279,11 +279,11 @@ test("a passkey account protects its only way in, adds another passkey and remov
 	const passkeys = section(page, "Passkeys");
 	await expect(passkeys.getByText(/only way in/)).toBeVisible();
 	await expect(passkeys.getByText(/Add another passkey first/)).toBeVisible();
-	await expect(passkeys.getByRole("button", { name: "Remove passkey" })).toBeDisabled();
+	await expect(passkeys.getByRole("button", { name: /^Remove passkey / })).toBeDisabled();
 	await expect(section(page, "Password").getByText("This account has no password.")).toBeVisible();
 	await expect(section(page, "Second factor")).toHaveCount(0);
 
-	await passkeys.getByRole("button", { name: "Rename" }).click();
+	await passkeys.getByRole("button", { name: "Rename Passkey" }).click();
 	await passkeys.getByLabel("New name for Passkey").fill("1Password");
 	await passkeys.getByLabel("New name for Passkey").press("Enter");
 	await expect(page.getByText("Passkey renamed.")).toBeVisible();
@@ -295,15 +295,18 @@ test("a passkey account protects its only way in, adds another passkey and remov
 	await passkeys.getByLabel("Passkey name").fill("Phone");
 	await passkeys.getByRole("button", { name: "Add a passkey" }).click();
 	await expect(page.getByText("Passkey added.")).toBeVisible();
-	await expect(passkeys.getByRole("button", { name: "Remove passkey" })).toHaveCount(2);
-	await expect(passkeys.getByRole("button", { name: "Remove passkey" }).first()).toBeEnabled();
+	await expect(passkeys.getByRole("button", { name: /^Remove passkey / })).toHaveCount(2);
+	await expect(passkeys.getByRole("button", { name: /^Remove passkey / }).first()).toBeEnabled();
 
-	await passkeys.getByRole("button", { name: "Remove passkey" }).first().click();
+	await passkeys
+		.getByRole("button", { name: /^Remove passkey / })
+		.first()
+		.click();
 	const dialog = page.getByRole("dialog");
 	await expect(dialog).toContainText("Remove the passkey");
 	await dialog.getByRole("button", { name: "Remove passkey" }).click();
 	await expect(page.getByText("Passkey removed.")).toBeVisible();
-	await expect(passkeys.getByRole("button", { name: "Remove passkey" })).toHaveCount(1);
+	await expect(passkeys.getByRole("button", { name: /^Remove passkey / })).toHaveCount(1);
 });
 
 test("changes the password, ends other sessions, and ends all others after asking", async ({

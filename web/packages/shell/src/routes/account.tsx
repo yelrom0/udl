@@ -426,6 +426,7 @@ function PasskeysSection({
 										type="button"
 										className="btn btn-sm btn-outline"
 										disabled={busy !== null}
+										aria-label={`Rename ${passkey.name}`}
 										onClick={() => setRenaming({ id: passkey.credential_id, value: passkey.name })}
 										ref={(node) => {
 											renameButtons.current[passkey.credential_id] = node;
@@ -437,6 +438,7 @@ function PasskeysSection({
 										type="button"
 										className="btn btn-sm btn-outline"
 										disabled={busy !== null || onlyWayIn}
+										aria-label={`Remove passkey ${passkey.name}`}
 										onClick={() => remove(passkey.credential_id, passkey.name)}
 									>
 										Remove passkey
