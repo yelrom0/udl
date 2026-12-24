@@ -695,15 +695,19 @@ async def audit_call(
     elif isinstance(request, BaseModel):
         recorded = redact(request, max_field=audit.max_field, secrets=secret_values)
     elif isinstance(request, Mapping):
-        recorded = {}
-        for key, value in request.items():
-            name = mask_secrets(clean_text(str(key)), secret_values)
-            if isinstance(value, str):
-                recorded[name] = mask_secrets(clean_text(value), secret_values)
-            elif isinstance(value, float):
-                recorded[name] = str(value)
-            elif isinstance(value, (int, bool)) or value is None:
-                recorded[name] = value
+        try:
+            validated = op.request.model_validate(request)
+        except ValidationError as invalid:
+            names = [str(name) for name in sorted(request.keys())]
+            errors: list[JsonValue] = []
+            for one in invalid.errors():
+                places: list[JsonValue] = []
+                for part in one["loc"]:
+                    places.append(str(part))
+                errors.append({"loc": places, "type": str(one["type"])})
+            recorded = {"fields": names, "errors": errors}
+        else:
+            recorded = redact(validated, max_field=audit.max_field, secrets=secret_values)
     else:
         recorded = {}
     via = _audit_via(who, current_caller.get())

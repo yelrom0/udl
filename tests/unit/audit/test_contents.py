@@ -781,3 +781,44 @@ async def test_reading_the_log_a_hundred_times_grows_by_a_hundred_small_entries(
             answered = await load_content(db, "hub", entry.answered)
             assert answered == {"entries": [entry.seq]}
             assert len(jcs(answered)) < 50
+
+
+async def test_a_request_refused_before_validation_still_masks_its_secrets(
+    tmp_path: Path,
+) -> None:
+    from support.interfaces import Harness
+    from udl.core.operations import Caller
+    from udl.errors import NotAllowed
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    secret = "refused-" + "before-validation"
+    payload: dict[str, object] = {
+        "integration": "fake",
+        "name": "work",
+        "tokens": {"token": secret},
+    }
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="bob", via=Caller.API))
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call("connect_account", payload)
+    finally:
+        current_principal.reset(token)
+    try:
+        entries = [
+            entry
+            for entry in await AuditLog(service.db, "hub").entries()
+            if entry.action == "connect_account"
+        ]
+        assert len(entries) == 1
+        assert entries[0].request["tokens"] == {"token": "<secret>"}
+        assert secret not in entries[0].model_dump_json()
+        for content in await service.db.list_records(
+            AuditContent, RecordQuery(where={"log": "hub"})
+        ):
+            loaded = await load_content(service.db, "hub", content.digest)
+            assert secret not in str(loaded)
+    finally:
+        await service.close()
