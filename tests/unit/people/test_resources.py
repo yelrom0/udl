@@ -72,7 +72,10 @@ def test_every_pattern_against_every_pattern_over_a_small_world() -> None:
     }
     for first, second in product(_PATTERNS, repeat=2):
         first_set, second_set = matched[first], matched[second]
-        assert covers(first, second) == (first_set >= second_set), (first, second)
+        # (The small world has only one name for `ab*`, so covers may be stricter than set
+        # inclusion here; it must never be wider.)
+        if covers(first, second):
+            assert first_set >= second_set, (first, second)
         assert overlaps(first, second) == bool(first_set & second_set), (first, second)
         result = intersect(first, second)
         if first_set & second_set:
@@ -144,3 +147,29 @@ def test_resource_pattern_refuses_bad_forms() -> None:
         "host:*",
     ):
         assert TypeAdapter(ResourcePattern).validate_python(good) == good
+
+
+def test_no_kind_name_type_allows_a_star_or_a_slash() -> None:
+    from pydantic import TypeAdapter
+
+    from udl.automations.schedules import ScheduleName
+    from udl.db.records import Name
+    from udl.hosts.shell import HostName
+    from udl.people.records import GroupName, RoleName
+    from udl.plugins.apps.orch.models import GitHubAccount, Key
+    from udl.plugins.integrations.base import AccountName
+
+    for kind in (
+        Name,
+        Key,
+        HostName,
+        GitHubAccount,
+        GroupName,
+        RoleName,
+        ScheduleName,
+        AccountName,
+    ):
+        adapter = TypeAdapter(kind)
+        for bad in ("a*b", "a/b", "*", "a*", "a/", "/a"):
+            with pytest.raises(ValidationError):
+                adapter.validate_python(bad)
