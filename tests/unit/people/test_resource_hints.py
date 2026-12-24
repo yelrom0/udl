@@ -21,7 +21,7 @@ import pytest
 # Local Imports
 from support.engine import settings
 from support.orch import orch_registry
-from udl.core.operations import Operation, OperationRegistry
+from udl.core.operations import Operation, OperationRegistry, Touches
 from udl.db.records import RecordQuery
 from udl.core.service import UDLService
 from udl.plugins.apps.base import AppRecords
@@ -156,7 +156,12 @@ async def test_every_operation_that_names_a_resource_puts_the_name_in_it(
             else:
                 failures.append(f"{op.name}: no resource rule for {field}")
                 continue
-            resources = (resource,) if isinstance(resource, str) else tuple(resource)
+            if isinstance(resource, Touches):
+                resources = (*resource.on, *resource.beside)
+            elif isinstance(resource, str):
+                resources = (resource,)
+            else:
+                resources = tuple(resource)
             if not any(sentinel in one for one in resources):
                 failures.append(f"{op.name}.{field}: {resources!r} does not name {sentinel!r}")
     assert not failures, "\n".join(failures)

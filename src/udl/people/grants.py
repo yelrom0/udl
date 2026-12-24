@@ -17,7 +17,7 @@ from typing import Final
 
 # Local Imports
 from udl.core.contracts import PermissionService
-from udl.core.operations import OperationRegistry
+from udl.core.operations import OperationRegistry, Touches
 from udl.db.manager import DBManager
 from udl.db.models import utcnow
 from udl.db.records import RecordQuery
@@ -39,7 +39,7 @@ from udl.people.records import (
     Role,
     RoleBinding,
 )
-from udl.people.resources import HUB, covers, intersect, overlaps
+from udl.people.resources import HUB, covers, intersect
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 
@@ -235,6 +235,31 @@ async def statements_for(
     return tuple(statements)
 
 
+def _has_allowed(statements: Sequence[Statement], permission: str, within: str) -> bool:
+    """Whether some allow for `permission` overlaps `within` and no single deny covers that
+    overlap: the one helper for `allowed_anywhere` and `ResourceFilter.may_see`."""
+    for statement in statements:
+        if statement.effect != "allow":
+            continue
+        if not any(
+            matches_permission(pattern, permission, "allow") for pattern in statement.permissions
+        ):
+            continue
+        for pattern in statement.resources:
+            candidate = intersect(pattern, within)
+            if candidate is None:
+                continue
+            covered = any(
+                deny.effect == "deny"
+                and any(matches_permission(one, permission, "deny") for one in deny.permissions)
+                and any(covers(one, candidate) for one in deny.resources)
+                for deny in statements
+            )
+            if not covered:
+                return True
+    return False
+
+
 @dataclass(frozen=True)
 class ResourceFilter:
     """What a list may show: the resources the caller may read for one permission (57.3).
@@ -259,23 +284,7 @@ class ResourceFilter:
             return True
         if self.unrestricted:
             return True
-        for statement in self.statements:
-            if statement.effect != "deny":
-                continue
-            if any(
-                matches_permission(pattern, self.permission, "deny")
-                for pattern in statement.permissions
-            ) and any(covers(pattern, resource) for pattern in statement.resources):
-                return False
-        return any(
-            statement.effect == "allow"
-            and any(
-                matches_permission(pattern, self.permission, "allow")
-                for pattern in statement.permissions
-            )
-            and any(overlaps(pattern, resource) for pattern in statement.resources)
-            for statement in self.statements
-        )
+        return _has_allowed(self.statements, self.permission, resource)
 
 
 async def readable(
@@ -316,33 +325,9 @@ async def readable_for(service: PermissionService, permission: str) -> ResourceF
 
 def allowed_anywhere(statements: Sequence[Statement], permission: str) -> bool:
     """Whether `statements` allow `permission` somewhere in the workspace: on the workspace, a
-    project, or a feature under one (the check before a request is validated, so a stranger
-    learns nothing from it)."""
-    if evaluate(statements, permission, WORKSPACE).allowed:
-        return True
-    for statement in statements:
-        if statement.effect != "allow":
-            continue
-        if not any(
-            matches_permission(pattern, permission, "allow") for pattern in statement.permissions
-        ):
-            continue
-        for pattern in statement.resources:
-            if pattern == HUB:
-                continue
-            if pattern in (EVERY, WORKSPACE):
-                continue
-            if not (pattern.startswith("project:") or pattern.startswith("feature:")):
-                continue
-            touched = any(
-                deny.effect == "deny"
-                and any(matches_permission(one, permission, "deny") for one in deny.permissions)
-                and any(overlaps(one, pattern) for one in deny.resources)
-                for deny in statements
-            )
-            if not touched:
-                return True
-    return False
+    project, a feature, a host or an agent (the check before a request is validated, so a
+    stranger learns nothing from it)."""
+    return _has_allowed(statements, permission, WORKSPACE)
 
 
 def needs_permission_check(who: Principal | None) -> bool:
@@ -416,10 +401,11 @@ async def require_local_run(service: PermissionService) -> None:
 
 
 async def require_permission(
-    service: PermissionService, permission: str, resource: str | Sequence[str]
+    service: PermissionService, permission: str, resource: str | Sequence[str] | Touches
 ) -> None:
-    """Refuse the current caller unless `statements_for` allows `permission` on every resource
-    named (one resource, or several that must all be allowed)."""
+    """Refuse the current caller unless `statements_for` allows `permission` on every `on`
+    resource named (one resource, or several that must all be allowed) and no `beside` resource
+    is denied."""
     who = current_principal.get()
     if who is None or not needs_permission_check(who):
         return
@@ -430,8 +416,22 @@ async def require_permission(
         db=service.db,
         registry=service.registry,
     )
-    resources = (resource,) if isinstance(resource, str) else tuple(resource)
-    if not resources or not all(evaluate(statements, permission, one).allowed for one in resources):
+    if isinstance(resource, Touches):
+        on, beside = resource.on, resource.beside
+    elif isinstance(resource, str):
+        on, beside = (resource,), ()
+    else:
+        on, beside = tuple(resource), ()
+
+    def denied(one: str) -> bool:
+        decision = evaluate(statements, permission, one)
+        return not decision.allowed and decision.by is not None and decision.by.effect == "deny"
+
+    if (
+        not on
+        or not all(evaluate(statements, permission, one).allowed for one in on)
+        or any(denied(one) for one in beside)
+    ):
         raise NotAllowed(
             f"{permission} is needed here",
             hint="Ask a workspace owner or admin for access.",

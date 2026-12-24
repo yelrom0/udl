@@ -140,7 +140,9 @@ async def test_the_session_stream_resource_uses_the_sessions_project(
         )
     )
     request: Any = SimpleNamespace(path_params={"session": str(session.id)})
-    assert await session_stream_resource(request, service) == "project:udl"
+    chosen = await session_stream_resource(request, service)
+    assert chosen.on == ("project:udl",)
+    assert chosen.beside == ("agent:boss",)
 
     unknown: Any = SimpleNamespace(path_params={"session": "00000000-0000-0000-0000-000000000000"})
     with pytest.raises(DoesNotExist, match=r"There is no session"):

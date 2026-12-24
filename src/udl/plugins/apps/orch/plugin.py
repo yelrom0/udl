@@ -34,7 +34,7 @@ from udl.automations.events import EventType
 from udl.clock import Clock
 from udl.core.contracts import PermissionService
 from udl.core.models import Deleted
-from udl.core.operations import CLISpec, Operation, OperationHints, UISpec
+from udl.core.operations import CLISpec, Operation, OperationHints, Touches, UISpec
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import Name, Record, RecordQuery
@@ -695,22 +695,22 @@ def _task_resource_of(task: stored.Task) -> str:
     return f"feature:{task.project}/{task.feature}/{task.key}"
 
 
-def _task_resource_from(project: str, key: str | None) -> str:
-    """A task's resource from its project and key alone (the feature is the key's prefix)."""
-    if not key:
-        return f"project:{project}"
-    feature = key.split(".", 1)[0] if "." in key else project
-    return f"feature:{project}/{feature}/{key}"
-
-
 def _feature_resource_of(project: str, key: str) -> str:
     return f"feature:{project}/{key}"
 
 
-def _link_resource(link: stored.Link) -> str:
+def _task_resource_or_project(
+    project: str, key: str | None, resources: dict[tuple[str, str], str]
+) -> str:
+    if key and (project, key) in resources:
+        return resources[(project, key)]
+    return f"project:{project}"
+
+
+def _link_resource(link: stored.Link, resources: dict[tuple[str, str], str]) -> str:
     """What a link hangs on: its task's, feature's or else its project's resource."""
     if link.owner_kind == OwnerKind.TASK:
-        return _task_resource_from(link.project, link.owner)
+        return _task_resource_or_project(link.project, link.owner, resources)
     if link.owner_kind == OwnerKind.FEATURE:
         return _feature_resource_of(link.project, link.owner)
     return f"project:{link.project}"
@@ -759,14 +759,12 @@ async def _feature_resource(service: PermissionService, request: BaseModel) -> s
     )
 
 
-async def _set_task_resource(
-    service: PermissionService, request: BaseModel
-) -> str | tuple[str, ...]:
-    """A task being set: its old resource and, when it moves, its new feature's (both must be
+async def _set_task_resource(service: PermissionService, request: BaseModel) -> Touches:
+    """A task being set: its old resource and, when it moves, its new feature's (all must be
     allowed); a new task's feature or project when it has no feature yet."""
     name = await _resolve_project(service, getattr(request, "project", None))
     if not name:
-        return WORKSPACE
+        return Touches(on=(WORKSPACE,))
     key = getattr(request, "key", None)
     feature = getattr(request, "feature", None)
     existing = await _task_lookup(service, name, key) if isinstance(key, str) and key else None
@@ -783,7 +781,7 @@ async def _set_task_resource(
             resources.append(f"feature:{name}/{feature}")
     if not resources:
         resources.append(f"project:{name}")
-    return resources[0] if len(resources) == 1 else tuple(resources)
+    return Touches(on=tuple(resources))
 
 
 async def _question_resource_for(service: PermissionService, project: object, key: object) -> str:
@@ -865,9 +863,7 @@ async def _owner_resource(service: PermissionService, request: BaseModel) -> str
     return f"project:{project}"
 
 
-async def _promote_resource(
-    service: PermissionService, request: BaseModel
-) -> str | tuple[str, ...]:
+async def _promote_resource(service: PermissionService, request: BaseModel) -> Touches:
     """Every task a promotion names; the project when it names none."""
     project = getattr(request, "project", None)
     resources: list[str] = []
@@ -878,14 +874,12 @@ async def _promote_resource(
             if resource not in resources:
                 resources.append(resource)
     if not resources:
-        return await _project_resource(service, request)
-    return resources[0] if len(resources) == 1 else tuple(resources)
+        return Touches(on=(await _project_resource(service, request),))
+    return Touches(on=tuple(resources))
 
 
-async def _reorder_queue_resource(
-    service: PermissionService, request: BaseModel
-) -> str | tuple[str, ...]:
-    """Every task an agent's queue names, and the agent."""
+async def _reorder_queue_resource(service: PermissionService, request: BaseModel) -> Touches:
+    """Every task an agent's queue names (on), and the agent (beside)."""
     project = getattr(request, "project", None)
     resources: list[str] = []
     keys: list[str] = getattr(request, "keys", [])
@@ -894,14 +888,13 @@ async def _reorder_queue_resource(
             resource = await _task_resource_for(service, project, key)
             if resource not in resources:
                 resources.append(resource)
+    if not resources:
+        resources.append(await _project_resource(service, request))
+    beside: list[str] = []
     agent = getattr(request, "agent", None)
     if isinstance(agent, str) and agent and not agent.startswith("user:"):
-        agent_resource = f"agent:{agent}"
-        if agent_resource not in resources:
-            resources.append(agent_resource)
-    if not resources:
-        return await _project_resource(service, request)
-    return resources[0] if len(resources) == 1 else tuple(resources)
+        beside.append(f"agent:{agent}")
+    return Touches(on=tuple(resources), beside=tuple(beside))
 
 
 def _agent_name_resource(request: BaseModel, field: str = "name") -> str:
@@ -926,48 +919,44 @@ async def _host_field_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
-async def _set_agent_rule(service: PermissionService, request: BaseModel) -> str | tuple[str, ...]:
+async def _set_agent_rule(service: PermissionService, request: BaseModel) -> Touches:
     return _set_agent_resource(request)
 
 
-async def _project_and_agent_resource(
-    service: PermissionService, request: BaseModel
-) -> str | tuple[str, ...]:
-    resources: list[str] = [await _project_resource(service, request)]
+async def _project_and_agent_resource(service: PermissionService, request: BaseModel) -> Touches:
+    on = (await _project_resource(service, request),)
+    beside: list[str] = []
     agent = getattr(request, "agent", None)
     if isinstance(agent, str) and agent and not agent.startswith("user:"):
-        resources.append(f"agent:{agent}")
-    return resources[0] if len(resources) == 1 else tuple(resources)
+        beside.append(f"agent:{agent}")
+    return Touches(on=on, beside=tuple(beside))
 
 
-async def _project_and_account_resource(
-    service: PermissionService, request: BaseModel
-) -> str | tuple[str, ...]:
-    resources: list[str] = [await _project_resource(service, request)]
+async def _project_and_account_resource(service: PermissionService, request: BaseModel) -> Touches:
+    on = (await _project_resource(service, request),)
+    beside: list[str] = []
     account = getattr(request, "account", None)
     if isinstance(account, str) and account:
-        resources.append(f"account:{account}")
-    return resources[0] if len(resources) == 1 else tuple(resources)
+        beside.append(f"account:{account}")
+    return Touches(on=on, beside=tuple(beside))
 
 
-async def _task_and_agent_resource(
-    service: PermissionService, request: BaseModel
-) -> str | tuple[str, ...]:
-    resources: list[str] = [await _key_task_resource(service, request)]
+async def _task_and_agent_resource(service: PermissionService, request: BaseModel) -> Touches:
+    on = (await _key_task_resource(service, request),)
+    beside: list[str] = []
     agent = getattr(request, "agent", None)
     if isinstance(agent, str) and agent and not agent.startswith("user:"):
-        resources.append(f"agent:{agent}")
-    return resources[0] if len(resources) == 1 else tuple(resources)
+        beside.append(f"agent:{agent}")
+    return Touches(on=on, beside=tuple(beside))
 
 
-def _set_agent_resource(request: BaseModel) -> str | tuple[str, ...]:
-    resources: list[str] = [_agent_name_resource(request, "name")]
+def _set_agent_resource(request: BaseModel) -> Touches:
+    on = (_agent_name_resource(request, "name"),)
+    beside: list[str] = []
     host = getattr(request, "host", None)
     if isinstance(host, str) and host:
-        resources.append(f"host:{host}")
-    if len(resources) == 1:
-        return resources[0]
-    return tuple(resources)
+        beside.append(f"host:{host}")
+    return Touches(on=on, beside=tuple(beside))
 
 
 async def _login_host_resource(service: PermissionService, request: BaseModel) -> str:
@@ -983,23 +972,17 @@ async def _login_host_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
-async def _session_resource(
-    service: PermissionService, request: BaseModel
-) -> str | tuple[str, ...]:
-    """A session's own agent and project (both must be allowed), or the workspace when it has
-    none (or is missing)."""
+async def _session_resource(service: PermissionService, request: BaseModel) -> Touches:
+    """A session's project (on) and its agent (beside); the workspace when it has no project
+    (or is missing)."""
     session_id = getattr(request, "session", None)
     if isinstance(session_id, UUID):
         session = await AppRecords(service.db).get(stored.AgentSession, session_id)
         if session is not None:
-            resources: list[str] = []
-            if session.agent:
-                resources.append(f"agent:{session.agent}")
-            if session.project:
-                resources.append(f"project:{session.project}")
-            if resources:
-                return resources[0] if len(resources) == 1 else tuple(resources)
-    return WORKSPACE
+            on = (f"project:{session.project}",) if session.project else (WORKSPACE,)
+            beside = (f"agent:{session.agent}",) if session.agent else ()
+            return Touches(on=on, beside=beside)
+    return Touches(on=(WORKSPACE,))
 
 
 async def _list_tasks_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1035,7 +1018,9 @@ async def _workspace_resource(service: PermissionService, request: BaseModel) ->
     return WORKSPACE
 
 
-type ResourceRule = Callable[[PermissionService, BaseModel], Awaitable[str | tuple[str, ...]]]
+type ResourceRule = Callable[
+    [PermissionService, BaseModel], Awaitable[str | tuple[str, ...] | Touches]
+]
 
 _PROJECT_OPERATIONS: Final = (
     "reorder_queue",
@@ -2662,6 +2647,19 @@ class Orch(AppPlugin[OrchSettings]):
             return ResourceFilter((), permission, unrestricted=True)
         return await readable_for(service, permission)
 
+    async def _task_resources(self, wanted: dict[str, set[str]]) -> dict[tuple[str, str], str]:
+        """The resources of the tasks in `wanted` (project -> keys), looked up per project in
+        one query each; a task missing from the result falls back to its project."""
+        found: dict[tuple[str, str], str] = {}
+        for project, keys in wanted.items():
+            if not keys:
+                continue
+            tasks = await self.records.list(stored.Task, RecordQuery(where={"project": project}))
+            for task in tasks:
+                if task.key in keys:
+                    found[(project, task.key)] = _task_resource_of(task)
+        return found
+
     async def _project_for_read(self, project: str | None, read: ResourceFilter) -> str:
         """The project a list is of, or DoesNotExist when the caller may not read it."""
         if project is None:
@@ -3171,11 +3169,14 @@ class Orch(AppPlugin[OrchSettings]):
         """What hangs on a URL (the other way round from a task's own links): the tasks a PR
         belongs to, however the URL is written."""
         read = await self._read_filter()
-        found = [
-            one
-            for one in await LinkRecords(self.records).by_url(request.url)
-            if read.allows(_link_resource(one))
-        ]
+        all_links = await LinkRecords(self.records).by_url(request.url)
+        resources = await self._task_resources(
+            {
+                one.project: {link.owner for link in all_links if link.owner_kind == OwnerKind.TASK}
+                for one in all_links
+            }
+        )
+        found = [one for one in all_links if read.allows(_link_resource(one, resources))]
         return Links(url=canonical(request.url), links=[as_shape(Link, one) for one in found])
 
     async def import_plan(self, request: ImportPlanRequest) -> ImportReport:
@@ -3625,15 +3626,22 @@ class Orch(AppPlugin[OrchSettings]):
         """What is to be done, in the order it is due: now, then after, then later."""
         read = await self._read_filter()
         project = await self._project_for_read(request.project, read)
+        all_actions = await acted.ActionRecords(self.records).actions(
+            project,
+            state=request.state if request.state is not None else ActionState.OPEN,
+            when=request.when,
+            assignee=request.assignee,
+        )
+        wanted: dict[str, set[str]] = {project: set()}
+        for one in all_actions:
+            key = one.task or one.after
+            if key:
+                wanted[project].add(key)
+        resources = await self._task_resources(wanted)
         found = [
             one
-            for one in await acted.ActionRecords(self.records).actions(
-                project,
-                state=request.state if request.state is not None else ActionState.OPEN,
-                when=request.when,
-                assignee=request.assignee,
-            )
-            if read.allows(_task_resource_from(one.project, one.task or one.after))
+            for one in all_actions
+            if read.allows(_task_resource_or_project(one.project, one.task or one.after, resources))
         ]
         return Actions(project=project, actions=[_action(one) for one in found])
 
@@ -3809,12 +3817,16 @@ class Orch(AppPlugin[OrchSettings]):
         task they were asked in. It reads: nothing changes."""
         read = await self._read_filter()
         project = await self._project_for_read(request.project, read)
+        all_questions = await stored.QuestionRecords(self.records).questions(
+            project, state=request.state, to=request.to, task=request.task
+        )
+        resources = await self._task_resources(
+            {project: {one.task for one in all_questions if one.task}}
+        )
         found = [
             one
-            for one in await stored.QuestionRecords(self.records).questions(
-                project, state=request.state, to=request.to, task=request.task
-            )
-            if read.allows(_task_resource_from(one.project, one.task))
+            for one in all_questions
+            if read.allows(_task_resource_or_project(one.project, one.task, resources))
         ]
         return Questions(project=project, questions=[_question(one) for one in found])
 
@@ -4071,13 +4083,18 @@ class Orch(AppPlugin[OrchSettings]):
         open_questions = await stored.QuestionRecords(self.records).questions(
             project, state=QuestionState.OPEN, to="humans"
         )
+        inbox_resources = await self._task_resources(
+            {project: {one.task for one in open_questions if one.task}}
+        )
         questions = [
             _question(one)
             for one in sorted(
                 [
                     one
                     for one in open_questions
-                    if read.allows(_task_resource_from(one.project, one.task))
+                    if read.allows(
+                        _task_resource_or_project(one.project, one.task, inbox_resources)
+                    )
                 ],
                 key=lambda one: (not one.blocking, -one.created_at.timestamp()),
             )

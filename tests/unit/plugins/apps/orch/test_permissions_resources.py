@@ -15,9 +15,9 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
-from udl.core.operations import Operation
+from udl.core.operations import Operation, Touches
 from udl.core.service import UDLService
-from udl.people.permissions import project_statements, required_permission
+from udl.people.permissions import BUILT_IN_ROLES, project_statements, required_permission
 from udl.people.policy import ANYWHERE, WORKSPACE, Statement, evaluate
 from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch.plugin import (
@@ -28,13 +28,24 @@ from udl.plugins.apps.orch.plugin import (
 from udl.plugins.runners.base import SessionRef
 
 
-async def resource_of(
-    op: Operation, service: UDLService, request: BaseModel
-) -> str | tuple[str, ...]:
+async def touches_of(op: Operation, service: UDLService, request: BaseModel) -> Touches:
     rule = op.hints.resource_async
     assert rule is not None, op.name
     found = await rule(service, request)
-    return found if isinstance(found, str) else tuple(found)
+    if isinstance(found, Touches):
+        return found
+    if isinstance(found, str):
+        return Touches(on=(found,))
+    return Touches(on=tuple(found))
+
+
+async def resource_of(
+    op: Operation, service: UDLService, request: BaseModel
+) -> str | tuple[str, ...]:
+    found = await touches_of(op, service, request)
+    if len(found.on) == 1 and not found.beside:
+        return found.on[0]
+    return (*found.on, *found.beside)
 
 
 async def resources_of(op: Operation, service: UDLService, request: BaseModel) -> tuple[str, ...]:
@@ -94,10 +105,9 @@ async def test_named_projects_and_sessions_resolve_before_the_check(
     assert await resource_of(by_name["delete_project"], service, delete_project) == "project:other"
     assert await resource_of(by_name["set_project"], service, set_existing) == "project:udl"
     assert await resource_of(by_name["set_project"], service, set_new) == WORKSPACE
-    assert await resource_of(by_name["get_session"], service, get_session) == (
-        "agent:fake-a",
-        "project:other",
-    )
+    session_touches = await touches_of(by_name["get_session"], service, get_session)
+    assert session_touches.on == ("project:other",)
+    assert session_touches.beside == ("agent:fake-a",)
     assert await resource_of(by_name["get_session"], service, get_missing) == WORKSPACE
 
 
@@ -182,8 +192,66 @@ async def test_promote_and_reorder_name_every_task(service: UDLService) -> None:
     reorder = by_name["reorder_queue"].request.model_construct(
         project="udl", agent="deepseek-a", keys=["26.1", "26.2"]
     )
-    assert await resources_of(by_name["reorder_queue"], service, reorder) == (
-        "feature:udl/26/26.1",
-        "feature:udl/26/26.2",
-        "agent:deepseek-a",
+    reorder_touches = await touches_of(by_name["reorder_queue"], service, reorder)
+    assert reorder_touches.on == ("feature:udl/26/26.1", "feature:udl/26/26.2")
+    assert reorder_touches.beside == ("agent:deepseek-a",)
+
+
+async def test_project_roles_keep_the_operations_they_may_do_on_their_project(
+    service: UDLService,
+) -> None:
+    """57.3: an `on` resource must be allowed and a `beside` one only not denied, so a project
+    role keeps what it could do before (the old check required the agent, account and host too)."""
+    by_name = {op.name: op for op in Orch.operations()}
+    roles = {
+        "owner": BUILT_IN_ROLES["owner"],
+        "admin": BUILT_IN_ROLES["admin"],
+        "member": BUILT_IN_ROLES["member"],
+        "guest": BUILT_IN_ROLES["guest"],
+        "maintainer": project_statements("maintainer", "udl"),
+        "contributor": project_statements("contributor", "udl"),
+        "viewer": project_statements("viewer", "udl"),
+    }
+    for role, statements in roles.items():
+        for name, op in by_name.items():
+            request = op.request.model_construct(
+                project="udl", agent="bot", account="github:x", host="local"
+            )
+            touches = await touches_of(op, service, request)
+            permission = required_permission(service.operations.get(f"orch_{name}"))
+            old_allowed = all(
+                evaluate(statements, permission, one).allowed
+                for one in (*touches.on, *touches.beside)
+            )
+            if old_allowed:
+                assert all(evaluate(statements, permission, one).allowed for one in touches.on), (
+                    role,
+                    name,
+                )
+                for one in touches.beside:
+                    decision = evaluate(statements, permission, one)
+                    assert decision.allowed or decision.by is None or decision.by.effect != "deny"
+
+    maintainer = roles["maintainer"]
+    from udl.plugins.apps.base import AppRecords
+
+    session = await AppRecords(service.db).save(
+        stored.AgentSession(
+            agent="bot",
+            project="udl",
+            task="probe-key",
+            ref=SessionRef(runner="fake", id="s1", cwd="/", host="local"),
+        )
     )
+    for name in ("assign", "get_session", "stop_session", "get_queue", "my_task", "suggest"):
+        op = by_name[name]
+        request = op.request.model_construct(
+            project="udl", key="probe-key", task="probe-key", agent="bot", session=session.id
+        )
+        touches = await touches_of(op, service, request)
+        assert touches.on, name
+        permission = required_permission(service.operations.get(f"orch_{name}"))
+        assert all(evaluate(maintainer, permission, one).allowed for one in touches.on), name
+        for one in touches.beside:
+            decision = evaluate(maintainer, permission, one)
+            assert decision.allowed or decision.by is None or decision.by.effect != "deny"

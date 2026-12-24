@@ -330,6 +330,21 @@ def host_resource(request: BaseModel) -> str:
     return f"host:{name}" if isinstance(name, str) and name else "workspace"
 
 
+@dataclass(frozen=True)
+class Touches:
+    """The resources a request touches, for the permission check.
+
+    `on`: every one must be allowed. `beside`: every one must only not be denied (a project role
+    on a project does not have to cover the agent a session belongs to)."""
+
+    on: tuple[str, ...] = ()
+    beside: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "on", tuple(self.on))
+        object.__setattr__(self, "beside", tuple(self.beside))
+
+
 class OperationHints(BaseModel):
     """What an operation does to the world, for an agent (its MCP tool's annotations) and its
     user to decide when to call it, and for udl to keep it from where it does not belong."""
@@ -360,12 +375,14 @@ class OperationHints(BaseModel):
     permission: str | None = None
     """The permission it needs, when the area's own (`<area>.read`, `.write` or `.admin`) is not
     the right one (e.g. `sessions.read` for reading a transcript)."""
-    resource: Callable[[BaseModel], str | Sequence[str]] | None = Field(default=None, exclude=True)
+    resource: Callable[[BaseModel], str | Sequence[str] | Touches] | None = Field(
+        default=None, exclude=True
+    )
     """What a request touches, for the permission check: one resource (`project:<name>`,
-    `feature:<project>/<feature>/<task>`, `workspace`, ...) or several, all of which must be
-    allowed; None means `workspace`."""
+    `feature:<project>/<feature>/<task>`, `workspace`, ...), several (all must be allowed), or a
+    `Touches`; None means `workspace`."""
     resource_async: (
-        Callable[[PermissionService, BaseModel], Awaitable[str | Sequence[str]]] | None
+        Callable[[PermissionService, BaseModel], Awaitable[str | Sequence[str] | Touches]] | None
     ) = Field(default=None, exclude=True)
     """What a request touches when finding it needs the service (e.g. a session's project and
     agent, a task's feature, a question's task)."""

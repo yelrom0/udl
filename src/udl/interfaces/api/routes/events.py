@@ -28,6 +28,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from udl.automations.bus import BusNotice, NoticeKind
 from udl.automations.models import EventInfo, RunInfo
 from udl.core.contracts import PermissionService
+from udl.core.operations import Touches
 from udl.errors import DoesNotExist
 from udl.interfaces.api.deps import ServiceDep
 from udl.interfaces.streams import guarded_stream, stream_permission
@@ -53,11 +54,9 @@ def _uuid_path(request: Request, name: str) -> UUID:
         ) from None
 
 
-async def session_stream_resource(
-    request: Request, service: PermissionService
-) -> str | tuple[str, ...]:
-    """The agent and project of the session a stream names (both must be allowed), or the
-    workspace when it has none."""
+async def session_stream_resource(request: Request, service: PermissionService) -> str | Touches:
+    """The project of the session a stream names (on) and its agent (beside), or the workspace
+    when it has none."""
     from udl.people.grants import require_permission_anywhere
     from udl.people.policy import WORKSPACE
     from udl.plugins.apps.base import AppRecords
@@ -71,14 +70,9 @@ async def session_stream_resource(
             f"There is no session {session_id}",
             hint="An agent's current session is in its `orch_get_agent` answer.",
         )
-    resources: list[str] = []
-    if session.agent:
-        resources.append(f"agent:{session.agent}")
-    if session.project:
-        resources.append(f"project:{session.project}")
-    if not resources:
-        return WORKSPACE
-    return resources[0] if len(resources) == 1 else tuple(resources)
+    on = (f"project:{session.project}",) if session.project else (WORKSPACE,)
+    beside = (f"agent:{session.agent}",) if session.agent else ()
+    return Touches(on=on, beside=beside)
 
 
 async def chat_stream_resource(request: Request, service: PermissionService) -> str:

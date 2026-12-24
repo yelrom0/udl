@@ -136,6 +136,7 @@ from udl.core.operations import (
     Operation,
     OperationHints,
     OperationRegistry,
+    Touches,
     UISpec,
     account_resource,
     action_resource,
@@ -2822,24 +2823,37 @@ async def _check_permission(
     from udl.people.permissions import required_permission
     from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
 
+    def denied(resource: str) -> bool:
+        decision = evaluate(statements, permission, resource)
+        return not decision.allowed and decision.by is not None and decision.by.effect == "deny"
+
     permission = required_permission(op)
     checked: tuple[str, ...] = ()
     if request is None:
         allowed = allowed_anywhere(statements, permission)
     else:
-        resources: str | Sequence[str]
+        resources: str | Sequence[str] | Touches
         if op.hints.resource_async is not None:
             resources = await op.hints.resource_async(service, request)
         elif op.hints.resource is not None:
             resources = op.hints.resource(request)
         else:
             resources = WORKSPACE
-        if resources == ANYWHERE:
-            allowed = allowed_anywhere(statements, permission)
+        beside: tuple[str, ...] = ()
+        if isinstance(resources, Touches):
+            checked = resources.on
+            beside = resources.beside
+        elif resources == ANYWHERE:
+            checked = ()
         else:
             checked = (resources,) if isinstance(resources, str) else tuple(resources)
-            allowed = bool(checked) and all(
-                evaluate(statements, permission, resource).allowed for resource in checked
+        if resources == ANYWHERE or ANYWHERE in checked:
+            allowed = allowed_anywhere(statements, permission)
+        else:
+            allowed = (
+                bool(checked or beside)
+                and all(evaluate(statements, permission, resource).allowed for resource in checked)
+                and not any(denied(resource) for resource in beside)
             )
     if (
         not allowed

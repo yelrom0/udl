@@ -467,3 +467,34 @@ def test_a_plugin_cannot_use_a_named_permission_area_as_its_namespace() -> None:
     with pytest.raises(PluginError, match="audit") as raised:
         catalogue(OperationRegistry([op]))
     assert op.name in str(raised.value)
+
+
+def test_a_deny_on_one_feature_does_not_hide_its_project_from_may_see() -> None:
+    from udl.people.grants import ResourceFilter, allowed_anywhere
+    from udl.people.policy import Statement
+
+    allowed = Statement(effect="allow", permissions=("orch.read",), resources=("project:udl",))
+    deny = Statement(effect="deny", permissions=("orch.read",), resources=("feature:udl/42",))
+    assert allowed_anywhere([allowed, deny], "orch.read")
+    assert ResourceFilter((allowed, deny), "orch.read").may_see("project:udl")
+
+    only = Statement(effect="allow", permissions=("orch.read",), resources=("feature:udl/42",))
+    same = Statement(effect="deny", permissions=("orch.read",), resources=("feature:udl/42",))
+    assert not ResourceFilter((only, same), "orch.read").may_see("project:udl")
+    assert not allowed_anywhere([only, same], "orch.read")
+
+
+def test_allowed_anywhere_finds_what_a_deny_does_not_cover() -> None:
+    from udl.people.grants import allowed_anywhere
+    from udl.people.policy import Statement
+
+    def statement(effect: str, *resources: str) -> Statement:
+        return Statement(effect=effect, permissions=("orch.read",), resources=resources)
+
+    assert allowed_anywhere(
+        [statement("allow", "project:*"), statement("deny", "project:secret")], "orch.read"
+    )
+    assert allowed_anywhere([statement("allow", "host:web*")], "orch.read")
+    assert not allowed_anywhere(
+        [statement("allow", "feature:udl/42"), statement("deny", "feature:udl/42")], "orch.read"
+    )
