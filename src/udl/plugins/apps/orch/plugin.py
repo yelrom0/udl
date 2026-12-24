@@ -2942,8 +2942,8 @@ class Orch(AppPlugin[OrchSettings]):
                 or reply.owner != owners[0]
             ):
                 raise NotAllowed(
-                    "A reply must be to a note on the same task or feature",
-                    hint="Name a note of this item as `reply_to`.",
+                    "A reply must be to a note on the same item",
+                    hint="Name a note of this task, feature, question or action as `reply_to`.",
                 )
         chosen: list[Mention] = []
         if request.mentions:
@@ -3096,9 +3096,25 @@ class Orch(AppPlugin[OrchSettings]):
             return [(await self._require_task(project, owner)).id]
         if owner_kind is OwnerKind.FEATURE:
             return [(await self._require_feature(project, owner)).id]
+        if owner_kind is OwnerKind.QUESTION:
+            found = await stored.QuestionRecords(self.records).question(project, owner)
+            if found is None:
+                raise DoesNotExist(
+                    f"There is no question called {owner!r} in {project!r}",
+                    hint="Name a question of this project as the note's owner.",
+                )
+            return [found.id]
+        if owner_kind is OwnerKind.ACTION:
+            action = await acted.ActionRecords(self.records).action(project, owner)
+            if action is None:
+                raise DoesNotExist(
+                    f"There is no action called {owner!r} in {project!r}",
+                    hint="Name an action of this project as the note's owner.",
+                )
+            return [action.id]
         raise NotAllowed(
             f"udl does not keep {owner_kind.value}s yet",
-            hint="A note hangs on a task or a feature; questions and actions come with 28.x.",
+            hint="A note hangs on a task, a feature, a question or an action.",
         )
 
     async def serve(self, ctx: AppContext) -> None:
@@ -3313,7 +3329,14 @@ class Orch(AppPlugin[OrchSettings]):
             when=request.when,
             assignee=request.assignee,
         )
-        return Actions(project=project, actions=[_action(one) for one in found])
+        notes = stored.NoteRecords(self.records)
+        shaped: list[Action] = []
+        for one in found:
+            said = await notes.for_owner(OwnerKind.ACTION, one.id)
+            shaped.append(
+                _action(one).model_copy(update={"notes": [as_shape(NoteInfo, n) for n in said]})
+            )
+        return Actions(project=project, actions=shaped)
 
     async def finish_action(self, request: FinishActionRequest) -> Action:
         """Finish something only a person could do: the result is written as a note on the task
@@ -3501,11 +3524,13 @@ class Orch(AppPlugin[OrchSettings]):
             raise DoesNotExist(f"There is no question called {request.key!r} in {project!r}")
         thread = await questions.thread(found)
         named = await asked.named(questions, found)
+        notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.QUESTION, found.id)
         return AQuestion(
             question=_question(found),
             thread=[Message(text=one.text, author=one.author, at=one.at) for one in thread],
             tasks=[one.key for kind, one in named if kind is OwnerKind.TASK],
             features=[one.key for kind, one in named if kind is OwnerKind.FEATURE],
+            notes=[as_shape(NoteInfo, one) for one in notes],
         )
 
     async def _asker(self, key: str, *, project: str) -> str:

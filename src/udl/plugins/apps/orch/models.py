@@ -862,6 +862,27 @@ class Totals(_Model):
 # ---------------------------------------------------------------------------------------------
 
 
+class NoteInfo(_Model):
+    """A note as an operation answers it (the record is orch.records.Note)."""
+
+    id: UUID | None = None
+    """The note's id (what a reply names)."""
+    note_kind: NoteKind
+    """What kind of note it is."""
+    text: Spec
+    """What it says, as markdown."""
+    author: Text = "udl"
+    """Who wrote it: an agent, `user:<handle>`, or `udl`."""
+    at: AwareDatetime
+    """When it was written."""
+    reply_to: UUID | None = None
+    """The note this one replies to, when it is a reply (one level deep)."""
+    mentions: list[Mention] = Field(default_factory=list[Mention])
+    """The models this note asked with `@` (a choice, never searched from the text)."""
+    asked_by: str = ""
+    """Who asked the mentions, when there are any."""
+
+
 class Action(_Model):
     """Something only a person can do, with a result line (human-comms.md's "To action").
 
@@ -891,6 +912,8 @@ class Action(_Model):
     """Where it is: open, done or dropped."""
     result: str | None = None
     """What came of it: the result of finishing it, or why it was dropped."""
+    notes: list[NoteInfo] = Field(default_factory=list[NoteInfo])
+    """What was said on it, oldest first (66.1)."""
 
 
 class SetActionRequest(_Model):
@@ -1045,6 +1068,8 @@ class AQuestion(_Model):
     """The tasks it names (each one the answer is written on)."""
     features: list[Key] = Field(default_factory=list[Key])
     """The features it names (each one the answer is written on)."""
+    notes: list[NoteInfo] = Field(default_factory=list[NoteInfo])
+    """What was said on it, oldest first (66.1)."""
 
 
 class AskRequest(_Model):
@@ -1875,27 +1900,6 @@ def as_shape[S: BaseModel](shape: type[S], record: BaseModel) -> S:
     The records carry the id and the times; a shape is what an operation answers, and it holds
     only what it says."""
     return shape.model_validate({name: getattr(record, name) for name in shape.model_fields})
-
-
-class NoteInfo(_Model):
-    """A note as an operation answers it (the record is orch.records.Note)."""
-
-    id: UUID | None = None
-    """The note's id (what a reply names)."""
-    note_kind: NoteKind
-    """What kind of note it is."""
-    text: Spec
-    """What it says, as markdown."""
-    author: Text = "udl"
-    """Who wrote it: an agent, `user:<handle>`, or `udl`."""
-    at: AwareDatetime
-    """When it was written."""
-    reply_to: UUID | None = None
-    """The note this one replies to, when it is a reply (one level deep)."""
-    mentions: list[Mention] = Field(default_factory=list[Mention])
-    """The models this note asked with `@` (a choice, never searched from the text)."""
-    asked_by: str = ""
-    """Who asked the mentions, when there are any."""
 
 
 class ListProjectsRequest(_Model):

@@ -20,9 +20,13 @@ from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.orch.models import (
+    Action,
+    Actions,
     AddNoteRequest,
+    AQuestion,
     FeatureInfo,
     NoteInfo,
+    Question,
     TaskInfo,
 )
 from udl.plugins.apps.orch.plugin import Orch
@@ -155,7 +159,7 @@ async def test_a_reply_is_to_a_note_of_the_same_task(service: UDLService) -> Non
 
 async def test_a_reply_to_a_note_of_another_task_is_refused(service: UDLService) -> None:
     first = await a_note(service, owner_kind="task", owner="26.1", text="First.")
-    with pytest.raises(NotAllowed, match="same task or feature"):
+    with pytest.raises(NotAllowed, match="same item"):
         await a_note(
             service,
             owner_kind="task",
@@ -222,3 +226,52 @@ async def test_a_picked_model_is_held_as_the_mention(
     assert made.mentions[0].model == "claude-sonnet"
     assert made.mentions[0].runner == "claude-code"
     assert made.asked_by == "user:owner"
+
+
+async def test_a_note_hangs_on_a_question_and_is_read_back(service: UDLService) -> None:
+    asked = await service.call("orch_ask", {"task": "26.1", "title": "Which theme?"})
+    assert isinstance(asked, Question)
+    made = await a_note(service, owner_kind="question", owner=asked.key, text="Dark.")
+    read = await service.call("orch_get_question", {"key": asked.key})
+    assert isinstance(read, AQuestion)
+    assert [one.text for one in read.notes] == ["Dark."]
+    reply = await a_note(
+        service,
+        owner_kind="question",
+        owner=asked.key,
+        text="Agreed.",
+        reply_to=str(made.id),
+    )
+    assert reply.reply_to == made.id
+
+
+async def test_a_note_hangs_on_an_action_and_is_read_back(service: UDLService) -> None:
+    made = await service.call("orch_set_action", {"title": "Merge it", "when": "now"})
+    assert isinstance(made, Action)
+    await a_note(service, owner_kind="action", owner=made.key, text="Done soon.")
+    listed = await service.call("orch_list_actions", {})
+    assert isinstance(listed, Actions)
+    assert [one.text for one in listed.actions[0].notes] == ["Done soon."]
+
+
+async def test_a_reply_to_a_note_of_another_question_is_refused(
+    service: UDLService,
+) -> None:
+    first = await service.call("orch_ask", {"task": "26.1", "title": "One?"})
+    second = await service.call("orch_ask", {"task": "26.1", "title": "Two?"})
+    assert isinstance(first, Question)
+    assert isinstance(second, Question)
+    note = await a_note(service, owner_kind="question", owner=first.key, text="First.")
+    with pytest.raises(NotAllowed, match="same item"):
+        await a_note(
+            service,
+            owner_kind="question",
+            owner=second.key,
+            text="Not a reply here.",
+            reply_to=str(note.id),
+        )
+
+
+async def test_a_note_on_a_question_that_is_not_there_is_refused(service: UDLService) -> None:
+    with pytest.raises(DoesNotExist, match=r"Q-99"):
+        await a_note(service, owner_kind="question", owner="Q-99", text="Nothing.")
