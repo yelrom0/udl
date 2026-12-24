@@ -251,6 +251,8 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 			page.getByRole("heading", { name: "Allow Phase 32 app to connect?" }),
 		).toBeVisible();
 		await page.getByRole("button", { name: "Allow", exact: true }).click();
+		await expect(page.getByRole("heading", { name: "Almost done" })).toBeVisible();
+		await page.getByRole("button", { name: "Continue to Phase 32 app" }).click();
 		await expect(page).toHaveURL(/\/ui\/account\?code=/);
 		const returned = new URL(page.url());
 		const code = returned.searchParams.get("code") ?? "";

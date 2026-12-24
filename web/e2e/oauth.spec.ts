@@ -1,3 +1,4 @@
+import { createServer } from "node:net";
 import { expect, type Page, test } from "@playwright/test";
 import {
 	acceptPasswordInvite,
@@ -70,6 +71,9 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 	}
 
 	await pressByKeyboard(page, "Allow");
+	await expect(page.getByRole("heading", { name: "Almost done" })).toBeVisible();
+	expect(page.url()).not.toContain("code=");
+	await pressByKeyboard(page, "Continue to Test app");
 	await expect(page).toHaveURL(/\/ui\/account\?code=/);
 	const returned = new URL(page.url());
 	const code = returned.searchParams.get("code") ?? "";
@@ -110,12 +114,97 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 		await page.goto(`${url}/ui/authorize#${refused.requestId}`);
 		await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
 		await pressByKeyboard(page, "Don't allow");
+		await expect(page.getByRole("heading", { name: "Almost done" })).toBeVisible();
+		await pressByKeyboard(page, "Continue to Test app");
 		await expect(page).toHaveURL(/\/ui\/account\?/);
 		const refusal = new URL(page.url());
 		expect(refusal.searchParams.get("error")).toBe("access_denied");
 		expect(refusal.searchParams.get("state")).toBe("st-deny");
 	} finally {
 		await api.dispose();
+	}
+});
+
+function unusedPort(): Promise<number> {
+	return new Promise((resolvePort, reject) => {
+		const server = createServer();
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => {
+			const address = server.address();
+			const port = typeof address === "object" && address !== null ? address.port : 0;
+			server.close(() => resolvePort(port));
+		});
+	});
+}
+
+test("a program on this computer stays on udl with a copyable address that finishes the sign-in, wide and on a phone", async ({
+	page,
+	playwright,
+	context,
+}) => {
+	const { url } = hub();
+	const handle = unique("nina");
+	const password = "correct horse battery";
+	const codes = await acceptPasswordInvite(page, handle, password);
+	await signOut(page);
+	await page.goto(`${url}/ui/login`);
+	await signIn(page, handle, password, codes[0] ?? "");
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	for (const width of [1280, 360]) {
+		await page.setViewportSize({ width, height: 800 });
+		const port = await unusedPort();
+		const redirectUri = `http://localhost:${port}/callback`;
+		const clientId = await registerClient(playwright, url, { redirectUri });
+		const state = `st-copy-${width}`;
+		const { requestId, verifier } = await startAuthorization(playwright, url, clientId, state, {
+			redirectUri,
+		});
+		await page.goto(`${url}/ui/authorize#${requestId}`);
+		await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
+		const historyBefore = await page.evaluate(() => window.history.length);
+		await page.getByRole("button", { name: "Allow", exact: true }).click();
+		await expect(page.getByRole("heading", { name: "Almost done" })).toBeVisible();
+		const field = page.getByLabel("Address to paste into the terminal");
+		const address = await field.inputValue();
+		expect(address.startsWith(`${redirectUri}?code=`)).toBe(true);
+		expect(page.url()).not.toContain("code=");
+		expect(await page.evaluate(() => window.history.length)).toBe(historyBefore);
+		const storage = await page.evaluate(() => [
+			window.location.href,
+			JSON.stringify(window.localStorage),
+			JSON.stringify(window.sessionStorage),
+		]);
+		for (const text of storage) {
+			expect(text).not.toContain("code=");
+		}
+		await expect(page.getByText(/This address works for \d+:\d\d/)).toBeVisible();
+		expect(await fits(page)).toBe(true);
+		await page.getByRole("button", { name: "Copy", exact: true }).click();
+		await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+		const copied = await page.evaluate(() => navigator.clipboard.readText());
+		expect(copied).toBe(address);
+		const returned = new URL(copied);
+		expect(returned.searchParams.get("state")).toBe(state);
+		const code = returned.searchParams.get("code") ?? "";
+		expect(code).not.toBe("");
+		const api = await playwright.request.newContext({ baseURL: url });
+		try {
+			const exchanged = await api.post("/oauth/token", {
+				form: {
+					grant_type: "authorization_code",
+					code,
+					redirect_uri: redirectUri,
+					client_id: clientId,
+					code_verifier: verifier,
+					resource: `${url}/w/default/mcp`,
+				},
+			});
+			const text = await exchanged.text();
+			expect(exchanged.status(), text).toBe(200);
+		} finally {
+			await api.dispose();
+		}
 	}
 });
 
