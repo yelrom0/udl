@@ -411,4 +411,5 @@ test("a job output link goes to the task's Tests section (63.5)", async ({ page 
 	await link.click();
 	await expect(page).toHaveURL(new RegExp(`/ui/p/orch/tasks/${task.replace(".", "\\.")}#tests$`));
 	await expect(page.getByRole("heading", { name: "Tests here" })).toBeVisible();
+	await page.unrouteAll({ behavior: "wait" });
 });

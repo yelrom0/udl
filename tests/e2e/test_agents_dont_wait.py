@@ -272,9 +272,11 @@ def test_a_failed_gate_on_the_first_task_is_fixed_before_the_next_starts(
                 {"shell": ["git", "add", "-A"]},
                 {"shell": ["git", "commit", "-m", "fix: the gate"]},
                 {"mcp": {"tool": "orch_push", "arguments": {"key": "1.1", "title": "It 1.1"}}},
-                {"shell": ["sleep", "3"]},
-                {"mcp": {"tool": "orch_ready", "arguments": {"key": "1.1", "note": "fixed"}}},
                 when="check failed on purpose",
+            ),
+            a_turn(
+                {"mcp": {"tool": "orch_ready", "arguments": {"key": "1.1", "note": "fixed"}}},
+                when="its pull is ready to merge",
             ),
             _push_turn("1.2"),
         ]
