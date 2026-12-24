@@ -79,7 +79,7 @@ const portNames = [
 	"UDL_E2E_HUB_PORT",
 	"UDL_E2E_HUB_CONTROLS",
 ] as const;
-const missingPorts = portNames.filter((name) => process.env[name] === undefined);
+const missingPorts = portNames.filter((name) => !process.env[name]);
 if (missingPorts.length > 0) {
 	const picked = await reservedPorts(missingPorts.length);
 	for (const [index, name] of missingPorts.entries()) {
@@ -149,7 +149,7 @@ export default defineConfig({
 			reuseExistingServer: false,
 			// (A graceful stop: the server's own SIGTERM handler runs, so its `with` removes the
 			// run's temporary home — a SIGKILL leaves 277 files behind, and /tmp's inodes filled.)
-			gracefulShutdown: { signal: "SIGTERM", timeout: 5000 },
+			gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
 			timeout: 120_000,
 		},
 		{
@@ -158,7 +158,7 @@ export default defineConfig({
 			cwd: repo,
 			env: { ...process.env, UDL_E2E_GITHUB: hubGithubFile },
 			reuseExistingServer: false,
-			gracefulShutdown: { signal: "SIGTERM", timeout: 5000 },
+			gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
 			timeout: 120_000,
 		},
 	],

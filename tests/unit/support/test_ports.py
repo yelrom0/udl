@@ -287,6 +287,39 @@ def test_the_helper_prints_four_ports_and_holds_them_until_it_ends() -> None:
             assert child.returncode == 0, err
 
 
+def test_the_helper_refuses_the_wrong_number_of_arguments(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert ports.main([]) == 2
+    assert "usage:" in capsys.readouterr().err
+    assert ports.main(["1", "2"]) == 2
+    assert "usage:" in capsys.readouterr().err
+
+
+def test_the_helper_refuses_a_count_that_is_not_a_whole_number(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert ports.main(["many"]) == 2
+    assert "whole number" in capsys.readouterr().err
+
+
+def test_the_helper_refuses_a_count_below_one(capsys: pytest.CaptureFixture[str]) -> None:
+    assert ports.main(["0"]) == 2
+    assert "at least 1" in capsys.readouterr().err
+
+
+def test_the_helper_reports_when_no_port_is_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def none() -> int:
+        raise RuntimeError("no free port left")
+
+    monkeypatch.setattr(ports, "free_port", none)
+
+    assert ports.main(["1"]) == 1
+    assert "no free port left" in capsys.readouterr().err
+
+
 def test_no_test_closes_a_port_zero_socket_and_hands_the_port_on() -> None:
     found: list[str] = []
     counts: Counter[tuple[str, str]] = Counter()

@@ -8,6 +8,7 @@ delivers a mail, posts a Slack message or scripts the AI through it), and the pr
 """
 
 # System Imports
+import inspect
 import json
 import os
 import re
@@ -33,6 +34,8 @@ import pytest
 from support.e2e import (
     E2E_UI_PLUGINS,
     HARNESS_STOP_TIMEOUT,
+    JOIN_TIMEOUT,
+    KILL_TIMEOUT,
     SELF_STOP,
     STOP_TIMEOUT,
     Control,
@@ -649,14 +652,72 @@ def test_stopping_what_already_stopped_is_quiet() -> None:
     assert done.returncode == 0
 
 
+def test_stop_does_not_raise_when_a_killed_process_is_slow_to_reap() -> None:
+    class SlowReap(subprocess.Popen[bytes]):
+        slow_reaps = 2
+
+        def wait(self, timeout: float | None = None) -> int:
+            if self.slow_reaps:
+                self.slow_reaps -= 1
+                raise subprocess.TimeoutExpired(self.args, timeout or 0)
+            return super().wait(timeout)
+
+    slow = SlowReap([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        stop(slow, within=0.01)
+    finally:
+        slow.kill()
+        slow.wait(timeout=10)
+
+
 def test_a_restart_gives_udl_more_time_than_the_harness_ending() -> None:
-    assert STOP_TIMEOUT == 10
-    assert HARNESS_STOP_TIMEOUT < STOP_TIMEOUT
-    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-    started = time.monotonic()
-    stop(sleeper, within=0.1)
-    assert time.monotonic() - started < 3
-    assert sleeper.poll() is not None
+    assert inspect.signature(stop).parameters["within"].default == STOP_TIMEOUT
+    source = inspect.getsource(main)
+    assert "stop(running[-1])" in source
+    assert "stop(one, within=HARNESS_STOP_TIMEOUT)" in source
+    ignorer = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); time.sleep(30)",
+        ],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert ignorer.stdout is not None
+        assert ignorer.stdout.readline().strip() == b"ready"
+        started = time.monotonic()
+        stop(ignorer, within=0.3)
+        elapsed = time.monotonic() - started
+        assert elapsed >= 0.25
+        assert elapsed < 0.3 + KILL_TIMEOUT + 1
+        assert ignorer.returncode == -signal.SIGKILL
+    finally:
+        if ignorer.stdout is not None:
+            ignorer.stdout.close()
+        if ignorer.poll() is None:  # pragma: no cover - stop must have ended it
+            ignorer.kill()
+            ignorer.wait(timeout=10)
+
+
+def test_playwright_gives_the_harness_time_to_stop() -> None:
+    text = (ROOT / "web" / "playwright.config.ts").read_text()
+    timeouts = [
+        int(one.replace("_", ""))
+        for one in re.findall(
+            r'gracefulShutdown:\s*\{\s*signal:\s*"SIGTERM",\s*timeout:\s*([0-9_]+)\s*\}',
+            text,
+        )
+    ]
+    assert len(timeouts) == 2
+    worst = HARNESS_STOP_TIMEOUT + KILL_TIMEOUT + 2 * JOIN_TIMEOUT
+    assert all(one / 1000 > worst for one in timeouts)
+
+
+def test_playwright_treats_an_empty_port_variable_as_missing() -> None:
+    text = (ROOT / "web" / "playwright.config.ts").read_text()
+    assert "portNames.filter((name) => !process.env[name])" in text
 
 
 # ---------------------------------------------------------------------------------------------
@@ -888,7 +949,6 @@ def test_main_stops_on_sigterm() -> None:
         assert _homes(started.pid), "the run's home was there before the SIGTERM"
         started.send_signal(signal.SIGTERM)
         assert started.wait(timeout=30) == 0
-        started.stdout.close()
     finally:
         if started.stdout is not None:
             started.stdout.close()
@@ -925,8 +985,11 @@ def test_main_stops_with_an_open_connection() -> None:
         port = int(line.split("http://127.0.0.1:", 1)[1].split("/", 1)[0])
         connection = socket.create_connection(("127.0.0.1", port))
         connection.sendall(b"GET /docs HTTP/1.1\r\nHost: x\r\n")
+        bound = HARNESS_STOP_TIMEOUT + KILL_TIMEOUT + 2 * JOIN_TIMEOUT
         started.send_signal(signal.SIGTERM)
-        assert started.wait(timeout=10) == 0
+        signalled = time.monotonic()
+        assert started.wait(timeout=bound + 2) == 0
+        assert time.monotonic() - signalled < bound
     finally:
         if connection is not None:
             connection.close()

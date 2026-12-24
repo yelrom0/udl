@@ -36,7 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Generator
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import FrameType
@@ -622,7 +622,8 @@ def stop(process: subprocess.Popen[bytes], *, within: float = STOP_TIMEOUT) -> N
         process.wait(timeout=within)
     except subprocess.TimeoutExpired:  # pragma: no cover - a server that ignores SIGTERM
         process.kill()
-        process.wait(timeout=KILL_TIMEOUT)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=KILL_TIMEOUT)
 
 
 def _listening_inodes(port: int) -> set[str] | None:
