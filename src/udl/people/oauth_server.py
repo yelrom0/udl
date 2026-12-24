@@ -30,6 +30,7 @@ from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, Unauthorized
 from udl.hub.config import OAuthRegistration
 from udl.hub.records import Workspace, WorkspaceName, WorkspaceStatus
+from udl.people.access_changes import notify_access_changed
 from udl.people.permissions import connect_refusal_message, connect_refused, may_connect
 from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import (
@@ -718,6 +719,12 @@ class OAuthServer:
             return record
         return await self._hub.upsert_record(record)
 
+    async def _delete_grant(self, grant: OAuthGrant) -> bool:
+        deleted = await self._hub.delete_record(OAuthGrant, grant.id)
+        if deleted:
+            notify_access_changed(user_id=grant.user_id, credential=grant.client_id)
+        return deleted
+
     async def note_client_used(self, client: OAuthClient) -> OAuthClient:
         """Note when a client was last used, never undoing a newer write."""
         now = self._now()
@@ -736,7 +743,7 @@ class OAuthServer:
         granted: set[str] = set()
         for grant in await self._hub.list_records(OAuthGrant, RecordQuery()):
             if grant.refresh_expires_at <= now:
-                await self._hub.delete_record(OAuthGrant, grant.id)
+                await self._delete_grant(grant)
             else:
                 granted.add(grant.client_id)
         removed = 0
@@ -1143,7 +1150,7 @@ class OAuthServer:
         grant = await self._hub.get_record(OAuthGrant, grant_id)
         if grant is None or grant.user_id != user.id:
             return False
-        return await self._hub.delete_record(OAuthGrant, grant_id)
+        return await self._delete_grant(grant)
 
     def forget_person(self, user_id: UUID, handle: str) -> None:
         """Drop a person's in-memory OAuth requests, codes and approved devices (32.16): after
@@ -1208,6 +1215,7 @@ class OAuthServer:
             found.reused = True
             if found.grant_id is not None:
                 await self._hub.delete_record(OAuthGrant, found.grant_id)
+                notify_access_changed(user_id=found.user_id, credential=found.client_id)
             raise OAuthError("invalid_grant", "This authorization code was already used")
         if found.expires_at <= self._now():
             raise OAuthError("invalid_grant", "This authorization code has expired")
@@ -1249,7 +1257,7 @@ class OAuthServer:
         )
         found.grant_id = grant.id
         if found.reused:
-            await self._hub.delete_record(OAuthGrant, grant.id)
+            await self._delete_grant(grant)
             raise OAuthError("invalid_grant", "This authorization code was already used")
         await self.note_client_used(client)
         return response
@@ -1320,25 +1328,25 @@ class OAuthServer:
         if not client.approved:
             raise OAuthError("invalid_client", "An admin must allow this program first", 401)
         if not secrets.compare_digest(hash_token(refresh_token), grant.refresh_hash):
-            await self._hub.delete_record(OAuthGrant, grant.id)
+            await self._delete_grant(grant)
             raise OAuthError(
                 "invalid_grant", "This refresh token was already used; the grant is revoked"
             )
         if grant.refresh_expires_at <= self._now():
-            await self._hub.delete_record(OAuthGrant, grant.id)
+            await self._delete_grant(grant)
             raise OAuthError("invalid_grant", "This refresh token has expired")
         if resource is not None and self.canonical_resource(resource) != grant.resource:
             raise OAuthError("invalid_grant", "The resource does not match")
         user = await self._hub.get_record(User, grant.user_id)
         if user is None or user.status is not UserStatus.ACTIVE:
-            await self._hub.delete_record(OAuthGrant, grant.id)
+            await self._delete_grant(grant)
             raise OAuthError("invalid_grant", "The person is no longer active")
         membership = await self._membership(user, str(grant.workspace))
         if membership is None:
-            await self._hub.delete_record(OAuthGrant, grant.id)
+            await self._delete_grant(grant)
             raise OAuthError("invalid_grant", "The person is no longer a member of that workspace")
         if not may_connect(membership.role.value, hub_admin=user.hub_admin):
-            await self._hub.delete_record(OAuthGrant, grant.id)
+            await self._delete_grant(grant)
             raise OAuthError("invalid_grant", connect_refusal_message(str(grant.workspace)))
         now = self._now()
         access = f"{OAUTH_ACCESS_PREFIX}{secrets.token_urlsafe(32)}"
@@ -1371,7 +1379,7 @@ class OAuthServer:
                 raise OAuthError("invalid_grant", "This refresh token is no longer valid")
             current = again[0]
             if current.refresh_hash != old_hash:
-                await self._hub.delete_record(OAuthGrant, current.id)
+                await self._delete_grant(current)
                 raise OAuthError(
                     "invalid_grant", "This refresh token was already used; the grant is revoked"
                 )
@@ -1388,7 +1396,7 @@ class OAuthServer:
                 OAuthGrant, RecordQuery(where={"access_hash": hash_token(token)}, limit=1)
             )
             if found:
-                await self._hub.delete_record(OAuthGrant, found[0].id)
+                await self._delete_grant(found[0])
             return
         parsed = _parse_refresh(token)
         if parsed is not None:
@@ -1397,7 +1405,7 @@ class OAuthServer:
                 OAuthGrant, RecordQuery(where={"family_hash": hash_token(family)}, limit=1)
             )
             if found:
-                await self._hub.delete_record(OAuthGrant, found[0].id)
+                await self._delete_grant(found[0])
 
     async def access_principal(
         self,

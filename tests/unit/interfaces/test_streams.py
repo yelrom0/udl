@@ -12,6 +12,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 # Package Imports
 import pytest
@@ -19,6 +20,8 @@ import pytest
 # Local Imports
 from udl.errors import NotAllowed
 from udl.interfaces import streams
+from udl.people.access_changes import notify_access_changed
+from udl.people.principals import Principal, PrincipalKind, current_principal
 
 
 async def test_an_open_stream_ends_at_the_next_check_when_the_caller_may_not_have_it(
@@ -99,6 +102,268 @@ async def test_a_stream_that_still_may_keeps_its_events_across_a_check(
         gate.set()
         second = await asyncio.wait_for(pending, 1)
         assert (first, second) == ("one", "two")
+    finally:
+        await stream.aclose()
+    assert closed
+
+
+async def test_an_open_stream_ends_at_once_when_its_credential_is_revoked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id = uuid4()
+    calls = 0
+
+    async def authenticate(_request: Any) -> None:
+        return None
+
+    async def require(_service: Any, _permission: str, _resource: str) -> None:
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise NotAllowed("no longer allowed")
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    monkeypatch.setattr(streams, "STREAM_RECHECK_SECONDS", 60.0)
+    closed = False
+
+    async def source() -> AsyncGenerator[int]:
+        nonlocal closed
+        try:
+            await asyncio.Event().wait()
+            yield 1
+        finally:
+            closed = True
+
+    principal = Principal(kind=PrincipalKind.USER, name="alice", user_id=user_id, credential="tok")
+    token = current_principal.set(principal)
+    try:
+        request: Any = SimpleNamespace()
+        service: Any = SimpleNamespace()
+        stream: AsyncGenerator[int] = streams.guarded_stream(
+            request, service, "events.read", source()
+        )
+        pending = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0.05)
+        notify_access_changed(user_id=user_id, credential="tok")
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(pending, 2)
+        assert calls >= 1
+        assert closed
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_signal_for_another_credential_does_not_end_a_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    async def authenticate(_request: Any) -> None:
+        return None
+
+    async def require(_service: Any, _permission: str, _resource: str) -> None:
+        nonlocal calls
+        calls += 1
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    monkeypatch.setattr(streams, "STREAM_RECHECK_SECONDS", 60.0)
+    gate = asyncio.Event()
+
+    async def source() -> AsyncGenerator[str]:
+        yield "one"
+        await gate.wait()
+        yield "two"
+
+    principal = Principal(kind=PrincipalKind.USER, name="alice", user_id=uuid4(), credential="tok")
+    token = current_principal.set(principal)
+    try:
+        request: Any = SimpleNamespace()
+        service: Any = SimpleNamespace()
+        stream: AsyncGenerator[str] = streams.guarded_stream(
+            request, service, "events.read", source()
+        )
+        assert await asyncio.wait_for(anext(stream), 1) == "one"
+        pending = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0.05)
+        notify_access_changed(user_id=uuid4(), credential="other")
+        await asyncio.sleep(0.05)
+        assert not pending.done()
+        gate.set()
+        assert await asyncio.wait_for(pending, 1) == "two"
+        await stream.aclose()
+    finally:
+        current_principal.reset(token)
+
+
+async def test_an_open_mcp_stream_ends_at_once_when_access_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import SecretStr
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.config import APISettings, Settings
+    from udl.errors import Unauthorized
+    from udl.interfaces.api import app as api_app
+    from udl.interfaces.api.app import KeyRequired
+    from udl.interfaces.security import API_KEY_HEADER
+
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        started.set()
+        await asyncio.Event().wait()
+
+    guarded = KeyRequired(inner, Settings(api=APISettings(api_key=SecretStr("k"))))
+
+    async def receive() -> Message:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.body" and not message.get("more_body", False):
+            finished.set()
+
+    scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/mcp",
+        "raw_path": b"/mcp",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"127.0.0.1:8765"),
+            (API_KEY_HEADER.lower().encode(), b"k"),
+        ],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8765),
+        "app": SimpleNamespace(state=SimpleNamespace()),
+    }
+    serving = asyncio.create_task(guarded(scope, receive, send))
+    await asyncio.wait_for(started.wait(), 2)
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise Unauthorized("This credential is no longer valid")
+
+    monkeypatch.setattr(api_app, "authenticate", refuse)
+    notify_access_changed()
+    await asyncio.wait_for(serving, 2)
+    assert finished.is_set()
+
+
+async def test_an_open_mcp_post_runs_to_its_end_and_its_answer_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import SecretStr
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.config import APISettings, Settings
+    from udl.errors import Unauthorized
+    from udl.interfaces.api import app as api_app
+    from udl.interfaces.api.app import KeyRequired
+    from udl.interfaces.security import API_KEY_HEADER
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    stored = asyncio.Event()
+    finished = asyncio.Event()
+    bodies: list[bytes] = []
+
+    async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        started.set()
+        await release.wait()
+        stored.set()
+        await send({"type": "http.response.body", "body": b"the answer", "more_body": False})
+
+    guarded = KeyRequired(inner, Settings(api=APISettings(api_key=SecretStr("k"))))
+
+    async def receive() -> Message:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.body":
+            bodies.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                finished.set()
+
+    scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/mcp",
+        "raw_path": b"/mcp",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"127.0.0.1:8765"),
+            (API_KEY_HEADER.lower().encode(), b"k"),
+        ],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8765),
+        "app": SimpleNamespace(state=SimpleNamespace()),
+    }
+    serving = asyncio.create_task(guarded(scope, receive, send))
+    await asyncio.wait_for(started.wait(), 2)
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise Unauthorized("This credential is no longer valid")
+
+    monkeypatch.setattr(api_app, "authenticate", refuse)
+    notify_access_changed()
+    await asyncio.sleep(0.05)
+    assert not serving.done()
+    release.set()
+    await asyncio.wait_for(serving, 2)
+    assert stored.is_set()
+    assert finished.is_set()
+    assert b"the answer" not in b"".join(bodies)
+
+
+async def test_a_signal_that_leaves_access_in_place_keeps_the_stream_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gate = asyncio.Event()
+
+    async def authenticate(_request: Any) -> None:
+        return None
+
+    async def require(_service: Any, _permission: str, _resource: str) -> None:
+        return None
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    monkeypatch.setattr(streams, "STREAM_RECHECK_SECONDS", 60.0)
+    closed = False
+
+    async def source() -> AsyncGenerator[str]:
+        nonlocal closed
+        try:
+            yield "one"
+            await gate.wait()
+            yield "two"
+        finally:
+            closed = True
+
+    request: Any = SimpleNamespace()
+    service: Any = SimpleNamespace()
+    stream: AsyncGenerator[str] = streams.guarded_stream(request, service, "events.read", source())
+    try:
+        assert await asyncio.wait_for(anext(stream), 1) == "one"
+        pending = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)
+        notify_access_changed()
+        await asyncio.sleep(0.05)
+        assert not pending.done()
+        gate.set()
+        assert await asyncio.wait_for(pending, 1) == "two"
     finally:
         await stream.aclose()
     assert closed

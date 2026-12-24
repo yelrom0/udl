@@ -57,6 +57,7 @@ from udl.interfaces.web.sessions import (
     set_person_session_cookie,
     tokens_for_request,
 )
+from udl.people.access_changes import notify_access_changed
 from udl.people.account import (
     issue_token as issue_account_token,
 )
@@ -601,10 +602,13 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 AccessToken, RecordQuery(where={"user_id": user.id})
             ):
                 await hub.delete_record(AccessToken, token.id)
+                notify_access_changed(user_id=token.user_id, credential=token.prefix)
             for grant in await hub.list_records(
                 OAuthGrant, RecordQuery(where={"user_id": user.id})
             ):
                 await hub.delete_record(OAuthGrant, grant.id)
+                notify_access_changed(user_id=grant.user_id, credential=grant.client_id)
+            notify_access_changed(user_id=user.id)
             lockout.clear_user(user.handle)
             await hub.delete_record(SignInReset, reset.id)
             password_resets.pop(reset.id, None)

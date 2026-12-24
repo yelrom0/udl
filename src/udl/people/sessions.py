@@ -22,6 +22,7 @@ from udl.clock import Clock, SystemClock
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
+from udl.people.access_changes import notify_access_changed
 from udl.people.records import PersonSession, User, UserStatus
 
 PERSON_SESSION_IDLE: Final = timedelta(hours=12)
@@ -148,11 +149,20 @@ class PersonSessions:
         record = await self._find(token)
         if record is None:
             return False
-        return await self._hub.delete_record(PersonSession, record.id)
+        return await self._revoke_record(record)
 
     async def revoke(self, session_id: UUID) -> bool:
         """End the session with this id: True when there was one."""
-        return await self._hub.delete_record(PersonSession, session_id)
+        record = await self._hub.get_record(PersonSession, session_id)
+        if record is None:
+            return False
+        return await self._revoke_record(record)
+
+    async def _revoke_record(self, record: PersonSession) -> bool:
+        deleted = await self._hub.delete_record(PersonSession, record.id)
+        if deleted:
+            notify_access_changed(user_id=record.user_id, credential=str(record.id))
+        return deleted
 
     async def for_user(self, user_id: UUID) -> list[PersonSession]:
         """The user's sessions, newest first."""
@@ -165,7 +175,7 @@ class PersonSessions:
         for record in await self.for_user(user_id):
             if keep is not None and record.id == keep:
                 continue
-            if await self._hub.delete_record(PersonSession, record.id):
+            if await self._revoke_record(record):
                 ended += 1
         return ended
 

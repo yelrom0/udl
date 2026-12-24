@@ -58,6 +58,7 @@ from udl.errors import (
 from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
+from udl.people.access_changes import notify_access_changed
 from udl.people.leaving import forget_workspace
 from udl.people.lockout import Lockout
 from udl.people.memberships import Memberships
@@ -895,6 +896,8 @@ class HubOperations:
             OAuthGrant, RecordQuery(where={"user_id": user.id})
         ):
             await self.hub.delete_record(OAuthGrant, grant.id)
+            notify_access_changed(user_id=grant.user_id, credential=grant.client_id)
+        notify_access_changed(user_id=user.id)
         return self._user_summary(updated, admin=True)
 
     async def enable_user(self, request: EnableUserRequest) -> UserSummary:
@@ -913,6 +916,7 @@ class HubOperations:
             )
         user = await self._user(request.user)
         updated = await self._swap_user(user, hub_admin=request.hub_admin)
+        notify_access_changed(user_id=user.id)
         return self._user_summary(updated, admin=True)
 
     async def list_my_sessions(self, request: ListMySessionsRequest) -> SessionList:
@@ -1097,7 +1101,10 @@ class HubOperations:
                 "No such OAuth grant",
                 hint="List your grants with `udl oauth grants` (or GET /hub/oauth/grants).",
             )
-        return OAuthGrantRevoked(revoked=await self.hub.delete_record(OAuthGrant, grant.id))
+        revoked = await self.hub.delete_record(OAuthGrant, grant.id)
+        if revoked:
+            notify_access_changed(user_id=grant.user_id, credential=grant.client_id)
+        return OAuthGrantRevoked(revoked=revoked)
 
     async def list_oauth_clients(self, request: ListOAuthClientsRequest) -> OAuthClientList:
         clients = await self.hub.list_records(OAuthClient, RecordQuery())
@@ -1121,6 +1128,7 @@ class HubOperations:
             OAuthGrant, RecordQuery(where={"client_id": request.client_id})
         ):
             await self.hub.delete_record(OAuthGrant, grant.id)
+            notify_access_changed(user_id=grant.user_id, credential=grant.client_id)
         deleted = await self.hub.delete_record(OAuthClient, found[0].id)
         self._forget_oauth_client(request.client_id)
         return OAuthClientDeleted(deleted=deleted)
@@ -1153,6 +1161,7 @@ class HubOperations:
                 OAuthGrant, RecordQuery(where={"client_id": request.client_id})
             ):
                 await self.hub.delete_record(OAuthGrant, grant.id)
+                notify_access_changed(user_id=grant.user_id, credential=grant.client_id)
         return self._oauth_client_summary(client)
 
     async def list_workspaces(self, request: ListWorkspacesRequest) -> WorkspaceList:

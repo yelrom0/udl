@@ -31,6 +31,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.session import ServerSession
 from pydantic import BaseModel, SecretStr
 from starlette.requests import Request as StarletteRequest
+from starlette.types import Message
 
 # Local Imports
 from support.api import BASE_URL
@@ -285,6 +286,7 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("PATCH", "/hub/oauth/clients"): {"json": {"client_id": "x", "approved": True}},
     ("GET", "/hub/invites"): {"params": {"workspace": "default"}},
     ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
+    ("POST", "/hub/sign-in-locks/reset"): {"json": {"user": "alice"}},
     ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
     ("POST", "/hub/workspaces"): {"json": {"name": "x"}},
     ("POST", "/hub/workspaces/import"): {"json": {"file": "/work/x.sqlite", "name": "x"}},
@@ -1847,3 +1849,49 @@ async def test_the_workspace_lock_still_allows_udl_s_own_agent_automation_and_ch
             assert await service.call("orch_list_tasks", {"project": "udl"}) is not None
         finally:
             current_principal.reset(token)
+
+
+async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read",))
+        started = asyncio.Event()
+        finished = asyncio.Event()
+        gone = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                started.set()
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                finished.set()
+
+        scope: dict[str, Any] = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/events/stream",
+            "raw_path": b"/events/stream",
+            "query_string": b"",
+            "headers": [
+                (b"host", b"127.0.0.1:8765"),
+                (b"authorization", f"Bearer {token}".encode()),
+            ],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 8765),
+        }
+        serving = asyncio.create_task(app(scope, receive, send))
+        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.sleep(0.05)
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await asyncio.wait_for(serving, 2)
+        gone.set()
+        assert finished.is_set()
