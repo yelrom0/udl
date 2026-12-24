@@ -405,3 +405,27 @@ async def test_a_single_udl_switches_the_audit_log_as_its_owner(tmp_path: Path) 
         if listed.status_code == 200 and listed.text.startswith("{"):
             names = [tool["name"] for tool in listed.json()["result"]["tools"]]
             assert "set_audit_enabled" not in names
+
+
+async def test_a_hub_publishes_its_audit_keys_at_well_known(tmp_path: Path) -> None:
+    import httpx
+
+    from udl.interfaces.api.app import create_app
+    from udl.plugins.databases.sqlite import SQLitePlugin
+    from udl.plugins.registry import DATABASES
+
+    harness = Harness(tmp_path, api={"api_key": "s3cret"})
+    harness.registry.register(DATABASES, SQLitePlugin)
+    app = create_app(harness.settings, make_service=harness.service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://localhost:8765") as client,
+    ):
+        published = await client.get("/.well-known/udl-audit-keys.json")
+        assert published.status_code == 200, published.text
+        body = published.json()
+        assert body["current"]
+        assert [key["key"] for key in body["keys"]] == [body["current"]]
+        again = await client.get("/.well-known/udl-audit-keys.json")
+        assert again.json()["current"] == body["current"]

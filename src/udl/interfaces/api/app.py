@@ -160,6 +160,28 @@ async def require_api_key(
     renew_session_cookie(request, response, request.app.state.settings)
 
 
+async def _audit_keys(request: Request) -> JSONResponse:
+    """The hub's audit signing keys: the one it uses now and every earlier one."""
+    from udl.audit.keys import AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    workspaces = request.app.state.workspace_services
+    if request.app.state.settings.hub.enabled and workspaces is not None:
+        db = workspaces.hub
+    else:
+        db = request.app.state.service.db
+    found = await db.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    if not found:
+        return JSONResponse({"current": None, "keys": []})
+    record = found[0]
+    return JSONResponse(
+        {
+            "current": record.current,
+            "keys": [key.model_dump(mode="json") for key in record.keys],
+        }
+    )
+
+
 def accounts_callback_url(settings: Settings) -> str:
     """The URL OAuth authorizations send the browser back to: the public URL when one is
     configured, else this server's local address."""
@@ -274,6 +296,9 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     # other detail.)
     app.router.routes.insert(0, Route("/healthz", _health, methods=["GET"]))
     app.router.routes.insert(0, Route("/readyz", _ready, methods=["GET"]))
+    app.router.routes.insert(
+        0, Route("/.well-known/udl-audit-keys.json", _audit_keys, methods=["GET"])
+    )
     # (The event stream before the generated routes: /events/stream is not /events/{id}.)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)

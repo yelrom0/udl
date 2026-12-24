@@ -225,6 +225,12 @@ class WorkspaceServices:
                 audit=self.settings.audit,
                 state=self.audit_state,
             )
+            try:
+                from udl.audit.keys import ensure_keys
+
+                await ensure_keys(self._hub, self._base_store(), self.clock)
+            except Exception as error:  # noqa: BLE001 - a secret store failure must not stop start
+                log.warning("Could not keep the audit signing key: %s", error)
             self._connected = True
 
     async def workspaces(self) -> list[Workspace]:

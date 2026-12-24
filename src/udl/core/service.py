@@ -450,6 +450,7 @@ class UDLService:
                 audit=self.settings.audit,
                 state=self._audit_state,
             )
+            await self._ensure_audit_keys()
         try:
             alone = await asyncio.to_thread(self._lock.acquire)
         except OSError as e:
@@ -466,6 +467,15 @@ class UDLService:
                 await self._recover_fetches()
             finally:
                 self._lock.share()
+
+    async def _ensure_audit_keys(self) -> None:
+        """Make the node's audit signing key on first start, kept in its secret store."""
+        from udl.audit.keys import ensure_keys
+
+        try:
+            await ensure_keys(self.db, self.secrets, self.clock)
+        except Exception as error:  # noqa: BLE001 - a secret store failure must not stop start
+            log.warning("Could not keep the audit signing key: %s", error)
 
     async def audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status as status
