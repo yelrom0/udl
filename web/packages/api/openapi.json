@@ -6377,7 +6377,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only this project's jobs (None: every project the caller may read)."
+            "description": "The project whose jobs are listed; name one when the caller may read several."
           },
           "task": {
             "anyOf": [

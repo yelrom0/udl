@@ -363,3 +363,19 @@ def test_a_plain_text_is_a_secret_and_a_kept_one_a_reference() -> None:
     assert Options.model_validate({"url": "u", "token": {"secret": "a/b"}}).token == KeptSecret(
         secret=SecretRef("a/b")
     )
+
+
+def test_keyring_known_values_lists_every_stored_secret(backend: MemoryKeyring) -> None:
+    backend.passwords[("udl", "#refs")] = '["a", "b"]'
+    backend.passwords[("udl", "a")] = "first-secret"
+    backend.passwords[("udl", "b")] = "second-secret"
+    assert KeyringSecretStore(SecretsSettings()).known_values() == {"first-secret", "second-secret"}
+
+
+def test_keyring_known_values_is_empty_when_the_keyring_refuses() -> None:
+    before = keyring.get_keyring()
+    keyring.set_keyring(LockedKeyring())
+    try:
+        assert KeyringSecretStore(SecretsSettings()).known_values() == set()
+    finally:
+        keyring.set_keyring(before)

@@ -234,19 +234,18 @@ class GateJobs:
         """How many active jobs are before `job` on its host."""
         if job.state not in (GateState.WAITING, GateState.RUNNING):
             return 0
-        active = [
-            one
-            for one in await self._jobs.jobs(host=job.host)
-            if one.state in (GateState.WAITING, GateState.RUNNING)
-        ]
+        active: list[GateJob] = []
+        for state in (GateState.WAITING, GateState.RUNNING):
+            active.extend(await self._jobs.jobs(host=job.host, state=state))
         order = (job.queued_at, job.created_at)
         return sum(
             1 for one in active if one.id != job.id and (one.queued_at, one.created_at) < order
         )
 
     async def wait(self, job_id: UUID, *, within: timedelta) -> GateJob | None:
-        """Wait until `job_id` has ended, or `within` passes after it started; answer its
-        newest record."""
+        """Wait until `job_id` has ended, or `within` passes: while it is waiting, that runs
+        from this call; once it is running, from its `started_at`. Answer its newest record."""
+        waiting_deadline = self._clock.now() + within
         deadline: datetime | None = None
         self._waiters[job_id] = self._waiters.get(job_id, 0) + 1
         try:
@@ -256,14 +255,26 @@ class GateJobs:
                     return None
                 if found.state not in (GateState.WAITING, GateState.RUNNING):
                     return found
+                if found.state is GateState.WAITING and self._clock.now() >= waiting_deadline:
+                    return found
                 if found.state is GateState.RUNNING:
                     if deadline is None:
                         deadline = (found.started_at or self._clock.now()) + within
                     if self._clock.now() >= deadline:
                         return found
                 event = self._events_by_job.setdefault(job_id, asyncio.Event())
+                remaining = (
+                    waiting_deadline - self._clock.now()
+                    if found.state is GateState.WAITING
+                    else (
+                        deadline - self._clock.now()
+                        if deadline is not None
+                        else timedelta(seconds=POLL_SECONDS)
+                    )
+                )
+                pause = max(0.0, min(POLL_SECONDS, remaining.total_seconds()))
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(event.wait(), timeout=POLL_SECONDS)
+                    await asyncio.wait_for(event.wait(), timeout=pause)
                 event.clear()
         finally:
             remaining = self._waiters.get(job_id, 1) - 1
@@ -286,7 +297,7 @@ class GateJobs:
         if found.state not in (GateState.WAITING, GateState.RUNNING):
             raise NotAllowed(
                 f"The gate job {job_id} has already ended ({found.state.value})",
-                hint="List the jobs with `udl orch gates`.",
+                hint="List the jobs with `udl orch gates list`.",
             )
         stopped = await self._end(
             found, state=GateState.STOPPED, why=reason or "stopped by a person"
@@ -528,6 +539,7 @@ class GateJobs:
                 current,
                 state=GateState.FAILED,
                 why=failed.message,
+                exit_code=failed.exit_code,
                 output=failed.hint or "",
             )
         except Exception as error:

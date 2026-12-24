@@ -2203,14 +2203,12 @@ class GateJobRecords:
     async def prune(self, before: datetime) -> int:
         """Delete the ended jobs queued before `before` (what `[apps.orch] session_days` keeps
         is what the dispatcher passes here, 63.1). Returns how many."""
-        found = await self.jobs()
         deleted = 0
-        for one in found:
-            if one.state in (GateState.WAITING, GateState.RUNNING):
-                continue
-            if one.queued_at < before:
-                await self._records.delete(GateJob, one.id)
-                deleted += 1
+        for state in (GateState.PASSED, GateState.FAILED, GateState.STOPPED, GateState.VOID):
+            for one in await self.jobs(state=state):
+                if one.queued_at < before:
+                    await self._records.delete(GateJob, one.id)
+                    deleted += 1
         return deleted
 
 
