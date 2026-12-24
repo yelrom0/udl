@@ -183,7 +183,10 @@ function AuthorizePage() {
 						Workspace: <strong>{info.workspace}</strong>
 					</p>
 				) : info.workspaces.length === 0 ? (
-					<p className="mt-3 text-sm">This account has no workspace this program can use.</p>
+					<p className="mt-3 text-sm">
+						This account has no workspace where it may connect programs. Ask a workspace admin or
+						owner to give you the mcp.connect permission.
+					</p>
 				) : (
 					<div className="mt-3">
 						<label className="label" htmlFor="oauth-workspace">
@@ -205,7 +208,7 @@ function AuthorizePage() {
 				)}
 				{namedUnavailable ? (
 					<output className="mt-3 block text-sm">
-						You are not a member of workspace '{info.workspace}'.
+						{info.refusal ?? `You are not a member of workspace '${info.workspace}'.`}
 					</output>
 				) : null}
 				{!info.approved ? (

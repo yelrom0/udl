@@ -3069,6 +3069,7 @@ describe("allowing a program to connect", () => {
 		scopes: ["read", "write"],
 		approved: true,
 		workspace: null,
+		refusal: null,
 		...overrides,
 	});
 
@@ -3270,6 +3271,8 @@ describe("allowing a program to connect", () => {
 		});
 		draw("/ui/authorize");
 		expect(await screen.findByText(/no workspace/)).toBeTruthy();
+		expect(screen.getByText(/mcp\.connect/)).toBeTruthy();
+		expect(screen.getByText(/workspace admin or owner/)).toBeTruthy();
 		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
 			true,
 		);
@@ -3431,6 +3434,39 @@ describe("allowing a program to connect", () => {
 		});
 		draw("/ui/authorize");
 		expect(await screen.findByText(/not a member of workspace 'acme'/i)).toBeTruthy();
+		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+			true,
+		);
+		expect(
+			(screen.getByRole("button", { name: "Don't allow" }) as HTMLButtonElement).disabled,
+		).toBe(false);
+	});
+
+	it("says which permission is missing when a guest asks for a named workspace", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-guest-ws");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-guest-ws") {
+				return answer(
+					200,
+					request({
+						workspace: "acme",
+						workspaces: [],
+						refusal:
+							"You do not have the mcp.connect permission in workspace 'acme'. Ask a workspace admin or owner to give it to you.",
+					}),
+				);
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/mcp\.connect/)).toBeTruthy();
+		expect(screen.getByText(/workspace admin or owner/)).toBeTruthy();
 		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
 			true,
 		);
