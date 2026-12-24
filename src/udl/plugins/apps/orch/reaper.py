@@ -12,7 +12,6 @@ import contextlib
 import logging
 import os
 import re
-import select
 import signal
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -933,15 +932,29 @@ async def end_found(found: FoundTestRecord) -> bool:
         for fd in valid:
             with contextlib.suppress(OSError):
                 signal.pidfd_send_signal(fd, signal.SIGTERM)
-        deadline = asyncio.get_running_loop().time() + FOUND_KILL_AFTER
-        alive = set(valid)
-        while alive:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                break
-            ready, _, _ = select.select(list(alive), [], [], min(remaining, 0.2))
-            for fd in ready:
-                alive.discard(fd)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + FOUND_KILL_AFTER
+        futures: dict[int, asyncio.Future[None]] = {}
+        for fd in valid:
+            future: asyncio.Future[None] = loop.create_future()
+
+            def _ready(_fd: int = fd, _future: asyncio.Future[None] = future) -> None:
+                if not _future.done():
+                    _future.set_result(None)
+
+            loop.add_reader(fd, _ready)
+            futures[fd] = future
+        try:
+            pending: set[asyncio.Future[None]] = set(futures.values())
+            while pending:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                _done, pending = await asyncio.wait(pending, timeout=remaining)
+        finally:
+            for fd in futures:
+                loop.remove_reader(fd)
+        alive = {fd for fd, future in futures.items() if not future.done()}
         for fd in alive:
             with contextlib.suppress(OSError):
                 signal.pidfd_send_signal(fd, signal.SIGKILL)

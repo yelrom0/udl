@@ -231,6 +231,50 @@ async def test_end_found_kills_descendants_that_ignore_sigterm(
             await process.wait()
 
 
+async def test_ending_a_test_that_ignores_sigterm_does_not_block_the_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(reaper, "FOUND_KILL_AFTER", 1.0)
+    command = ["sh", "-c", "trap '' TERM; while true; do sleep 0.1; done"]
+    process = await asyncio.create_subprocess_exec(*command, cwd=tmp_path)
+    try:
+        await asyncio.sleep(0.2)
+        start = reaper.start_ticks(process.pid, Path("/proc"))
+        assert start is not None
+        record = FoundTest(
+            host="local",
+            agent="deepseek-b",
+            project="udl",
+            task="63.8",
+            name="unit",
+            command=" ".join(command),
+            argv=command,
+            first_seen=datetime.now(UTC),
+            pids=[process.pid],
+            starts=[start],
+            worktree=str(tmp_path),
+            unit=_current_unit(),
+            uid=os.getuid(),
+        )
+        ticked = asyncio.Event()
+
+        async def tick() -> None:
+            await asyncio.sleep(0.05)
+            ticked.set()
+
+        ending = asyncio.create_task(reaper.end_found(record))
+        ticker = asyncio.create_task(tick())
+        await asyncio.wait_for(ticked.wait(), timeout=0.4)
+        assert not ending.done()
+        assert await ending
+        await ticker
+        await asyncio.wait_for(process.wait(), timeout=5)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
 def test_found_unit_is_never_empty_and_left_counts_from_first_seen_gone(tmp_path: Path) -> None:
     assert not reaper.segment_in_unit("0::/user.slice/udl-session-a-1.service\n", "")
     now = datetime.now(UTC)
