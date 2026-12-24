@@ -930,7 +930,9 @@ def _token_route_allowed(request: Request) -> bool:
     calls. (No route context is a direct Python call; nothing is refused there.)"""
     route = request.scope.get("route")
     if route is None:
-        return True
+        # (Starlette's own routes set `endpoint` and no `route`; a direct Python call sets
+        # neither. A matched endpoint nobody declared for tokens is refused.)
+        return request.scope.get("endpoint") is None
     if isinstance(getattr(route, "operation_id", None), str):
         return True
     return bool(getattr(route, "allows_tokens", False))
