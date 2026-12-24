@@ -29,7 +29,7 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import script
 from support.interfaces import SLOW, A, Harness
-from support.oauth import sign_in_client
+from support.oauth_clients import sign_in_client
 from udl.automations.bus import NewEvent
 from udl.config import APISettings, DBConnectionConfig, DBSettings, WebSettings
 from udl.db.manager import DBManager
