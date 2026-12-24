@@ -76,6 +76,11 @@ def _matches_permission(pattern: str, permission: str, effect: Effect) -> bool:
     )
 
 
+def matches_permission(pattern: str, permission: str, effect: Effect) -> bool:
+    """Whether a permission pattern matches the whole permission name (public helper)."""
+    return _matches_permission(pattern, permission, effect)
+
+
 def _matches_resource(pattern: str, resource: str) -> bool:
     """Whether a statement on `pattern` covers `resource`.
 

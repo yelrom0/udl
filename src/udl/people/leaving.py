@@ -15,12 +15,15 @@ from collections.abc import Callable
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.people.records import (
+    AccessRule,
     AccessToken,
+    CustomRole,
     Group,
     GroupMember,
     Invite,
     Membership,
     OAuthGrant,
+    RoleBinding,
     User,
 )
 
@@ -42,6 +45,12 @@ async def forget_workspace(
         await hub.delete_record(GroupMember, member.id)
     for group in await hub.list_records(Group, RecordQuery(where={"workspace": workspace})):
         await hub.delete_record(Group, group.id)
+    for rule in await hub.list_records(AccessRule, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(AccessRule, rule.id)
+    for binding in await hub.list_records(RoleBinding, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(RoleBinding, binding.id)
+    for role in await hub.list_records(CustomRole, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(CustomRole, role.id)
     for invite in await hub.list_records(Invite, RecordQuery(where={"workspace": workspace})):
         await hub.delete_record(Invite, invite.id)
     for grant in await hub.list_records(OAuthGrant, RecordQuery(where={"workspace": workspace})):

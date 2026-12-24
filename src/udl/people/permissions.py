@@ -8,7 +8,8 @@ the built-in roles' statements. The policy engine (`udl.people.policy`) evaluate
 """
 
 # System Imports
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from difflib import get_close_matches
 from glob import escape as escape_glob
 from typing import Final
 
@@ -17,8 +18,8 @@ from pydantic import BaseModel, ConfigDict
 
 # Local Imports
 from udl.core.operations import Operation, OperationRegistry
-from udl.errors import NotAllowed, PluginError
-from udl.people.policy import EVERY, NAMED_AREAS, WORKSPACE, Statement, evaluate
+from udl.errors import ConfigError, NotAllowed, PluginError
+from udl.people.policy import EVERY, NAMED_AREAS, WORKSPACE, Statement, evaluate, matches_permission
 
 __all__ = [
     "AREAS",
@@ -34,6 +35,7 @@ __all__ = [
     "project_statements",
     "required_permission",
     "role_table_lines",
+    "validate_role_statements",
     "workspace_statements",
 ]
 
@@ -350,6 +352,24 @@ def project_statements(role: str, project: str) -> tuple[Statement, ...]:
         raise ValueError(f"{role!r} is not a project role (the project roles: {known})")
     resource = f"project:{escape_glob(project)}"
     return (_allow(permissions, (resource,)),)
+
+
+def validate_role_statements(statements: Sequence[Statement], registry: OperationRegistry) -> None:
+    """Refuse a custom role whose permission glob matches nothing in the catalogue: a typo,
+    naming the three closest catalogue names."""
+    known = sorted(catalogue(registry))
+    for statement in statements:
+        for pattern in statement.permissions:
+            if any(matches_permission(pattern, name, statement.effect) for name in known):
+                continue
+            closest = get_close_matches(pattern, known, n=3)
+            suggestion = (
+                f" Did you mean {' or '.join(repr(name) for name in closest)}?" if closest else ""
+            )
+            raise ConfigError(
+                f"{pattern!r} is not a permission in the catalogue.{suggestion}",
+                hint="Use a permission from the catalogue, or a glob that matches one.",
+            )
 
 
 def role_table_lines(registry: OperationRegistry) -> list[str]:

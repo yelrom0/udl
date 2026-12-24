@@ -11,18 +11,34 @@ read refuses the call: it never falls back to more.
 
 # System Imports
 from collections.abc import Sequence
+from datetime import datetime
+from fnmatch import fnmatchcase
 from typing import Final
 
 # Local Imports
 from udl.core.contracts import PermissionService
 from udl.core.operations import OperationRegistry
 from udl.db.manager import DBManager
+from udl.db.models import utcnow
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
-from udl.people.permissions import AREAS, area_of, workspace_statements
-from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate
+from udl.people.permissions import (
+    AREAS,
+    BUILT_IN_ROLES,
+    NAMED_PERMISSIONS,
+    area_of,
+    workspace_statements,
+)
+from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate, matches_permission
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import Membership
+from udl.people.records import (
+    AccessRule,
+    CustomRole,
+    GroupMember,
+    Membership,
+    Role,
+    RoleBinding,
+)
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 
@@ -66,6 +82,148 @@ def _without_hub(statements: Sequence[Statement]) -> tuple[Statement, ...]:
     )
 
 
+def _has_glob(pattern: str) -> bool:
+    return any(character in pattern for character in "*?[")
+
+
+def _intersect_resource(pattern: str, resource: str) -> str | None:
+    """A pattern that matches only where both `pattern` and `resource` match (None: nowhere)."""
+    if pattern == _HUB or resource == _HUB:
+        return _HUB if pattern == _HUB and resource == _HUB else None
+    if resource == WORKSPACE:
+        return pattern
+    if resource == EVERY:
+        return pattern
+    if pattern == EVERY:
+        return resource
+    if pattern == WORKSPACE:
+        return resource
+    if pattern == resource:
+        return pattern
+    pattern_glob = _has_glob(pattern)
+    resource_glob = _has_glob(resource)
+    if not pattern_glob and not resource_glob:
+        return None
+    if not pattern_glob:
+        return pattern if fnmatchcase(pattern, resource) else None
+    if not resource_glob:
+        return resource if fnmatchcase(resource, pattern) else None
+    return None
+
+
+def _restrict_statement(statement: Statement, resource: str) -> Statement | None:
+    """`statement` limited to where `resource` also matches; None when nowhere."""
+    if resource == WORKSPACE and all(pattern != _HUB for pattern in statement.resources):
+        return statement
+    kept = tuple(
+        intersected
+        for pattern in statement.resources
+        if (intersected := _intersect_resource(pattern, resource)) is not None
+    )
+    if not kept:
+        return None
+    if kept == statement.resources:
+        return statement
+    return statement.model_copy(update={"resources": kept})
+
+
+async def _subjects_for(hub: DBManager, workspace: str, subject: str) -> tuple[str, ...]:
+    """`subject` and the groups it is in, as role-binding/rule subjects."""
+    subjects = [subject]
+    groups = await AppRecords(hub).list(
+        GroupMember, RecordQuery(where={"workspace": workspace, "member": subject})
+    )
+    subjects.extend(f"group:{group.group}" for group in groups)
+    return tuple(subjects)
+
+
+def _active(expires_at: datetime | None, now: datetime) -> bool:
+    return expires_at is None or expires_at > now
+
+
+async def _custom_statements_for_subjects(
+    hub: DBManager,
+    workspace: str,
+    subjects: Sequence[str],
+    now: datetime,
+) -> list[Statement]:
+    """The statements of the active role bindings and access rules of `subjects`."""
+    records = AppRecords(hub)
+    roles = {
+        role.name: role
+        for role in await records.list(CustomRole, RecordQuery(where={"workspace": workspace}))
+    }
+    statements: list[Statement] = []
+    for binding in await records.list(RoleBinding, RecordQuery(where={"workspace": workspace})):
+        if binding.subject not in subjects or not _active(binding.expires_at, now):
+            continue
+        if binding.role in BUILT_IN_ROLES:
+            role_statements = BUILT_IN_ROLES[binding.role]
+        else:
+            role = roles.get(binding.role)
+            if role is None:
+                continue
+            role_statements = tuple(role.statements)
+        for statement in role_statements:
+            limited = _restrict_statement(statement, binding.resource)
+            if limited is not None:
+                statements.append(limited)
+    for rule in await records.list(AccessRule, RecordQuery(where={"workspace": workspace})):
+        if rule.subject in subjects and _active(rule.expires_at, now):
+            statements.append(rule.statement)
+    return statements
+
+
+def _resource_probes(pattern: str) -> tuple[str, ...]:
+    if not _has_glob(pattern):
+        return (pattern,)
+    if pattern == EVERY:
+        return (WORKSPACE, "project:udl", "project:other")
+    if pattern == WORKSPACE:
+        return (WORKSPACE, "project:udl")
+    if pattern.startswith("project:"):
+        return ("project:udl", "project:other")
+    return (pattern,)
+
+
+def _owner_allows(
+    owner: Sequence[Statement], statement: Statement, registry: PluginRegistry | None
+) -> bool:
+    """Whether `owner`'s statements allow everything an allow `statement` would allow."""
+    if statement.effect == "deny":
+        return True
+    areas = set(AREAS)
+    if registry is not None:
+        areas.update(info.name for info in registry.plugins())
+    known = sorted(
+        {info.name for info in NAMED_PERMISSIONS}
+        | {f"{area}.{action}" for area in areas for action in ("read", "write", "admin")}
+    )
+    for permission in statement.permissions:
+        if _has_glob(permission):
+            names = [name for name in known if matches_permission(permission, name, "allow")]
+            if not names:
+                return False
+        else:
+            names = [permission]
+        for resource in statement.resources:
+            probes = _resource_probes(resource)
+            for name in names:
+                for probe in probes:
+                    if not evaluate(owner, name, probe).allowed:
+                        return False
+    return True
+
+
+def _limited_to_owner(
+    own: Sequence[Statement],
+    owner: Sequence[Statement],
+    registry: PluginRegistry | None,
+) -> list[Statement]:
+    """An agent's own statements, keeping only allows its owner may use too."""
+    return [statement for statement in own if _owner_allows(owner, statement, registry)]
+
+
 async def statements_for(
     principal: Principal,
     workspace: str | None,
@@ -73,22 +231,36 @@ async def statements_for(
     hub: DBManager | None,
     db: DBManager | None,
     registry: PluginRegistry | None = None,
+    now: datetime | None = None,
 ) -> tuple[Statement, ...]:
     """The statements for `principal` in `workspace`, read now.
 
     The server's owner and a hub admin get everything (the hub itself only for them); a person
-    gets their workspace role's statements plus what the apps' records give them. An agent or a
-    chat acts for its `on_behalf_of` person when it has one; its role table stays the check for
-    what it may call. Any other kind gets nothing.
+    gets their workspace role's statements, what the apps' records give them, and the active
+    role bindings and access rules of the person and their groups. A binding's resource limits
+    every statement of its role; an expired binding or rule gives nothing. An agent or a chat
+    acts for its `on_behalf_of` person when it has one, and an agent's own bindings and rules
+    are limited to what its owner may use; its role table stays the check for what it may call.
+    The last owner of a workspace is never denied by a rule or a custom role. Any other kind
+    gets nothing.
     """
     if principal.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT, PrincipalKind.SYSTEM):
         if principal.on_behalf_of is None:
             return ()
-        return _without_hub(
-            await statements_for(
-                principal.on_behalf_of, workspace, hub=hub, db=db, registry=registry
-            )
+        owner = await statements_for(
+            principal.on_behalf_of,
+            workspace,
+            hub=hub,
+            db=db,
+            registry=registry,
+            now=now,
         )
+        if principal.kind is not PrincipalKind.AGENT or hub is None or workspace is None:
+            return _without_hub(owner)
+        current = now or utcnow()
+        subjects = await _subjects_for(hub, workspace, f"agent:{principal.name}")
+        own = await _custom_statements_for_subjects(hub, workspace, subjects, current)
+        return _without_hub((*owner, *_limited_to_owner(own, owner, registry)))
     if principal.kind is PrincipalKind.OWNER or principal.is_hub_admin:
         return _everything()
     if principal.kind is not PrincipalKind.USER:
@@ -101,6 +273,7 @@ async def statements_for(
     if not found:
         return ()
     membership = found[0]
+    current = now or utcnow()
     statements: list[Statement] = list(workspace_statements(membership.role.value))
     if registry is not None:
         records = AppRecords(db)
@@ -110,6 +283,14 @@ async def statements_for(
             if not issubclass(cls, AppPlugin):
                 continue
             statements.extend(await cls.person_statements(records=records, user=principal.name))
+    subjects = await _subjects_for(hub, workspace, f"user:{principal.name}")
+    statements.extend(await _custom_statements_for_subjects(hub, workspace, subjects, current))
+    if membership.role is Role.OWNER:
+        owners = await AppRecords(hub).list(
+            Membership, RecordQuery(where={"workspace": workspace, "role": Role.OWNER})
+        )
+        if len(owners) == 1:
+            statements = [statement for statement in statements if statement.effect != "deny"]
     return tuple(statements)
 
 
