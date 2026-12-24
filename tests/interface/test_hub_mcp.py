@@ -27,7 +27,7 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
 from udl.audit.log import AuditLog
-from udl.audit.models import AuditVia
+from udl.audit.models import AuditVia, DecidedBy
 from udl.config import APISettings, Settings, WebSettings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
@@ -74,6 +74,7 @@ async def hub_app(
         api=APISettings(api_key=SecretStr(KEY)),
         hub=hub_settings(tmp_path),
         web=WebSettings(enabled=True),
+        audit={"enabled": True},
     )
     harness.registry.register(DATABASES, SQLitePlugin)
     fakes = with_fake_integration(harness)
@@ -185,6 +186,26 @@ async def test_an_integrations_operations_answer_the_same_over_the_api_and_mcp_i
                     assert structured["thing"]["text"] == api.json()["thing"]["text"]
 
 
+async def test_an_mcp_client_connecting_writes_its_audit_entry(tmp_path: Path) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        path = "/w/alpha/mcp"
+        await mcp_session(client, path, {"X-API-Key": KEY})
+        log = AuditLog(service.db, str(workspace.id))
+        entries = await log.entries()
+        connected = [one for one in entries if one.action == "mcp.connected"]
+        assert len(connected) == 1
+        assert connected[0].via is AuditVia.MCP
+        assert connected[0].by is DecidedBy.AI
+        assert connected[0].request == {"name": "test", "version": "1"}
+
+
 async def test_an_mcp_call_writes_its_audit_entry(tmp_path: Path) -> None:
     async with hub_app(tmp_path) as (client, app, _harness, _clock):
         services = app.state.workspace_services
@@ -201,14 +222,16 @@ async def test_an_mcp_call_writes_its_audit_entry(tmp_path: Path) -> None:
 
         read = await call_tool(client, path, session, "fake_list_things", {"account": "work"})
         assert read.status_code == 200
-        assert len(await log.entries()) == before
+        entries = await log.entries()
+        assert len(entries) == before + 1
+        assert entries[-1].action == "fake_list_things"
 
         changed = await call_tool(
             client, path, session, "fake_do_thing", {"account": "work", "text": "audited"}
         )
         assert changed.status_code == 200
         entries = await log.entries()
-        assert len(entries) == before + 1
+        assert len(entries) == before + 2
         assert entries[-1].action == "fake_do_thing"
         assert entries[-1].via is AuditVia.MCP
 
@@ -234,6 +257,8 @@ async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
         original_append = AuditLog.append
 
         async def hold(self: AuditLog, entry: object) -> object:
+            if getattr(entry, "action", "") != "fake_do_thing":
+                return await original_append(self, entry)  # type: ignore[arg-type]
             if where == "entry":
                 started.set()
                 await release.wait()
@@ -280,7 +305,8 @@ async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
         object.__setattr__(op, "method", original_op)
         log = AuditLog(service.db, str(workspace.id))
         entries = await log.entries()
-        assert [entry.action for entry in entries] == ["fake_do_thing"]
+        expected = ["mcp.connected", "fake_do_thing"] if interface == "mcp" else ["fake_do_thing"]
+        assert [entry.action for entry in entries] == expected
 
 
 async def test_an_api_and_an_mcp_call_carry_the_request_origin_and_id(tmp_path: Path) -> None:

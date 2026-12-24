@@ -20,11 +20,12 @@ default), it answers only requests for localhost: a web page that points its own
 import asyncio
 import importlib.metadata
 import ipaddress
+import json
 import logging
 import math
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, Final
+from typing import Annotated, Final, cast
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
@@ -34,6 +35,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import JsonValue
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -319,7 +321,9 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     for path in (MCP_PATH, "/w/{workspace}/mcp"):
         route = _McpRoute(
             path,
-            McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens, people=people)),
+            McpWorkspace(
+                KeyRequired(McpConnect(mcp_endpoint, mcp_service), settings, tokens, people=people)
+            ),
         )
         app.router.routes.append(route)
     # (Before /accounts/{account}; and a route of Starlette's, so no API key is asked for: the
@@ -457,6 +461,81 @@ class McpWorkspace:
             await self.app(scope, receive, send)
         finally:
             current_workspace.reset(chosen)
+
+
+class McpConnect:
+    """Writes an audit entry `mcp.connected` when an MCP client initializes a session, with
+    the name and version it calls itself."""
+
+    def __init__(self, app: ASGIApp, service_for: Callable[[], Awaitable[UDLService]]) -> None:
+        self.app = app
+        self.service_for = service_for
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("method") != "POST":
+            await self.app(scope, receive, send)
+            return
+        chunks: list[bytes] = []
+        more = True
+        while more:
+            message = await receive()
+            chunks.append(message.get("body", b""))
+            more = message.get("more_body", False)
+        body = b"".join(chunks)
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        seen: list[int] = []
+
+        async def capture(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                seen.append(int(message.get("status", 0)))
+            await send(message)
+
+        await self.app(scope, replay, capture)
+        if seen != [200]:
+            return
+        try:
+            loaded: object = json.loads(body)
+        except ValueError, UnicodeDecodeError:
+            return
+        if not isinstance(loaded, dict):
+            return
+        data = cast(dict[str, object], loaded)
+        if data.get("method") != "initialize":
+            return
+        params = data.get("params")
+        info: object = None
+        if isinstance(params, dict):
+            info = cast(dict[str, object], params).get("clientInfo")
+        client: dict[str, JsonValue] = {}
+        if isinstance(info, dict):
+            info = cast(dict[str, object], info)
+            client = {
+                str(key): value
+                for key, value in info.items()
+                if isinstance(value, (str, int, float, bool)) or value is None
+            }
+        from udl.audit.writer import audit_enabled, audit_mcp_connected
+
+        service = await self.service_for()
+        enabled = await audit_enabled(service.audit_state, service.settings.audit)
+        await audit_mcp_connected(
+            state=service.audit_state,
+            db=service.db,
+            log_name=service.audit_log,
+            audit=service.settings.audit,
+            enabled=enabled,
+            clock=service.clock,
+            who=current_principal.get(),
+            client=client,
+        )
 
 
 class KeyRequired:

@@ -454,6 +454,46 @@ async def audit_switch_change(
     await _append_shielded(db, log_name, entry)
 
 
+async def audit_mcp_connected(
+    *,
+    state: AuditState,
+    db: DBManager,
+    log_name: str,
+    audit: AuditSettings,
+    enabled: bool,
+    clock: Clock,
+    who: Principal | None,
+    client: dict[str, JsonValue],
+) -> None:
+    """Record an MCP client connecting (its `initialize`), with what it called itself."""
+    if not enabled:
+        return
+    from udl.audit.contents import store_content
+
+    via = _audit_via(who, current_caller.get())
+    at = clock.now()
+    retention = audit.retention
+    asked = await store_content(db, log_name, client)
+    answered = await store_content(db, log_name, {"connected": True})
+    entry = AuditEntry(
+        log=log_name,
+        at=at,
+        actor=_principal_label(who),
+        on_behalf_of=_on_behalf_of(who),
+        via=via,
+        credential=who.credential if who is not None else None,
+        origin=_origin(who),
+        action="mcp.connected",
+        request=client,
+        outcome=AuditOutcome.OK,
+        by=decided_by(who, via),
+        asked=asked.digest,
+        answered=answered.digest,
+        keep_until=None if retention is None else at + retention,
+    )
+    await _append_shielded(db, log_name, entry)
+
+
 def _config_entry(log_name: str, *, action: str, clock: Clock, audit: AuditSettings) -> AuditEntry:
     at = clock.now()
     retention = audit.retention
