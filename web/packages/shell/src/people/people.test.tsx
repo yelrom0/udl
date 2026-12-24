@@ -3171,7 +3171,11 @@ describe("the hub's generated pages (32.10)", () => {
 				return answer(200, account({ reads: ["people"], manages: ["hub"] }));
 			}
 			if (call.path === "/hub/sign-in-locks" && call.method === "GET") {
-				return answer(500, { code: "error", message: "The list is unavailable", hint: "Try again" });
+				return answer(500, {
+					code: "error",
+					message: "The list is unavailable",
+					hint: "Try again",
+				});
 			}
 			return answer(200, EMPTY);
 		});
