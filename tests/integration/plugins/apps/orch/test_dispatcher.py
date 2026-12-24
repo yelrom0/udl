@@ -4671,17 +4671,50 @@ async def test_working_time_of_two_overlapping_tasks_is_not_counted_twice(
 async def test_a_restart_with_one_running_and_two_waiting_starts_the_running_one(
     service: UDLService,
 ) -> None:
-    from udl.plugins.apps.orch.choosing import OpenTask, choose
-
-    picked = choose(
-        [
-            OpenTask(project="udl", key="F-1.1", waiting=False, last_on_at=datetime.now(UTC)),
-            OpenTask(project="udl", key="F-1.2", waiting=True),
-        ],
-        [],
-        max_open=3,
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    sessions = SessionRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    third = await tasks.task("udl", "F-1.3")
+    if third is None:
+        third = await tasks.save_task(Task(project="udl", feature="F-1", key="F-1.3", title="It 3"))
+    await tasks.save_task(third.model_copy(update={"assignee": AGENT}))
+    await tasks.move(
+        third, IN_PROGRESS, by=Principal(kind="human", name="user:alice", role="start")
     )
-    assert picked.key == "F-1.1"
+    running = await sessions.save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="fake-run", cwd="/work/F-1.1", host="local"),
+            state=SessionState.RUNNING,
+            turns=1,
+        )
+    )
+    for key in ("F-1.2", "F-1.3"):
+        await sessions.save_session(
+            AgentSession(
+                agent=AGENT,
+                project="udl",
+                task=key,
+                ref=SessionRef(runner="fake", id=f"fake-{key}", cwd=f"/work/{key}", host="local"),
+                state=SessionState.WAITING,
+                turns=1,
+            )
+        )
+    STORE.specs["fake-run"] = SessionSpec(cwd="/work/F-1.1")
+    await ran(service, clock=FakeClock())
+    assert PROMPTS[0] == "udl restarted; continue where you were."
+    left = await sessions.session(running.id)
+    assert left is not None
+    assert left.state is not SessionState.ENDED
+    every = await tasks_of(service)
+    assert every["F-1.2"].state is IN_PROGRESS
+    assert every["F-1.3"].state is IN_PROGRESS
 
 
 async def test_github_is_asked_once_per_waiting_task_in_one_step(service: UDLService) -> None:
