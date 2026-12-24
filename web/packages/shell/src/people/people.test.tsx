@@ -1750,7 +1750,7 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		const remove = await screen.findByRole("button", { name: "Remove passkey" });
+		const remove = await screen.findByRole("button", { name: "Remove passkey Laptop" });
 		expect((remove as HTMLButtonElement).disabled).toBe(true);
 		expect(screen.getByText(/only way in/)).toBeTruthy();
 		expect(screen.getByText(/Add another passkey first/)).toBeTruthy();
@@ -1786,13 +1786,202 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey Laptop" }));
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).toContain('Remove the passkey "Laptop"');
 		fireEvent.click(within(dialog).getByRole("button", { name: "Remove passkey" }));
 		await waitFor(() => {
 			expect(calls.some((call) => call.method === "DELETE")).toBe(true);
 		});
+	});
+
+	it("names each passkey's rename and remove buttons for a screen reader", async () => {
+		const passkeys = [
+			{
+				id: "p1",
+				credential_id: "cred-1",
+				name: "Laptop",
+				transports: ["internal"],
+				rp_id: "localhost",
+				sign_count: 1,
+				created_at: "2026-01-01T00:00:00Z",
+				last_used_at: null,
+			},
+			{
+				id: "p2",
+				credential_id: "cred-2",
+				name: "Phone",
+				transports: ["internal"],
+				rp_id: "localhost",
+				sign_count: 1,
+				created_at: "2026-01-02T00:00:00Z",
+				last_used_at: null,
+			},
+		];
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ passkeys, has_password: true }));
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		expect(await screen.findByRole("button", { name: "Rename Laptop" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Rename Phone" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Remove passkey Laptop" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Remove passkey Phone" })).toBeTruthy();
+	});
+
+	it("renames a passkey in place, keeps the name, and cancels on Escape", async () => {
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Passkey",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		let current = account({ passkeys: [passkey], has_password: true });
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, current);
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.method === "PATCH" && call.path === "/auth/account/passkeys/cred-1") {
+				const body = call.body as { name?: string };
+				current = account({
+					passkeys: [{ ...passkey, name: body.name ?? passkey.name }],
+					has_password: true,
+				});
+				return answer(200, { renamed: true });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		const rename = await screen.findByRole("button", { name: "Rename Passkey" });
+		expect(screen.getByText(/kept in udl only/)).toBeTruthy();
+		fireEvent.click(rename);
+		const field = screen.getByLabelText("New name for Passkey");
+		fireEvent.change(field, { target: { value: "1Password" } });
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => {
+			expect(calls.some((call) => call.method === "PATCH")).toBe(true);
+		});
+		expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ name: "1Password" });
+		expect(await screen.findByText("Passkey renamed.")).toBeTruthy();
+		expect(await screen.findByText("1Password")).toBeTruthy();
+		await waitFor(() => {
+			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename 1Password" }));
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Rename 1Password" }));
+		const again = screen.getByLabelText("New name for 1Password");
+		fireEvent.change(again, { target: { value: "Nope" } });
+		fireEvent.keyDown(again, { key: "Escape" });
+		expect(screen.queryByLabelText("New name for 1Password")).toBeNull();
+		expect(screen.getByText("1Password")).toBeTruthy();
+		await waitFor(() => {
+			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename 1Password" }));
+		});
+	});
+
+	it("says why a rename was refused and keeps the field", async () => {
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Passkey",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ passkeys: [passkey], has_password: true }));
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.method === "PATCH") {
+				return answer(400, { message: "A passkey's name must be 1 to 100 characters" });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		fireEvent.click(await screen.findByRole("button", { name: "Rename Passkey" }));
+		const field = screen.getByLabelText("New name for Passkey");
+		fireEvent.change(field, { target: { value: "Too long" } });
+		const save = screen.getByRole("button", { name: "Save" });
+		save.focus();
+		expect(document.activeElement).toBe(save);
+		fireEvent.click(save);
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"A passkey's name must be 1 to 100 characters",
+		);
+		expect((screen.getByLabelText("New name for Passkey") as HTMLInputElement).value).toBe(
+			"Too long",
+		);
+		expect(document.activeElement).toBe(screen.getByLabelText("New name for Passkey"));
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		await waitFor(() => {
+			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Passkey" }));
+		});
+	});
+
+	it("caps passkey names at 100 characters and refuses an empty rename", async () => {
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Passkey",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ passkeys: [passkey], has_password: true }));
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		const addField = await screen.findByLabelText("Passkey name");
+		expect((addField as HTMLInputElement).maxLength).toBe(100);
+		fireEvent.click(await screen.findByRole("button", { name: "Rename Passkey" }));
+		const field = screen.getByLabelText("New name for Passkey") as HTMLInputElement;
+		expect(field.maxLength).toBe(100);
+		fireEvent.change(field, { target: { value: "   " } });
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"Enter a name for the passkey.",
+		);
+		expect(calls.some((call) => call.method === "PATCH")).toBe(false);
+		expect(screen.getByLabelText("New name for Passkey")).toBeTruthy();
 	});
 
 	it("says in the passkey question that removing the one signed in with signs you out", async () => {
@@ -1826,7 +2015,7 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey Laptop" }));
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).toContain("signs you out of this browser");
 		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));

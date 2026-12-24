@@ -225,6 +225,12 @@ class PasswordChangeBody(BaseModel):
     new_password: str = Field(min_length=8, max_length=1024)
 
 
+class PasskeyNameBody(BaseModel):
+    """The new name of one of a person's passkeys."""
+
+    name: str = Field(min_length=1, max_length=100)
+
+
 class ConfirmBody(BaseModel):
     """Confirming it is the signed-in person, with a password or a passkey."""
 
@@ -1412,6 +1418,19 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             clear_session_cookie(response, settings)
         return response
 
+    async def rename_passkey(request: Request) -> Response:
+        user, _session = await current_person(request)
+        try:
+            body = PasskeyNameBody.model_validate_json(await request.body())
+        except ValueError:
+            return _bad_body('A passkey rename is {"name"}')
+        renamed = await passkeys().rename(
+            user.handle, request.path_params["credential_id"], body.name
+        )
+        if not renamed:
+            raise DoesNotExist("No such passkey")
+        return answer(request, {"renamed": True})
+
     for route in (
         Route("/auth/sign-in", no_tokens(sign_in), methods=["POST"]),
         Route("/auth/invite/lookup", no_tokens(invite_lookup), methods=["POST"]),
@@ -1461,6 +1480,11 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             "/auth/account/passkeys/{credential_id}",
             no_tokens(remove_passkey),
             methods=["DELETE"],
+        ),
+        Route(
+            "/auth/account/passkeys/{credential_id}",
+            no_tokens(rename_passkey),
+            methods=["PATCH"],
         ),
     ):
         app.router.routes.insert(0, route)

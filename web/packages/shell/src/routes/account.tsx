@@ -5,7 +5,7 @@
  */
 
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
 	type Account,
 	changePassword,
@@ -18,6 +18,7 @@ import {
 	PeopleError,
 	registerPasskeyOptions,
 	removePasskey,
+	renamePasskey,
 	revokeOAuthGrant,
 	revokeSession,
 	revokeToken,
@@ -267,7 +268,49 @@ function PasskeysSection({
 }) {
 	const [name, setName] = useState("Passkey");
 	const [busy, setBusy] = useState<string | null>(null);
+	const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
+	const renameButtons = useRef<Record<string, HTMLButtonElement | null>>({});
+	const renameInputs = useRef<Record<string, HTMLInputElement | null>>({});
 	const onlyWayIn = account.passkeys.length === 1 && !account.has_password;
+
+	const leaveRename = (credentialId: string): void => {
+		setRenaming(null);
+		requestAnimationFrame(() => {
+			renameButtons.current[credentialId]?.focus();
+		});
+	};
+
+	const saveRename = (credentialId: string): void => {
+		const given = (renaming?.value ?? "").trim();
+		if (given === "") {
+			onProblem("Enter a name for the passkey.");
+			return;
+		}
+		setBusy(`rename:${credentialId}`);
+		onProblem(null);
+		onNotice(null);
+		void (async () => {
+			let renamed = false;
+			try {
+				await renamePasskey(credentialId, given);
+				renamed = true;
+				setRenaming(null);
+				await reload();
+				onNotice("Passkey renamed.");
+			} catch (error) {
+				onProblem(said(error));
+			} finally {
+				setBusy(null);
+				requestAnimationFrame(() => {
+					if (renamed) {
+						renameButtons.current[credentialId]?.focus();
+					} else {
+						renameInputs.current[credentialId]?.focus();
+					}
+				});
+			}
+		})();
+	};
 
 	const add = () => {
 		if (!passkeysSupported()) {
@@ -344,23 +387,92 @@ function PasskeysSection({
 							key={passkey.id}
 							className="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-3 sm:flex-row sm:items-center sm:justify-between"
 						>
-							<div className="min-w-0">
-								<p className="font-medium break-words">{passkey.name}</p>
-								<p className="text-xs opacity-70">
-									Added {whenDate(passkey.created_at)}
-									{passkey.last_used_at === null
-										? " · never used"
-										: ` · last used ${whenDate(passkey.last_used_at)}`}
-								</p>
+							<div className="min-w-0 flex-1">
+								{renaming?.id === passkey.credential_id ? (
+									<div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+										<input
+											ref={(node) => {
+												renameInputs.current[passkey.credential_id] = node;
+											}}
+											aria-label={`New name for ${passkey.name}`}
+											className="input input-sm w-full"
+											maxLength={100}
+											onChange={(event) =>
+												setRenaming({ id: passkey.credential_id, value: event.target.value })
+											}
+											onKeyDown={(event) => {
+												if (event.key === "Enter") {
+													event.preventDefault();
+													saveRename(passkey.credential_id);
+												}
+												if (event.key === "Escape") {
+													event.preventDefault();
+													leaveRename(passkey.credential_id);
+												}
+											}}
+											value={renaming.value}
+										/>
+										<div className="flex gap-2">
+											<button
+												type="button"
+												className="btn btn-sm btn-primary"
+												disabled={busy !== null}
+												onClick={() => saveRename(passkey.credential_id)}
+											>
+												Save
+											</button>
+											<button
+												type="button"
+												className="btn btn-sm btn-outline"
+												disabled={busy !== null}
+												onClick={() => leaveRename(passkey.credential_id)}
+											>
+												Cancel
+											</button>
+										</div>
+									</div>
+								) : (
+									<>
+										<p className="font-medium break-words">{passkey.name}</p>
+										<p className="text-xs opacity-70">
+											Added {whenDate(passkey.created_at)}
+											{passkey.last_used_at === null
+												? " · never used"
+												: ` · last used ${whenDate(passkey.last_used_at)}`}
+										</p>
+									</>
+								)}
 							</div>
-							<button
-								type="button"
-								className="btn btn-sm btn-outline self-start sm:self-auto"
-								disabled={busy !== null || onlyWayIn}
-								onClick={() => remove(passkey.credential_id, passkey.name)}
-							>
-								Remove passkey
-							</button>
+							{renaming?.id === passkey.credential_id ? null : (
+								<div className="flex gap-2 self-start sm:self-auto">
+									<button
+										type="button"
+										className="btn btn-sm btn-outline"
+										disabled={busy !== null}
+										aria-label={`Rename ${passkey.name}`}
+										onClick={() => {
+											setRenaming({ id: passkey.credential_id, value: passkey.name });
+											requestAnimationFrame(() => {
+												renameInputs.current[passkey.credential_id]?.focus();
+											});
+										}}
+										ref={(node) => {
+											renameButtons.current[passkey.credential_id] = node;
+										}}
+									>
+										Rename
+									</button>
+									<button
+										type="button"
+										className="btn btn-sm btn-outline"
+										disabled={busy !== null || onlyWayIn}
+										aria-label={`Remove passkey ${passkey.name}`}
+										onClick={() => remove(passkey.credential_id, passkey.name)}
+									>
+										Remove passkey
+									</button>
+								</div>
+							)}
 						</li>
 					))}
 				</ul>
@@ -370,6 +482,10 @@ function PasskeysSection({
 					This is your only way in, so it can't be removed. Add another passkey first.
 				</p>
 			) : null}
+			<p className="text-xs opacity-70">
+				A passkey's name is kept in udl only: it doesn't change the name in your password manager or
+				on the device.
+			</p>
 			<div className="flex flex-col gap-2 sm:flex-row sm:items-end">
 				<div className="min-w-0 flex-1">
 					<label className="label" htmlFor="account-passkey-name">
@@ -378,6 +494,7 @@ function PasskeysSection({
 					<input
 						id="account-passkey-name"
 						className="input w-full"
+						maxLength={100}
 						value={name}
 						onChange={(event) => setName(event.target.value)}
 					/>

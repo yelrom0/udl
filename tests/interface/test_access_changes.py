@@ -717,6 +717,7 @@ _RECORD_CALLS: Final = {"delete_record", "delete", "swap_record", "swap", "upser
 # Functions that name an access record and call one of the six but do not end access.
 _NO_SIGNAL_NEEDED: Final[dict[tuple[str, str], str]] = {
     ("auth/passkeys.py", "remove"): "removes a second factor, not a live session",
+    ("auth/passkeys.py", "rename"): "renames a passkey, keeps access",
     ("hub/operations.py", "invite_user"): "a new invitation is made",
     ("people/memberships.py", "_ensure_owner"): "a new owner membership is made",
     ("people/oauth_server.py", "sweep_unused_clients"): "expired already",

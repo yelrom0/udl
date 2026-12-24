@@ -631,44 +631,77 @@ class Passkeys:
         if signer.id != record.user_id:
             raise Unauthorized("Unknown passkey", hint="Register this passkey on this hub first.")
         pending = self._take(credential, "authentication", record.user, session=session)
-        try:
-            verified = verify_authentication_response(
-                credential=credential,
-                expected_challenge=pending.challenge,
-                expected_rp_id=self.rp_id,
-                expected_origin=self.origin,
-                credential_public_key=unb64url(record.public_key),
-                credential_current_sign_count=record.sign_count,
-                require_user_verification=True,
+        async with self._lock_for(record.user):
+            current = await self.get(credential_id)
+            if (
+                current is None
+                or current.user != record.user
+                or current.user_id != signer.id
+                or current.rp_id != self.rp_id
+            ):
+                raise Unauthorized(
+                    "Unknown passkey", hint="Register this passkey on this hub first."
+                )
+            try:
+                verified = verify_authentication_response(
+                    credential=credential,
+                    expected_challenge=pending.challenge,
+                    expected_rp_id=self.rp_id,
+                    expected_origin=self.origin,
+                    credential_public_key=unb64url(current.public_key),
+                    credential_current_sign_count=current.sign_count,
+                    require_user_verification=True,
+                )
+            except InvalidAuthenticationResponse as exc:
+                raise Unauthorized(f"Passkey sign-in refused: {exc}") from exc
+            updated = current.model_copy(
+                update={
+                    "sign_count": verified.new_sign_count,
+                    "last_used_at": self._clock.now(),
+                }
             )
-        except InvalidAuthenticationResponse as exc:
-            raise Unauthorized(f"Passkey sign-in refused: {exc}") from exc
-        updated = record.model_copy(
-            update={
-                "sign_count": verified.new_sign_count,
-                "last_used_at": self._clock.now(),
-            }
+            return await self._hub.upsert_record(updated)
+
+    async def _owned(
+        self, user: UserHandle, credential_id: str
+    ) -> tuple[PasskeyCredential, User] | None:
+        """The passkey and its owner when `credential_id` is one of `user`'s."""
+        record = await self.get(credential_id)
+        found_user = await self._hub.list_records(
+            User, RecordQuery(where={"handle": user}, limit=1)
         )
-        return await self._hub.upsert_record(updated)
+        if (
+            record is None
+            or record.user != user
+            or not found_user
+            or record.user_id != found_user[0].id
+        ):
+            return None
+        return record, found_user[0]
+
+    async def rename(self, user: UserHandle, credential_id: str, name: str) -> bool:
+        """Rename one of a user's passkeys: False when it is not theirs or not there."""
+        if not 1 <= len(name) <= 100:
+            raise ValueError("A passkey's name must be 1 to 100 characters")
+        async with self._lock_for(user):
+            owned = await self._owned(user, credential_id)
+            if owned is None:
+                return False
+            record, _owner = owned
+            await self._hub.upsert_record(record.model_copy(update={"name": name}))
+            return True
 
     async def remove(self, user: UserHandle, credential_id: str) -> bool:
         """Remove one of a user's passkeys, refusing to remove their last way to sign in."""
         async with self._lock_for(user):
-            record = await self.get(credential_id)
-            found_user = await self._hub.list_records(
-                User, RecordQuery(where={"handle": user}, limit=1)
-            )
-            if (
-                record is None
-                or record.user != user
-                or not found_user
-                or record.user_id != found_user[0].id
-            ):
+            owned = await self._owned(user, credential_id)
+            if owned is None:
                 return False
-            passkeys = await self._credentials(user, rp=self.rp_id, user_id=found_user[0].id)
+            record, owner = owned
+            passkeys = await self._credentials(user, rp=self.rp_id, user_id=owner.id)
             password = await self._hub.list_records(
                 PasswordCredential,
-                RecordQuery(where={"user": user, "user_id": found_user[0].id}, limit=1),
+                RecordQuery(where={"user": user, "user_id": owner.id}, limit=1),
             )
             if len(passkeys) <= 1 and not password:
                 raise NotAllowed(
