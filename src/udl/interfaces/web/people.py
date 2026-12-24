@@ -47,6 +47,7 @@ from udl.hub.operations import HubOperations
 from udl.hub.records import WorkspaceName
 from udl.interfaces.security import no_tokens
 from udl.interfaces.web.sessions import (
+    SESSION_COOKIE,
     authenticate,
     browser_label,
     check_write_origin,
@@ -1412,11 +1413,17 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
 
     async def remove_passkey(request: Request) -> Response:
         await require_confirmed(request)
-        user, _session = await current_person(request)
-        removed = await passkeys().remove(user.handle, request.path_params["credential_id"])
+        user, session = await current_person(request)
+        credential_id = request.path_params["credential_id"]
+        removed = await passkeys().remove(user.handle, credential_id)
         if not removed:
             raise DoesNotExist("No such passkey")
-        return answer(request, {"removed": True})
+        ended = await person_sessions().sign_out_with(user.id, f"passkey:{credential_id}")
+        signed_out = ended > 0 and session.signed_in_with == f"passkey:{credential_id}"
+        response = answer(request, {"removed": True, "signed_out": signed_out})
+        if signed_out:
+            response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+        return response
 
     for route in (
         Route("/auth/sign-in", no_tokens(sign_in), methods=["POST"]),

@@ -161,6 +161,16 @@ class PersonSessions:
                 ended += 1
         return ended
 
+    async def sign_out_with(self, user_id: UUID, signed_in_with: str) -> int:
+        """End every session of `user_id` that was signed in with `signed_in_with`."""
+        ended = 0
+        for record in await self.for_user(user_id):
+            if record.signed_in_with != signed_in_with:
+                continue
+            if await self._hub.delete_record(PersonSession, record.id):
+                ended += 1
+        return ended
+
     async def sign_out_everywhere(self, user_id: UUID) -> int:
         """End every session of `user_id`; return how many ended."""
         return await self.sign_out_others(user_id, keep=None)

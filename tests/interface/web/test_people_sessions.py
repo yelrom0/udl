@@ -1829,3 +1829,35 @@ async def test_every_changing_account_route_is_guarded_or_exempt(tmp_path: Path)
             seen.add(path)
             assert path in guarded or path in exempt, path
         assert guarded <= seen
+
+
+async def test_removing_the_passkey_one_signed_in_with_ends_that_session(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, _hub, _harness, _clock, _app):
+        registered = await client.post(
+            "/auth/passkeys/register/options", json={"user": "alice"}, headers=HEADERS
+        )
+        credential = auth.register(registered.json())
+        verified = await client.post(
+            "/auth/passkeys/register/verify",
+            json={"user": "alice", "credential": credential, "name": "Laptop"},
+            headers=HEADERS,
+        )
+        assert verified.status_code == 200, verified.text
+        credential_id = verified.json()["credential_id"]
+        options = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
+        signed = await client.post(
+            "/auth/passkeys/sign-in/verify",
+            json={"credential": auth.authenticate(options.json())},
+        )
+        assert signed.status_code == 200, signed.text
+        cookie = session_cookie(signed)
+        removed = await client.request(
+            "DELETE",
+            f"/auth/account/passkeys/{credential_id}",
+            headers=write_headers(cookie),
+        )
+        assert removed.status_code == 200, removed.text
+        assert removed.json() == {"removed": True, "signed_out": True}
+        after = await client.get("/auth/account", headers=write_headers(cookie))
+        assert after.status_code == 401
