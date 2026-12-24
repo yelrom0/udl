@@ -381,8 +381,6 @@ class Reaper:
 
     async def found(self) -> list[FoundTestRecord]:
         """The tests udl started that are still running, saved with udl's own ids."""
-        if self._service is None:
-            return []
         return await find_found(self._service, self._records, self._clock.now())
 
     async def _reap_found(self) -> None:
