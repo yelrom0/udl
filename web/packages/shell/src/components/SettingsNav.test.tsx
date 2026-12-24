@@ -61,7 +61,10 @@ function draw(pages: readonly NavEntry[], path: string): void {
 describe("the Settings list", () => {
 	it("shows the groups in order, with the pages each holds", async () => {
 		draw(settingsPages(visiblePages(ALL, [], true, true, [])), "/settings");
-		const nav = await screen.findByRole("navigation", { name: "Settings" });
+		const [nav] = await screen.findAllByRole("navigation", { name: "Settings" });
+		if (nav === undefined) {
+			throw new Error("no Settings navigation");
+		}
 		const headings = within(nav)
 			.getAllByRole("heading", { level: 2 })
 			.map((heading) => heading.textContent);
@@ -85,7 +88,10 @@ describe("the Settings list", () => {
 	it("leaves out a group with no page this person may open", async () => {
 		const guest = visiblePages(ALL, [], false, true, []);
 		draw(settingsPages(guest), "/account");
-		const nav = await screen.findByRole("navigation", { name: "Settings" });
+		const [nav] = await screen.findAllByRole("navigation", { name: "Settings" });
+		if (nav === undefined) {
+			throw new Error("no Settings navigation");
+		}
 		expect(
 			within(nav)
 				.getAllByRole("heading", { level: 2 })
@@ -101,7 +107,10 @@ describe("the Settings list", () => {
 	it("marks the page it is on active, including a page below one of the list", async () => {
 		const all = settingsPages(visiblePages(ALL, [], true, true, []));
 		draw(all, "/p/hub-members/invite");
-		const nav = await screen.findByRole("navigation", { name: "Settings" });
+		const [nav] = await screen.findAllByRole("navigation", { name: "Settings" });
+		if (nav === undefined) {
+			throw new Error("no Settings navigation");
+		}
 		const members = within(nav).getByRole("link", { name: "Members" });
 		expect(members.className).toContain("menu-active");
 		expect(within(nav).getByRole("link", { name: "Tokens" }).className).not.toContain(
@@ -124,6 +133,9 @@ describe("the Settings list", () => {
 		expect(summary.tagName).toBe("SUMMARY");
 		const details = summary.closest("details");
 		expect(details).not.toBeNull();
+		const phoneNav = summary.closest("nav");
+		expect(phoneNav).not.toBeNull();
+		expect(phoneNav?.getAttribute("aria-label")).toBe("Settings");
 		expect(details?.open).toBe(false);
 		expect(within(details as HTMLElement).getByRole("link", { name: "Tokens" })).toBeTruthy();
 
