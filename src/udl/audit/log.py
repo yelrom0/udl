@@ -49,14 +49,20 @@ async def move_log(source: DBManager, target: DBManager, log: str) -> int:
     if not entries:
         return 0
     verify_entries(entries, log)
-    existing = await target.list_records(AuditEntry, RecordQuery(where={"log": log}))
+    existing = sorted(
+        await target.list_records(AuditEntry, RecordQuery(where={"log": log})),
+        key=lambda entry: entry.seq,
+    )
     if existing:
-        if sorted(existing, key=lambda entry: entry.seq) == entries:
-            return len(entries)
-        raise Conflict(
-            f"Audit log {log!r} already exists in the target database with other entries",
-            hint="Keep one copy of the log.",
-        )
+        if existing != entries[: len(existing)]:
+            raise Conflict(
+                f"Audit log {log!r} already exists in the target database with other entries",
+                hint="Keep one copy of the log.",
+            )
+        rest = entries[len(existing) :]
+        if rest:
+            await target.upsert_records(rest)
+        return len(entries)
     await target.upsert_records(entries)
     return len(entries)
 

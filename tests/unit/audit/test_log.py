@@ -11,11 +11,11 @@ import pytest
 # Local Imports
 from support.clock import FakeClock
 from support.engine import connection, registry, settings
-from udl.audit.log import AuditLog, entry_hash, verify_entries
+from udl.audit.log import AuditLog, entry_hash, move_log, verify_entries
 from udl.audit.models import AuditEntry, AuditOutcome, AuditVia, DecidedBy
 from udl.config import DBConnectionConfig
 from udl.db.manager import DBManager
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.db.sync import sync
 from udl.errors import Conflict, DatabaseError, DuplicateKey, NotAllowed
 from udl.plugins.databases.memory import MemoryDatabase
@@ -213,7 +213,7 @@ async def test_an_append_loads_only_the_head(
         calls: list[int] = []
         original = db.list_records
 
-        async def counting(kind: type, query: RecordQuery) -> list:
+        async def counting[R: Record](kind: type[R], query: RecordQuery) -> list[R]:
             found = await original(kind, query)
             calls.append(len(found))
             return found
@@ -223,3 +223,29 @@ async def test_an_append_loads_only_the_head(
 
         assert calls
         assert max(calls) == 1
+
+
+async def test_move_log_adds_the_rest_when_the_target_has_its_beginning(
+    plugin: str, tmp_path: Path
+) -> None:
+    source = await a_manager(plugin, tmp_path / "source")
+    target = await a_manager(plugin, tmp_path / "target")
+    async with source, target:
+        log = AuditLog(source, "hub")
+        entries = [await log.append(an_entry(action=f"change-{number}")) for number in range(1, 4)]
+        await target.upsert_records(entries[:2])
+
+        assert await move_log(source, target, "hub") == 3
+        assert await AuditLog(target, "hub").entries() == entries
+
+
+async def test_move_log_refuses_a_target_with_other_entries(plugin: str, tmp_path: Path) -> None:
+    source = await a_manager(plugin, tmp_path / "source")
+    target = await a_manager(plugin, tmp_path / "target")
+    async with source, target:
+        log = AuditLog(source, "hub")
+        entries = [await log.append(an_entry(action=f"change-{number}")) for number in range(1, 4)]
+        await target.upsert_records([entries[0], entries[2]])
+
+        with pytest.raises(Conflict):
+            await move_log(source, target, "hub")
