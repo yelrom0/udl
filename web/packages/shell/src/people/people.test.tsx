@@ -1968,6 +1968,9 @@ describe("the account page", () => {
 			if (call.path === "/auth/account/oauth/grants") {
 				return answer(200, { grants: [] });
 			}
+			if (call.path === "/hub/notices") {
+				return answer(200, { notices: [], unseen: 0 });
+			}
 			return answer(200, EMPTY);
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
