@@ -951,6 +951,40 @@ async def test_create_workspace_cleans_up_when_forget_fails_and_resume_does_not_
         assert await db.list_records(Workspace, RecordQuery(where={"name": "reused"})) == []
 
 
+async def test_create_workspace_cleanup_keeps_another_workspaces_shared_storage_and_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.secrets.base import SecretRef
+
+    hub = Hub(tmp_path)
+    shared = f"sqlite:///{tmp_path / 'shared.db'}"
+    hub.settings = hub.settings.model_copy(
+        update={"hub": hub.settings.hub.model_copy(update={"workspace_db": shared})}
+    )
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        db = services.hub
+        service = await services.get("a")
+        await service.secrets.set(SecretRef("accounts/acme/token"), SecretStr("kept-secret"))
+        await service.db.upsert_site(Site(key="kept.example"))
+        await services.close("a")
+        await _write_leftovers(db, hub.clock, "reused")
+        real_delete = db.delete_record
+
+        async def fail_delete(kind: Any, record_id: UUID) -> bool:
+            if kind is Membership:
+                raise DatabaseError("hub write failed during forget")
+            return await real_delete(kind, record_id)
+
+        monkeypatch.setattr(db, "delete_record", fail_delete)
+        with pytest.raises(DatabaseError, match="hub write failed during forget"):
+            await ops.create_workspace(CreateWorkspaceRequest(name="reused", title="Reused"))
+        again = await services.get("a")
+        assert await again.db.get_site("kept.example") is not None
+        assert await again.secrets.get(SecretRef("accounts/acme/token")) is not None
+
+
 async def test_import_workspace_cleans_up_when_forget_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
