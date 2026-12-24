@@ -35,7 +35,7 @@ from sqlalchemy.exc import ArgumentError
 from udl.audit.log import move_log
 
 # Local Imports
-from udl.audit.models import AuditEntryView, GetAuditEntryRequest
+from udl.audit.models import AuditEntry, AuditEntryView, GetAuditEntryRequest
 from udl.audit.operations import audit_operations
 from udl.automations.runtime import WorkspaceRuntimeStatus
 from udl.config import DBConnectionConfig, Settings, data_dir, expand_path
@@ -413,9 +413,19 @@ class HubOperations:
         return AuditStatus(enabled=enabled, configured=configured)
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
-        from udl.audit.contents import entry_view
+        from udl.audit.contents import entry_view, may_see_entry_contents
 
-        found = await entry_view(self.services.hub, "hub", request.seq)
+        async def may_see(entry: AuditEntry) -> bool:
+            return await may_see_entry_contents(
+                None,
+                entry,
+                workspace=None,
+                hub=self.services.hub,
+                db=None,
+                registry=self.services.registry,
+            )
+
+        found = await entry_view(self.services.hub, "hub", request.seq, may_see=may_see)
         if found is None:
             raise DoesNotExist(
                 f"There is no audit entry {request.seq}",

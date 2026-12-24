@@ -230,5 +230,7 @@ class AuditEntryView(BaseModel):
     correlation: str | None = None
     asked: str | None = None
     answered: str | None = None
+    asked_size: NonNegativeInt | None = None
+    answered_size: NonNegativeInt | None = None
     asked_content: JsonValue | None = None
     answered_content: JsonValue | None = None

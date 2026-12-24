@@ -20,6 +20,7 @@ from udl.audit.context import current_correlation, current_origin
 from udl.audit.log import AuditLog
 from udl.audit.models import (
     AuditEntry,
+    AuditEntryView,
     AuditOrigin,
     AuditOutcome,
     AuditSwitch,
@@ -742,7 +743,9 @@ async def audit_call(
         asked_raw = recorded
         asked_digest = content_digest(asked_raw)
         answered_value: JsonValue
-        if error is None and result is not None:
+        if error is None and isinstance(result, AuditEntryView) and op.name == "get_audit_entry":
+            answered_value = {"entries": [result.seq]}
+        elif error is None and result is not None:
             answered_value = redact(result, max_field=audit.max_field, secrets=secret_values)
         elif error is None:
             answered_value = None

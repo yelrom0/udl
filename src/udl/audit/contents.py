@@ -6,6 +6,8 @@ import contextlib
 import hashlib
 import json
 import zlib
+from collections.abc import Awaitable, Callable
+from typing import TypeIs
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict, JsonValue, NonNegativeInt
@@ -13,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, JsonValue, NonNegativeInt
 # Local Imports
 from udl.audit.jcs import jcs
 from udl.audit.models import AuditContent, AuditEntry, AuditEntryView, Hash
+from udl.core.contracts import PermissionService
+from udl.core.operations import Operation
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import Conflict, DatabaseError
@@ -96,17 +100,41 @@ async def check_contents(db: DBManager, log: str, entries: list[AuditEntry]) -> 
                 )
 
 
-async def entry_view(db: DBManager, log: str, seq: int) -> AuditEntryView | None:
+async def _content_size(db: DBManager, log: str, digest: str) -> NonNegativeInt | None:
+    if not digest:
+        return None
+    found = await db.list_records(
+        AuditContent, RecordQuery(where={"log": log, "digest": digest}, limit=1)
+    )
+    return found[0].size if found else None
+
+
+async def entry_view(
+    db: DBManager,
+    log: str,
+    seq: int,
+    *,
+    may_see: Callable[[AuditEntry], Awaitable[bool]] | None = None,
+) -> AuditEntryView | None:
     """One entry of `log` with what was asked and answered, or None when there is no such
-    entry."""
+    entry. Without permission to see the contents its digests and contents are left out, with
+    only their sizes."""
     matches = await db.list_records(
         AuditEntry, RecordQuery(where={"log": log, "seq": seq}, limit=1)
     )
     if not matches:
         return None
     found = matches[0]
-    asked_content = await load_content(db, log, found.asked) if found.asked else None
-    answered_content = await load_content(db, log, found.answered) if found.answered else None
+    see = True if may_see is None else await may_see(found)
+    asked_size = await _content_size(db, log, found.asked)
+    answered_size = await _content_size(db, log, found.answered)
+    asked_content: JsonValue | None = None
+    answered_content: JsonValue | None = None
+    if see:
+        if found.asked:
+            asked_content = await load_content(db, log, found.asked)
+        if found.answered:
+            answered_content = await load_content(db, log, found.answered)
     return AuditEntryView(
         log=found.log,
         seq=found.seq,
@@ -123,8 +151,97 @@ async def entry_view(db: DBManager, log: str, seq: int) -> AuditEntryView | None
         request=found.request,
         by=found.by,
         correlation=found.correlation,
-        asked=found.asked or None,
-        answered=found.answered or None,
+        asked=(found.asked or None) if see else None,
+        answered=(found.answered or None) if see else None,
+        asked_size=asked_size,
+        answered_size=answered_size,
         asked_content=asked_content,
         answered_content=answered_content,
     )
+
+
+def _is_operations(value: object) -> TypeIs[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+def _operation_for(service: object, name: str) -> Operation | None:
+    from udl.audit.operations import STREAM_CLOSED, STREAM_OPENED
+    from udl.hub.operations import hub_operations
+
+    if name == STREAM_OPENED.name:
+        return STREAM_OPENED
+    if name == STREAM_CLOSED.name:
+        return STREAM_CLOSED
+    found = getattr(service, "operations", None)
+    if _is_operations(found):
+        op = found.get(name)
+        if isinstance(op, Operation):
+            return op
+    try:
+        return hub_operations().get(name)
+    except Exception:  # noqa: BLE001 - an unknown operation's contents need no extra check
+        return None
+
+
+def _request_for(op: Operation, entry: AuditEntry) -> BaseModel | None:
+    try:
+        return op.request.model_validate(entry.request)
+    except Exception:  # noqa: BLE001 - the redacted request may not validate
+        return None
+
+
+async def may_see_entry_contents(
+    service: PermissionService | None,
+    entry: AuditEntry,
+    *,
+    workspace: str | None,
+    hub: DBManager | None,
+    db: DBManager | None,
+    registry: object | None,
+) -> bool:
+    """Whether the current caller may see the entry's digests and contents: they need the
+    permission the recorded call itself needed, on the resource it needed it for."""
+    from udl.people.grants import allowed_anywhere, needs_permission_check, statements_for
+    from udl.people.permissions import required_permission
+    from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
+    from udl.people.principals import current_principal
+    from udl.plugins.registry import PluginRegistry
+
+    who = current_principal.get()
+    if who is None or not needs_permission_check(who):
+        return True
+    op = _operation_for(service, entry.action)
+    statements = await statements_for(
+        who,
+        workspace,
+        hub=hub,
+        db=db,
+        registry=registry if isinstance(registry, PluginRegistry) else None,
+    )
+    if op is None:
+        return True
+    if entry.action.startswith("stream."):
+        permission = entry.request.get("permission")
+        if not isinstance(permission, str) or not permission:
+            return True
+        return evaluate(statements, permission, WORKSPACE).allowed
+    permission = required_permission(op)
+    request = _request_for(op, entry)
+    if request is None:
+        return allowed_anywhere(statements, permission)
+    if op.hints.resource_async is not None and service is not None:
+        try:
+            resource = await op.hints.resource_async(service, request)
+        except Exception:  # noqa: BLE001 - an unresolvable resource is the workspace
+            resource = WORKSPACE
+    elif op.hints.resource_async is not None:
+        resource = WORKSPACE
+    elif op.hints.resource is not None:
+        resource = op.hints.resource(request)
+    elif op.hub_rule == "hub":
+        resource = "hub"
+    else:
+        resource = WORKSPACE
+    if resource == ANYWHERE:
+        return allowed_anywhere(statements, permission)
+    return evaluate(statements, permission, resource).allowed

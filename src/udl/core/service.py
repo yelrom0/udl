@@ -27,7 +27,7 @@ from uuid import UUID
 from pydantic import BaseModel, JsonValue
 
 # Local Imports
-from udl.audit.models import AuditEntryView, GetAuditEntryRequest
+from udl.audit.models import AuditEntry, AuditEntryView, GetAuditEntryRequest
 from udl.audit.operations import StreamAuditRequest
 from udl.audit.writer import AuditState, audit_call, audit_enabled, check_audit, sync_audit_config
 from udl.automations.apps import AppSupervisor
@@ -560,9 +560,19 @@ class UDLService:
         )
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
-        from udl.audit.contents import entry_view
+        from udl.audit.contents import entry_view, may_see_entry_contents
 
-        found = await entry_view(self.db, self.audit_log, request.seq)
+        async def may_see(entry: AuditEntry) -> bool:
+            return await may_see_entry_contents(
+                self,
+                entry,
+                workspace=self.workspace,
+                hub=self.hub_db,
+                db=self.db,
+                registry=self.registry,
+            )
+
+        found = await entry_view(self.db, self.audit_log, request.seq, may_see=may_see)
         if found is None:
             raise DoesNotExist(
                 f"There is no audit entry {request.seq}",

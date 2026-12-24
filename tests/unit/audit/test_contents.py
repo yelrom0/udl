@@ -568,7 +568,7 @@ async def test_audit_call_masks_values_kept_in_the_secret_store_in_request_and_a
         assert entries[0].answered
         answered = await load_content(service.db, "hub", entries[0].answered)
         assert secret not in str(answered)
-        assert answered["text"] == f"answered with {MASK}"
+        assert answered == {"text": f"answered with {MASK}"}
     finally:
         await service.close()
 
@@ -621,13 +621,11 @@ async def test_entry_view_hides_digests_and_contents_without_permission_but_show
 async def test_entry_contents_need_the_permission_the_call_needed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from typing import ClassVar
 
     from udl.audit.contents import may_see_entry_contents
     from udl.core.operations import OperationHints
     from udl.people.policy import Statement
     from udl.people.principals import Principal, PrincipalKind
-    from udl.plugins.registry import PluginRegistry
 
     class SessionRequest(BaseModel):
         session_id: str
@@ -636,24 +634,17 @@ async def test_entry_contents_need_the_permission_the_call_needed(
         """Read a session."""
         return BaseModel()
 
-    class Service:
-        workspace = "acme"
-        hub_db = None
-        db = None
-        registry: PluginRegistry | None = None
-        operations: ClassVar[dict[str, Operation]] = {
-            "orch_get_session": Operation(
-                name="orch_get_session",
-                title="Read a session",
-                request=SessionRequest,
-                response=BaseModel,
-                summary="Read a session",
-                description="Read a session",
-                method=session_op,
-                hints=OperationHints(read_only=True, permission="sessions.read", sensitive=True),
-            )
-        }
-
+    op = Operation(
+        name="orch_get_session",
+        title="Read a session",
+        namespace="orch",
+        request=SessionRequest,
+        response=BaseModel,
+        summary="Read a session",
+        description="Read a session",
+        method=session_op,
+        hints=OperationHints(read_only=True, permission="sessions.read", sensitive=True),
+    )
     statements = (Statement(effect="allow", permissions=("audit.read",), resources=("workspace",)),)
 
     async def allowed(
@@ -661,7 +652,11 @@ async def test_entry_contents_need_the_permission_the_call_needed(
     ) -> tuple[Statement, ...]:
         return statements
 
+    def find_operation(_service: object, _name: str) -> Operation:
+        return op
+
     monkeypatch.setattr("udl.people.grants.statements_for", allowed)
+    monkeypatch.setattr("udl.audit.contents._operation_for", find_operation)
     token = current_principal.set(Principal(kind=PrincipalKind.USER, name="bob"))
     try:
         entry = AuditEntry(
@@ -674,7 +669,7 @@ async def test_entry_contents_need_the_permission_the_call_needed(
             request={"session_id": "s1"},
         )
         assert not await may_see_entry_contents(
-            Service(), entry, workspace="acme", hub=None, db=None, registry=None
+            None, entry, workspace="acme", hub=None, db=None, registry=None
         )
     finally:
         current_principal.reset(token)
@@ -693,7 +688,9 @@ async def test_an_ai_reading_an_audit_entry_records_its_number_not_its_contents(
     harness = Harness(tmp_path, audit={"enabled": True})
     service = harness.service()
     await service.start()
-    op = service.operations.get("get_audit_entry")
+    from udl.hub.operations import hub_operations
+
+    op = hub_operations()["get_audit_entry"]
     view = AuditEntryView(
         log="hub",
         seq=7,
