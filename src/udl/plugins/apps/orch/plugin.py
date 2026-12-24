@@ -22,7 +22,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
-from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import UUID, uuid4
@@ -549,10 +548,7 @@ class _Visibility:
 
     def reads(self, project: str) -> bool:
         """Whether the caller may read `project` (`orch.read`)."""
-        return (
-            self.full
-            or evaluate(self.statements, "orch.read", f"project:{escape_glob(project)}").allowed
-        )
+        return self.full or evaluate(self.statements, "orch.read", f"project:{project}").allowed
 
 
 async def _visibility_for(
@@ -579,7 +575,7 @@ async def _visibility_for(
     visible = frozenset(
         one.name
         for one in projects
-        if evaluate(statements, "orch.read", f"project:{escape_glob(one.name)}").allowed
+        if evaluate(statements, "orch.read", f"project:{one.name}").allowed
     )
     return _Visibility(False, statements, visible)
 
@@ -609,15 +605,14 @@ def _redact_agent_list(
         session = one.session
         project = session_projects.get(one.agent.name, "")
         if session is not None and not (
-            project
-            and evaluate(statements, "sessions.read", f"project:{escape_glob(project)}").allowed
+            project and evaluate(statements, "sessions.read", f"project:{project}").allowed
         ):
             session = None
         projects = (
             [
                 name
                 for name in one.agent.projects
-                if evaluate(statements, "orch.read", f"project:{escape_glob(name)}").allowed
+                if evaluate(statements, "orch.read", f"project:{name}").allowed
             ]
             if one.agent.projects
             else sorted(visible)
@@ -642,7 +637,7 @@ def _redact_agent_list(
                         and evaluate(
                             statements,
                             "orch.read",
-                            f"project:{escape_glob(entry.project)}",
+                            f"project:{entry.project}",
                         ).allowed
                     ],
                     "reports": [name for name in one.reports if name in names],
@@ -870,7 +865,7 @@ class Orch(AppPlugin[OrchSettings]):
                             resources=statement.resources,
                         )
                     )
-            resource = f"project:{escape_glob(project.name)}"
+            resource = f"project:{project.name}"
             for kind, permission in decisions.items():
                 if member.role in project.decisions.get(kind, []):
                     statements.append(
@@ -3674,7 +3669,7 @@ class Orch(AppPlugin[OrchSettings]):
                     _model_action(project, line, line.models_out_until, owners.get(line.name))
                 )
         to_do = to_do.model_copy(update={"actions": actions})
-        resource = f"project:{escape_glob(project)}"
+        resource = f"project:{project}"
 
         def allows(permission: str) -> bool:
             if not policy_checked:

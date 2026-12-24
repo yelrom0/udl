@@ -10,7 +10,6 @@ the built-in roles' statements. The policy engine (`udl.people.policy`) evaluate
 # System Imports
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import get_close_matches
-from glob import escape as escape_glob
 from typing import Final
 
 # Package Imports
@@ -343,14 +342,14 @@ _PROJECT_ROLE_PERMISSIONS: Final[Mapping[str, tuple[str, ...]]] = {
 def project_statements(role: str, project: str) -> tuple[Statement, ...]:
     """The project-bound statements for `role` on exactly `project:<name>`.
 
-    A project role is a function of one project: its statements never cover another project,
-    and glob characters in the project's name are matched literally.
+    A project role is a function of one project: its statements never cover another project.
+    A project's name has no `*` or `/`, so it needs no escaping in the resource.
     """
     permissions = _PROJECT_ROLE_PERMISSIONS.get(role)
     if permissions is None:
         known = ", ".join(sorted(_PROJECT_ROLE_PERMISSIONS))
         raise ValueError(f"{role!r} is not a project role (the project roles: {known})")
-    resource = f"project:{escape_glob(project)}"
+    resource = f"project:{project}"
     return (_allow(permissions, (resource,)),)
 
 
