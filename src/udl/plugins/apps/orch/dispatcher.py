@@ -414,17 +414,6 @@ class Dispatcher:
         self._free_usage: dict[str, usage_of.FreeUsage] = {}
         """The free providers' usage, read once per tick or turn and shared by the choices in
         it (44.1): a turn's events may change it, so `_step` clears it at the start."""
-        self._entries_cache: (
-            tuple[
-                str,
-                tuple[str, ...],
-                list[choosing.OpenTask],
-                dict[tuple[str, str], stored.Task],
-            ]
-            | None
-        ) = None
-        """The open-task entries read once for the current step (63.3), so one tick asks GitHub
-        once per waiting task."""
         self._harnesses = harnesses
         self._turns_made = Turns(
             records=ctx.records,
@@ -705,7 +694,6 @@ class Dispatcher:
         """What one loop does each time it is woken: resume a session udl restarted, or take the
         agent's next task and work it to the point where it moves on."""
         self._free_usage.clear()
-        self._entries_cache = None
         if agent.paused or not agent.enabled:
             return
         if agent.offline:
@@ -753,7 +741,9 @@ class Dispatcher:
             return
         seen: set[UUID] = set()
         while True:
-            task = await self._pick(agent)
+            projects = await self._projects_of(agent)
+            entries, by_key = await self._open_entries(agent, projects)
+            task = await self._pick(agent, entries=entries, by_key=by_key)
             if task is None:
                 await self._idle_told(agent)
                 return
@@ -765,10 +755,9 @@ class Dispatcher:
             session = await self._session_for(agent, task)
             if session is None or session.state in (SessionState.FAILED, SessionState.LIMITED):
                 return
-            result = await self._work(agent, task, session, resume=False)
+            result = await self._work(agent, task, session, resume=False, entries=entries)
             if not result.again:
                 return
-            self._entries_cache = None
 
     async def _idle_told(self, agent: stored.Agent) -> None:
         """Say that `agent` has nothing on its queue (28.5), once per idle stretch: the loop
@@ -1189,9 +1178,6 @@ class Dispatcher:
     async def _open_entries(
         self, agent: stored.Agent, projects: Sequence[str]
     ) -> tuple[list[choosing.OpenTask], dict[tuple[str, str], stored.Task]]:
-        key = (agent.name, tuple(projects))
-        if self._entries_cache is not None and self._entries_cache[:2] == key:
-            return self._entries_cache[2], self._entries_cache[3]
         tasks = stored.TaskRecords(self._records)
         entries: list[choosing.OpenTask] = []
         by_key: dict[tuple[str, str], stored.Task] = {}
@@ -1220,16 +1206,22 @@ class Dispatcher:
                     )
                 )
                 by_key[(task.project, task.key)] = task
-        self._entries_cache = (key[0], key[1], entries, by_key)
         return entries, by_key
 
-    async def _pick(self, agent: stored.Agent) -> stored.Task | None:
+    async def _pick(
+        self,
+        agent: stored.Agent,
+        *,
+        entries: list[choosing.OpenTask] | None = None,
+        by_key: dict[tuple[str, str], stored.Task] | None = None,
+    ) -> stored.Task | None:
         """The task the agent works next (63.3): news first, then the task it was last on, then
         another open one not waiting, then the first queued one its needs allow while under its
         open limit."""
         tasks = stored.TaskRecords(self._records)
         projects = await self._projects_of(agent)
-        entries, by_key = await self._open_entries(agent, projects)
+        if entries is None or by_key is None:
+            entries, by_key = await self._open_entries(agent, projects)
         queued: list[choosing.QueuedTask] = []
         for project in projects:
             for one in await queues.queue_of(tasks, project=project, agent=agent.name):
@@ -1612,17 +1604,29 @@ class Dispatcher:
 
     # -- a task's working session --------------------------------------------------------------
 
-    async def _other_news(self, agent: stored.Agent, task: stored.Task) -> bool:
+    async def _other_news(
+        self,
+        agent: stored.Agent,
+        task: stored.Task,
+        entries: list[choosing.OpenTask] | None = None,
+    ) -> bool:
         """Whether any other open task of `agent` has news for it (63.3)."""
-        projects = await self._projects_of(agent)
-        entries, _ = await self._open_entries(agent, projects)
+        if entries is None:
+            projects = await self._projects_of(agent)
+            entries, _ = await self._open_entries(agent, projects)
         return any(
             (one.project, one.key) != (task.project, task.key) and one.news_at is not None
             for one in entries
         )
 
     async def _work(
-        self, agent: stored.Agent, task: stored.Task, session: stored.AgentSession, *, resume: bool
+        self,
+        agent: stored.Agent,
+        task: stored.Task,
+        session: stored.AgentSession,
+        *,
+        resume: bool,
+        entries: list[choosing.OpenTask] | None = None,
     ) -> WorkResult:
         """Work a task until it moves on, the session is limited or failed, or it stalls: the
         first turn says which task it is (or that udl restarted), and each one after it what
@@ -1670,7 +1674,7 @@ class Dispatcher:
             base = "udl restarted; continue where you were."
             prompt = f"{base}\n\n{said}" if said else base
         elif session.turns == 0:
-            beside = await self._beside(agent, task)
+            beside = await self._beside(agent, task, entries)
             prompt = first_prompt(
                 task, answers=await self._answers(task, session, telling), beside=beside
             )
@@ -1724,10 +1728,14 @@ class Dispatcher:
                 session = await sessions.session(session.id) or session
                 continue
             now = await self._task_of(session)
+            projects = await self._projects_of(agent)
+            fresh_entries, _ = await self._open_entries(agent, projects)
             if now is None or now.state != IN_PROGRESS:
                 await self._end(agent, session)
-                return WorkResult(spoke=spoke, again=await self._other_news(agent, task))
-            if await self._other_news(agent, now):
+                return WorkResult(
+                    spoke=spoke, again=await self._other_news(agent, task, fresh_entries)
+                )
+            if await self._other_news(agent, now, fresh_entries):
                 return WorkResult(spoke=spoke, again=True)
             # (`nudges` counts the turns that brought nothing new: a turn that told the session
             # what changed is progress, and starts the count again.)
@@ -1766,10 +1774,16 @@ class Dispatcher:
             return fresh
         return await sessions.save_session(fresh.model_copy(update={"state": SessionState.WAITING}))
 
-    async def _beside(self, agent: stored.Agent, task: stored.Task) -> str:
+    async def _beside(
+        self,
+        agent: stored.Agent,
+        task: stored.Task,
+        entries: list[choosing.OpenTask] | None = None,
+    ) -> str:
         """What a first prompt says of the agent's other open tasks (63.3)."""
-        projects = await self._projects_of(agent)
-        entries, _ = await self._open_entries(agent, projects)
+        if entries is None:
+            projects = await self._projects_of(agent)
+            entries, _ = await self._open_entries(agent, projects)
         others = [one for one in entries if (one.project, one.key) != (task.project, task.key)]
         if not others:
             return ""
