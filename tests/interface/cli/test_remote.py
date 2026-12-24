@@ -9,7 +9,6 @@ its token in the secret store, and `udl --hub` runs the same operations over the
 
 # System Imports
 import json
-import socket
 import threading
 import time
 from collections.abc import Generator
@@ -27,6 +26,7 @@ from pydantic import SecretStr
 from support.api import BASE_URL
 from support.cli import CLI
 from support.interfaces import Harness
+from support.ports import free_port
 from udl.config import APISettings, DBConnectionConfig
 from udl.core.models import Deleted
 from udl.db.records import RecordQuery
@@ -81,12 +81,6 @@ async def test_saving_and_finding_a_hub_record(tmp_path: Path) -> None:
         assert not await harness.db.list_records(RemoteHub, RecordQuery())
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 @contextmanager
 def served(tmp_path: Path) -> Generator[str]:
     """A real standalone udl, on a loopback port, with an API key (so its key is the token)."""
@@ -103,7 +97,7 @@ def served(tmp_path: Path) -> Generator[str]:
             )
         ],
     )
-    port = _free_port()
+    port = free_port()
     app = create_app(remote.settings, make_service=remote.service)
     serving = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=serving.run, daemon=True)
@@ -186,7 +180,7 @@ def test_login_does_not_follow_a_redirect_to_another_host(tmp_path: Path) -> Non
 
     local = Harness(tmp_path / "local")
     cli = CLI(local)
-    port = _free_port()
+    port = free_port()
     serving = uvicorn.Server(
         uvicorn.Config(redirect, host="127.0.0.1", port=port, log_level="warning")
     )
@@ -280,7 +274,7 @@ def test_hub_operations_work_through_the_remote_service(tmp_path: Path) -> None:
     import asyncio
 
     asyncio.run(seed())
-    port = _free_port()
+    port = free_port()
     app = create_app(hub.settings, make_service=hub.service)
     serving = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=serving.run, daemon=True)

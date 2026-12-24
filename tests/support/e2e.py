@@ -50,6 +50,7 @@ from support.e2e_tmp import reap, record
 from support.fixture_site import FixtureSite
 from support.git import git
 from support.github import FakeGitHub
+from support.ports import free_port
 
 # The repo root (web/e2e runs from it, with PYTHONPATH=tests).
 ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -76,6 +77,8 @@ READY_TIMEOUT: Final[float] = 30
 # Above the e2e job's timeout-minutes in .github/workflows/ci.yml (30): the job is killed first,
 # never the server failing the tests still to come with "connection refused".
 SELF_STOP: Final[float] = 2400
+# How many ports `main()` may pick for itself when one it picked is taken.
+MAX_PORT_TRIES: Final[int] = 5
 # The API key the e2e server asks for, and the browser tests sign in with.
 API_KEY: Final = "e2e-key"
 # The GitHub the e2e tests merge against: the fake's own token and repository, so a test that
@@ -160,8 +163,14 @@ enabled = true
 
 [apps.orch.health]
 # (29.10: a turn needs a healthy host, and the harness's disks are its temp folder's — a few
-# gigabytes, where a real host's are not. Everything else is the default.)
+# gigabytes, where a real host's are not.)
+# (The machine's load can't stop the browser tests: these limits are ones no machine reaches.)
 disk_min = "1GiB"
+io_pressure_max = 100
+memory_min = 1
+swap_max_ratio = 1.0
+btrfs_unallocated_min = 1
+btrfs_metadata_max_ratio = 1.0
 
 [integrations.scripted]
 dir = "{root}"
@@ -607,27 +616,123 @@ def stop(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=5)
 
 
+def _listening_inodes(port: int) -> set[str] | None:
+    """The socket inodes listening on `port`, from /proc; None when /proc is not readable."""
+    found: set[str] = set()
+    readable = False
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = Path(name).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        readable = True
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 10 or parts[3] != "0A":
+                continue
+            _, _, port_hex = parts[1].rpartition(":")
+            try:
+                if int(port_hex, 16) != port:
+                    continue
+            except ValueError:
+                continue
+            found.add(parts[9])
+    return found if readable else None
+
+
+def _process_tree(pid: int) -> set[int]:
+    """`pid` and its descendants, from /proc."""
+    children: dict[int, list[int]] = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+            rest = stat.rsplit(")", 1)[1].split()
+            ppid = int(rest[1])
+        except OSError, IndexError, ValueError:
+            continue
+        children.setdefault(ppid, []).append(int(entry.name))
+    found = {pid}
+    stack = [pid]
+    while stack:
+        for child in children.get(stack.pop(), []):
+            if child not in found:
+                found.add(child)
+                stack.append(child)
+    return found
+
+
+def _owns_port(url: str, process: subprocess.Popen[bytes]) -> bool:
+    """Whether `process` (or a worker it started) owns the listening socket `url` names.
+    On systems without /proc, falls back to the process being alive."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    inodes = _listening_inodes(port)
+    if inodes is None:
+        return True
+    if not inodes:
+        return False
+    for pid in _process_tree(process.pid):
+        fd_dir = Path(f"/proc/{pid}/fd")
+        try:
+            for fd in fd_dir.iterdir():
+                try:
+                    target = str(fd.readlink())
+                except OSError:
+                    continue
+                if target.startswith("socket:[") and target[8:-1] in inodes:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def answering(url: str, process: subprocess.Popen[bytes]) -> bool:
-    """Whether udl answers `url` yet (and has not died trying)."""
+    """Whether udl answers `url` yet (and has not died trying), from our own process."""
     if process.poll() is not None:
         raise RuntimeError(f"udl serve stopped with {process.returncode}")
     try:
         with urllib.request.urlopen(url, timeout=1):  # noqa: S310 - a URL we just made
-            return True
+            return _owns_port(url, process)
     except urllib.error.URLError, OSError:
         return False
 
 
 def wait_until(
-    url: str, process: subprocess.Popen[bytes], *, timeout: float = READY_TIMEOUT
+    url: str,
+    process: subprocess.Popen[bytes],
+    *,
+    timeout: float = READY_TIMEOUT,
+    stopping: threading.Event | None = None,
 ) -> None:
-    """Wait until udl answers `url`, or fail saying it did not in time."""
+    """Wait until udl answers `url`, or fail saying it did not in time. When `stopping` is set
+    while waiting (the harness was told to stop), stop waiting at once."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if stopping is not None and stopping.is_set():
+            return
         if answering(url, process):
             return
         time.sleep(0.2)
     raise TimeoutError(f"udl serve did not answer {url} in {timeout:g}s")
+
+
+def wait_for_stop(stopping: threading.Event, timeout: float) -> bool:
+    """Wait until `stopping` is set or `timeout` seconds pass; True when it was set.
+
+    The wait is done in short pieces: a signal handler can set the event between `Event.wait`'s
+    check and its condition wait, and that notification is lost. A bounded wait re-checks the
+    flag soon after, so a SIGTERM is never slept through."""
+    deadline = time.monotonic() + timeout
+    while not stopping.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        stopping.wait(min(remaining, 0.1))
+    return True
 
 
 def environment(config: Path, home: Path) -> dict[str, str]:
@@ -667,12 +772,10 @@ def port_from(argv: list[str] | None, default: int | None) -> int | None:
     return port_for(argv, "--port", default)
 
 
-def free_port() -> int:
-    """A port nothing is listening on: the OS picks it, and it is free again by the time this
-    returns, so the caller binds that one and no other."""
+def port_taken(port: int) -> bool:
+    """Whether something is already listening on `port`."""
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+        return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
 def main(
@@ -684,9 +787,7 @@ def main(
     argv: list[str] | None = None,
     hub: bool = False,
 ) -> int:
-    port = port_from(argv, port)
-    if port is None:
-        port = free_port()
+    requested = port_from(argv, port)
     controls = port_for(argv, "--controls", controls)
     hub = hub or "--hub" in (argv or [])
     if (wrong := half_built()) is not None:
@@ -716,24 +817,6 @@ def main(
         control = Control(home)
         control.hub_root = home if hub else None
         with serving(control, controls or 0) as controls_port, repo(home) as made:
-            # (A port somebody else holds is said, not fought over: Playwright passes the free one
-            # it picked in web/playwright.config.ts, so a taken one was taken since.)
-            with socket.socket() as sock:
-                if sock.connect_ex(("127.0.0.1", port)) == 0:
-                    print(f"e2e: {port} is taken", file=sys.stderr, flush=True)  # noqa: T201
-                    return 1
-            config = write_config(home, port, hub=hub)
-            if hub:
-                # (A hub's serve refuses a database `udl hub init` has not made; the harness
-                # makes it in its own home, as a person would before serving.)
-                subprocess.run(
-                    [sys.executable, "-m", "udl", "hub", "init"],
-                    cwd=ROOT,
-                    env=environment(config, home),
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
             gh_url = f"http://127.0.0.1:{gh_port}"
             # (A test's push: what the fake's watcher sees as a new head, so a link is refreshed.)
             control.fake_github = gh
@@ -756,9 +839,10 @@ def main(
                     }
                 )
             )
-            # (udl answers /docs whether or not the UI is built, so it is what says it is up; the
-            # shell's own /ui/ comes with 18.3, and until then a test asks for it and gets a 404.)
-            url = f"http://127.0.0.1:{port}/docs"
+            # (The config and URL are filled in by the first start below; the `launch()` and
+            # `again()` closures read them, so they are bound here first.)
+            config = home / "config.toml"
+            url = ""
             # (Every process this harness starts, so the one that is running when the harness
             # stops is stopped — including a restart's, which the control server asks for from
             # its own thread.)
@@ -787,7 +871,7 @@ def main(
                         stderr=subprocess.STDOUT,
                     )
                     running.append(started)
-                    wait_until(url, started)
+                    wait_until(url, started, stopping=stopping)
 
                 def again() -> None:
                     """Stop udl and start it again (29.10: the dispatcher reads its agents at
@@ -800,25 +884,87 @@ def main(
                         launch()
 
                 control.restart = again
-                # (Said before waiting: a server that is up must say so even if its /docs never
-                # answers, or the test would only time out with nothing to read.)
-                print(f"e2e: udl serve on {url}", file=sys.stdout, flush=True)  # noqa: T201
-                print(f"e2e: github on {gh_url}", flush=True)  # noqa: T201
-                print(f"e2e: controls on :{controls_port}", flush=True)  # noqa: T201
+                tries = MAX_PORT_TRIES if requested is None else 1
+
+                def give_up(candidate: int, attempt: int) -> int | None:
+                    """Print why this port could not be used, or None to try the next one."""
+                    if requested is not None:
+                        print(  # noqa: T201
+                            f"e2e: {candidate} is taken",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        return 1
+                    if attempt == tries - 1:
+                        print(  # noqa: T201
+                            f"e2e: no free port after {tries} tries",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        return 1
+                    return None
+
                 try:
-                    launch()
+                    for attempt in range(tries):
+                        candidate = requested if requested is not None else free_port()
+                        if port_taken(candidate):
+                            failed = give_up(candidate, attempt)
+                            if failed is not None:
+                                return failed
+                            continue
+                        config = write_config(home, candidate, hub=hub)
+                        if hub:
+                            # (A hub's serve refuses a database `udl hub init` has not made; the
+                            # harness makes it in its own home, as a person would before serving.)
+                            subprocess.run(
+                                [sys.executable, "-m", "udl", "hub", "init"],
+                                cwd=ROOT,
+                                env=environment(config, home),
+                                check=True,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                        # (udl answers /docs whether or not the UI is built, so it is what says
+                        # it is up; the shell's own /ui/ comes with 18.3, and until then a test
+                        # asks for it and gets a 404.)
+                        url = f"http://127.0.0.1:{candidate}/docs"
+                        try:
+                            launch()
+                        except TimeoutError as e:
+                            print(f"e2e: {e}", file=sys.stderr, flush=True)  # noqa: T201
+                            return 1
+                        except RuntimeError:
+                            # (udl could not bind it: somebody took the port between the check
+                            # and the start. A port asked for is still an error; a picked one
+                            # is tried again.)
+                            if not port_taken(candidate):
+                                raise
+                            stop(running[-1])
+                            failed = give_up(candidate, attempt)
+                            if failed is not None:
+                                return failed
+                            continue
+                        if stopping.is_set():
+                            break
+                        # (Said once it is up, on the port it settled on: the port is only
+                        # settled after `launch()`, so the lines are printed here, and a test
+                        # reads the first one to find the URL. A first start that times out
+                        # prints none of them; its URL is in the TimeoutError's message.)
+                        print(  # noqa: T201
+                            f"e2e: udl serve on {url}", file=sys.stdout, flush=True
+                        )
+                        print(f"e2e: github on {gh_url}", flush=True)  # noqa: T201
+                        print(f"e2e: controls on :{controls_port}", flush=True)  # noqa: T201
+                        break
                     # (It ends when Playwright's webServer kills it after a few minutes, or on
                     # its own after `self_stop` — and a udl that never answered is the failure
                     # this try is for; what it started is stopped below either way.)
-                    if not stopping.wait(self_stop):
+                    if not wait_for_stop(stopping, self_stop):
                         print(  # noqa: T201 - (the log says why the tests got no answer)
                             f"e2e: stopped itself after {self_stop:g}s",
                             file=sys.stderr,
                             flush=True,
                         )
-                except TimeoutError as e:
-                    print(f"e2e: {e}", file=sys.stderr, flush=True)  # noqa: T201
-                    return 1
                 finally:
                     with restarting:
                         done.set()
