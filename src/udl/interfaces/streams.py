@@ -11,7 +11,9 @@ stream stops.
 # System Imports
 import asyncio
 import contextlib
+import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from typing import TypeIs
 
 # Package Imports
 from fastapi import Request
@@ -25,6 +27,8 @@ from udl.people.access_changes import AccessWatcher, wait_for_access, watch_acce
 from udl.people.grants import require_permission
 from udl.people.policy import WORKSPACE
 from udl.people.principals import Principal, current_principal
+
+log = logging.getLogger(__name__)
 
 STREAM_RECHECK_SECONDS = 60.0
 """How often an open stream asks for its permission again."""
@@ -135,6 +139,22 @@ class _McpAccessEnded(Exception):
     pass
 
 
+def _is_group(error: object) -> TypeIs[BaseExceptionGroup[BaseException]]:
+    return isinstance(error, BaseExceptionGroup)
+
+
+def _other_errors(error: BaseException) -> list[BaseException]:
+    """The app's own errors in `error`, leaving out the `_McpAccessEnded` this stream raised."""
+    if isinstance(error, _McpAccessEnded):
+        return []
+    if _is_group(error):
+        others: list[BaseException] = []
+        for inner in error.exceptions:
+            others.extend(_other_errors(inner))
+        return others
+    return [error]
+
+
 class McpAccessStream:
     """An open MCP request that ends when the access behind it ends.
 
@@ -190,6 +210,7 @@ class McpAccessStream:
             fresh = await self.recheck(self.watcher)
             if not isinstance(fresh, Principal):
                 if self.method == "GET":
+                    await self._end_access(fresh, now=False)
                     raise _McpAccessEnded(fresh)
                 await self._end_access(fresh, now=False)
                 return
@@ -204,10 +225,24 @@ class McpAccessStream:
     async def _run_app(self) -> None:
         await self.app(self.scope, self.receive, self._tracked_send)
 
+    async def _stop_app(self, app_task: asyncio.Task[None]) -> None:
+        """Stop the app and take whatever it raises because of it; log its own errors."""
+        if not app_task.done():
+            app_task.cancel()
+        try:
+            await app_task
+        except asyncio.CancelledError:
+            pass
+        except BaseException as error:
+            for other in _other_errors(error):
+                log.error("MCP stream app failed: %s", other, exc_info=other)
+
     async def run(self) -> None:
         app_task: asyncio.Task[None] | None = None
         try:
             if self.method == "GET":
+                # (The check before the app starts; the loop checks once more once the watcher
+                # exists, on purpose: a change between here and the loop would be lost.)
                 fresh = await self.recheck(self.watcher)
                 if not isinstance(fresh, Principal):
                     await self.refuse(fresh)
@@ -221,9 +256,7 @@ class McpAccessStream:
                     fresh = await self.recheck(self.watcher)
                     if not isinstance(fresh, Principal):
                         if self.method == "GET":
-                            app_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await app_task
+                            await self._stop_app(app_task)
                             await self._end_access(fresh, now=True)
                             return
                         await self._end_access(fresh, now=False)
@@ -234,10 +267,10 @@ class McpAccessStream:
                     current_principal.set(fresh)
                     self.deadline = self.loop.time() + STREAM_RECHECK_SECONDS
                 if other_done:
-                    try:
+                    if self.ended:
+                        await self._stop_app(app_task)
+                    else:
                         await app_task
-                    except _McpAccessEnded as error:
-                        await self._end_access(error.args[0], now=True)
                     if self.ended and not self.finished:
                         await self._finish_end()
                     return

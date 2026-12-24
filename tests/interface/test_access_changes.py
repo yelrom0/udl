@@ -592,6 +592,7 @@ async def _oauth_grant(hub: DBManager, app: FastAPI, user: User) -> tuple[str, s
 
 
 async def _end_oauth_grant(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+
     ops = HubOperations(app.state.workspace_services)
     granted = app.state.oauth_test
     who = Principal(

@@ -9,6 +9,7 @@ caller may no longer have it, and closes its source when it ends.
 
 # System Imports
 import asyncio
+import contextlib
 from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import Any
@@ -367,3 +368,201 @@ async def test_a_signal_that_leaves_access_in_place_keeps_the_stream_open(
     finally:
         await stream.aclose()
     assert closed
+
+
+@pytest.mark.parametrize("group", [False, True])
+async def test_an_open_mcp_get_stream_ends_when_the_app_swallows_the_send_error(
+    group: bool,
+) -> None:
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.errors import Unauthorized
+    from udl.interfaces.streams import McpAccessStream
+
+    started = asyncio.Event()
+    trigger = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        started.set()
+        await trigger.wait()
+
+        async def send_event() -> None:
+            await send({"type": "http.response.body", "body": b"event", "more_body": True})
+
+        if group:
+            with contextlib.suppress(ExceptionGroup):
+                async with asyncio.TaskGroup() as tasks:
+                    tasks.create_task(send_event())
+        else:
+            with contextlib.suppress(Exception):
+                await send_event()
+
+    calls = 0
+
+    async def recheck(_watcher: Any) -> Principal | Unauthorized | NotAllowed:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+        return Unauthorized("This credential is no longer valid")
+
+    async def refuse(_error: Any) -> None:
+        return None
+
+    async def receive() -> Message:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.body" and not message.get("more_body", False):
+            finished.set()
+
+    scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/mcp",
+        "raw_path": b"/mcp",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8765),
+    }
+    stream = McpAccessStream(inner, scope, receive, "GET", send, recheck, refuse, lambda: None)
+    serving = asyncio.create_task(stream.run())
+    await asyncio.wait_for(started.wait(), 2)
+    stream.watcher.changed = True
+    trigger.set()
+    await asyncio.wait_for(serving, 2)
+    assert finished.is_set()
+
+
+@pytest.mark.parametrize("where", ["before", "after", "nested", "swallowed"])
+async def test_an_mcp_get_stream_ends_once_when_the_app_lets_the_end_through(
+    where: str,
+) -> None:
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.errors import NotAllowed
+    from udl.interfaces.streams import McpAccessStream
+
+    user_id = uuid4()
+    who = Principal(kind=PrincipalKind.USER, name="alice", user_id=user_id)
+    sent: list[str] = []
+    refused: list[str] = []
+    calls = 0
+
+    async def send(message: Message) -> None:
+        sent.append(message["type"])
+
+    async def recheck(_watcher: Any) -> Principal | NotAllowed:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return who
+        return NotAllowed("ended")
+
+    async def refuse(error: Any) -> None:
+        refused.append(str(error))
+
+    async def receive() -> Message:
+        await asyncio.sleep(3600)
+        return {"type": "http.disconnect"}
+
+    start: Message = {"type": "http.response.start", "status": 200, "headers": []}
+    body: Message = {"type": "http.response.body", "body": b"x", "more_body": True}
+
+    async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+        notify_access_changed(user_id=user_id)
+        await send(start)
+        await send(body)
+
+    async def nested(_scope: Scope, _receive: Receive, send: Send) -> None:
+        async def send_start() -> None:
+            await send(start)
+
+        async def first() -> None:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(send_start())
+
+        notify_access_changed(user_id=user_id)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(first())
+
+    async def after_start(_scope: Scope, _receive: Receive, send: Send) -> None:
+        await send(start)
+        notify_access_changed(user_id=user_id)
+        await send(body)
+
+    async def swallowed(_scope: Scope, _receive: Receive, send: Send) -> None:
+        notify_access_changed(user_id=user_id)
+        with contextlib.suppress(Exception):
+            await send(start)
+
+    apps = {"before": inner, "after": after_start, "nested": nested, "swallowed": swallowed}
+    token = current_principal.set(who)
+    try:
+        stream = McpAccessStream(
+            apps[where],
+            {"type": "http", "method": "GET"},
+            receive,
+            "GET",
+            send,
+            recheck,
+            refuse,
+            lambda: None,
+        )
+        await asyncio.wait_for(stream.run(), 2)
+    finally:
+        current_principal.reset(token)
+    finishes = [one for one in sent if one == "http.response.body"]
+    assert len(refused) + len(finishes) == 1
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_an_mcp_app_error_of_its_own_is_raised_when_access_did_not_end(
+    where: str, method: str
+) -> None:
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.interfaces.streams import McpAccessStream
+
+    who = Principal(kind=PrincipalKind.USER, name="alice")
+
+    async def recheck(_watcher: Any) -> Principal:
+        return who
+
+    async def refuse(_error: Any) -> None:
+        return None
+
+    async def receive() -> Message:
+        await asyncio.sleep(3600)
+        return {"type": "http.disconnect"}
+
+    async def send(_message: Message) -> None:
+        return None
+
+    start: Message = {"type": "http.response.start", "status": 200, "headers": []}
+
+    async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+        if where == "after":
+            await send(start)
+        raise ValueError("the app's own error")
+
+    stream = McpAccessStream(
+        inner,
+        {"type": "http", "method": method},
+        receive,
+        method,
+        send,
+        recheck,
+        refuse,
+        lambda: None,
+    )
+    with pytest.raises(ValueError, match="the app's own error"):
+        await asyncio.wait_for(stream.run(), 2)

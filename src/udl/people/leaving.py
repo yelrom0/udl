@@ -28,16 +28,13 @@ async def forget_workspace(
 ) -> None:
     """Take away every hub record that names `workspace`, and call `forget_oauth` for its live
     OAuth state."""
-    changed_users: set[UUID] = set()
-    for membership in await hub.list_records(
-        Membership, RecordQuery(where={"workspace": workspace})
-    ):
+    memberships = await hub.list_records(Membership, RecordQuery(where={"workspace": workspace}))
+    handles = {membership.user for membership in memberships}
+    for membership in memberships:
         await hub.delete_record(Membership, membership.id)
-        found = await hub.list_records(
-            User, RecordQuery(where={"handle": membership.user}, limit=1)
-        )
-        if found:
-            changed_users.add(found[0].id)
+    changed_users: set[UUID] = {
+        user.id for user in await hub.list_records(User, RecordQuery()) if user.handle in handles
+    }
     for invite in await hub.list_records(Invite, RecordQuery(where={"workspace": workspace})):
         await hub.delete_record(Invite, invite.id)
     for grant in await hub.list_records(OAuthGrant, RecordQuery(where={"workspace": workspace})):
