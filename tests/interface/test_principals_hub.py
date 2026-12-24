@@ -424,6 +424,39 @@ async def test_a_member_token_reaches_their_workspace_routes_and_mcp(tmp_path: P
         ).status_code == 200
 
 
+async def test_a_read_only_member_token_reaches_their_workspace_routes_and_mcp(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        await add_user(hub, "bob", hub_admin=False, role=Role.MEMBER)
+        token = await token_for(hub, "bob", scopes=("read",))
+        headers = {"Authorization": f"Bearer {token}"}
+        who = await client.get("/_whoami", headers=headers)
+        assert who.status_code == 200, who.text
+        assert who.json()["role"] == "member"
+        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
+        assert (
+            await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
+        ).status_code == 200
+
+
+async def test_a_guest_personal_token_reaches_the_api_but_not_the_mcp_address(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        await add_user(hub, "gina", hub_admin=False, role=Role.GUEST)
+        token = await token_for(hub, "gina", scopes=("read",))
+        headers = {"Authorization": f"Bearer {token}"}
+        who = await client.get("/_whoami", headers=headers)
+        assert who.status_code == 200, who.text
+        assert who.json()["name"] == "gina"
+        for path in ("/mcp", "/w/default/mcp"):
+            refused = await client.post(path, json=INITIALIZE, headers={**MCP_HEADERS, **headers})
+            assert refused.status_code == 403, refused.text
+            assert "mcp.connect" in refused.text
+            assert "admin" in refused.text.lower()
+
+
 async def test_a_role_changed_between_requests_counts_at_once(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
         await add_user(hub, "alice", hub_admin=True, role=Role.ADMIN)

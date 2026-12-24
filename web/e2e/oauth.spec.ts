@@ -119,6 +119,23 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 	}
 });
 
+test("a guest is refused on the consent page and cannot allow the program", async ({
+	page,
+	playwright,
+}) => {
+	const { url } = hub();
+	const handle = unique("gina");
+	const password = "correct horse battery";
+	await acceptPasswordInvite(page, handle, password, { role: "guest" });
+	const clientId = await registerClient(playwright, url);
+	const { requestId } = await startAuthorization(playwright, url, clientId, "st-guest");
+	await page.goto(`${url}/ui/authorize#${requestId}`);
+	await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
+	await expect(page.getByText(/mcp\.connect/)).toBeVisible();
+	await expect(page.getByText(/workspace admin or owner/)).toBeVisible();
+	await expect(page.getByRole("button", { name: "Allow", exact: true })).toBeDisabled();
+});
+
 test("device page approves and refuses codes from signed out at 360px by keyboard", async ({
 	page,
 	playwright,

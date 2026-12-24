@@ -23,7 +23,7 @@ EVERY: Final = "*"
 ANYWHERE: Final = "anywhere"
 """The resource of a filtered list: the permission may be held on any project or the workspace."""
 NAMED_AREAS: Final = frozenset(
-    {"decide", "audit", "analytics", "pages", "sessions", "workspace", "hub", "local"}
+    {"decide", "audit", "analytics", "pages", "sessions", "workspace", "hub", "local", "mcp"}
 )
 """Permission namespaces that are named permissions rather than operation areas."""
 
