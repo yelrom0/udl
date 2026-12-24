@@ -258,3 +258,23 @@ test("the pointer over three days matches the table's rows (45.5)", async ({
 		expect(Number(one.bar), one.day).toBe(Number(total));
 	}
 });
+test("the burn-up goes back to today on leaving and on Escape (45.5)", async ({
+	page,
+}, testInfo) => {
+	await seed(page, `${testInfo.project.name}-back`);
+	await page.goto("/ui/p/orch/progress?project=udl");
+	const chart = named(page, "The burn-up's chart");
+	const box = await chart.boundingBox();
+	if (box === null) {
+		throw new Error("the burn-up is not drawn");
+	}
+	await page.mouse.move(box.x + box.width * 0.4, box.y + box.height / 2);
+	await expect(page.getByRole("group", { name: /^Merged by / })).toBeVisible();
+	await page.mouse.move(5, 5);
+	await expect(page.getByRole("group", { name: "Merged", exact: true })).toBeVisible();
+	await chart.focus();
+	await page.keyboard.press("ArrowLeft");
+	await expect(page.getByRole("group", { name: /^Merged by / })).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("group", { name: "Merged", exact: true })).toBeVisible();
+});
