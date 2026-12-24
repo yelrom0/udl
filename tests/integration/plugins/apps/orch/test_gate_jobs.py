@@ -1106,7 +1106,7 @@ async def test_run_running_voids_when_task_is_gone_and_stops_tasks_on_shutdown(
 
 
 async def test_two_jobs_on_one_slot_run_in_turn_and_on_two_together(
-    service: UDLService, worktree: Path, home: Path, as_agent: None
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     records = GateJobRecords(AppRecords(service.db))
     first = _job(service, queued_at=datetime.now(UTC) - timedelta(seconds=2))
@@ -1122,7 +1122,7 @@ async def test_two_jobs_on_one_slot_run_in_turn_and_on_two_together(
         await releases[job.id].wait()
 
     one = _gates(service, settings_=OrchSettings(gates_per_host=1))
-    one._execute = hold  # type: ignore[method-assign]
+    monkeypatch.setattr(one, "_execute", hold)
     await one._schedule()  # pyright: ignore[reportPrivateUsage]
     await asyncio.sleep(0)
     assert started == [first.id]
@@ -1149,7 +1149,7 @@ async def test_two_jobs_on_one_slot_run_in_turn_and_on_two_together(
     await records.save(third)
     await records.save(fourth)
     two = _gates(service, settings_=OrchSettings(gates_per_host=2))
-    two._execute = hold  # type: ignore[method-assign]
+    monkeypatch.setattr(two, "_execute", hold)
     await two._schedule()  # pyright: ignore[reportPrivateUsage]
     await asyncio.sleep(0)
     assert set(started) == {third.id, fourth.id}
