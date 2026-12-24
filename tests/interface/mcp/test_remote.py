@@ -11,7 +11,6 @@ token's user, within the token's scopes and workspaces; a missing or revoked tok
 # System Imports
 import asyncio
 import json
-import socket
 import sys
 import threading
 import time
@@ -31,6 +30,7 @@ from mcp_types import CallToolResult
 from support.cli import CLI
 from support.engine import registry
 from support.interfaces import Harness
+from support.ports import free_port
 from udl.config import WebSettings
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
@@ -42,12 +42,6 @@ from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import Feature, Project, Task
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import APPS
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def _hub_settings(tmp_path: Path) -> HubSettings:
@@ -117,7 +111,7 @@ def hub_server(tmp_path: Path) -> Generator[tuple[str, dict[str, str]]]:
         await db.upsert_record(Task(project="udl", feature="1", key="1.1", title="A task"))
 
     hub_harness.seed(seed_workspace)
-    port = _free_port()
+    port = free_port()
     app = create_app(hub_harness.settings, make_service=hub_harness.service)
     serving = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=serving.run, daemon=True)
