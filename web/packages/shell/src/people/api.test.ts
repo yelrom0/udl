@@ -319,3 +319,73 @@ describe("reading what udl answers", () => {
 		await expect(api.getOAuthGrants()).rejects.toThrow("unexpected answer (grants)");
 	});
 });
+
+describe("sign-in reset answers", () => {
+	it("sends each reset call and reads its answer", async () => {
+		const calls: Array<{ path: string; body: string | undefined }> = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (path: string, init?: RequestInit) => {
+				calls.push({
+					path,
+					body: typeof init?.body === "string" ? init.body : undefined,
+				});
+				if (path === "/auth/reset/lookup") {
+					return answer(200, {
+						user: "alice",
+						display_name: "Alice",
+						expires_at: "2026-12-25T00:00:00Z",
+					});
+				}
+				if (path === "/auth/reset/password/options") {
+					return answer(200, { secret: "S", expires_at: "2026-12-24T00:10:00Z" });
+				}
+				if (path === "/auth/reset/password/accept") {
+					return answer(200, { user: "alice", recovery_codes: ["a", "b"] });
+				}
+				if (path === "/auth/reset/passkey/options") {
+					return answer(200, { user: "alice", options: { challenge: "c" } });
+				}
+				return answer(200, { user: "alice" });
+			}),
+		);
+		await expect(api.lookupReset("t")).resolves.toEqual({
+			user: "alice",
+			display_name: "Alice",
+			expires_at: "2026-12-25T00:00:00Z",
+		});
+		await expect(api.startPasswordReset("t")).resolves.toEqual({
+			secret: "S",
+			expires_at: "2026-12-24T00:10:00Z",
+		});
+		await expect(
+			api.acceptPasswordReset({ token: "t", password: "longenough", code: "123456" }),
+		).resolves.toEqual({ user: "alice", recovery_codes: ["a", "b"] });
+		await expect(api.startPasskeyReset("t")).resolves.toEqual({
+			user: "alice",
+			options: { challenge: "c" },
+		});
+		await expect(api.finishPasskeyReset("t", { id: "c" })).resolves.toBeUndefined();
+		expect(calls.map((call) => call.path)).toEqual([
+			"/auth/reset/lookup",
+			"/auth/reset/password/options",
+			"/auth/reset/password/accept",
+			"/auth/reset/passkey/options",
+			"/auth/reset/passkey/verify",
+		]);
+		expect(calls[2]?.body).toBe('{"token":"t","password":"longenough","code":"123456"}');
+	});
+
+	it("refuses malformed reset answers", async () => {
+		serve(200, { user: 1 });
+		await expect(api.lookupReset("t")).rejects.toThrow("unexpected answer (user)");
+		serve(200, { secret: 1 });
+		await expect(api.startPasswordReset("t")).rejects.toThrow("unexpected answer (secret)");
+		serve(200, { user: "alice", recovery_codes: [1] });
+		await expect(
+			api.acceptPasswordReset({ token: "t", password: "longenough", code: "123456" }),
+		).rejects.toThrow("unexpected answer (recovery codes)");
+		serve(200, { user: 1 });
+		await expect(api.startPasskeyReset("t")).rejects.toThrow("unexpected answer (user)");
+	});
+});

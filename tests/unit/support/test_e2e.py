@@ -17,11 +17,13 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Package Imports
@@ -43,11 +45,15 @@ from support.e2e import (
     repo,
     serving,
     stop,
+    wait_for_stop,
     wait_until,
     write_config,
 )
 from support.git import git
-from udl.config import APISettings
+from udl.config import APISettings, Settings
+from udl.plugins.apps.orch.health import issues_of
+from udl.plugins.apps.orch.models import DiskHealth, HealthKind, HostHealth
+from udl.plugins.apps.orch.settings import OrchSettings
 
 E2E_PLUGINS = Path(__file__).resolve().parents[2] / "support" / "e2e_plugins"
 # (28.6's scripted runner, which 29.12's chat runs its turns on.)
@@ -112,6 +118,32 @@ def test_the_config_is_what_the_server_reads(tmp_path: Path) -> None:
     assert f'ui_plugin_dirs = ["{E2E_UI_PLUGINS}"' in text
     assert (E2E_UI_PLUGINS / "hello" / "manifest.json").is_file()
     assert (E2E_UI_PLUGINS / "boom" / "manifest.json").is_file()
+
+
+def test_the_harness_health_limits_ignore_a_machine_at_its_worst(tmp_path: Path) -> None:
+    settings = Settings.load(write_config(tmp_path, port=9123))
+    orch = OrchSettings.model_validate(settings.apps.get("orch", {}))
+    worst = HostHealth(
+        host="h",
+        memory_available=1,
+        swap_used=2 * 1024**3,
+        swap_total=2 * 1024**3,
+        io_pressure=100.0,
+        disks=[
+            DiskHealth(
+                path="/work",
+                filesystem="btrfs",
+                free=0,
+                size=10**12,
+                unallocated=1,
+                metadata_used=1,
+                metadata_total=1,
+            )
+        ],
+        at=datetime(2026, 12, 23, tzinfo=UTC),
+    )
+    found = issues_of(worst, orch.health)
+    assert [issue.kind for issue in found] == [HealthKind.DISK]
 
 
 def test_a_hub_config_enables_the_hub_and_its_database(tmp_path: Path) -> None:
@@ -564,6 +596,40 @@ def test_a_server_that_never_answers_is_a_timeout() -> None:
         stop(asleep)
 
 
+def test_wait_for_stop_sees_a_signal_that_arrives_as_the_wait_starts() -> None:
+    """(A signal handler can set the event between `Event.wait`'s check and its wait, and that
+    notification is lost; the wait must not sleep through it.)"""
+
+    class Lost(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            self.set()
+            return False
+
+    stopping = Lost()
+    started = time.monotonic()
+    assert wait_for_stop(stopping, 60) is True
+    assert time.monotonic() - started < 1
+
+
+def test_wait_for_stop_ends_after_its_time() -> None:
+    stopping = threading.Event()
+    started = time.monotonic()
+    assert wait_for_stop(stopping, 0.2) is False
+    assert time.monotonic() - started >= 0.15
+
+
+def test_wait_until_gives_up_when_the_harness_is_stopping() -> None:
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    stopping = threading.Event()
+    stopping.set()
+    try:
+        started = time.monotonic()
+        wait_until("http://127.0.0.1:1/", sleeper, timeout=30, stopping=stopping)
+        assert time.monotonic() - started < 1
+    finally:
+        stop(sleeper)
+
+
 def test_a_server_is_asked_to_stop_and_waited_for() -> None:
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
 
@@ -608,7 +674,7 @@ def test_main_stops_itself_when_nothing_else_stops_it(
     # half-built one is refused, so the harness is told nothing is built.)
     monkeypatch.setattr("support.e2e.SHELL_DIST", tmp_path / "no-shell")
 
-    assert main(port=free_port(), self_stop=0.3, make_site=nothing) == 0
+    assert main(self_stop=0.3, make_site=nothing) == 0
     # (A server that stopped itself says so: otherwise the log only shows "connection refused".)
     assert "stopped itself after 0.3s" in capsys.readouterr().err
 
@@ -660,9 +726,90 @@ def test_a_request_that_is_not_json_is_refused() -> None:
         assert refused.code == 400
 
 
-def test_main_says_when_its_port_is_taken() -> None:
+def test_main_says_when_its_port_is_taken(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     with taken_port() as port:
         assert main(port=port, make_site=nothing) == 1
+    assert f"e2e: {port} is taken" in capsys.readouterr().err
+
+
+def test_a_requested_port_that_is_taken_does_not_try_another(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_other_port() -> int:
+        raise AssertionError("a requested port must not fall back to another")
+
+    with taken_port() as port:
+        monkeypatch.setattr("support.e2e.free_port", no_other_port)
+        assert main(port=port, make_site=nothing) == 1
+    assert f"e2e: {port} is taken" in capsys.readouterr().err
+
+
+def test_main_tries_another_port_when_the_first_is_taken(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with taken_port() as taken:
+        free = free_port()
+        picks = iter([taken, free])
+        monkeypatch.setattr("support.e2e.free_port", lambda: next(picks))
+        assert main(self_stop=0.3, make_site=nothing) == 0
+    out = capsys.readouterr()
+    assert f"e2e: udl serve on http://127.0.0.1:{free}/docs" in out.out
+    assert f":{taken}/docs" not in out.out
+
+
+def test_main_gives_up_after_five_taken_ports(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with taken_port() as taken:
+        picks = [taken] * 5
+        monkeypatch.setattr("support.e2e.free_port", lambda: picks.pop(0))
+        assert main(make_site=nothing) == 1
+    assert "no free port after 5 tries" in capsys.readouterr().err
+
+
+def test_main_tries_another_port_when_udl_cannot_bind_the_first(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = free_port()
+    second = free_port()
+    while second == first:
+        second = free_port()
+    picks = iter([first, second])
+    monkeypatch.setattr("support.e2e.free_port", lambda: next(picks))
+    held: list[socket.socket] = []
+
+    def write_then_bind(root: Path, port: int, *, hub: bool = False) -> Path:
+        path = write_config(root, port, hub=hub)
+        if port == first:
+            sock = socket.socket()
+            sock.bind(("127.0.0.1", first))
+            sock.listen()
+            held.append(sock)
+
+            def answer() -> None:
+                while True:
+                    try:
+                        conn, _ = sock.accept()
+                    except OSError:
+                        return
+                    with conn:
+                        conn.recv(4096)
+                        conn.sendall(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        )
+
+            threading.Thread(target=answer, daemon=True).start()
+        return path
+
+    monkeypatch.setattr("support.e2e.write_config", write_then_bind)
+    try:
+        assert main(self_stop=0.3, make_site=nothing) == 0
+    finally:
+        for sock in held:
+            sock.close()
+    assert f"http://127.0.0.1:{second}/docs" in capsys.readouterr().out
 
 
 def test_the_port_can_come_from_the_command_line() -> None:
@@ -701,14 +848,13 @@ def _homes(pid: int) -> list[Path]:
 
 
 def test_main_stops_on_sigterm() -> None:
-    port = free_port()
     # (Run as a script rather than `-m`, so the harness is told this checkout's web tree is not
     # built: a half-built one is refused, which is another test's subject.)
     script = (
         "import pathlib\n"
         "import support.e2e as e2e\n"
         "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
-        f"raise SystemExit(e2e.main(port={port}))\n"
+        "raise SystemExit(e2e.main())\n"
     )
     started = subprocess.Popen(  # noqa: S603 - the module under test
         [sys.executable, "-c", script],
@@ -720,10 +866,11 @@ def test_main_stops_on_sigterm() -> None:
     )
     try:
         assert started.stdout is not None
-        # (The "udl serve on" line is printed before it waits, so it is what says it is up —
-        # and on the port it was given.)
+        # (The "udl serve on" line is printed after launch() settles the port, so it is what
+        # says it is up.)
         line = started.stdout.readline()
-        assert line.startswith(f"e2e: udl serve on http://127.0.0.1:{port}/docs"), line
+        assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
+        assert line.endswith("/docs\n"), line
         # (Its home is there while it runs — the assertion below would pass on `main` if it were
         # never made, so say it was.)
         assert _homes(started.pid), "the run's home was there before the SIGTERM"
@@ -747,12 +894,11 @@ def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
     (stale / "file.txt").write_text("x")
     old = time.time() - 2 * 86_400
     os.utime(stale, (old, old))
-    port = free_port()
     script = (
         "import pathlib\n"
         "import support.e2e as e2e\n"
         "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
-        f"raise SystemExit(e2e.main(port={port}))\n"
+        "raise SystemExit(e2e.main())\n"
     )
     env = environment_for_the_test()
     env["TMPDIR"] = str(tmp_path)
@@ -767,7 +913,7 @@ def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
     try:
         assert started.stdout is not None
         line = started.stdout.readline()
-        assert line.startswith(f"e2e: udl serve on http://127.0.0.1:{port}/docs"), line
+        assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
         # (The reap ran before the server came up: the stale home is gone.)
         assert not stale.exists()
         started.send_signal(signal.SIGTERM)
@@ -782,7 +928,6 @@ def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
 def test_a_first_start_that_never_answers_says_so_and_ends_with_1() -> None:
     """(A udl that never answers on the first start is the harness's own failure: it says so and
     ends with 1 — not a traceback out of `main` — and the process it started is stopped.)"""
-    port = free_port()
     script = (
         "import pathlib\n"
         "import support.e2e as e2e\n"
@@ -792,7 +937,7 @@ def test_a_first_start_that_never_answers_says_so_and_ends_with_1() -> None:
         "    started.append(process)\n"
         "    raise TimeoutError('udl serve did not answer')\n"
         "e2e.wait_until = never\n"
-        f"code = e2e.main(port={port})\n"
+        "code = e2e.main()\n"
         # (What it started is ended with it: printed, because a process cannot be handed out of
         # the one that started it, and `None` is a process still running.)
         "for one in started:\n"
@@ -830,13 +975,12 @@ def test_a_first_start_that_never_answers_says_so_and_ends_with_1() -> None:
 def test_the_log_a_test_asks_for_has_udl_s_own_lines(tmp_path: Path) -> None:
     """(29.10: a test that has to see why udl did what it did names a file, and udl's own lines
     — `--verbose` — are written to it, not to the harness's own output.)"""
-    port = free_port()
     logged = tmp_path / "udl.log"
     script = (
         "import pathlib\n"
         "import support.e2e as e2e\n"
         "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
-        f"raise SystemExit(e2e.main(port={port}))\n"
+        "raise SystemExit(e2e.main())\n"
     )
     env = environment_for_the_test()
     env["UDL_E2E_LOG"] = str(logged)

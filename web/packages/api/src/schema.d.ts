@@ -1239,6 +1239,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/users/{user}/reset-sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give a person a new way in
+         * @description Make a one-use link that lets a person replace their sign-in methods and sign in again.
+         */
+        post: operations["reset_sign_in"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/workspaces": {
         parameters: {
             query?: never;
@@ -8140,6 +8160,11 @@ export interface components {
             id: string;
             /** @description Their role in the workspace. */
             role: components["schemas"]["Role"];
+            /**
+             * Stands
+             * @description Whether the link still works: not used, not expired, and its sender may still make it.
+             */
+            stands: boolean;
             /** @description Who accepted it, if used. */
             used_by?: components["schemas"]["UserHandle"] | null;
             /** @description The workspace it invites to. */
@@ -12720,6 +12745,31 @@ export interface components {
              * @description The runner's name.
              */
             runner: string;
+        };
+        /**
+         * SignInResetLink
+         * @description A new way in, and the link that opens it.
+         */
+        SignInResetLink: {
+            /**
+             * Expires At
+             * Format: date-time
+             * @description When the link stops working.
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The reset's id.
+             */
+            id: string;
+            /**
+             * Link
+             * @description The link to send them: its secret is in the fragment.
+             */
+            link: string;
+            /** @description The user whose sign-in will be reset. */
+            user: components["schemas"]["UserHandle"];
         };
         /**
          * Site
@@ -19209,6 +19259,83 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    reset_sign_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user's handle. */
+                user: components["schemas"]["UserHandle"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInResetLink"];
                 };
             };
             /** @description Bad Request */

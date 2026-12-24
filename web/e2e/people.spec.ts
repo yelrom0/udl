@@ -145,6 +145,63 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	}
 });
 
+test("an admin gives a person a new way in from the Members page and the link replaces their old sign-in", async ({
+	page,
+}) => {
+	const { url } = hub();
+	const target = unique("henry");
+	const oldPassword = "correct horse battery";
+	const oldCodes = await acceptPasswordInvite(page, target, oldPassword, { name: "Henry" });
+	await signOut(page);
+
+	const admin = unique("ivy");
+	await acceptPasswordInvite(page, admin, "admin correct horse battery", {
+		name: "Ivy",
+		role: "admin",
+		hubAdmin: true,
+	});
+	await page.getByRole("link", { name: "Members", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
+	const resetCard = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "Give a person a new way in" }),
+	});
+	await resetCard.getByLabel("User").fill(target);
+	await resetCard.getByRole("button", { name: "Run" }).click();
+	await expect(resetCard).toContainText("/ui/reset#");
+	const link =
+		(await resetCard.locator("dd").filter({ hasText: "/ui/reset#" }).textContent()) ?? "";
+	const token = link.trim().split("#")[1] ?? "";
+	expect(token.length).toBeGreaterThan(10);
+
+	await signOut(page);
+	await page.goto(`${url}/ui/reset#${token}`);
+	await expect(page.getByRole("heading", { name: "Reset your sign-in" })).toBeVisible();
+	await expect(page).not.toHaveURL(/#/);
+	await page.getByRole("button", { name: "Use a password and authenticator app" }).click();
+	await expect(page.getByRole("img", { name: /QR code for/ })).toBeVisible();
+	const secret = ((await page.locator("code").first().textContent()) ?? "").trim();
+	expect(secret).not.toBe("");
+	const newPassword = "a new correct horse battery";
+	await page.getByLabel("Password").fill(newPassword);
+	await page.getByLabel("Code from your authenticator app").fill(totp(secret));
+	await page.getByRole("button", { name: "Set a new password" }).click();
+	await expect(page.getByRole("heading", { name: "You're in" })).toBeVisible();
+	const codes = await readRecoveryCodes(page);
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	await expect(page.getByText(`@${target}`)).toBeVisible();
+
+	await signOut(page);
+	await page.getByLabel("Handle or email").fill(target);
+	await page.getByLabel("Password").fill(oldPassword);
+	await page.getByLabel("Code or recovery code").fill(oldCodes[0] ?? "");
+	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("alert")).toBeVisible();
+	await page.getByLabel("Password").fill(newPassword);
+	await page.getByLabel("Code or recovery code").fill(codes[0] ?? "");
+	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+});
+
 test("the people pages fit a phone and work from the keyboard", async ({ page }) => {
 	const { url } = hub();
 	const handle = unique("dana");
