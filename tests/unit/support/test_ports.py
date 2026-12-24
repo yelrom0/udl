@@ -25,9 +25,13 @@ import pytest
 from support import ports
 
 TESTS_DIR = Path(__file__).resolve().parents[2]
+WEB_DIR = TESTS_DIR.parent / "web"
 RANGE_FILE = Path("/proc/sys/net/ipv4/ip_local_port_range")
 DEFAULT_RANGE_START = 32768
 BIND_ZERO = re.compile(r"\.bind\(\s*\([^)]*,\s*0\s*\)")
+LISTEN_ZERO = re.compile(r"\blisten\(\s*0\b")
+WEB_SOURCE_SUFFIXES = {".ts", ".tsx", ".js", ".mjs", ".cjs", ".html"}
+WEB_SKIP_PARTS = {"node_modules", "dist", "test-results", "playwright-report"}
 
 
 def _bindable(port: int) -> bool:
@@ -247,6 +251,75 @@ def test_none_left_is_an_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         ports.free_port()
 
 
+def _helper(count: int) -> subprocess.Popen[str]:
+    env = {"PYTHONPATH": str(TESTS_DIR), "PATH": "/usr/bin:/bin"}
+    return subprocess.Popen(  # noqa: S603 - the interpreter running the tests
+        [sys.executable, "-m", "support.ports", str(count)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+
+
+def test_the_helper_prints_four_ports_and_holds_them_until_it_ends() -> None:
+    first = _helper(4)
+    second = _helper(4)
+    try:
+        assert first.stdout is not None
+        assert second.stdout is not None
+        one = [int(first.stdout.readline()) for _ in range(4)]
+        two = [int(second.stdout.readline()) for _ in range(4)]
+        assert len(set(one + two)) == 8
+        start = DEFAULT_RANGE_START
+        if RANGE_FILE.exists():
+            start = int(RANGE_FILE.read_text().split()[0])
+        assert all(20000 <= port < start for port in one + two)
+        assert first.poll() is None
+        assert second.poll() is None
+    finally:
+        for child in (first, second):
+            if child.stdin is not None:
+                child.stdin.close()
+        for child in (first, second):
+            _, err = child.communicate(timeout=30)
+            assert child.returncode == 0, err
+
+
+def test_the_helper_refuses_the_wrong_number_of_arguments(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert ports.main([]) == 2
+    assert "usage:" in capsys.readouterr().err
+    assert ports.main(["1", "2"]) == 2
+    assert "usage:" in capsys.readouterr().err
+
+
+def test_the_helper_refuses_a_count_that_is_not_a_whole_number(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert ports.main(["many"]) == 2
+    assert "whole number" in capsys.readouterr().err
+
+
+def test_the_helper_refuses_a_count_below_one(capsys: pytest.CaptureFixture[str]) -> None:
+    assert ports.main(["0"]) == 2
+    assert "at least 1" in capsys.readouterr().err
+
+
+def test_the_helper_reports_when_no_port_is_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def none() -> int:
+        raise RuntimeError("no free port left")
+
+    monkeypatch.setattr(ports, "free_port", none)
+
+    assert ports.main(["1"]) == 1
+    assert "no free port left" in capsys.readouterr().err
+
+
 def test_no_test_closes_a_port_zero_socket_and_hands_the_port_on() -> None:
     found: list[str] = []
     counts: Counter[tuple[str, str]] = Counter()
@@ -279,4 +352,20 @@ def test_no_test_closes_a_port_zero_socket_and_hands_the_port_on() -> None:
     missing = [key for key in ALLOWED_BINDS if key not in counts]
     assert not missing, "an allowed port-0 bind is no longer in the tests: " + ", ".join(
         f"{path}: {marker}" for path, marker in missing
+    )
+    web_found: list[str] = []
+    for path in sorted(WEB_DIR.rglob("*")):
+        if not path.is_file() or path.suffix not in WEB_SOURCE_SUFFIXES:
+            continue
+        relative_path = path.relative_to(WEB_DIR)
+        if any(part in WEB_SKIP_PARTS for part in relative_path.parts):
+            continue
+        text = path.read_text()
+        for match in LISTEN_ZERO.finditer(text):
+            line_no = text.count("\n", 0, match.start()) + 1
+            line = text.splitlines()[line_no - 1].strip()
+            web_found.append(f"web/{relative_path.as_posix()}:{line_no}: {line}")
+    assert not web_found, (
+        "web files listen on port 0 and hand the port on; "
+        "ask tests/support/ports.py instead:\n" + "\n".join(web_found)
     )
