@@ -592,6 +592,10 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
         Route("/session", sign_out, methods=["DELETE"]),
     ):
         app.router.routes.insert(0, route)
+    # (The web UI's own preferences: the same cookie, the same checks for writes.)
+    from udl.interfaces.web.preferences import add_preference_routes
+
+    add_preference_routes(app, settings)
 
 
 def _is_stream(request: Request) -> bool:

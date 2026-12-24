@@ -14,6 +14,7 @@ import { getPasskey, passkeysSupported } from "../people/webauthn";
 import { loadPluginsOnce } from "../plugins/list";
 import { navigate as goTo } from "../plugins/navigation";
 import { plugins } from "../stores/plugins";
+import { preferences } from "../stores/preferences";
 import { SignInError, session, signIn } from "../stores/session";
 
 /** A `next` path the login page may return to: only inside `/ui/` on this same origin. */
@@ -181,10 +182,13 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 	const goOn = async () => {
 		const target = nextPath(next);
 		if (target !== null) {
+			await usePeople.getState().identify();
+			await preferences.getState().load();
 			goTo(target);
 			return;
 		}
 		await usePeople.getState().identify();
+		await preferences.getState().load();
 		void navigate({ to: await landing() });
 	};
 

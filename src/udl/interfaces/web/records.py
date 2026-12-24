@@ -15,7 +15,9 @@ from datetime import UTC, datetime, timedelta
 from pydantic import AwareDatetime, Field
 
 # Local Imports
+from udl.db.models import JsonObject
 from udl.db.records import Record, RecordScope, SyncRule
+from udl.people.records import PreferenceKey
 
 
 class WebSession(Record):
@@ -44,6 +46,24 @@ class WebSession(Record):
                 "last_seen_at": now,
             }
         )
+
+
+class UIPreference(Record):
+    """What the owner's browser remembers about the web UI (45.6): the owner's own preferences
+    (the hub's key, a paired browser, or a udl without people), on the primary connection."""
+
+    kind = "ui_preference"
+    indexed = ("key",)
+    unique = (("key",),)
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    key: PreferenceKey
+    value: JsonObject = Field(default_factory=dict)
+
+    @classmethod
+    def example(cls) -> UIPreference:
+        return cls(key="menu.favourites", value={"entries": ["sites"]})
 
 
 class WebPairing(Record):

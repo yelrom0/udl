@@ -39,6 +39,7 @@ import {
 import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
 import { useLive } from "../stores/live";
 import { useNav, usePlugins } from "../stores/plugins";
+import { preferences, usePreferences } from "../stores/preferences";
 import { check, session, signOut, useSession } from "../stores/session";
 import { applyTheme, useTheme } from "../stores/theme";
 
@@ -48,12 +49,13 @@ export const Route = createRootRoute({
 		const known = session.getState().state;
 		const state = known === "unknown" ? await check() : known;
 		if (state === "signed-in") {
-			await usePeople.getState().identify();
+			await Promise.all([usePeople.getState().identify(), preferences.getState().load()]);
 			if (needsGeneratedRetry()) {
 				await loadGeneratedAfterSignIn();
 			}
 		} else {
 			usePeople.getState().resetViewer();
+			preferences.getState().clear();
 			await usePeople.getState().loadMethods();
 		}
 		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
@@ -96,6 +98,7 @@ function Layout() {
 	const hubAdmin = usePeople((people) => people.hubAdmin);
 	const reads = usePeople((people) => people.reads);
 	const manages = usePeople((people) => people.manages);
+	const preferenceError = usePreferences((state) => state.error);
 	const manifests = usePlugins();
 	const nav = useRef<HTMLInputElement>(null);
 	const at = useLocation({ select: (location) => location.pathname });
@@ -249,6 +252,18 @@ function Layout() {
 						</button>
 					</div>
 				</header>
+				{preferenceError === null ? null : (
+					<div role="alert" className="alert alert-error m-2">
+						<span>{preferenceError}</span>
+						<button
+							type="button"
+							className="btn btn-sm btn-ghost"
+							onClick={() => preferences.getState().clearError()}
+						>
+							Dismiss
+						</button>
+					</div>
+				)}
 				<div className="flex min-h-0 flex-1 flex-col lg:flex-row">
 					{onSettings && settings.length > 0 && <SettingsNav pages={shownPages} />}
 					<div className="flex min-h-0 flex-1">

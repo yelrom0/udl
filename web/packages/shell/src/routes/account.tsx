@@ -36,6 +36,7 @@ import { tokenExpiresAt, tokenMaxDate, tokenMinDate } from "../people/tokenDates
 import { totpAddress } from "../people/totp";
 import { createPasskey, passkeysSupported } from "../people/webauthn";
 import { ask } from "../stores/confirms";
+import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
 
 export const Route = createFileRoute("/account")({
@@ -101,6 +102,7 @@ function AccountPage() {
 					usePeople.getState().viewer === "person"
 				) {
 					usePeople.getState().resetViewer();
+					preferences.getState().clear();
 					session.setState({ state: "signed-out" });
 					return;
 				}
@@ -365,6 +367,7 @@ function PasskeysSection({
 				const signedOut = await removePasskey(credentialId);
 				if (signedOut) {
 					usePeople.getState().resetViewer();
+					preferences.getState().clear();
 					session.setState({ state: "signed-out" });
 					void navigate({ to: "/login", search: { notice: "passkey-removed" } });
 					return;
@@ -871,6 +874,7 @@ function SessionsSection({
 				await revokeSession(id);
 				if (current) {
 					usePeople.getState().resetViewer();
+					preferences.getState().clear();
 					session.setState({ state: "signed-out" });
 					void navigate({ to: "/login" });
 					return;

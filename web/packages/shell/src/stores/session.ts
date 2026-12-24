@@ -10,6 +10,7 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { isSaid, onUnauthorized } from "../api";
 import { usePeople } from "../people/store";
+import { preferences } from "./preferences";
 
 export type SessionState = "unknown" | "signed-in" | "signed-out";
 
@@ -19,6 +20,7 @@ export const session = createStore<{ state: SessionState }>(() => ({ state: "unk
 // the page goes back to the login page rather than showing an error it cannot fix.)
 onUnauthorized(() => {
 	usePeople.getState().resetViewer();
+	preferences.getState().clear();
 	session.setState({ state: "signed-out" });
 });
 
@@ -94,6 +96,7 @@ export async function signOut(): Promise<void> {
 		headers: { "X-UDL-CSRF": "1" },
 	});
 	usePeople.getState().resetViewer();
+	preferences.getState().clear();
 	session.setState({ state: "signed-out" });
 }
 
