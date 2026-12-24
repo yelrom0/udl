@@ -730,7 +730,7 @@ class HubOperations:
             user=user.handle,
             user_id=user.id,
             what=AccessNoticeKind.SIGN_IN_RESET,
-            by=created_by,
+            by=who,
         )
         created = await self.services.hub.upsert_records(
             [

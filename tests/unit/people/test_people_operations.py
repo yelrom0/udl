@@ -1507,7 +1507,7 @@ async def test_each_change_by_an_admin_leaves_a_notice_and_own_changes_leave_non
 
     alice = await add_user(hub, "alice", Role.OWNER, hub_admin=True)
     bob = await add_user(hub, "bob")
-    await add_user(hub, "carol", Role.MEMBER)
+    carol = await add_user(hub, "carol", Role.MEMBER)
     owner = OWNER
 
     # (member_added)
@@ -1556,7 +1556,7 @@ async def test_each_change_by_an_admin_leaves_a_notice_and_own_changes_leave_non
         user="bob",
         user_id=bob.id,
         what=AccessNoticeKind.PASSKEY_ADDED,
-        by="alice",
+        by=user_who("alice", "a", user_id=alice.id),
     )
     assert (
         await record_access_notice(
@@ -1564,12 +1564,12 @@ async def test_each_change_by_an_admin_leaves_a_notice_and_own_changes_leave_non
             user="bob",
             user_id=bob.id,
             what=AccessNoticeKind.PASSKEY_REMOVED,
-            by="bob",
+            by=user_who("bob", "a", user_id=bob.id),
         )
         is None
     )
     # (the person changing their own access: no notice)
-    carol = user_who("carol", "a", user_id=None)
+    carol_who = user_who("carol", "a", user_id=carol.id)
     await call(
         hub,
         "set_membership",
@@ -1580,13 +1580,13 @@ async def test_each_change_by_an_admin_leaves_a_notice_and_own_changes_leave_non
         await record_access_notice(
             hub.db,
             user="carol",
-            user_id=alice.id,
+            user_id=carol.id,
             what=AccessNoticeKind.ROLE_CHANGED,
-            by="carol",
+            by=carol_who,
         )
         is None
     )
-    assert carol.name == "carol"
+    assert carol_who.name == "carol"
     kinds = [
         notice.what
         for notice in await hub.db.list_records(
@@ -1641,7 +1641,7 @@ async def test_another_persons_notices_are_neither_listed_nor_marked(hub: Hub) -
         user_id=bob.id,
         what=AccessNoticeKind.MEMBER_ADDED,
         workspace="a",
-        by="owner",
+        by=OWNER,
     )
     listed = await call(
         hub,
@@ -1720,7 +1720,7 @@ async def test_notices_are_kept_for_a_year_and_deleted_with_the_account(hub: Hub
         user_id=bob.id,
         what=AccessNoticeKind.MEMBER_ADDED,
         workspace="a",
-        by="owner",
+        by=OWNER,
     )
     later = hub.clock.now() + timedelta(days=366)
     assert await list_access_notices(hub.db, bob.id, now=later) == []
@@ -1732,7 +1732,7 @@ async def test_notices_are_kept_for_a_year_and_deleted_with_the_account(hub: Hub
         user_id=bob.id,
         what=AccessNoticeKind.ROLE_CHANGED,
         workspace="a",
-        by="owner",
+        by=OWNER,
     )
     assert await forget_access_notices(hub.db, bob.id) == 1
     assert await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id})) == []
@@ -1829,3 +1829,44 @@ async def test_a_notice_that_cannot_be_written_does_not_undo_a_removal(
     assert result.removed is True
     assert await hub.db.list_records(Membership, RecordQuery(where={"user": "bob"})) == []
     assert "notice" in caplog.text.lower()
+
+
+async def test_a_notice_names_the_kind_of_a_non_person_caller(hub: Hub) -> None:
+    from udl.people.notices import record_access_notice
+
+    bob = await add_user(hub, "bob")
+    for who, expected in [
+        (Principal(kind=PrincipalKind.AGENT, name="bob"), "agent: bob"),
+        (Principal(kind=PrincipalKind.DEVICE, name="bob"), "device: bob"),
+        (OWNER, "owner"),
+    ]:
+        notice = await record_access_notice(
+            hub.db,
+            user="bob",
+            user_id=bob.id,
+            what=AccessNoticeKind.MEMBER_ADDED,
+            by=who,
+        )
+        assert notice is not None
+        assert notice.by == expected
+    other = Principal(kind=PrincipalKind.USER, name="bob", user_id=uuid4())
+    notice = await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.ROLE_CHANGED,
+        by=other,
+    )
+    assert notice is not None
+    assert notice.by == "bob"
+    same = Principal(kind=PrincipalKind.USER, name="somebody-else", user_id=bob.id)
+    assert (
+        await record_access_notice(
+            hub.db,
+            user="bob",
+            user_id=bob.id,
+            what=AccessNoticeKind.ROLE_CHANGED,
+            by=same,
+        )
+        is None
+    )

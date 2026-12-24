@@ -15,6 +15,7 @@ from uuid import UUID
 from udl.db.manager import DBManager
 from udl.db.models import utcnow
 from udl.db.records import RecordQuery
+from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import AccessNotice, AccessNoticeKind, UserHandle
 
 ACCESS_NOTICE_KEEP = timedelta(days=365)
@@ -22,7 +23,7 @@ ACCESS_NOTICE_KEEP = timedelta(days=365)
 
 __all__ = [
     "ACCESS_NOTICE_KEEP",
-    "actor_name",
+    "actor_label",
     "forget_access_notices",
     "list_access_notices",
     "make_access_notice",
@@ -31,12 +32,18 @@ __all__ = [
 ]
 
 
-def actor_name() -> str | None:
-    """The current caller's name, for a notice's `by` (None when there is no caller)."""
+def actor_label(who: Principal | None = None) -> str | None:
+    """How a notice's `by` names `who` (None when there is no caller)."""
     from udl.people.principals import current_principal
 
-    who = current_principal.get()
-    return who.name if who is not None else None
+    caller = who if who is not None else current_principal.get()
+    if caller is None:
+        return None
+    if caller.kind is PrincipalKind.OWNER:
+        return "owner"
+    if caller.kind is PrincipalKind.USER:
+        return caller.name
+    return f"{caller.kind.value}: {caller.name}"
 
 
 def make_access_notice(
@@ -45,11 +52,18 @@ def make_access_notice(
     user_id: UUID,
     what: AccessNoticeKind,
     workspace: str | None = None,
-    by: str | None = None,
+    by: Principal | None = None,
 ) -> AccessNotice | None:
     """The notice for `user` when somebody else made the change (None when they did)."""
-    actor = by if by is not None else actor_name()
-    if actor is None or actor == user:
+    from udl.people.principals import current_principal
+
+    caller = by if by is not None else current_principal.get()
+    if caller is None:
+        return None
+    if caller.kind is PrincipalKind.USER and caller.user_id == user_id:
+        return None
+    actor = actor_label(caller)
+    if actor is None:
         return None
     return AccessNotice(
         user_id=user_id,
@@ -66,7 +80,7 @@ async def record_access_notice(
     user_id: UUID,
     what: AccessNoticeKind,
     workspace: str | None = None,
-    by: str | None = None,
+    by: Principal | None = None,
 ) -> AccessNotice | None:
     """Write a notice for `user` when somebody else made the change (None when they did)."""
     notice = make_access_notice(
