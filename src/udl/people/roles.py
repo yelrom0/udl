@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from udl.core.contracts import PermissionService
 from udl.core.operations import OperationRegistry
 from udl.db.manager import DBManager
+from udl.db.models import utcnow
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DoesNotExist, NotAllowed
 from udl.people.grants import statements_for
@@ -36,6 +37,7 @@ from udl.people.records import (
     AccessRule,
     CustomRole,
     Group,
+    GroupMember,
     Membership,
     Role,
     RoleBinding,
@@ -45,13 +47,19 @@ from udl.people.records import (
 
 if TYPE_CHECKING:
     from udl.automations.bus import EventBus
+    from udl.plugins.registry import PluginRegistry
 
 __all__ = [
+    "AccessContext",
     "RoleView",
     "Roles",
     "effective_allows",
+    "effective_statements",
+    "ensure_may_change",
     "ensure_may_give",
+    "group_statements",
     "publish_access_changed",
+    "subject_touches_owner",
 ]
 
 _HUB: Final = "hub"
@@ -201,17 +209,73 @@ async def _is_owner(service: PermissionService, who: Principal, workspace: str) 
     return bool(found) and found[0].role is Role.OWNER
 
 
-async def ensure_may_give(
-    service: PermissionService,
-    permissions: Mapping[str, object],
-    allows: Sequence[Statement],
-) -> None:
-    """Refuse unless the current caller may give every allow statement in `allows`.
+@dataclass
+class AccessContext:
+    """What an access-change check needs: the workspace, its databases and the plugin registry."""
 
-    A workspace's owner may give anything in the workspace (never on the hub, which the records
-    refuse). Anyone else may give only permissions they hold themselves, on resources their own
-    allows cover as a whole and none of their denies touch; patterns are compared, never sampled.
-    An agent or chat may not change roles, bindings or rules at all."""
+    workspace: str | None
+    hub_db: DBManager | None
+    db: DBManager
+    registry: PluginRegistry
+
+
+def _statement_map(
+    statements: Sequence[Statement],
+) -> dict[tuple[str, tuple[str, ...], tuple[str, ...]], Statement]:
+    return {
+        (statement.effect, statement.permissions, statement.resources): statement
+        for statement in statements
+    }
+
+
+async def _saver_statements(context: PermissionService, workspace: str) -> tuple[Statement, ...]:
+    who = current_principal.get()
+    if who is None:
+        return ()
+    return await statements_for(
+        who,
+        workspace,
+        hub=context.hub_db,
+        db=context.db,
+        registry=context.registry,
+    )
+
+
+async def subject_touches_owner(context: PermissionService, workspace: str, subject: str) -> bool:
+    """Whether `subject` (a user or a group holding an owner) is a workspace owner."""
+    db = context.hub_db or context.db
+    if subject.startswith("user:"):
+        handle = subject.partition(":")[2]
+        found = await db.list_records(
+            Membership,
+            RecordQuery(where={"workspace": workspace, "user": handle}, limit=1),
+        )
+        return bool(found) and found[0].role is Role.OWNER
+    if subject.startswith("group:"):
+        name = subject.partition(":")[2]
+        members = await db.list_records(
+            GroupMember, RecordQuery(where={"workspace": workspace, "group": name})
+        )
+        for member in members:
+            if await subject_touches_owner(context, workspace, member.member):
+                return True
+    return False
+
+
+async def ensure_may_change(
+    context: PermissionService,
+    permissions: Mapping[str, object] | None,
+    before: Sequence[Statement],
+    after: Sequence[Statement],
+    *,
+    touches_owner: bool = False,
+) -> None:
+    """Refuse unless the current caller may make the access change from `before` to `after`.
+
+    What a change gives (an added allow, or a removed deny) must be covered as a whole by the
+    saver's own allows, with none of their denies touching it. A change that touches an owner
+    also needs `workspace.owners`. A workspace's owner is exempt in the workspace (never on the
+    hub, which the records refuse); an agent or chat may not change access at all."""
     who = current_principal.get()
     if who is None:
         return
@@ -220,21 +284,37 @@ async def ensure_may_give(
             "Only a person may change roles, bindings or access rules",
             hint="Ask a person with people.admin to do it.",
         )
-    workspace = service.workspace or "default"
-    if await _is_owner(service, who, workspace):
+    workspace = context.workspace or "default"
+    before_map = _statement_map(before)
+    after_map = _statement_map(after)
+    added = [statement for key, statement in after_map.items() if key not in before_map]
+    removed = [statement for key, statement in before_map.items() if key not in after_map]
+    if not added and not removed:
         return
-    wanted = [statement for statement in allows if statement.effect == "allow"]
-    if not wanted:
+    if await _is_owner(context, who, workspace):
         return
-    saver = await statements_for(
-        who,
-        workspace,
-        hub=service.hub_db,
-        db=service.db,
-        registry=service.registry,
+    saver: tuple[Statement, ...] | None = None
+    if touches_owner:
+        saver = await _saver_statements(context, workspace)
+        if not _allowed_denies(saver, "workspace.owners", WORKSPACE):
+            raise NotAllowed(
+                "workspace.owners is needed here",
+                hint="Only a workspace owner may change an owner's access.",
+            )
+    giving: list[Statement] = [statement for statement in added if statement.effect == "allow"]
+    giving.extend(
+        Statement(effect="allow", permissions=statement.permissions, resources=statement.resources)
+        for statement in removed
+        if statement.effect == "deny"
     )
+    if not giving:
+        return
+    if saver is None:
+        saver = await _saver_statements(context, workspace)
+    if permissions is None:
+        permissions = catalogue(OperationRegistry.discover(context.registry))
     names = sorted(permissions)
-    for statement in wanted:
+    for statement in giving:
         matched = [
             name
             for name in names
@@ -247,6 +327,15 @@ async def ensure_may_give(
                         f"You cannot give {name}: you do not have it yourself",
                         hint="An owner may give any permission; others only what they hold.",
                     )
+
+
+async def ensure_may_give(
+    service: PermissionService,
+    permissions: Mapping[str, object] | None,
+    allows: Sequence[Statement],
+) -> None:
+    """Refuse unless the current caller may give every allow statement in `allows`."""
+    await ensure_may_change(service, permissions, [], allows)
 
 
 def _intersect_allow(pattern: str, resource: str) -> str | None:
@@ -294,6 +383,84 @@ def effective_allows(statements: Sequence[Statement], resource: str) -> list[Sta
                 else statement.model_copy(update={"resources": limited})
             )
     return effective
+
+
+def _effective_statements(statements: Sequence[Statement], resource: str) -> list[Statement]:
+    """`statements` limited to where `resource` also matches, for allows and denies.
+
+    An allow whose glob overlap cannot be named is dropped (safe); a deny whose overlap cannot
+    be named keeps the binding's resource: rather too wide than gone."""
+    effective: list[Statement] = []
+    for statement in statements:
+        if resource == WORKSPACE and all(pattern != _HUB for pattern in statement.resources):
+            effective.append(statement)
+            continue
+        kept: list[str] = []
+        for pattern in statement.resources:
+            intersected = _intersect_allow(pattern, resource)
+            if (
+                intersected is None
+                and statement.effect == "deny"
+                and _resource_overlap(pattern, resource)
+            ):
+                intersected = resource
+            if intersected is not None and intersected not in kept:
+                kept.append(intersected)
+        if kept:
+            limited = tuple(kept)
+            effective.append(
+                statement
+                if limited == statement.resources
+                else statement.model_copy(update={"resources": limited})
+            )
+    return effective
+
+
+def effective_statements(statements: Sequence[Statement], resource: str) -> list[Statement]:
+    """Public name for the effective allow and deny statements of a binding's resource."""
+    return _effective_statements(statements, resource)
+
+
+async def group_statements(
+    context: PermissionService,
+    workspace: str,
+    group: str,
+    *,
+    now: datetime | None = None,
+) -> list[Statement]:
+    """The active statements a group's own role bindings and access rules give its members."""
+    db = context.hub_db or context.db
+    current = now or utcnow()
+    subject = f"group:{group}"
+    bindings = await db.list_records(
+        RoleBinding, RecordQuery(where={"workspace": workspace, "subject": subject})
+    )
+    rules = await db.list_records(
+        AccessRule, RecordQuery(where={"workspace": workspace, "subject": subject})
+    )
+    statements: list[Statement] = []
+    custom: dict[str, CustomRole] = {}
+    for binding in bindings:
+        if binding.expires_at is not None and binding.expires_at <= current:
+            continue
+        if binding.role in BUILT_IN_ROLES:
+            role_statements = BUILT_IN_ROLES[binding.role]
+        else:
+            if binding.role not in custom:
+                found = await db.list_records(
+                    CustomRole,
+                    RecordQuery(where={"workspace": workspace, "name": binding.role}, limit=1),
+                )
+                if not found:
+                    continue
+                custom[binding.role] = found[0]
+            role_statements = tuple(custom[binding.role].statements)
+        statements.extend(_effective_statements(role_statements, binding.resource))
+    for rule in rules:
+        if rule.expires_at is not None and rule.expires_at <= current:
+            continue
+        statements.append(rule.statement)
+    return statements
 
 
 class Roles:
@@ -550,9 +717,15 @@ class Roles:
             raise ConfigError(str(error)) from error
         return await self._db.upsert_record(record)
 
-    async def delete_access_rule(self, rule_id: UUID) -> AccessRule | None:
+    async def find_access_rule(self, rule_id: UUID) -> AccessRule | None:
         found = await self._db.get_record(AccessRule, rule_id)
         if found is None or found.workspace != self._workspace:
+            return None
+        return found
+
+    async def delete_access_rule(self, rule_id: UUID) -> AccessRule | None:
+        found = await self.find_access_rule(rule_id)
+        if found is None:
             return None
         if not await self._db.delete_record(AccessRule, rule_id):
             return None

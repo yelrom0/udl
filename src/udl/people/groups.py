@@ -152,11 +152,22 @@ class Groups:
         await self._changed(created, [], [])
         return created
 
-    async def add(self, name: str, member: str, *, added_by: str = "") -> GroupMember:
-        """Add `member` (`user:<handle>` or `agent:<name>`) to the group called `name`."""
+    async def validate_add(self, name: str, member: str) -> Group:
+        """Check that `member` may be added to the group called `name`, without changing it."""
         group = await self.get(name)
         self._check_mutable(group)
         await self._check_member(member)
+        return group
+
+    async def validate_remove(self, name: str, member: str) -> GroupMember | None:
+        """The group membership to remove, after checking the group is mutable; None if absent."""
+        group = await self.get(name)
+        self._check_mutable(group)
+        return await self._find_member(name, member)
+
+    async def add(self, name: str, member: str, *, added_by: str = "") -> GroupMember:
+        """Add `member` (`user:<handle>` or `agent:<name>`) to the group called `name`."""
+        group = await self.validate_add(name, member)
         existing = await self._find_member(name, member)
         if existing is not None:
             return existing

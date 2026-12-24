@@ -2193,6 +2193,8 @@ class UDLService:
     )
     async def delete_group(self, request: DeleteGroupRequest) -> GroupDeleted:
         """Delete a group and its memberships; with `force`, also the role bindings naming it."""
+        from udl.people.roles import ensure_may_change, group_statements, subject_touches_owner
+
         roles = self.roles()
         bindings = await roles.bindings_for_group(request.name)
         if bindings and not request.force:
@@ -2203,6 +2205,15 @@ class UDLService:
                 f"The group {request.name!r} is named by role bindings: {named}",
                 hint="Unbind them, or delete the group with force.",
             )
+        workspace = self.workspace or "default"
+        members = await self.groups().members(request.name)
+        before = await group_statements(self, workspace, request.name)
+        if members:
+            for member in members:
+                touches = await subject_touches_owner(self, workspace, member.member)
+                await ensure_may_change(self, self.permissions, before, [], touches_owner=touches)
+        else:
+            await ensure_may_change(self, self.permissions, [], [])
         for binding in bindings:
             if await roles.delete_binding(binding):
                 await self._access_changed(binding.subject, "binding removed")
@@ -2217,9 +2228,29 @@ class UDLService:
     )
     async def add_to_group(self, request: AddToGroupRequest) -> GroupMember:
         """Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group."""
+        from udl.people.roles import ensure_may_change, group_statements, subject_touches_owner
+
         who = current_principal.get()
         added_by = who.name if who is not None else ""
-        return await self.groups().add(request.name, request.member, added_by=added_by)
+        workspace = self.workspace or "default"
+        groups = self.groups()
+        await groups.validate_add(request.name, request.member)
+        db = self.hub_db or self.db
+        existing = await db.list_records(
+            GroupMember,
+            RecordQuery(
+                where={
+                    "workspace": workspace,
+                    "group": request.name,
+                    "member": request.member,
+                },
+                limit=1,
+            ),
+        )
+        after = [] if existing else await group_statements(self, workspace, request.name)
+        touches = await subject_touches_owner(self, workspace, request.member)
+        await ensure_may_change(self, self.permissions, [], after, touches_owner=touches)
+        return await groups.add(request.name, request.member, added_by=added_by)
 
     @operation(
         "remove_from_group",
@@ -2232,7 +2263,15 @@ class UDLService:
     )
     async def remove_from_group(self, request: RemoveFromGroupRequest) -> GroupMemberRemoved:
         """Remove a person or agent from a group."""
-        return GroupMemberRemoved(removed=await self.groups().remove(request.name, request.member))
+        from udl.people.roles import ensure_may_change, group_statements, subject_touches_owner
+
+        workspace = self.workspace or "default"
+        groups = self.groups()
+        existing = await groups.validate_remove(request.name, request.member)
+        before = await group_statements(self, workspace, request.name) if existing else []
+        touches = await subject_touches_owner(self, workspace, request.member)
+        await ensure_may_change(self, self.permissions, before, [], touches_owner=touches)
+        return GroupMemberRemoved(removed=await groups.remove(request.name, request.member))
 
     @operation(
         "list_roles",
@@ -2266,11 +2305,28 @@ class UDLService:
     )
     async def set_role(self, request: SetRoleRequest) -> RoleSummary:
         """Create a workspace's own role, or change its title, description and statements."""
-        from udl.people.roles import ensure_may_give
+        from udl.people.roles import (
+            effective_statements,
+            ensure_may_change,
+            subject_touches_owner,
+        )
 
         roles = self.roles()
         roles.validate_statements(request.statements)
-        await ensure_may_give(self, self.permissions, request.statements)
+        existing_role = await roles.find_custom(request.name)
+        old_statements = list(existing_role.statements) if existing_role is not None else []
+        bindings = await roles.list_bindings(role=request.name)
+        workspace = self.workspace or "default"
+        if bindings:
+            for binding in bindings:
+                before = effective_statements(old_statements, binding.resource)
+                after = effective_statements(request.statements, binding.resource)
+                touches = await subject_touches_owner(self, workspace, binding.subject)
+                await ensure_may_change(
+                    self, self.permissions, before, after, touches_owner=touches
+                )
+        else:
+            await ensure_may_change(self, self.permissions, [], request.statements)
         stored = await roles.save_role(
             request.name,
             title=request.title,
@@ -2297,6 +2353,9 @@ class UDLService:
     )
     async def delete_role(self, request: DeleteRoleRequest) -> RoleDeleted:
         """Delete a workspace's own role (it must not be bound)."""
+        from udl.people.roles import ensure_may_change
+
+        await ensure_may_change(self, self.permissions, [], [])
         deleted = await self.roles().delete_role(request.name)
         if deleted:
             await self._access_changed(f"role:{request.name}", "role deleted")
@@ -2325,13 +2384,52 @@ class UDLService:
     )
     async def bind_role(self, request: BindRoleRequest) -> RoleBindingSummary:
         """Give a person, agent or group a role, limited to a resource and optionally expiring."""
-        from udl.people.roles import effective_allows, ensure_may_give
+        from udl.db.models import utcnow
+        from udl.people.roles import (
+            effective_statements,
+            ensure_may_change,
+            subject_touches_owner,
+        )
 
         roles = self.roles()
         role_statements = await roles.get_role_statements(request.role)
-        await ensure_may_give(
-            self, self.permissions, effective_allows(role_statements, request.resource)
+        workspace = self.workspace or "default"
+        found = await roles.list_bindings(
+            subject=request.subject, role=request.role, resource=request.resource
         )
+        existing = found[0] if found else None
+        now = utcnow()
+        old_active = existing is not None and (
+            existing.expires_at is None or existing.expires_at > now
+        )
+        new_active = request.expires_at is None or request.expires_at > now
+        old_statements = (
+            effective_statements(role_statements, request.resource) if old_active else []
+        )
+        new_statements = (
+            effective_statements(role_statements, request.resource) if new_active else []
+        )
+        if (
+            existing is not None
+            and existing.expires_at != request.expires_at
+            and old_active
+            and new_active
+        ):
+            from datetime import UTC, datetime
+
+            far = datetime.max.replace(tzinfo=UTC)
+            old_key = existing.expires_at or far
+            new_key = request.expires_at or far
+            if new_key < old_key:
+                before, after = old_statements, []
+            elif new_key > old_key:
+                before, after = [], new_statements
+            else:
+                before, after = old_statements, new_statements
+        else:
+            before, after = old_statements, new_statements
+        touches = await subject_touches_owner(self, workspace, request.subject)
+        await ensure_may_change(self, self.permissions, before, after, touches_owner=touches)
         who = current_principal.get()
         created_by = who.name if who is not None else "owner"
         stored = await roles.bind_role(
@@ -2355,7 +2453,30 @@ class UDLService:
     )
     async def unbind_role(self, request: UnbindRoleRequest) -> RoleBindingRemoved:
         """Take away a role binding."""
-        removed = await self.roles().unbind_role(request.subject, request.role, request.resource)
+        from udl.db.models import utcnow
+        from udl.errors import DoesNotExist
+        from udl.people.roles import (
+            effective_statements,
+            ensure_may_change,
+            subject_touches_owner,
+        )
+
+        roles = self.roles()
+        workspace = self.workspace or "default"
+        found = await roles.list_bindings(
+            subject=request.subject, role=request.role, resource=request.resource
+        )
+        existing = found[0] if found else None
+        before: list[Statement] = []
+        if existing is not None and (existing.expires_at is None or existing.expires_at > utcnow()):
+            try:
+                role_statements = await roles.get_role_statements(request.role)
+            except DoesNotExist:
+                role_statements = []
+            before = effective_statements(role_statements, request.resource)
+        touches = await subject_touches_owner(self, workspace, request.subject)
+        await ensure_may_change(self, self.permissions, before, [], touches_owner=touches)
+        removed = await roles.unbind_role(request.subject, request.role, request.resource)
         if removed:
             await self._access_changed(request.subject, "binding removed")
         return RoleBindingRemoved(removed=removed)
@@ -2369,12 +2490,16 @@ class UDLService:
     )
     async def set_access_rule(self, request: SetAccessRuleRequest) -> AccessRuleSummary:
         """Add a statement for one person, agent or group; a deny needs a reason."""
-        from udl.people.roles import ensure_may_give
+        from udl.db.models import utcnow
+        from udl.people.roles import ensure_may_change, subject_touches_owner
 
         roles = self.roles()
         roles.validate_statements([request.statement])
-        if request.statement.effect == "allow":
-            await ensure_may_give(self, self.permissions, [request.statement])
+        workspace = self.workspace or "default"
+        active = request.expires_at is None or request.expires_at > utcnow()
+        after = [request.statement] if active else []
+        touches = await subject_touches_owner(self, workspace, request.subject)
+        await ensure_may_change(self, self.permissions, [], after, touches_owner=touches)
         who = current_principal.get()
         created_by = who.name if who is not None else "owner"
         stored = await roles.set_access_rule(
@@ -2398,7 +2523,20 @@ class UDLService:
     )
     async def delete_access_rule(self, request: DeleteAccessRuleRequest) -> AccessRuleDeleted:
         """Delete an access rule."""
-        stored = await self.roles().delete_access_rule(request.rule_id)
+        from udl.db.models import utcnow
+        from udl.people.roles import ensure_may_change, subject_touches_owner
+
+        roles = self.roles()
+        workspace = self.workspace or "default"
+        existing = await roles.find_access_rule(request.rule_id)
+        before: list[Statement] = []
+        touches = False
+        if existing is not None:
+            if existing.expires_at is None or existing.expires_at > utcnow():
+                before = [existing.statement]
+            touches = await subject_touches_owner(self, workspace, existing.subject)
+        await ensure_may_change(self, self.permissions, before, [], touches_owner=touches)
+        stored = await roles.delete_access_rule(request.rule_id)
         if stored is not None:
             await self._access_changed(stored.subject, "rule removed")
         return AccessRuleDeleted(deleted=stored is not None)
