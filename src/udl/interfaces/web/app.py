@@ -39,6 +39,7 @@ from starlette.routing import Route
 
 # Local Imports
 from udl.config import Settings
+from udl.hub.operations import hub_operations
 from udl.interfaces.web.generated import generated
 from udl.interfaces.web.sessions import authenticate, tokens_for_request
 from udl.plugins.registry import PluginRegistry
@@ -119,7 +120,10 @@ def add_web_routes(app: FastAPI, settings: Settings, dist: Path | None = None) -
         # the shell has: it says what every plugin does, and with what.)
         await authenticate(request.app.state.settings, request, tokens=tokens_for_request(request))
         service = request.app.state.service
-        body = generated(service.operations, service.registry).model_dump_json(by_alias=True)
+        hub_ops = hub_operations() if settings.hub.enabled else None
+        body = generated(service.operations, service.registry, hub_ops).model_dump_json(
+            by_alias=True
+        )
         etag = f'"{hashlib.sha256(body.encode()).hexdigest()[:32]}"'
         if_none_match = request.headers.get("if-none-match")
         if if_none_match is not None and etag in {

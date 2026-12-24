@@ -69,6 +69,9 @@ from udl.plugins.apps.orch.records import (
     Message as MessageRecord,
 )
 from udl.plugins.apps.orch.records import (
+    ModelOutage as ModelOutageRecord,
+)
+from udl.plugins.apps.orch.records import (
     NameRewrite as NameRewriteRecord,
 )
 from udl.plugins.apps.orch.records import (
@@ -496,6 +499,7 @@ def test_orch_brings_its_kinds() -> None:
         ReviewRecord,
         HostIssueRecord,
         NameRewriteRecord,
+        ModelOutageRecord,
     }
 
 

@@ -1298,3 +1298,180 @@ async def test_an_invited_person_cannot_take_the_handle_owner(tmp_path: Path) ->
         )
         assert accepted.status_code == 403, accepted.text
         assert await hub.list_records(User, RecordQuery(where={"handle": "owner"})) == []
+
+
+INVITE_ROUTES: tuple[tuple[str, str, dict[str, object]], ...] = (
+    ("lookup", "/auth/invite/lookup", {}),
+    ("password options", "/auth/invite/password/options", {}),
+    (
+        "password accept",
+        "/auth/invite/accept",
+        {
+            "handle": "newperson",
+            "display_name": "New Person",
+            "password": "new persons password",
+            "code": "000000",
+        },
+    ),
+    (
+        "passkey options",
+        "/auth/invite/passkey/options",
+        {"handle": "newperson", "display_name": "New Person"},
+    ),
+    (
+        "passkey verify",
+        "/auth/invite/passkey/verify",
+        {"credential": {}, "name": "Laptop"},
+    ),
+)
+
+
+def invite_with(
+    token: str, created_by: str, *, role: Role = Role.MEMBER, hub_admin: bool = False
+) -> Invite:
+    return Invite(
+        workspace="default",
+        role=role,
+        email="new@example.com",
+        token_hash=hashlib.sha256(token.encode()).hexdigest(),
+        created_by=created_by,
+        hub_admin=hub_admin,
+    )
+
+
+async def route_answer(
+    client: httpx.AsyncClient, route: tuple[str, str, dict[str, object]], token: str
+) -> httpx.Response:
+    _name, path, extra = route
+    return await client.post(path, json={"token": token, **extra})
+
+
+async def unknown_invite_answers(
+    client: httpx.AsyncClient,
+) -> list[tuple[int, str]]:
+    return [
+        (answer.status_code, answer.text)
+        for answer in [
+            await route_answer(client, route, "no-such-invite-token") for route in INVITE_ROUTES
+        ]
+    ]
+
+
+async def test_an_invitation_stands_only_while_its_sender_may_still_make_it(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, _clock, _app):
+        await add_user(hub, harness, handle="bob", hub_admin=False)
+        await hub.upsert_record(Membership(user="bob", workspace="default", role=Role.ADMIN))
+        await add_user(hub, harness, handle="dave", hub_admin=False, status=UserStatus.DISABLED)
+        await hub.upsert_record(Membership(user="dave", workspace="default", role=Role.ADMIN))
+        await add_user(hub, harness, handle="erin", hub_admin=False)
+        await hub.upsert_record(Membership(user="erin", workspace="default", role=Role.ADMIN))
+        await add_user(hub, harness, handle="frank", hub_admin=False)
+        await hub.upsert_record(Membership(user="frank", workspace="default", role=Role.ADMIN))
+        await add_user(hub, harness, handle="grace", hub_admin=False)
+        await hub.upsert_record(Membership(user="grace", workspace="default", role=Role.OWNER))
+        await add_user(hub, harness, handle="heidi", hub_admin=True)
+        await hub.upsert_record(Membership(user="heidi", workspace="default", role=Role.ADMIN))
+
+        # (The active admin is bob; alice is the hub_client's owner and hub admin.)
+        membership = (
+            await hub.list_records(
+                Membership, RecordQuery(where={"user": "erin", "workspace": "default"}, limit=1)
+            )
+        )[0]
+        await hub.delete_record(Membership, membership.id)
+        membership = (
+            await hub.list_records(
+                Membership, RecordQuery(where={"user": "frank", "workspace": "default"}, limit=1)
+            )
+        )[0]
+        await hub.upsert_record(membership.model_copy(update={"role": Role.MEMBER}))
+        membership = (
+            await hub.list_records(
+                Membership, RecordQuery(where={"user": "grace", "workspace": "default"}, limit=1)
+            )
+        )[0]
+        await hub.upsert_record(membership.model_copy(update={"role": Role.ADMIN}))
+        heidi = (await hub.list_records(User, RecordQuery(where={"handle": "heidi"}, limit=1)))[0]
+        await hub.upsert_record(heidi.model_copy(update={"hub_admin": False}))
+
+        baseline = await unknown_invite_answers(client)
+        cases = [
+            ("owner", "owner-token", invite_with("owner-token", "owner")),
+            ("active admin", "admin-token", invite_with("admin-token", "bob")),
+            ("disabled", "disabled-token", invite_with("disabled-token", "dave")),
+            ("removed", "removed-token", invite_with("removed-token", "erin")),
+            ("admin made member", "member-token", invite_with("member-token", "frank")),
+            (
+                "owner made admin for an owner's invitation",
+                "owner-role-token",
+                invite_with("owner-role-token", "grace", role=Role.OWNER),
+            ),
+            (
+                "hub admin no longer for a hub_admin invitation",
+                "hub-admin-token",
+                invite_with("hub-admin-token", "heidi", hub_admin=True),
+            ),
+            (
+                "admin for an owner's invitation",
+                "admin-owner-token",
+                invite_with("admin-owner-token", "bob", role=Role.OWNER),
+            ),
+        ]
+        for name, token, invite in cases:
+            await hub.upsert_record(invite)
+            if name in ("owner", "active admin"):
+                lookup = await route_answer(client, INVITE_ROUTES[0], token)
+                assert lookup.status_code == 200, (name, lookup.text)
+                options = await route_answer(client, INVITE_ROUTES[1], token)
+                assert options.status_code == 200, (name, options.text)
+            else:
+                answers = [await route_answer(client, route, token) for route in INVITE_ROUTES]
+                assert [(answer.status_code, answer.text) for answer in answers] == baseline, name
+
+
+async def test_an_invitation_refused_when_the_sender_loses_the_right_between_steps(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        bob = await add_user(hub, harness, handle="bob", hub_admin=False)
+        await hub.upsert_record(Membership(user="bob", workspace="default", role=Role.ADMIN))
+        token = "between-steps-token"  # noqa: S105
+        invite = await hub.upsert_record(invite_with(token, "bob"))
+        baseline = await unknown_invite_answers(client)
+        options = await client.post("/auth/invite/password/options", json={"token": token})
+        assert options.status_code == 200, options.text
+        secret = options.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+
+        await hub.upsert_record(bob.model_copy(update={"status": UserStatus.DISABLED}))
+        refused = await client.post(
+            "/auth/invite/accept",
+            json={
+                "token": token,
+                "handle": "newperson",
+                "display_name": "New Person",
+                "password": "new persons password",
+                "code": totp(secret, at=clock.now()),
+            },
+        )
+        assert (refused.status_code, refused.text) == baseline[2]
+        assert await hub.list_records(User, RecordQuery(where={"handle": "newperson"})) == []
+
+        # (Nothing was deleted: giving the sender the right back lets the same pending step go on.)
+        await hub.upsert_record(bob.model_copy(update={"status": UserStatus.ACTIVE}))
+        accepted = await client.post(
+            "/auth/invite/accept",
+            json={
+                "token": token,
+                "handle": "newperson",
+                "display_name": "New Person",
+                "password": "new persons password",
+                "code": totp(secret, at=clock.now()),
+            },
+        )
+        assert accepted.status_code == 200, accepted.text
+        used = await hub.get_record(Invite, invite.id)
+        assert used is not None
+        assert used.used_by == "newperson"

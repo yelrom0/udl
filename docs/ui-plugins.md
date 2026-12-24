@@ -76,7 +76,11 @@ All of it optional; what a plugin does not say stays as udl answered it.
 `ui_field()` in its model (`Field(json_schema_extra=ui_field(label=…, placeholder=…, help=…,
 widget=…))`): its label, what goes in its box, the line under it, and which control draws it —
 `text`, `textarea`, `markdown`, `password`, `number`, `switch`, `select`, `multiselect`, `lines`
-(a `list[str]`, one item a line), `path`, `url`, `datetime`, `duration`, `json`, `account`, `code`. An
+(a `list[str]`, one item a line), `path`, `url`, `datetime`, `duration`, `json`, `account`, `code`,
+`workspace` (a person picks one of their memberships, starting at their default; a hub admin or an
+API key types a workspace, or leaves it empty for the whole hub) and `workspaces` (a person ticks
+boxes of their memberships; a hub admin or an API key types names, and none ticked means all of
+theirs). An
 operation says its group and place in it the same way (`UISpec(group=…, order=…)`). So a plugin's page
 reads well without a UI plugin at all — and a UI plugin's `fieldWidgets` replaces one of those controls,
 not the field's own words.

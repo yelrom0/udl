@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal, overload
 from uuid import uuid4
@@ -28,7 +29,7 @@ from udl.config import Settings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import AlreadyExists, ConfigError, DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.operations import DeleteWorkspaceRequest, HubOperations
@@ -36,6 +37,7 @@ from udl.hub.records import Workspace
 from udl.hub.services import WorkspaceServices
 from udl.people.operations import (
     CreateTokenRequest,
+    DeleteOAuthClientRequest,
     DisableUserRequest,
     EnableUserRequest,
     GetMeRequest,
@@ -46,18 +48,27 @@ from udl.people.operations import (
     InviteUserRequest,
     ListInvitesRequest,
     ListMySessionsRequest,
+    ListOAuthClientsRequest,
+    ListOAuthGrantsRequest,
     ListTokensRequest,
     ListUsersRequest,
     Me,
     MemberRemoved,
+    OAuthClientDeleted,
+    OAuthClientList,
+    OAuthClientSummary,
+    OAuthGrantList,
+    OAuthGrantRevoked,
     RemoveMemberRequest,
     RevokeInviteRequest,
+    RevokeOAuthGrantRequest,
     RevokeSessionRequest,
     RevokeTokenRequest,
     SessionList,
     SessionRevoked,
     SetHubAdminRequest,
     SetMembershipRequest,
+    SetOAuthClientRequest,
     TokenIssued,
     TokenList,
     TokenRevoked,
@@ -69,6 +80,9 @@ from udl.people.records import (
     AccessToken,
     Invite,
     Membership,
+    OAuthClient,
+    OAuthClientSource,
+    OAuthGrant,
     PersonSession,
     ProjectRole,
     Role,
@@ -863,3 +877,475 @@ async def test_nobody_changes_their_own_hub_admin_rights(hub: Hub) -> None:
             SetHubAdminRequest(user="alice", hub_admin=False),
             root,
         )
+
+
+def _oauth_grant(user: User, client_id: str, workspace: str = "a") -> OAuthGrant:
+    now = user.created_at
+    return OAuthGrant(
+        user_id=user.id,
+        client_id=client_id,
+        workspace=workspace,
+        scopes=["read"],
+        resource=f"https://hub.example/w/{workspace}/mcp",
+        access_hash=hashlib.sha256(f"access-{uuid4()}".encode()).hexdigest(),
+        access_expires_at=now + timedelta(hours=1),
+        refresh_hash=hashlib.sha256(f"refresh-{uuid4()}".encode()).hexdigest(),
+        refresh_expires_at=now + timedelta(days=30),
+        family_hash=hashlib.sha256(f"family-{uuid4()}".encode()).hexdigest(),
+    )
+
+
+async def test_a_person_lists_and_revokes_only_their_own_oauth_grants(hub: Hub) -> None:
+    alice = await add_user(hub, "alice", Role.ADMIN)
+    bob = await add_user(hub, "bob", Role.MEMBER)
+    await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=True,
+        )
+    )
+    alice_grant = await hub.db.upsert_record(_oauth_grant(alice, "https://app.example/client.json"))
+    bob_grant = await hub.db.upsert_record(_oauth_grant(bob, "https://other.example/client.json"))
+    alice_who = user_who("alice", "a", user_id=alice.id)
+    listed = await call(hub, "list_oauth_grants", ListOAuthGrantsRequest(), alice_who)
+    assert isinstance(listed, OAuthGrantList)
+    assert [grant.id for grant in listed.grants] == [alice_grant.id]
+    assert listed.grants[0].client_name == "App"
+    with pytest.raises(DoesNotExist):
+        await call(
+            hub,
+            "revoke_oauth_grant",
+            RevokeOAuthGrantRequest(grant_id=bob_grant.id),
+            alice_who,
+        )
+    revoked = await call(
+        hub, "revoke_oauth_grant", RevokeOAuthGrantRequest(grant_id=alice_grant.id), alice_who
+    )
+    assert isinstance(revoked, OAuthGrantRevoked)
+    assert revoked.revoked is True
+    assert await hub.db.get_record(OAuthGrant, alice_grant.id) is None
+    with pytest.raises(DoesNotExist):
+        await call(
+            hub,
+            "revoke_oauth_grant",
+            RevokeOAuthGrantRequest(grant_id=alice_grant.id),
+            alice_who,
+        )
+    # A workspace-limited token may not list or revoke the account's grants.
+    limited = user_who(
+        "alice",
+        "a",
+        user_id=alice.id,
+        scopes=frozenset({"read"}),
+        workspaces=frozenset({"a"}),
+    )
+    with pytest.raises(NotAllowed):
+        await call(hub, "list_oauth_grants", ListOAuthGrantsRequest(), limited)
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "revoke_oauth_grant",
+            RevokeOAuthGrantRequest(grant_id=bob_grant.id),
+            limited,
+        )
+    for kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
+        outsider = Principal(kind=kind, name="fake-a")
+        with pytest.raises(NotAllowed):
+            await call(hub, "list_oauth_grants", ListOAuthGrantsRequest(), outsider)
+
+
+async def test_the_admin_programs_list_shows_waiting_clients_first(hub: Hub) -> None:
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    for client_id, approved in (
+        ("https://a-approved.example/client.json", True),
+        ("https://z-waiting.example/client.json", False),
+    ):
+        await hub.db.upsert_record(
+            OAuthClient(
+                client_id=client_id,
+                name="App",
+                redirect_uris=["http://localhost/callback"],
+                source=OAuthClientSource.REGISTERED,
+                approved=approved,
+            )
+        )
+    listed = await call(hub, "list_oauth_clients", ListOAuthClientsRequest(), root_who)
+    assert isinstance(listed, OAuthClientList)
+    assert [found.client_id for found in listed.clients] == [
+        "https://z-waiting.example/client.json",
+        "https://a-approved.example/client.json",
+    ]
+
+
+async def test_only_a_hub_admin_lists_and_deletes_oauth_clients(hub: Hub) -> None:
+    alice = await add_user(hub, "alice", Role.ADMIN)
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    client = await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=True,
+        )
+    )
+    await hub.db.upsert_record(_oauth_grant(alice, client.client_id))
+    alice_who = user_who("alice", "a", user_id=alice.id)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    with pytest.raises(NotAllowed):
+        await call(hub, "list_oauth_clients", ListOAuthClientsRequest(), alice_who)
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "delete_oauth_client",
+            DeleteOAuthClientRequest(client_id=client.client_id),
+            alice_who,
+        )
+    limited = user_who(
+        "root",
+        "a",
+        user_id=root.id,
+        hub_admin=True,
+        scopes=frozenset({"admin"}),
+        workspaces=frozenset({"a"}),
+    )
+    with pytest.raises(NotAllowed):
+        await call(hub, "list_oauth_clients", ListOAuthClientsRequest(), limited)
+    listed = await call(hub, "list_oauth_clients", ListOAuthClientsRequest(), root_who)
+    assert isinstance(listed, OAuthClientList)
+    assert [found.client_id for found in listed.clients] == [client.client_id]
+    deleted = await call(
+        hub,
+        "delete_oauth_client",
+        DeleteOAuthClientRequest(client_id=client.client_id),
+        root_who,
+    )
+    assert isinstance(deleted, OAuthClientDeleted)
+    assert deleted.deleted is True
+    assert await hub.db.get_record(OAuthClient, client.id) is None
+    assert (
+        await hub.db.list_records(OAuthGrant, RecordQuery(where={"client_id": client.client_id}))
+        == []
+    )
+    with pytest.raises(DoesNotExist):
+        await call(
+            hub,
+            "delete_oauth_client",
+            DeleteOAuthClientRequest(client_id=client.client_id),
+            root_who,
+        )
+
+
+async def test_only_a_hub_admin_approves_or_refuses_an_oauth_client(hub: Hub) -> None:
+    alice = await add_user(hub, "alice", Role.ADMIN)
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    client = await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=False,
+        )
+    )
+    await hub.db.upsert_record(_oauth_grant(alice, client.client_id))
+    alice_who = user_who("alice", "a", user_id=alice.id)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    with pytest.raises(NotAllowed):
+        await call(
+            hub,
+            "set_oauth_client",
+            SetOAuthClientRequest(client_id=client.client_id, approved=True),
+            alice_who,
+        )
+    await hub.clock.advance(timedelta(hours=25))
+    approved = await call(
+        hub,
+        "set_oauth_client",
+        SetOAuthClientRequest(client_id=client.client_id, approved=True),
+        root_who,
+    )
+    assert isinstance(approved, OAuthClientSummary)
+    assert approved.approved is True
+    # (Approving counts as a use: the client is not swept as unused right after.)
+    assert approved.last_used_at == hub.clock.now()
+    refused = await call(
+        hub,
+        "set_oauth_client",
+        SetOAuthClientRequest(client_id=client.client_id, approved=False),
+        root_who,
+    )
+    assert isinstance(refused, OAuthClientSummary)
+    assert refused.approved is False
+    assert (
+        await hub.db.list_records(OAuthGrant, RecordQuery(where={"client_id": client.client_id}))
+        == []
+    )
+    with pytest.raises(DoesNotExist):
+        await call(
+            hub,
+            "set_oauth_client",
+            SetOAuthClientRequest(client_id="udl_oc_nope", approved=True),
+            root_who,
+        )
+
+
+async def test_set_oauth_client_retries_a_lost_swap(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    client = await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=False,
+        )
+    )
+    original = hub.db.swap_record
+    calls = 0
+
+    async def swap_record(old: Record, new: Record) -> bool:
+        nonlocal calls
+        if isinstance(old, OAuthClient):
+            calls += 1
+            if calls == 1:
+                return False
+        return await original(old, new)
+
+    monkeypatch.setattr(hub.db, "swap_record", swap_record)
+    approved = await call(
+        hub,
+        "set_oauth_client",
+        SetOAuthClientRequest(client_id=client.client_id, approved=True),
+        root_who,
+    )
+    assert isinstance(approved, OAuthClientSummary)
+    assert approved.approved is True
+    assert calls == 2
+
+
+async def test_set_oauth_client_refuses_when_deleted_during_a_lost_swap(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    client = await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=False,
+        )
+    )
+    original = hub.db.swap_record
+    calls = 0
+
+    async def swap_record(old: Record, new: Record) -> bool:
+        nonlocal calls
+        if isinstance(old, OAuthClient):
+            calls += 1
+            await hub.db.delete_record(OAuthClient, old.id)
+            return False
+        return await original(old, new)
+
+    monkeypatch.setattr(hub.db, "swap_record", swap_record)
+    with pytest.raises(DoesNotExist):
+        await call(
+            hub,
+            "set_oauth_client",
+            SetOAuthClientRequest(client_id=client.client_id, approved=True),
+            root_who,
+        )
+    assert calls == 1
+
+
+async def test_set_oauth_client_gives_up_after_five_lost_swaps(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = await add_user(hub, "root", Role.ADMIN, hub_admin=True)
+    root_who = user_who("root", "a", user_id=root.id, hub_admin=True)
+    client = await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=False,
+        )
+    )
+    original = hub.db.swap_record
+    calls = 0
+
+    async def swap_record(old: Record, new: Record) -> bool:
+        nonlocal calls
+        if isinstance(old, OAuthClient):
+            calls += 1
+            return False
+        return await original(old, new)
+
+    monkeypatch.setattr(hub.db, "swap_record", swap_record)
+    with pytest.raises(AlreadyExists):
+        await call(
+            hub,
+            "set_oauth_client",
+            SetOAuthClientRequest(client_id=client.client_id, approved=True),
+            root_who,
+        )
+    assert calls == 5
+
+
+async def test_invite_stands_follows_its_sender_rights_in_the_list(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    await add_user(hub, "bob", Role.OWNER)
+    await add_user(hub, "dave", Role.ADMIN, status=UserStatus.DISABLED)
+    await add_user(hub, "erin", Role.ADMIN)
+    await add_user(hub, "frank", Role.ADMIN)
+    await add_user(hub, "grace", Role.OWNER)
+    heidi = await add_user(hub, "heidi", Role.ADMIN, hub_admin=True)
+    assert hub.ops is not None
+
+    erin_membership = (
+        await hub.db.list_records(
+            Membership, RecordQuery(where={"user": "erin", "workspace": "a"}, limit=1)
+        )
+    )[0]
+    await hub.db.delete_record(Membership, erin_membership.id)
+    frank_membership = (
+        await hub.db.list_records(
+            Membership, RecordQuery(where={"user": "frank", "workspace": "a"}, limit=1)
+        )
+    )[0]
+    await hub.db.upsert_record(frank_membership.model_copy(update={"role": Role.MEMBER}))
+    grace_membership = (
+        await hub.db.list_records(
+            Membership, RecordQuery(where={"user": "grace", "workspace": "a"}, limit=1)
+        )
+    )[0]
+    await hub.db.upsert_record(grace_membership.model_copy(update={"role": Role.ADMIN}))
+    await hub.db.upsert_record(heidi.model_copy(update={"hub_admin": False}))
+    await add_user(hub, "ivan", Role.ADMIN, hub_admin=True)
+
+    def invite(
+        email: str,
+        created_by: str,
+        *,
+        role: Role = Role.MEMBER,
+        hub_admin: bool = False,
+        used_by: str | None = None,
+        expires_at: object = None,
+    ) -> Invite:
+        fields: dict[str, object] = {
+            "workspace": "a",
+            "role": role,
+            "email": email,
+            "token_hash": hashlib.sha256(email.encode()).hexdigest(),
+            "created_by": created_by,
+            "hub_admin": hub_admin,
+            "used_by": used_by,
+        }
+        if expires_at is not None:
+            fields["expires_at"] = expires_at
+        return Invite.model_validate(fields)
+
+    await hub.db.upsert_record(invite("owner@example.com", "owner"))
+    await hub.db.upsert_record(invite("alice@example.com", "alice"))
+    await hub.db.upsert_record(invite("bob@example.com", "bob"))
+    await hub.db.upsert_record(invite("dave@example.com", "dave"))
+    await hub.db.upsert_record(invite("erin@example.com", "erin"))
+    await hub.db.upsert_record(invite("frank@example.com", "frank"))
+    await hub.db.upsert_record(invite("grace@example.com", "grace", role=Role.OWNER))
+    await hub.db.upsert_record(invite("heidi@example.com", "heidi", hub_admin=True))
+    await hub.db.upsert_record(invite("ivan@example.com", "ivan", hub_admin=True))
+    await hub.db.upsert_record(invite("alice-owner@example.com", "alice", role=Role.OWNER))
+    await hub.db.upsert_record(invite("alice-admin@example.com", "alice", role=Role.ADMIN))
+    await hub.db.upsert_record(invite("dave-owner@example.com", "dave", role=Role.OWNER))
+    await hub.db.upsert_record(invite("used@example.com", "alice", used_by="bob"))
+    await hub.db.upsert_record(
+        invite("expired@example.com", "alice", expires_at=hub.clock.now() - timedelta(days=1))
+    )
+    await hub.db.upsert_record(invite("ghost@example.com", "ghost"))
+
+    listed = await call(
+        hub, "list_invites", ListInvitesRequest(workspace="a"), user_who("alice", "a")
+    )
+    stands = {one.email: one.stands for one in listed.invites}
+    assert stands == {
+        "owner@example.com": True,
+        "alice@example.com": True,
+        "bob@example.com": True,
+        "dave@example.com": False,
+        "erin@example.com": False,
+        "frank@example.com": False,
+        "grace@example.com": False,
+        "heidi@example.com": False,
+        "ivan@example.com": True,
+        "alice-owner@example.com": False,
+        "alice-admin@example.com": True,
+        "dave-owner@example.com": False,
+        "used@example.com": False,
+        "expired@example.com": False,
+        "ghost@example.com": False,
+    }
+
+    # (Nothing was deleted: giving the sender the right back makes the link stand again.)
+    await hub.db.upsert_record(frank_membership.model_copy(update={"role": Role.ADMIN}))
+    await hub.db.upsert_record(heidi.model_copy(update={"hub_admin": True}))
+    listed_again = await call(
+        hub, "list_invites", ListInvitesRequest(workspace="a"), user_who("alice", "a")
+    )
+    stands_again = {one.email: one.stands for one in listed_again.invites}
+    assert stands_again["frank@example.com"] is True
+    assert stands_again["heidi@example.com"] is True
+    assert stands_again["dave@example.com"] is False
+    assert stands_again["erin@example.com"] is False
+    assert stands_again["grace@example.com"] is False
+    assert stands_again["ivan@example.com"] is True
+
+
+async def test_invite_stands_is_false_when_its_workspace_is_gone(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    assert hub.ops is not None
+    invite = Invite(
+        workspace="gone",
+        role=Role.MEMBER,
+        email="gone@example.com",
+        token_hash=hashlib.sha256(b"gone").hexdigest(),
+        created_by="alice",
+    )
+    await hub.db.upsert_record(invite)
+    assert await hub.ops.invite_stands(invite) is False
+
+
+async def test_invite_stands_can_reuse_a_sender_check_within_one_list(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    assert hub.ops is not None
+    invites = [
+        Invite(
+            workspace="a",
+            role=Role.MEMBER,
+            email=f"one{number}@example.com",
+            token_hash=hashlib.sha256(f"one{number}".encode()).hexdigest(),
+            created_by="alice",
+        )
+        for number in range(2)
+    ]
+    for invite in invites:
+        await hub.db.upsert_record(invite)
+    cache: dict[tuple[str, str, Role, bool], bool] = {}
+    assert await hub.ops.invite_stands(invites[0], cache=cache) is True
+    membership = (
+        await hub.db.list_records(
+            Membership, RecordQuery(where={"user": "alice", "workspace": "a"}, limit=1)
+        )
+    )[0]
+    await hub.db.delete_record(Membership, membership.id)
+    assert await hub.ops.invite_stands(invites[0]) is False
+    assert await hub.ops.invite_stands(invites[1], cache=cache) is True

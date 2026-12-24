@@ -170,6 +170,7 @@ export const fixtures = {
 				"hub_admin": false,
 				"id": "text",
 				"role": "owner",
+				"stands": false,
 				"workspace": "text"
 			}
 		]
@@ -187,6 +188,33 @@ export const fixtures = {
 			}
 		]
 	} satisfies components["schemas"]["SessionList"],
+	list_oauth_clients: {
+		"clients": [
+			{
+				"approved": false,
+				"client_id": "text",
+				"created_at": "2026-01-01T00:00:00Z",
+				"name": "",
+				"redirect_uris": [],
+				"source": "document"
+			}
+		]
+	} satisfies components["schemas"]["OAuthClientList"],
+	list_oauth_grants: {
+		"grants": [
+			{
+				"access_expires_at": "2026-01-01T00:00:00Z",
+				"client_id": "text",
+				"client_name": "",
+				"created_at": "2026-01-01T00:00:00Z",
+				"id": "text",
+				"refresh_expires_at": "2026-01-01T00:00:00Z",
+				"resource": "text",
+				"scopes": [],
+				"workspace": "text"
+			}
+		]
+	} satisfies components["schemas"]["OAuthGrantList"],
 	list_plugins: {
 		"plugin_dirs": [
 			"text"

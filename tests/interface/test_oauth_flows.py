@@ -392,6 +392,73 @@ async def test_a_root_mcp_grant_uses_the_chosen_workspace_and_refuses_another_he
         ).status_code == 403
 
 
+async def test_a_person_lists_and_revokes_their_oauth_grants(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        alice = await _add_user(hub, "alice")
+        bob = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client, app, alice, client_id=client_id, verifier=verifier, challenge=challenge
+        )
+        exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        [grant] = await hub.list_records(OAuthGrant, RecordQuery())
+        alice_headers = {
+            **_page_headers(await _cookie_for(app, alice)),
+            "X-UDL-Workspace": "acme",
+        }
+        listed = await client.get("/hub/oauth/grants", headers=alice_headers)
+        assert listed.status_code == 200, listed.text
+        assert [row["id"] for row in listed.json()["grants"]] == [str(grant.id)]
+        bob_headers = {
+            **_page_headers(await _cookie_for(app, bob)),
+            "X-UDL-Workspace": "acme",
+        }
+        assert (await client.get("/hub/oauth/grants", headers=bob_headers)).json()["grants"] == []
+        refused = await client.delete(f"/hub/oauth/grants/{grant.id}", headers=bob_headers)
+        assert refused.status_code == 404, refused.text
+        revoked = await client.delete(f"/hub/oauth/grants/{grant.id}", headers=alice_headers)
+        assert revoked.status_code == 200, revoked.text
+        assert revoked.json()["revoked"] is True
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        assert (
+            await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        ).status_code == 401
+
+
+async def test_only_a_hub_admin_lists_and_deletes_oauth_clients(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        alice = await _add_user(hub, "alice", role=Role.ADMIN, hub_admin=False)
+        root = await _add_user(hub, "root")
+        client_id = await _register(client, name="Test app")
+        alice_headers = {
+            **_page_headers(await _cookie_for(app, alice)),
+            "X-UDL-Workspace": "acme",
+        }
+        root_headers = {
+            **_page_headers(await _cookie_for(app, root)),
+            "X-UDL-Workspace": "acme",
+        }
+        assert (await client.get("/hub/oauth/clients", headers=alice_headers)).status_code == 403
+        listed = await client.get("/hub/oauth/clients", headers=root_headers)
+        assert listed.status_code == 200, listed.text
+        assert [row["client_id"] for row in listed.json()["clients"]] == [client_id]
+        deleted = await client.delete(
+            "/hub/oauth/clients", params={"client_id": client_id}, headers=root_headers
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted"] is True
+        assert await hub.list_records(OAuthClient, RecordQuery()) == []
+        again = await client.delete(
+            "/hub/oauth/clients", params={"client_id": client_id}, headers=root_headers
+        )
+        assert again.status_code == 404, again.text
+
+
 async def test_an_oauth_access_token_is_limited_to_its_grant_workspace(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, _clock, app):
         hub = _hub(app)
@@ -1156,6 +1223,74 @@ async def test_admin_approval_holds_for_a_registered_client(tmp_path: Path) -> N
             headers={**MCP_HEADERS, "Authorization": f"Bearer {access}"},
         )
         assert call.status_code == 401
+
+
+async def test_an_admin_approves_a_waiting_program_and_the_person_can_go_on(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, registration="admin_approval") as (client, _clock, app):
+        hub = _hub(app)
+        alice = await _add_user(hub, "alice", role=Role.MEMBER, hub_admin=False)
+        root = await _add_user(hub, "root")
+        client_id = await _register(client, name="Waiting app")
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client, client_id=client_id, verifier=verifier, challenge=challenge
+        )
+        assert start.status_code == 302
+        request_id = start.headers["location"].split("#", 1)[1]
+        waiting = await _approve(client, app, alice, request_id=request_id)
+        assert waiting.status_code == 400
+        assert "An admin must allow this program first" in waiting.text
+        alice_headers = {
+            **_page_headers(await _cookie_for(app, alice)),
+            "X-UDL-Workspace": "acme",
+        }
+        refused = await client.patch(
+            "/hub/oauth/clients",
+            json={"client_id": client_id, "approved": True},
+            headers=alice_headers,
+        )
+        assert refused.status_code == 403, refused.text
+        root_headers = {
+            **_page_headers(await _cookie_for(app, root)),
+            "X-UDL-Workspace": "acme",
+        }
+        approved = await client.patch(
+            "/hub/oauth/clients",
+            json={"client_id": client_id, "approved": True},
+            headers=root_headers,
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["approved"] is True
+        allowed = await _approve(client, app, alice, request_id=request_id)
+        assert allowed.status_code == 200, allowed.text
+        redirect = str(allowed.json()["redirect_to"])
+        code = parse_qs(urlsplit(redirect).query)["code"][0]
+        exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        assert (
+            await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        ).status_code == 200
+        refused_again = await client.patch(
+            "/hub/oauth/clients",
+            json={"client_id": client_id, "approved": False},
+            headers=root_headers,
+        )
+        assert refused_again.status_code == 200, refused_again.text
+        assert refused_again.json()["approved"] is False
+        assert await hub.list_records(OAuthGrant, RecordQuery()) == []
+        assert (
+            await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        ).status_code == 401
+        missing = await client.patch(
+            "/hub/oauth/clients",
+            json={"client_id": "udl_oc_nope", "approved": True},
+            headers=root_headers,
+        )
+        assert missing.status_code == 404, missing.text
 
 
 async def test_declining_an_unapproved_client_redirects_with_access_denied(

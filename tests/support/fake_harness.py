@@ -14,7 +14,8 @@ It answers the way the harnesses do:
 - a turn reads its prompt on stdin and prints JSON lines on stdout: `system`, `assistant` and
   `result` (the stream-json shape), one per line, with the prompt echoed back.
 
-`FAKE_HARNESS_FAILS=1` makes a turn exit 1 after its first line, and `FAKE_HARNESS_LIMITED=1` makes
+`FAKE_HARNESS_MODEL_GONE=1` makes a turn say the model itself is gone; `FAKE_HARNESS_FAILS=1`
+makes a turn exit 1 after its first line, and `FAKE_HARNESS_LIMITED=1` makes
 it print a usage-limit result that says when the limit lifts in both the ways the harnesses do: a
 `resets_at` epoch field, and the `…|epoch` text `claude` prints, so a runner's error paths have
 something to parse whichever it reads.
@@ -61,6 +62,19 @@ def turn() -> int:
     """One turn: the prompt on stdin, the events on stdout, one JSON line each."""
     prompt = sys.stdin.read().strip()
     print(json.dumps({"type": "system", "subtype": "init", "model": "fake-model"}))
+    if os.environ.get("FAKE_HARNESS_MODEL_GONE") == "1":
+        print(
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "error",
+                    "is_error": True,
+                    "result": "model not found",
+                }
+            ),
+            flush=True,
+        )
+        return 1
     if os.environ.get("FAKE_HARNESS_FAILS") == "1":
         print(json.dumps({"type": "result", "subtype": "error", "is_error": True}), flush=True)
         return 1

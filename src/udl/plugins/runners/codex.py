@@ -66,6 +66,7 @@ from udl.plugins.runners.base import (
     TurnReason,
     Usage,
     lines,
+    says_model_gone,
     turn_cap,
     turn_too_long,
 )
@@ -554,7 +555,7 @@ class Codex(AgentRunner[CodexOptions]):
                 TurnEnded(reason=TurnReason.LIMITED, text=message),
             ]
         return [
-            RunnerFailed(message=message),
+            RunnerFailed(message=message, model_gone=says_model_gone(message)),
             TurnEnded(reason=TurnReason.ERROR, text=message),
         ]
 

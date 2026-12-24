@@ -477,6 +477,50 @@ describe("the inbox (29.3)", () => {
 		);
 	});
 
+	it("says when every model is out in the agents strip, and draws a model ask without a task link", async () => {
+		const until = "2026-12-24T08:00:00Z";
+		await drawn([
+			inbox({
+				agents: [
+					{
+						name: "deepseek-a",
+						title: "DeepSeek A",
+						role: "implementer",
+						state: "limited",
+						task: "29.3",
+						line: "limited · 29.3 the inbox",
+						current_model: "two",
+						switched_from: "one",
+						outages: [
+							{ model: "one", until, why: "model not found", since: "2026-12-24T01:00:00Z" },
+						],
+						models_out_until: until,
+					},
+				],
+				actions: [
+					{
+						key: "model-deepseek-a-one",
+						title: "Choose another model for deepseek-a",
+						text: "Every model deepseek-a may use is out.",
+						when: "now",
+						after: null,
+						task: null,
+						agent: "deepseek-a",
+						assignee: "user:daniel",
+					},
+				],
+			}),
+		]);
+
+		const strip = within(card("Agents"));
+		expect(
+			strip.getByText(`All models out until ${new Date(until).toLocaleString()}`),
+		).toBeTruthy();
+		const actions = within(card("To action"));
+		const link = actions.getByRole("link", { name: "Choose another model for deepseek-a" });
+		expect(link.getAttribute("href")).toBe("/ui/p/orch/agents/deepseek-a");
+	});
+
 	it("says what reading it failed with", async () => {
 		const fake = fakeCtx(() => Promise.reject(new Error("udl is not answering")));
 		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);

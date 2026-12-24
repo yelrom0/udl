@@ -41,7 +41,7 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Final
@@ -59,12 +59,15 @@ from udl.errors import DoesNotExist, PluginError, UDLError
 from udl.hosts.models import HostRequest
 from udl.hosts.shell import unit_name
 from udl.plugins.apps.base import AppContext, AppEvent, AppEvents, AppRecords
+from udl.plugins.apps.orch import fallback as models
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch import usage as usage_of
 from udl.plugins.apps.orch import workspace as space
+from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AnAgentEvent, SessionState, an_event
 from udl.plugins.apps.orch.events import AGENT_IDLE, AgentIdle
 from udl.plugins.apps.orch.models import (
@@ -86,6 +89,7 @@ from udl.plugins.apps.orch.models import (
     Role,
     TaskKind,
     WaitKind,
+    as_shape,
 )
 from udl.plugins.apps.orch.settings import OrchSettings
 from udl.plugins.apps.orch.tokens import issue_token, secret_ref
@@ -94,6 +98,7 @@ from udl.plugins.runners.base import (
     RunnerFailed,
     RunnerLimited,
     SessionSpec,
+    TextDelta,
     TurnEnded,
     TurnReason,
     Usage,
@@ -120,6 +125,9 @@ BACKOFF: Final = timedelta(seconds=30)
 PRUNE_EVERY: Final = timedelta(hours=6)
 """How often the transcripts older than `session_days` are forgotten (and once at start-up)."""
 
+SWITCH_WINDOW: Final = timedelta(hours=1)
+"""How long the alternation guard counts a task's model switches (44.1)."""
+
 type Preparing = Callable[[stored.Task, stored.Agent], Awaitable[stored.Task]]
 """What makes a task's worktree: the task, with its branch and path, or a refusal."""
 type Releasing = Callable[[stored.Task], Awaitable[stored.Task]]
@@ -132,6 +140,7 @@ class Outcome(StrEnum):
 
     DONE = "done"  # it answered: the task may have moved, or it is told what changed
     LIMITED = "limited"  # its harness is out of quota: nothing until the quota is back
+    SWITCH = "switch"  # its model is out: the task carries on on the next model (44.1)
     RETRY = "retry"  # it failed: retried with a backoff, until `FAILURES`
     FAILED = "failed"  # it failed `FAILURES` times: the session is failed, the task waits
     STOPPED = "stopped"  # a person stopped the session mid-turn: it stays ended
@@ -176,6 +185,25 @@ def answered(questions: Sequence[stored.Question]) -> str:
         for one in questions
     )
     return f"While you waited, these were answered:\n\n{told}"
+
+
+def handover(task: stored.Task, last_text: str, *, prompt: str = "") -> str:
+    """What a session on another model is told first (44.1): its task's own first prompt, then
+    that another model began it and what it must read before changing anything, then the last
+    thing the old session said, fenced. A `prompt` already made for the task is kept too, with
+    the task's own first prompt said only once."""
+    said = last_text.strip() or "(it said nothing before it stopped.)"
+    base = first_prompt(task)
+    parts = (
+        "Another model began this task; read `git status`, `git log origin/main..` and the diff "
+        "before you change anything.\n\n"
+        f"{fenced('previous session', said)}"
+    )
+    if not prompt:
+        return f"{base}\n\n{parts}"
+    if base in prompt:
+        return f"{parts}\n\n{prompt}"
+    return f"{base}\n\n{parts}\n\n{prompt}"
 
 
 def nudge(task: stored.Task) -> str:
@@ -272,6 +300,78 @@ def _described(error: Exception) -> str:
     return f"{type(error).__name__}: {error}"
 
 
+async def _allowances_for(
+    records: AppRecords,
+    settings: OrchSettings,
+    clock: Clock,
+    agent: stored.Agent,
+    candidates: Sequence[str],
+    cache: dict[str, usage_of.FreeUsage] | None = None,
+) -> dict[str, models.Allowance]:
+    """What each free candidate of `agent` has left today, from udl's own usage (27.14)."""
+    from udl.plugins.apps.orch.plugin import allowance_of  # (avoids an import cycle)
+
+    if not any(models.is_free(model) for model in candidates):
+        return {}
+    cache = {} if cache is None else cache
+    if not cache:
+        found = await stored.AgentRecords(records).agents()
+        shapes = [as_shape(AgentShape, one) for one in found]
+        models_for_allowance: dict[str, int | None] = {}
+        for one in shapes:
+            for model in [one.model, *one.fallbacks]:
+                models_for_allowance[model] = allowance_of(settings, model)
+        for model in [*candidates, agent.model, *agent.fallbacks]:
+            models_for_allowance[model] = allowance_of(settings, model)
+        loaded = await usage_of.free_allowances(
+            records,
+            shapes,
+            allowance_for=models_for_allowance,
+            clock=clock,
+            sessions=stored.SessionRecords(records),
+            models=list(models_for_allowance),
+        )
+        cache.update(loaded)
+    out: dict[str, models.Allowance] = {}
+    for model in candidates:
+        if not models.is_free(model):
+            continue
+        provider = models.provider_of(model)
+        row = cache.get(provider)
+        if row is not None:
+            out[provider] = models.Allowance(left=row.left, resets_at=row.resets_at)
+    return out
+
+
+async def choose_model(
+    records: AppRecords,
+    settings: OrchSettings,
+    agent: stored.Agent,
+    clock: Clock,
+    *,
+    current_model: str | None = None,
+    cache: dict[str, usage_of.FreeUsage] | None = None,
+) -> models.Use | models.Wait:
+    """Which model the agent should run now (44.1), from its outages and allowances: the one
+    choice both a turn and the dispatcher use. A healthy current model is kept mid-task; a
+    model that is out lets the choice walk the agent's list afresh."""
+    cache = {} if cache is None else cache
+    shape = as_shape(AgentShape, agent)
+    outages = await stored.ModelOutageRecords(records).outages(agent.name)
+    now = clock.now()
+    if current_model and current_model != agent.model:
+        proxy = shape.model_copy(update={"model": current_model, "fallbacks": []})
+        allowances = await _allowances_for(
+            records, settings, clock, agent, [current_model], cache=cache
+        )
+        keep = models.choose(proxy, outages, allowances, now)
+        if isinstance(keep, models.Use):
+            return keep
+    candidates = [agent.model, *agent.fallbacks]
+    allowances = await _allowances_for(records, settings, clock, agent, candidates, cache=cache)
+    return models.choose(shape, outages, allowances, now)
+
+
 class Dispatcher:
     """The dispatcher: one loop per enabled agent, until udl's app stops (the lease going)."""
 
@@ -296,6 +396,9 @@ class Dispatcher:
         self._tokens: dict[str, SecretStr] = {}
         """The MCP token issued per agent, kept for as long as udl runs: issuing one rotates it,
         so a session started twice must not invalidate the other's."""
+        self._free_usage: dict[str, usage_of.FreeUsage] = {}
+        """The free providers' usage, read once per tick or turn and shared by the choices in
+        it (44.1): a turn's events may change it, so `_step` clears it at the start."""
         self._harnesses = harnesses
         self._turns_made = Turns(
             records=ctx.records,
@@ -305,6 +408,7 @@ class Dispatcher:
             settings=self._settings,
             place=self._turns,
             database=ctx.service.db,
+            free_usage=self._free_usage,
         )
         self._prepare = prepare if prepare is not None else self._prepared
         self._release = release
@@ -566,6 +670,7 @@ class Dispatcher:
     async def _step(self, agent: stored.Agent) -> None:
         """What one loop does each time it is woken: resume a session udl restarted, or take the
         agent's next task and work it to the point where it moves on."""
+        self._free_usage.clear()
         if agent.paused or not agent.enabled:
             return
         if agent.offline:
@@ -573,7 +678,7 @@ class Dispatcher:
         sessions = stored.SessionRecords(self._records)
         current = await sessions.current(agent.name)
         if current is not None:
-            current = await self._ready_again(current)
+            current = await self._ready_again(agent, current)
             if current is None:
                 return
         if current is not None and current.state is SessionState.RUNNING:
@@ -688,6 +793,7 @@ class Dispatcher:
         session = await self._session_for(agent, task)
         if session is None:
             return False
+        self._free_usage.clear()
         ran = await self._turn(agent, session, news)
         if ran is None:
             return False  # (another holder had its turn: nothing told, nothing failed)
@@ -909,11 +1015,30 @@ class Dispatcher:
             await agents.save_agent(agent.model_copy(update={"offline": True}))
         return False
 
-    async def _ready_again(self, session: stored.AgentSession) -> stored.AgentSession | None:
+    async def _ready_again(
+        self, agent: stored.Agent, session: stored.AgentSession
+    ) -> stored.AgentSession | None:
         """`session` if it may be dispatched to again, or None: a `limited` one whose quota is
-        not back waits, and a `failed` one waits for a person (the card's 6)."""
+        not back waits (unless a fallback model may run instead, 44.1), and a `failed` one waits
+        for a person (the card's 6)."""
         if session.state is SessionState.LIMITED:
             if session.limited_until is None or session.limited_until > self._clock.now():
+                recent = await self._recent_switches(agent, session.task)
+                if len(recent) > len(agent.fallbacks) + 1:
+                    until = (
+                        min(one.switched_at for one in recent if one.switched_at is not None)
+                        + SWITCH_WINDOW
+                    )
+                    await self._guard_wait(session, until)
+                    return None
+                current_model = session.model or agent.model
+                picked = await self._choose_model(agent, current_model=current_model)
+                if isinstance(picked, models.Use) and picked.model != current_model:
+                    return await stored.SessionRecords(self._records).save_session(
+                        session.model_copy(
+                            update={"state": SessionState.IDLE, "limited_until": None}
+                        )
+                    )
                 task = await self._task_of(session)
                 if task is not None:
                     # (its harness is out of quota: a `limit` wait, so the time it spent waiting
@@ -1013,14 +1138,21 @@ class Dispatcher:
         raise PluginError(f"Which repo? {task.project!r} has {len(every)}: name the task's repo")
 
     async def _session_for(
-        self, agent: stored.Agent, task: stored.Task
+        self,
+        agent: stored.Agent,
+        task: stored.Task,
+        *,
+        model: str | None = None,
+        end_current: bool = True,
     ) -> stored.AgentSession | None:
         """The agent's session on `task`: the one it is in for that task, or a new one (one
-        session per agent and task, the card's 2). None when it cannot be started."""
+        session per agent and task, the card's 2). None when it cannot be started (all its
+        models are out or spent: 44.1)."""
         sessions = stored.SessionRecords(self._records)
         current = await sessions.current(agent.name)
         if (
-            current is not None
+            model is None
+            and current is not None
             and current.task == task.key
             and current.state
             not in (
@@ -1029,7 +1161,14 @@ class Dispatcher:
             )
         ):
             return current
-        if current is not None:
+        chosen = model
+        if chosen is None:
+            picked = await self._choose_model(agent)
+            if isinstance(picked, models.Wait):
+                await self._wait_outages(agent, picked.until)
+                return None
+            chosen = picked.model
+        if end_current and current is not None:
             await self._end(agent, current)
         project = await self._project_of(task)
         spec = SessionSpec(
@@ -1042,7 +1181,7 @@ class Dispatcher:
                 host=await self._service.hosts.get(agent.host),
                 shell=await self._service.hosts.shell(agent.host),
             ),
-            model=agent.model or None,
+            model=chosen or agent.model or None,
             instructions=instructions(project, agent),
             mcp=await self._mcp(agent),
             deny=list(self._settings.deny),
@@ -1053,7 +1192,13 @@ class Dispatcher:
         ref = await runner.start(spec)
         self._harnesses.started(agent.host, agent.runner, ref.id, on=runner)
         made = await sessions.save_session(
-            stored.AgentSession(agent=agent.name, project=task.project, task=task.key, ref=ref)
+            stored.AgentSession(
+                agent=agent.name,
+                project=task.project,
+                task=task.key,
+                ref=ref,
+                model=chosen,
+            )
         )
         await self._live(
             "orch.session.started",
@@ -1067,6 +1212,177 @@ class Dispatcher:
             dedupe=str(made.id),
         )
         return made
+
+    async def _choose_model(
+        self, agent: stored.Agent, *, current_model: str | None = None
+    ) -> models.Use | models.Wait:
+        """Which model the agent should run now (44.1), from its outages and allowances."""
+        return await choose_model(
+            self._records,
+            self._settings,
+            agent,
+            self._clock,
+            current_model=current_model,
+            cache=self._free_usage,
+        )
+
+    async def _wait_outages(self, agent: stored.Agent, until: datetime) -> None:
+        """Record an outage until `until` for every candidate without a live one (44.1): a
+        spent free allowance with no reset time is remembered as a wait for `fallback_retry`."""
+        now = self._clock.now()
+        records = stored.ModelOutageRecords(self._records)
+        outages = await records.outages(agent.name)
+        for model in [agent.model, *agent.fallbacks]:
+            live = next((one for one in outages if one.model == model and one.until > now), None)
+            if live is None:
+                await records.record(
+                    agent.name,
+                    model,
+                    until=until,
+                    why="waiting for a model",
+                    since=now,
+                )
+
+    async def _last_said(self, session: stored.AgentSession) -> str:
+        """The last thing `session` really said (44.1's handover): the text of its last turn
+        that ended well, or the joined `TextDelta`s of the broken one — never the error."""
+        events = await stored.SessionRecords(self._records).transcript(session.id)
+        by_turn: dict[int, list[stored.SessionEvent]] = {}
+        for one in events:
+            by_turn.setdefault(one.turn, []).append(one)
+        for turn in sorted(by_turn, reverse=True):
+            said = by_turn[turn]
+            ended = next(
+                (one.event for one in reversed(said) if isinstance(one.event, TurnEnded)), None
+            )
+            if ended is not None and ended.reason is TurnReason.DONE and ended.text.strip():
+                return ended.text.strip()[-4000:]
+            deltas = "".join(
+                one.event.text for one in said if isinstance(one.event, TextDelta)
+            ).strip()
+            if deltas:
+                return deltas[-4000:]
+        return ""
+
+    async def _recent_switches(
+        self, agent: stored.Agent, task_key: str
+    ) -> list[stored.AgentSession]:
+        """The switches of `agent` on `task_key` within the last hour (44.1's guard)."""
+        now = self._clock.now()
+        return [
+            one
+            for one in await stored.SessionRecords(self._records).sessions(agent.name)
+            if one.task == task_key
+            and one.switched_from
+            and one.switched_at is not None
+            and one.switched_at > now - SWITCH_WINDOW
+        ]
+
+    async def _guard_wait(self, session: stored.AgentSession, until: datetime) -> None:
+        """Open the `limit` wait and publish the limited event for a session held by the
+        alternation guard (44.1)."""
+        task = await self._task_of(session)
+        if task is not None:
+            await stored.WaitRecords(self._records).opening(task.id, "limit", at=self._clock.now())
+        await self._live(
+            "orch.agent.limited",
+            {
+                "agent": session.agent,
+                "session": str(session.id),
+                "until": until.isoformat(),
+            },
+            dedupe=f"{session.id}:{session.limits}",
+        )
+
+    async def _switch(
+        self, agent: stored.Agent, task: stored.Task, session: stored.AgentSession
+    ) -> tuple[stored.AgentSession | None, str | None]:
+        """Move a task to the next model on a new session (44.1), or None when it may not (the
+        alternation guard, or no model is usable)."""
+        sessions = stored.SessionRecords(self._records)
+        now = self._clock.now()
+        recent = await self._recent_switches(agent, task.key)
+        old_model = session.model or agent.model
+        picked = await self._choose_model(agent, current_model=old_model)
+        if isinstance(picked, models.Wait) or picked.model == old_model:
+            return None, None
+        if len(recent) > len(agent.fallbacks) + 1:
+            until = (
+                min(one.switched_at for one in recent if one.switched_at is not None)
+                + SWITCH_WINDOW
+            )
+            current = await sessions.session(session.id)
+            if current is not None and current.state is not SessionState.ENDED:
+                current = await sessions.save_session(
+                    current.model_copy(
+                        update={"state": SessionState.LIMITED, "limited_until": until}
+                    )
+                )
+                await self._guard_wait(current, until)
+            return None, None
+        last_text = await self._last_said(session)
+        made = await self._session_for(agent, task, model=picked.model, end_current=False)
+        if made is None:
+            return None, None
+        await self._end(agent, session)
+        made = await sessions.save_session(
+            made.model_copy(
+                update={
+                    "switched_from": old_model,
+                    "switched_at": now,
+                    # (A switch is not a failure, and it does not hand out fresh nudges.)
+                    "failures": session.failures,
+                    "nudges": session.nudges,
+                }
+            )
+        )
+        outage = await stored.ModelOutageRecords(self._records).outage(agent.name, old_model)
+        await self._live(
+            "orch.agent.model_switched",
+            {
+                "agent": agent.name,
+                "task": task.key,
+                "from": old_model,
+                "to": picked.model,
+                "why": outage.why if outage is not None else "",
+                "until": outage.until.isoformat() if outage is not None else None,
+            },
+            dedupe=f"{made.id}:{old_model}",
+        )
+        return made, last_text
+
+    async def _ensure_session_model(
+        self, agent: stored.Agent, task: stored.Task, session: stored.AgentSession
+    ) -> tuple[stored.AgentSession, str | None, bool]:
+        """The session to turn next, a handover note when it switched models, and whether a
+        model is usable now (44.1). A switch ends the old session and starts a new one on the
+        next model; it never comes back mid-session."""
+        current = session.model or agent.model
+        picked = await self._choose_model(agent, current_model=current)
+        if isinstance(picked, models.Wait):
+            await self._wait_outages(agent, picked.until)
+            sessions = stored.SessionRecords(self._records)
+            found = await sessions.session(session.id)
+            if found is not None and found.state not in (SessionState.ENDED, SessionState.FAILED):
+                await sessions.save_session(
+                    found.model_copy(
+                        update={"state": SessionState.LIMITED, "limited_until": picked.until}
+                    )
+                )
+            return session, None, False
+        if picked.model == current:
+            if not session.model:
+                sessions = stored.SessionRecords(self._records)
+                found = await sessions.session(session.id)
+                if found is not None and found.state is not SessionState.ENDED:
+                    session = await sessions.save_session(
+                        found.model_copy(update={"model": picked.model})
+                    )
+            return session, None, True
+        made, note = await self._switch(agent, task, session)
+        if made is None or note is None:
+            return session, None, False
+        return made, note, True
 
     async def _mcp(self, agent: stored.Agent) -> McpEndpoint:
         """The MCP endpoint a session is given: udl's own, with the agent's token — `hub_url` when
@@ -1129,7 +1445,13 @@ class Dispatcher:
                 for one in await managers.reports(stored.AgentRecords(self._records), agent.name)
             ]
             items = await self._needs(agent, reports)
-            ran = await self._turn(agent, session, manager_prompt(agent, reports, items))
+            session, note, usable = await self._ensure_session_model(agent, task, session)
+            if not usable:
+                return False
+            prompt = manager_prompt(agent, reports, items)
+            if note is not None:
+                prompt = handover(task, note, prompt=prompt)
+            ran = await self._turn(agent, session, prompt)
             if ran is None:
                 return False  # (another holder had its turn: nothing told, nothing failed)
             outcome = ran.outcome
@@ -1138,6 +1460,9 @@ class Dispatcher:
                 return False  # (a person stopped it: its news was not told)
             if outcome is Outcome.RETRY:
                 await self._retried(agent, session, session.last_error)
+            elif outcome is Outcome.SWITCH:
+                await self._switch(agent, task, session)
+                return False
             await self._end(agent, session)
             # (Only a turn that ended done carried the news: a limit or a failure said
             # something, but the manager did not hear what it was to, 27.8.)
@@ -1160,8 +1485,18 @@ class Dispatcher:
                 return True
             prompt = next_prompt
         spoke = False
+        first = True
         while True:
             began = self._clock.now()  # (the wait ended when the turn began, not when it ended)
+            if not first:
+                self._free_usage.clear()
+            first = False
+            session, note, usable = await self._ensure_session_model(agent, task, session)
+            if not usable:
+                return spoke
+            if note is not None:
+                prompt = handover(task, note, prompt=prompt)
+                kind = "changed"
             ran = await self._turn(agent, session, prompt)
             if ran is None:
                 return spoke  # (another holder had its turn: nothing told, not this one's to fail)
@@ -1175,6 +1510,14 @@ class Dispatcher:
                 return spoke  # (a person stopped it: it stays ended)
             if outcome in (Outcome.LIMITED, Outcome.FAILED):
                 return spoke
+            if outcome is Outcome.SWITCH:
+                made, note = await self._switch(agent, task, session)
+                if made is None or note is None:
+                    return spoke
+                session = made
+                prompt = handover(task, note, prompt=prompt)
+                kind = "changed"
+                continue
             if outcome is Outcome.RETRY:
                 if not await self._retried(agent, session, session.last_error):
                     return spoke
@@ -1687,6 +2030,7 @@ class Turns:
         settings: OrchSettings,
         place: asyncio.Semaphore | None = None,
         database: DBManager | None = None,
+        free_usage: dict[str, usage_of.FreeUsage] | None = None,
     ) -> None:
         self._records = records
         self._events = events
@@ -1698,6 +2042,8 @@ class Turns:
         self._database = database
         """Where a turn's cross-process lease is kept (None for a `Turns` of tests that do not
         need one: a turn in one process only)."""
+        self._free_usage = {} if free_usage is None else free_usage
+        """The free providers' usage, shared with the dispatcher's tick (44.1)."""
         self._holder = f"{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}"
         """Who holds this `Turns`' turns: unique to the process and to it, so a second `Turns` in
         one process is a second holder — as another process's is — and the lease tells them
@@ -1824,6 +2170,19 @@ class Turns:
                 cost=event.cost if event.cost is not None else current.cost,
             )
 
+    async def _choose_for(
+        self, agent: stored.Agent, session: stored.AgentSession
+    ) -> models.Use | models.Wait:
+        """Which model the agent should run now (44.1), from its outages and allowances."""
+        return await choose_model(
+            self._records,
+            self._settings,
+            agent,
+            self._clock,
+            current_model=session.model or agent.model,
+            cache=self._free_usage,
+        )
+
     async def _ended(
         self,
         agent: stored.Agent,
@@ -1833,20 +2192,41 @@ class Turns:
         limited: RunnerLimited | None,
         failed: RunnerFailed | None,
     ) -> Outcome:
-        """What a turn's end means for the session: whether the loop carries on with this
-        session, or waits (a limit, a failure) and comes back — or a person ended it meanwhile,
-        in which case it stays ended."""
+        """What a turn's end means for the session (44.1): a long limit, a limit with no time or
+        a model gone writes a `ModelOutage`, and if another model may run the outcome is
+        `SWITCH`; otherwise it is `LIMITED` with the earliest `Wait.until`, or a failure retried
+        as before."""
+        sessions = stored.SessionRecords(self._records)
         if limited is not None or (ended is not None and ended.reason is TurnReason.LIMITED):
             until = limited.until if limited is not None else None
-            self._harnesses.limited(agent.host, agent.runner, until)
-            current = await stored.SessionRecords(self._records).session(session.id)
+            why = (
+                limited.message
+                if limited is not None
+                else (ended.text if ended is not None else "")
+            )
+            now = self._clock.now()
+            current_model = session.model or agent.model
+            if until is None or until - now >= agent.fallback_after:
+                await stored.ModelOutageRecords(self._records).record(
+                    agent.name,
+                    current_model,
+                    until=until if until is not None else now + agent.fallback_retry,
+                    why=why,
+                    since=now,
+                )
+            current = await sessions.session(session.id)
             if current is None or current.state is SessionState.ENDED:
                 return Outcome.STOPPED
+            picked = await self._choose_for(agent, current)
+            if isinstance(picked, models.Use) and picked.model != current_model:
+                return Outcome.SWITCH
+            wait_until = picked.until if isinstance(picked, models.Wait) else until
+            self._harnesses.limited(agent.host, agent.runner, wait_until)
             session = (
                 await self._saved(
                     current,
                     state=SessionState.LIMITED,
-                    limited_until=until,
+                    limited_until=wait_until,
                     limits=current.limits + 1,
                 )
                 or current
@@ -1856,7 +2236,7 @@ class Turns:
                 {
                     "agent": session.agent,
                     "session": str(session.id),
-                    "until": until.isoformat() if until is not None else None,
+                    "until": wait_until.isoformat() if wait_until is not None else None,
                 },
                 dedupe=f"{session.id}:{session.limits}",
             )
@@ -1865,6 +2245,44 @@ class Turns:
             why = (
                 failed.message if failed is not None else (ended.text if ended is not None else "")
             )
+            if failed is not None and failed.model_gone:
+                now = self._clock.now()
+                current_model = session.model or agent.model
+                await stored.ModelOutageRecords(self._records).record(
+                    agent.name,
+                    current_model,
+                    until=now + agent.fallback_retry,
+                    why=why,
+                    since=now,
+                )
+                current = await sessions.session(session.id)
+                if current is None or current.state is SessionState.ENDED:
+                    return Outcome.STOPPED
+                picked = await self._choose_for(agent, current)
+                if isinstance(picked, models.Use) and picked.model != current_model:
+                    return Outcome.SWITCH
+                wait_until = (
+                    picked.until if isinstance(picked, models.Wait) else now + agent.fallback_retry
+                )
+                session = (
+                    await self._saved(
+                        current,
+                        state=SessionState.LIMITED,
+                        limited_until=wait_until,
+                        limits=current.limits + 1,
+                    )
+                    or current
+                )
+                await self.live(
+                    "orch.agent.limited",
+                    {
+                        "agent": session.agent,
+                        "session": str(session.id),
+                        "until": wait_until.isoformat(),
+                    },
+                    dedupe=f"{session.id}:{session.limits}",
+                )
+                return Outcome.LIMITED
             if await self._saved(session, last_error=why) is None:
                 return Outcome.STOPPED
             return Outcome.RETRY
