@@ -145,6 +145,7 @@ async def service(tmp_path: Path, home: Path) -> AsyncIterator[UDLService]:
                         "btrfs_unallocated_min": 1,
                         "btrfs_metadata_max_ratio": 1.0,
                         "io_pressure_max": 100.0,
+                        "on_breach": "tell",
                     }
                 },
                 "reset": [],
