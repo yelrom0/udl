@@ -3050,6 +3050,81 @@ describe("the hub's generated pages (32.10)", () => {
 		expect(body).toEqual({ name: "laptop-cli" });
 		expect("workspaces" in body).toBe(false);
 	});
+
+	it("shows locked accounts and addresses with a button to unlock each", async () => {
+		let accounts = [{ user: "alice", until: "2026-12-24T16:30:00Z" }];
+		let addresses = [{ address: "203.0.113.1", until: "2026-12-24T16:30:00Z" }];
+		const ui: GeneratedUI = {
+			plugins: [
+				page("hub-members", "Members", "people", "read", [
+					op("list_sign_in_locks", "Sign-in locks", "list", {
+						method: "GET",
+						path: "/hub/sign-in-locks",
+					}),
+					op("reset_sign_in_lock", "Reset a sign-in lock", "form", {
+						method: "POST",
+						path: "/hub/sign-in-locks/reset",
+						ui: {
+							group: null,
+							order: 0,
+							view: "form",
+							icon: null,
+							hidden: true,
+							confirm_field: null,
+						},
+					}),
+				]),
+			],
+		};
+		setGenerated(ui, null);
+		registerGenerated(ui);
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: [] }));
+			}
+			if (call.path === "/hub/sign-in-locks" && call.method === "GET") {
+				return answer(200, { accounts, addresses });
+			}
+			if (call.path === "/hub/sign-in-locks/reset" && call.method === "POST") {
+				const body = call.body as Record<string, unknown>;
+				if (typeof body.user === "string") {
+					accounts = [];
+				}
+				if (typeof body.address === "string") {
+					addresses = [];
+				}
+				return answer(200, { released: 1 });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		expect(await screen.findByText("Locked accounts")).toBeTruthy();
+		expect(screen.getByText("Locked addresses")).toBeTruthy();
+		expect(await screen.findByRole("button", { name: "Unlock alice" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Unlock 203.0.113.1" })).toBeTruthy();
+		expect(screen.queryByText("Reset a sign-in lock")).toBeNull();
+
+		fireEvent.click(screen.getByRole("button", { name: "Unlock alice" }));
+		await waitFor(() =>
+			expect(calls.some((call) => call.path === "/hub/sign-in-locks/reset")).toBe(true),
+		);
+		expect(calls.find((call) => call.path === "/hub/sign-in-locks/reset")?.body).toEqual({
+			user: "alice",
+		});
+		await waitFor(() => expect(screen.queryByRole("button", { name: "Unlock alice" })).toBeNull());
+		expect(screen.getByRole("button", { name: "Unlock 203.0.113.1" })).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "Unlock 203.0.113.1" }));
+		await waitFor(() =>
+			expect(screen.queryByRole("button", { name: "Unlock 203.0.113.1" })).toBeNull(),
+		);
+		expect(
+			calls.filter((call) => call.path === "/hub/sign-in-locks/reset").map((call) => call.body),
+		).toEqual([{ user: "alice" }, { address: "203.0.113.1" }]);
+	});
 });
 function fakeAssign() {
 	const assign = vi.fn();

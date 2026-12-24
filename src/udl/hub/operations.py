@@ -1982,6 +1982,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             api=APISpec("POST", "/hub/sign-in-locks/reset", status=200),
             hints=OperationHints(admin=True, permission="hub.admin"),
             hub_rule="hub",
+            ui=UISpec(hidden=True),
         ),
         Operation(
             name="set_membership",
