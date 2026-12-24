@@ -36,6 +36,8 @@ from udl.interfaces.api import serve
 def granian(monkeypatch: pytest.MonkeyPatch) -> type[FakeGranian]:
     FakeGranian.made = []
     monkeypatch.setattr(serve, "Granian", FakeGranian)
+    # (The fixture is autouse, so every test in this module gets this restored even when it
+    # does not ask for `granian`; `hook_granian_signals` sets the module global.)
     monkeypatch.setattr(serve, "stopping_event", None)
     monkeypatch.setitem(vars(_signals), "set_loop_signals", vars(_signals)["set_loop_signals"])
     monkeypatch.setitem(vars(_signals), "_udl_stopping_hooked", False)
