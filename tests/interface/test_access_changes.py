@@ -561,3 +561,69 @@ async def test_a_running_mcp_write_finishes_but_its_answer_is_not_sent(
         await end_stream(task, stream)
         assert "made" in [one.name for one in await hub.list_records(Workspace, RecordQuery())]
         assert "result" not in stream.text()
+
+
+_ACCESS_KINDS: Final = (
+    "AccessToken",
+    "OAuthGrant",
+    "PersonSession",
+    "WebSession",
+    "Membership",
+    "AgentToken",
+    "ChatToken",
+    "ProjectMember",
+    "User",
+    # Named like access records but not credentials or memberships: an agent's run and its log.
+    "AgentSession",
+    "SessionEvent",
+)
+_RECORD_CALLS: Final = {"delete_record", "delete", "swap_record", "swap", "upsert_record", "save"}
+# Places that remove an already-expired record, so no live access ends there.
+_EXPIRY_SWEEPS: Final = {
+    ("people/sessions.py", "check_and_slide"),
+    ("people/sessions.py", "_check_after_lost_swap"),
+    ("people/sessions.py", "_sweep"),
+    ("interfaces/web/sessions.py", "check"),
+    ("interfaces/web/sessions.py", "_sweep_sessions"),
+}
+
+
+def test_every_access_record_change_is_in_a_function_that_signals() -> None:
+    import ast
+
+    source_root = Path(__file__).resolve().parents[2] / "src" / "udl"
+    missing: list[tuple[str, str, str]] = []
+    for path in source_root.rglob("*.py"):
+        text = path.read_text()
+        tree = ast.parse(text)
+        relative = path.relative_to(source_root).as_posix()
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if (relative, node.name) in _EXPIRY_SWEEPS:
+                continue
+            body = ast.get_source_segment(text, node) or ""
+            for inner in ast.walk(node):
+                if not (isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute)):
+                    continue
+                if inner.func.attr not in _RECORD_CALLS or not inner.args:
+                    continue
+                first = inner.args[0]
+                if not (isinstance(first, ast.Name) and first.id in _ACCESS_KINDS):
+                    continue
+                if "notify_access_changed" in body or "_notify_user" in body:
+                    continue
+                missing.append((relative, node.name, first.id))
+    assert missing == []
+
+
+def test_every_record_kind_named_like_access_is_in_the_access_kinds() -> None:
+    from udl.db.records import record_kinds
+
+    names = {kind.__name__ for kind in record_kinds()}
+    access = {
+        name
+        for name in names
+        if any(word in name.lower() for word in ("token", "session", "grant", "member"))
+    }
+    assert access <= set(_ACCESS_KINDS), access - set(_ACCESS_KINDS)
