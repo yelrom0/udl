@@ -105,7 +105,6 @@ BAD_CONFIRM_PASSKEY: Final = "That passkey could not be checked"
 BAD_INVITE: Final = "This invitation is not valid or has expired"
 BAD_INVITE_HINT: Final = "Ask a hub admin for a new invitation."
 BAD_RESET: Final = "This sign-in reset link is not valid or has expired"
-
 BAD_RESET_HINT: Final = "Ask a hub admin for a new link."
 
 INVITE_PENDING_LIFETIME: Final = timedelta(minutes=15)
@@ -244,10 +243,6 @@ class CodeBody(BaseModel):
     """A TOTP or recovery code."""
 
     code: str = Field(min_length=1, max_length=64)
-
-
-class TotpSetupBody(BaseModel):
-    """Starting a second-factor setup or replacement."""
 
 
 class TokenCreateBody(BaseModel):
