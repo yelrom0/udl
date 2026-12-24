@@ -47,7 +47,7 @@ class Hosts:
         """Whether each host runs a capped program under user systemd, by name (27.12): a host is
         probed once, not before every gate and every turn (a shell is made per call)."""
         self._cap_forms: dict[str, bool] = {}
-        """Whether each host accepts `--expand-environment=no`, by name (a249)."""
+        """Whether each host accepts `--expand-environment=no`, by name (63.8)."""
 
     # -- reading -------------------------------------------------------------------------------
 

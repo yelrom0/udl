@@ -19,7 +19,7 @@ import pytest
 # Local Imports
 from support.harnesses import ScriptedShell
 from udl.hosts.shell import (
-    EXPAND_ENVIRONMENT,
+    PLAIN_ARGUMENTS,
     Command,
     Host,
     LocalShell,
@@ -88,7 +88,7 @@ def test_a_capped_run_is_a_transient_user_scope_with_no_swap() -> None:
         "--scope",
         "-q",
         "--unit=udl-gate-udl-27.3a-0a1b2c3d",
-        EXPAND_ENVIRONMENT,
+        PLAIN_ARGUMENTS,
         "-p",
         "MemoryMax=4294967296",
         "-p",
@@ -106,7 +106,7 @@ def test_an_older_systemd_gets_the_capped_form_without_expand_environment() -> N
         ["make", "check"],
         ResourceLimits(memory=4 * 1024**3),
         unit="udl-gate-udl-27.3a-0a1b2c3d",
-        expand_environment=False,
+        plain_arguments=False,
     ) == (
         "systemd-run",
         "--user",
@@ -149,7 +149,7 @@ async def test_the_caps_probe_is_asked_once_a_host() -> None:
     """(A shell is made on every call — `Hosts.shell()` — so the answer is kept by host name, in
     the map a service's hosts share: a host is probed once, not before every gate and turn.)"""
     shell = ScriptedShell()
-    shell.answer(["systemd-run", "--user", "--scope", "-q", EXPAND_ENVIRONMENT, "true"], code=0)
+    shell.answer(["systemd-run", "--user", "--scope", "-q", PLAIN_ARGUMENTS, "true"], code=0)
     seen: dict[str, bool] = {}
     forms: dict[str, bool] = {}
 
@@ -162,16 +162,16 @@ async def test_the_caps_probe_is_asked_once_a_host() -> None:
 
 async def test_the_probe_falls_back_without_expand_environment_when_the_option_is_refused() -> None:
     shell = ScriptedShell()
-    shell.answer(["systemd-run", "--user", "--scope", "-q", EXPAND_ENVIRONMENT, "true"], code=1)
+    shell.answer(["systemd-run", "--user", "--scope", "-q", PLAIN_ARGUMENTS, "true"], code=1)
     shell.answer(["systemd-run", "--user", "--scope", "-q", "true"], code=0)
     seen: dict[str, bool] = {}
     forms: dict[str, bool] = {}
     probe = Probe(shell, seen, forms)
 
     assert await probe.there() is True
-    assert await probe.expands() is False
+    assert await probe.keeps_plain() is False
     assert shell.runs == [
-        ["systemd-run", "--user", "--scope", "-q", EXPAND_ENVIRONMENT, "true"],
+        ["systemd-run", "--user", "--scope", "-q", PLAIN_ARGUMENTS, "true"],
         ["systemd-run", "--user", "--scope", "-q", "true"],
     ]
     command, state = await _limited(
@@ -181,7 +181,7 @@ async def test_the_probe_falls_back_without_expand_environment_when_the_option_i
         "udl-gate-test",
     )
     assert state == "enforced"
-    assert EXPAND_ENVIRONMENT not in command.argv
+    assert PLAIN_ARGUMENTS not in command.argv
     assert "--expand-environment=no" not in command.argv
 
 

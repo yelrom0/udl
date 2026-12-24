@@ -86,7 +86,7 @@ END: Final = timedelta(seconds=5)
 FORWARD_WAIT: Final = timedelta(seconds=15)
 # How a capped run is started (27.12): a transient user scope, quiet, then the program.
 SYSTEMD: Final = ("systemd-run", "--user", "--scope", "-q")
-EXPAND_ENVIRONMENT: Final = "--expand-environment=no"
+PLAIN_ARGUMENTS: Final = "--expand-environment=no"
 # How long the probe for user systemd gets: a host without it answers at once.
 PROBE: Final = timedelta(seconds=10)
 # How long stopping a unit gets (a scope that is already gone says so, quickly).
@@ -391,14 +391,13 @@ def capped(
     limits: ResourceLimits,
     *,
     unit: str | None = None,
-    expand_environment: bool = True,
+    plain_arguments: bool = True,
 ) -> tuple[str, ...]:
     """`argv` as a capped run: a transient user scope with the memory cap and no swap, named
     `unit` (or `udl-<8 hex>` when the caller has no name of its own).
 
-    `expand_environment` is False on a host whose systemd-run refuses
-    `--expand-environment=no` (older than systemd 254): there `--scope` does not expand the
-    arguments anyway."""
+    `plain_arguments` is False on a host whose systemd-run refuses `--expand-environment=no`
+    (older than systemd 254): there `--scope` does not expand the arguments anyway."""
     properties: list[str] = []
     if limits.memory is not None:
         properties += ["-p", f"MemoryMax={limits.memory}", "-p", "MemorySwapMax=0"]
@@ -406,8 +405,8 @@ def capped(
     if limits.runtime_max is not None:
         properties += ["-p", f"RuntimeMaxSec={limits.runtime_max}"]
     options = [f"--unit={unit or unit_name('udl', uuid4().hex[:8])}"]
-    if expand_environment:
-        options.append(EXPAND_ENVIRONMENT)
+    if plain_arguments:
+        options.append(PLAIN_ARGUMENTS)
     return (
         *SYSTEMD,
         *options,
@@ -436,7 +435,7 @@ class Probe:
         self._seen: MutableMapping[str, bool] = seen if seen is not None else {}
         """The answers hosts have already given, by name (shared by one service's shells)."""
         self._forms: MutableMapping[str, bool] = forms if forms is not None else {}
-        """Whether each host accepts `--expand-environment=no`, by name."""
+        """Whether each host keeps arguments plain (`--expand-environment=no`), by name."""
 
     async def _ask(self) -> None:
         name = self._shell.host.name
@@ -444,7 +443,7 @@ class Probe:
             return
         try:
             expanded = await self._shell.run(
-                [*SYSTEMD, EXPAND_ENVIRONMENT, "true"], within=PROBE, check=False
+                [*SYSTEMD, PLAIN_ARGUMENTS, "true"], within=PROBE, check=False
             )
             if expanded.returncode == 0:
                 self._seen[name] = True
@@ -462,7 +461,7 @@ class Probe:
         await self._ask()
         return self._seen[self._shell.host.name]
 
-    async def expands(self) -> bool:
+    async def keeps_plain(self) -> bool:
         """Whether this host's systemd-run accepts `--expand-environment=no`."""
         await self._ask()
         return self._forms.get(self._shell.host.name, False)
@@ -895,7 +894,7 @@ async def _limited(
             command.argv,
             limits,
             unit=unit,
-            expand_environment=await probe.expands(),
+            plain_arguments=await probe.keeps_plain(),
         )
         return replace(command, argv=argv, reports_status=True), "enforced"
     return command, "unenforced"
