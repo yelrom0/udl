@@ -4,6 +4,7 @@
 import asyncio
 import contextlib
 import os
+import subprocess
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -1877,3 +1878,68 @@ async def test_found_tests_need_all_four_conditions(
         assert [one.task for one in found] == ["F-1.1"]
     else:
         assert found == []
+
+
+async def test_found_tests_real_unit_ends_only_udl_started(
+    service: UDLService, worktree: Path
+) -> None:
+    from udl.plugins.apps.orch import reaper as reaper_module
+
+    env = {
+        **os.environ,
+        "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{os.getuid()}/bus",
+    }
+    probe = subprocess.run(  # noqa: ASYNC221
+        ["systemd-run", "--user", "--scope", "-q", "true"],  # noqa: S607
+        env=env,
+        check=False,
+    )
+    if probe.returncode != 0:
+        pytest.skip("no user systemd here")
+    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    unit = f"udl-session-{AGENT}-found-{uuid4().hex[:8]}"
+    started = subprocess.run(  # noqa: S603, ASYNC221
+        [  # noqa: S607
+            "systemd-run",
+            "--user",
+            f"--unit={unit}",
+            "--collect",
+            "--working-directory",
+            str(worktree),
+            "sleep",
+            "60",
+        ],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if started.returncode != 0:
+        pytest.skip(f"cannot start a user unit: {started.stderr}")
+    outside = await asyncio.create_subprocess_exec("sleep", "60", cwd=worktree)
+    try:
+        await asyncio.sleep(0.3)
+        found = await reaper_module.find_found(service, AppRecords(service.db), datetime.now(UTC))
+        assert [one.task for one in found] == ["F-1.1"]
+        assert found[0].unit.endswith(f"{unit}.service") or unit in found[0].unit
+        assert await reaper_module.end_found(found[0])
+        await asyncio.sleep(0.3)
+        shown = subprocess.run(  # noqa: S603, ASYNC221
+            ["systemctl", "--user", "is-active", f"{unit}.service"],  # noqa: S607
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert shown.stdout.strip() in ("inactive", "failed", "unknown", "")
+        assert outside.returncode is None
+    finally:
+        if outside.returncode is None:
+            outside.kill()
+            await outside.wait()
+        subprocess.run(  # noqa: S603, ASYNC221
+            ["systemctl", "--user", "stop", f"{unit}.service"],  # noqa: S607
+            env=env,
+            check=False,
+        )

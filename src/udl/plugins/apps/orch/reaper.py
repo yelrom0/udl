@@ -490,6 +490,15 @@ def _uid_of(pid: int, proc: Path) -> int | None:
         return None
 
 
+def _same_argv(argv: list[str], command: list[str]) -> bool:
+    """Whether `argv` runs `command`, allowing an absolute path to the same program."""
+    if len(argv) < len(command) or not command:
+        return False
+    first = Path(argv[0]).name
+    wanted = Path(command[0]).name
+    return first == wanted and argv[1 : len(command)] == command[1:]
+
+
 def _found_match(
     pid: int,
     argv: list[str],
@@ -506,7 +515,7 @@ def _found_match(
         if cwd != worktree and not cwd.startswith(worktree + os.sep):
             continue
         for name, command in commands:
-            if argv[: len(command)] != command:
+            if not _same_argv(argv, command):
                 continue
             return task, name, command, cgroup
     return None
@@ -649,7 +658,7 @@ async def end_found(found: FoundTestRecord) -> bool:
                     ok = False
                 else:
                     ok = (cwd == found.worktree or cwd.startswith(found.worktree + os.sep)) and (
-                        argv[: len(found.argv)] == found.argv
+                        _same_argv(argv, found.argv)
                     )
             if not ok:
                 with contextlib.suppress(OSError):
