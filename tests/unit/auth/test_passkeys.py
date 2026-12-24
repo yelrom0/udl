@@ -27,7 +27,7 @@ from udl.auth.passkeys import CHALLENGE_LIFETIME, Passkeys, origin, rp_id
 from udl.config import SecretsSettings, Settings
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import (
     ConfigError,
     NotAllowed,
@@ -36,7 +36,15 @@ from udl.errors import (
 )
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
-from udl.people.records import PasskeyCredential, PasswordCredential, User, UserStatus
+from udl.people.principals import Principal, PrincipalKind, current_principal
+from udl.people.records import (
+    AccessNotice,
+    AccessNoticeKind,
+    PasskeyCredential,
+    PasswordCredential,
+    User,
+    UserStatus,
+)
 from udl.plugins.secrets.base import SecretRef, SecretStore
 from udl.plugins.secrets.memory import MemorySecretStore
 
@@ -687,3 +695,63 @@ async def test_a_passkey_name_and_sizes_are_bounded(tmp_path: Path) -> None:
             transports=[f"t{i}" for i in range(17)],
             rp_id="hub.example.com",
         )
+
+
+async def test_a_passkey_added_by_an_admin_is_written_with_its_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    bob = await add_user(hub, "bob")
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    batches: list[list[Record]] = []
+    original = hub.upsert_records
+
+    async def spy(records: list[Record]) -> list[Record]:
+        batches.append(list(records))
+        return await original(records)
+
+    monkeypatch.setattr(hub, "upsert_records", spy)
+    admin = Principal(kind=PrincipalKind.USER, name="admin", user_id=UUID(int=99))
+    token = current_principal.set(admin)
+    try:
+        options = await passkeys.registration_options("bob")
+        await passkeys.verify_registration("bob", authenticator.register(options), name="Laptop")
+    finally:
+        current_principal.reset(token)
+
+    assert len(batches) == 1
+    assert any(isinstance(record, PasskeyCredential) for record in batches[0])
+    notices = [record for record in batches[0] if isinstance(record, AccessNotice)]
+    assert len(notices) == 1
+    assert notices[0].user_id == bob.id
+    assert notices[0].what is AccessNoticeKind.PASSKEY_ADDED
+    assert notices[0].by == "admin"
+
+
+async def test_a_notice_that_cannot_be_written_does_not_undo_a_passkey_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    bob = await add_user(hub, "bob")
+    first = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    second = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    stored = await register(passkeys, first, user="bob")
+    await register(passkeys, second, user="bob")
+    original = hub.upsert_record
+
+    async def fail_notice(record: Record) -> Record:
+        if isinstance(record, AccessNotice):
+            raise RuntimeError("disk full")
+        return await original(record)
+
+    monkeypatch.setattr(hub, "upsert_record", fail_notice)
+    admin = Principal(kind=PrincipalKind.USER, name="admin", user_id=UUID(int=99))
+    token = current_principal.set(admin)
+    try:
+        with caplog.at_level(logging.ERROR):
+            removed = await passkeys.remove("bob", stored.credential_id)
+    finally:
+        current_principal.reset(token)
+    assert removed is True
+    assert await passkeys.get(stored.credential_id) is None
+    assert "notice" in caplog.text.lower()

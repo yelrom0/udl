@@ -25,6 +25,7 @@ __all__ = [
     "actor_name",
     "forget_access_notices",
     "list_access_notices",
+    "make_access_notice",
     "mark_access_notices_seen",
     "record_access_notice",
 ]
@@ -38,6 +39,26 @@ def actor_name() -> str | None:
     return who.name if who is not None else None
 
 
+def make_access_notice(
+    *,
+    user: UserHandle,
+    user_id: UUID,
+    what: AccessNoticeKind,
+    workspace: str | None = None,
+    by: str | None = None,
+) -> AccessNotice | None:
+    """The notice for `user` when somebody else made the change (None when they did)."""
+    actor = by if by is not None else actor_name()
+    if actor is None or actor == user:
+        return None
+    return AccessNotice(
+        user_id=user_id,
+        what=what,
+        workspace=workspace,
+        by=actor,
+    )
+
+
 async def record_access_notice(
     hub: DBManager,
     *,
@@ -48,15 +69,11 @@ async def record_access_notice(
     by: str | None = None,
 ) -> AccessNotice | None:
     """Write a notice for `user` when somebody else made the change (None when they did)."""
-    actor = by if by is not None else actor_name()
-    if actor is None or actor == user:
-        return None
-    notice = AccessNotice(
-        user_id=user_id,
-        what=what,
-        workspace=workspace,
-        by=actor,
+    notice = make_access_notice(
+        user=user, user_id=user_id, what=what, workspace=workspace, by=by
     )
+    if notice is None:
+        return None
     return await hub.upsert_record(notice)
 
 

@@ -10,6 +10,7 @@ memberships, your sessions and personal tokens, through HubOperations.call.
 # System Imports
 import asyncio
 import hashlib
+import logging
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -30,7 +31,7 @@ from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
-from udl.errors import AlreadyExists, ConfigError, DoesNotExist, NotAllowed
+from udl.errors import AlreadyExists, ConfigError, DatabaseError, DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.operations import DeleteWorkspaceRequest, HubOperations
 from udl.hub.records import Workspace
@@ -1735,3 +1736,96 @@ async def test_notices_are_kept_for_a_year_and_deleted_with_the_account(hub: Hub
     )
     assert await forget_access_notices(hub.db, bob.id) == 1
     assert await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id})) == []
+
+
+async def test_a_notice_is_in_the_same_write_as_the_change(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await add_user(hub, "bob")
+    plugin = hub.db.database(hub.db.primary)
+    batches: list[list[Record]] = []
+    original = plugin.upsert_records
+
+    async def spy(records: list[Record]) -> list[Record]:
+        batches.append(list(records))
+        return await original(records)
+
+    monkeypatch.setattr(plugin, "upsert_records", spy)
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+        OWNER,
+    )
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
+        OWNER,
+    )
+    await call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER)
+    await call(hub, "reset_sign_in", ResetSignInRequest(user="bob"), OWNER)
+
+    assert len(batches) == 4
+    for batch, kind in zip(batches, [Membership, Membership, User, SignInReset], strict=True):
+        assert any(isinstance(record, kind) for record in batch)
+        assert sum(isinstance(record, AccessNotice) for record in batch) == 1
+
+
+async def test_a_failed_batch_write_leaves_neither_the_change_nor_a_notice(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await add_user(hub, "bob")
+    plugin = hub.db.database(hub.db.primary)
+    original = plugin.upsert_records
+
+    async def failing(records: list[Record]) -> list[Record]:
+        if any(isinstance(record, AccessNotice) for record in records):
+            raise RuntimeError("disk full")
+        return await original(records)
+
+    monkeypatch.setattr(plugin, "upsert_records", failing)
+    with pytest.raises(DatabaseError, match="disk full"):
+        await call(
+            hub,
+            "set_membership",
+            SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+            OWNER,
+        )
+    assert await hub.db.list_records(Membership, RecordQuery(where={"user": "bob"})) == []
+    assert await hub.db.list_records(AccessNotice, RecordQuery()) == []
+    with pytest.raises(DatabaseError, match="disk full"):
+        await call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER)
+    found = await hub.db.list_records(User, RecordQuery(where={"handle": "bob"}))
+    assert found[0].hub_admin is False
+    with pytest.raises(DatabaseError, match="disk full"):
+        await call(hub, "reset_sign_in", ResetSignInRequest(user="bob"), OWNER)
+    assert await hub.db.list_records(SignInReset, RecordQuery()) == []
+    assert await hub.db.list_records(AccessNotice, RecordQuery()) == []
+
+
+async def test_a_notice_that_cannot_be_written_does_not_undo_a_removal(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await add_user(hub, "bob")
+    await call(
+        hub,
+        "set_membership",
+        SetMembershipRequest(workspace="a", user="bob", role=Role.MEMBER),
+        OWNER,
+    )
+    original = hub.db.upsert_record
+
+    async def fail_notice(record: Record) -> Record:
+        if isinstance(record, AccessNotice):
+            raise RuntimeError("disk full")
+        return await original(record)
+
+    monkeypatch.setattr(hub.db, "upsert_record", fail_notice)
+    with caplog.at_level(logging.ERROR):
+        result = await call(
+            hub, "remove_member", RemoveMemberRequest(workspace="a", user="bob"), OWNER
+        )
+    assert result.removed is True
+    assert await hub.db.list_records(Membership, RecordQuery(where={"user": "bob"})) == []
+    assert "notice" in caplog.text.lower()

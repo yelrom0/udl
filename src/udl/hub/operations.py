@@ -59,7 +59,7 @@ from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.leaving import forget_workspace
 from udl.people.memberships import Memberships
-from udl.people.notices import record_access_notice
+from udl.people.notices import make_access_notice, record_access_notice
 from udl.people.oauth_server import OAuthServer
 from udl.people.operations import (
     AccessNoticeList,
@@ -116,6 +116,7 @@ from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.people.records import (
     INVITE_LIFETIME,
     RESET_LIFETIME,
+    AccessNotice,
     AccessNoticeKind,
     AccessToken,
     Invite,
@@ -725,22 +726,27 @@ class HubOperations:
         )
         for reset in previous:
             await self.hub.delete_record(SignInReset, reset.id)
-        stored = await self.hub.upsert_record(
-            SignInReset(
-                user=user.handle,
-                user_id=user.id,
-                token_hash=digest,
-                expires_at=self.services.clock.now() + RESET_LIFETIME,
-                created_by=created_by,
-            )
-        )
-        await record_access_notice(
-            self.services.hub,
+        notice = make_access_notice(
             user=user.handle,
             user_id=user.id,
             what=AccessNoticeKind.SIGN_IN_RESET,
             by=created_by,
         )
+        created = await self.services.hub.upsert_records(
+            [
+                SignInReset(
+                    user=user.handle,
+                    user_id=user.id,
+                    token_hash=digest,
+                    expires_at=self.services.clock.now() + RESET_LIFETIME,
+                    created_by=created_by,
+                ),
+                *([notice] if notice is not None else []),
+            ]
+        )
+        stored = created[0]
+        if not isinstance(stored, SignInReset):
+            raise RuntimeError("the created record is not a sign-in reset")
         link = f"{base}/ui/reset#{token}"
         return SignInResetLink(
             id=stored.id,
@@ -795,24 +801,27 @@ class HubOperations:
             request.role is Role.OWNER or (existing is not None and existing.role is Role.OWNER)
         ):
             await self._require_on_workspace(who, request.workspace, "workspace.owners")
-        stored = await memberships.set(request.user, request.workspace, request.role)
+        notice: AccessNotice | None = None
         if existing is None:
-            await record_access_notice(
-                self.services.hub,
+            notice = make_access_notice(
                 user=user.handle,
                 user_id=user.id,
                 what=AccessNoticeKind.MEMBER_ADDED,
                 workspace=request.workspace,
             )
         elif existing.role is not request.role:
-            await record_access_notice(
-                self.services.hub,
+            notice = make_access_notice(
                 user=user.handle,
                 user_id=user.id,
                 what=AccessNoticeKind.ROLE_CHANGED,
                 workspace=request.workspace,
             )
-        return stored
+        return await memberships.set(
+            request.user,
+            request.workspace,
+            request.role,
+            also=[notice] if notice is not None else [],
+        )
 
     async def remove_member(self, request: RemoveMemberRequest) -> MemberRemoved:
         from udl.people.principals import current_principal
@@ -828,13 +837,16 @@ class HubOperations:
         removed = await memberships.remove(request.user, request.workspace)
         if removed:
             user = await self._user(request.user)
-            await record_access_notice(
-                self.services.hub,
-                user=user.handle,
-                user_id=user.id,
-                what=AccessNoticeKind.MEMBER_REMOVED,
-                workspace=request.workspace,
-            )
+            try:
+                await record_access_notice(
+                    self.services.hub,
+                    user=user.handle,
+                    user_id=user.id,
+                    what=AccessNoticeKind.MEMBER_REMOVED,
+                    workspace=request.workspace,
+                )
+            except Exception:
+                log.exception("Writing an access notice for %r failed", user.handle)
         return MemberRemoved(removed=removed)
 
     async def disable_user(self, request: DisableUserRequest) -> UserSummary:
@@ -882,10 +894,9 @@ class HubOperations:
                 hint="Ask another hub admin to change them.",
             )
         user = await self._user(request.user)
-        updated = await self._swap_user(user, hub_admin=request.hub_admin)
+        notice: AccessNotice | None = None
         if user.hub_admin != request.hub_admin:
-            await record_access_notice(
-                self.services.hub,
+            notice = make_access_notice(
                 user=user.handle,
                 user_id=user.id,
                 what=(
@@ -894,6 +905,15 @@ class HubOperations:
                     else AccessNoticeKind.HUB_ADMIN_TAKEN
                 ),
             )
+        stored = await self.services.hub.upsert_records(
+            [
+                user.model_copy(update={"hub_admin": request.hub_admin}),
+                *([notice] if notice is not None else []),
+            ]
+        )
+        updated = stored[0]
+        if not isinstance(updated, User):
+            raise RuntimeError("the updated record is not a user")
         return self._user_summary(updated, admin=True)
 
     async def list_my_sessions(self, request: ListMySessionsRequest) -> SessionList:

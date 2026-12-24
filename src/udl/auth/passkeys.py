@@ -62,7 +62,7 @@ from udl.errors import (
     SecretStoreError,
     Unauthorized,
 )
-from udl.people.notices import record_access_notice
+from udl.people.notices import make_access_notice, record_access_notice
 from udl.people.records import (
     AccessNoticeKind,
     PasskeyCredential,
@@ -443,14 +443,18 @@ class Passkeys:
             name=name,
             rp_id=self.rp_id,
         )
-        stored = await self._hub.upsert_record(record)
-        await record_access_notice(
-            self._hub,
+        notice = make_access_notice(
             user=user,
             user_id=found.id,
             what=AccessNoticeKind.PASSKEY_ADDED,
         )
-        return stored
+        stored = await self._hub.upsert_records(
+            [record, *([notice] if notice is not None else [])]
+        )
+        created = stored[0]
+        if not isinstance(created, PasskeyCredential):
+            raise RuntimeError("the created record is not a passkey")
+        return created
 
     async def invitation_registration_options(
         self,
@@ -676,10 +680,13 @@ class Passkeys:
                 )
             removed = await self._hub.delete_record(PasskeyCredential, record.id)
             if removed:
-                await record_access_notice(
-                    self._hub,
-                    user=user,
-                    user_id=found_user[0].id,
-                    what=AccessNoticeKind.PASSKEY_REMOVED,
-                )
+                try:
+                    await record_access_notice(
+                        self._hub,
+                        user=user,
+                        user_id=found_user[0].id,
+                        what=AccessNoticeKind.PASSKEY_REMOVED,
+                    )
+                except Exception:
+                    log.exception("Writing an access notice for %r failed", user)
             return removed
