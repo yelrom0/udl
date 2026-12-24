@@ -207,10 +207,7 @@ _HUB_PAGES: Final[
         "The people in this hub and their workspaces.",
         "people",
         "read",
-        (
-            ("Members", ("list_users", "set_membership", "remove_member", "reset_sign_in")),
-            ("Sign-in locks", ("list_sign_in_locks", "reset_sign_in_lock")),
-        ),
+        (("Members", ("list_users", "set_membership", "remove_member", "reset_sign_in")),),
     ),
     (
         "hub-invitations",
@@ -252,6 +249,7 @@ _HUB_PAGES: Final[
                 "People",
                 ("get_user", "disable_user", "enable_user", "set_hub_admin"),
             ),
+            ("Sign-in locks", ("list_sign_in_locks", "reset_sign_in_lock")),
             (
                 "OAuth programs",
                 ("list_oauth_clients", "set_oauth_client", "delete_oauth_client"),
