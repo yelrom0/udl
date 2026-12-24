@@ -1,0 +1,120 @@
+"""The audit chain's genesis, checkpoints and their Ed25519 signatures."""
+
+# System Imports
+import base64
+import hashlib
+from datetime import datetime
+from typing import Self
+
+# Package Imports
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+# Local Imports
+from udl.audit.jcs import jcs
+from udl.audit.log import verify_entries
+from udl.audit.models import AuditEntry
+from udl.db.records import Record, RecordScope, SyncRule
+from udl.errors import DatabaseError
+
+CHECKPOINT_PREFIX = "udl-audit-checkpoint"
+
+
+class AuditCheckpoint(Record):
+    """A signed point in one log: its seq, the entry's hash and when it was taken."""
+
+    kind = "audit_checkpoint"
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+    indexed = ("log", "seq")
+    unique = (("log", "seq"),)
+
+    log: str = Field(min_length=1)
+    seq: int
+    hash: str
+    at: AwareDatetime
+    signature: str
+
+    @classmethod
+    def example(cls) -> Self:
+        from datetime import UTC
+
+        return cls(
+            log="hub",
+            seq=1,
+            hash="0" * 64,
+            at=datetime(2026, 1, 1, tzinfo=UTC),
+            signature="",
+        )
+
+
+class AuditPublicKey(BaseModel):
+    """One of the hub's audit signing keys, with when it was used."""
+
+    model_config = ConfigDict(frozen=True)
+
+    key: str
+    since: AwareDatetime
+    until: AwareDatetime | None = None
+
+
+class AuditKeys(BaseModel):
+    """A hub's audit signing keys: the public key it uses now and every earlier one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    current: str
+    keys: list[AuditPublicKey] = Field(default_factory=list[AuditPublicKey])
+
+
+def genesis_hash(log: str, created_at: datetime, hub_key: str) -> str:
+    """The hash of a log's genesis: `{log, created_at, hub_key}` in canonical JSON."""
+    data = {"log": log, "created_at": created_at.isoformat(), "hub_key": hub_key}
+    return hashlib.sha256(jcs(data)).hexdigest()
+
+
+def checkpoint_message(log: str, seq: int, hash_: str) -> bytes:
+    """The bytes a checkpoint's signature covers."""
+    return f"{CHECKPOINT_PREFIX}\n{log}\n{seq}\n{hash_}".encode()
+
+
+def sign_checkpoint(private_key: Ed25519PrivateKey, log: str, seq: int, hash_: str) -> str:
+    """The base64 Ed25519 signature over a checkpoint's message."""
+    signature = private_key.sign(checkpoint_message(log, seq, hash_))
+    return base64.b64encode(signature).decode()
+
+
+def verify_checkpoint(public_key: Ed25519PublicKey, checkpoint: AuditCheckpoint) -> bool:
+    """Whether `checkpoint` carries a valid signature from `public_key`."""
+    try:
+        public_key.verify(
+            base64.b64decode(checkpoint.signature),
+            checkpoint_message(checkpoint.log, checkpoint.seq, checkpoint.hash),
+        )
+    except InvalidSignature, ValueError:
+        return False
+    return True
+
+
+def verify_chain(
+    entries: list[AuditEntry],
+    checkpoints: list[AuditCheckpoint],
+    public_key: Ed25519PublicKey | None = None,
+    log: str | None = None,
+) -> None:
+    """Verify the entry chain and every checkpoint: its seq and hash exist in the log, and its
+    signature holds when a public key is given."""
+    verify_entries(entries, log)
+    by_seq = {entry.seq: entry for entry in entries}
+    for checkpoint in checkpoints:
+        entry = by_seq.get(checkpoint.seq)
+        if entry is None:
+            raise DatabaseError(f"Audit checkpoint {checkpoint.seq} names a missing entry")
+        if entry.hash != checkpoint.hash:
+            raise DatabaseError(f"Audit checkpoint {checkpoint.seq} has a different hash")
+        if public_key is not None and not verify_checkpoint(public_key, checkpoint):
+            raise DatabaseError(f"Audit checkpoint {checkpoint.seq} has a bad signature")
