@@ -4,7 +4,8 @@ The harness is 28.6's (imported from `tests/integration/plugins/apps/orch/test_e
 the real server, the CLI, the scripted runner over MCP, a `FakeGitHub` over HTTP and a temp git
 repository. 63.1's done-when is tried word for word, then the card's other cases: a failed check
 fixed before the next task starts, a restart while a gate runs and one waits, `max_open_tasks` 1,
-four agents with one gate slot, and a held host.
+four agents with one gate slot, a held host, and a local gate failing on the second task while
+the others go on.
 """
 
 # System Imports
@@ -33,7 +34,8 @@ from integration.plugins.apps.orch.test_end_to_end import (
     a_turn,
     the_setup,
 )
-from support.github import FakeGitHub, comment_body, repo_body
+from support.git import git
+from support.github import FakeGitHub, check_run_body, comment_body, repo_body
 from support.ports import free_port
 from udl.config import Settings
 from udl.core.service import UDLService
@@ -113,6 +115,22 @@ def _list(value: object) -> list[object]:
     return value
 
 
+def _wait_gate(tmp_path: Path, name: str = "go") -> Path:
+    """A gate script that waits for a file the test makes (at most 60 s), so no test sleeps."""
+    script = tmp_path / "wait-gate.sh"
+    marker = tmp_path / name
+    script.write_text(
+        f"i=0; while [ ! -f '{marker}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; "
+        f"[ -f '{marker}' ]\n"
+    )
+    return script
+
+
+def _release(tmp_path: Path, name: str = "go") -> None:
+    """Let the waiting gate scripts go."""
+    (tmp_path / name).write_text("go")
+
+
 def _push_turn(key: str) -> dict[str, object]:
     return a_turn(
         {"shell": ["sh", "-c", f"echo '{key}' > README.md"]},
@@ -135,6 +153,16 @@ def _agent(served: Served, name: str = "worker") -> dict[str, object]:
 def _gates(served: Served) -> list[dict[str, object]]:
     listed = _dict(served.json("orch", "gates", "list", "--project", "udl", "--json"))
     return [_dict(one) for one in _list(listed["items"]) if _is_dict(one)]
+
+
+def _head(served: Served, origin: Path, key: str) -> str:
+    branch = str(_tasks(served)[key].get("branch") or "")
+    if not branch:
+        return ""
+    try:
+        return git("rev-parse", f"refs/heads/{branch}", cwd=origin)
+    except AssertionError:
+        return ""
 
 
 def _set_host_issue(served: Served, *, closed: bool) -> None:
@@ -171,8 +199,7 @@ def test_an_agent_s_three_tasks_start_together_and_show_what_each_waits_for(
     queued behind the agent's limit; no agent sits idle while a task could run."""
     _fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
-    script = tmp_path / "slow-gate.sh"
-    script.write_text("sleep 20\n")
+    script = _wait_gate(tmp_path)
     the_setup(
         served,
         checkout,
@@ -206,6 +233,7 @@ def test_an_agent_s_three_tasks_start_together_and_show_what_each_waits_for(
     assert [one["key"] for one in open_tasks] == ["1.1", "1.2", "1.3"]
     assert all(one["waits_for"] == "tests" for one in open_tasks)
     assert info["limit"] == 3
+    _release(tmp_path)
 
 
 def test_a_failed_gate_on_the_first_task_is_fixed_before_the_next_starts(
@@ -216,7 +244,6 @@ def test_a_failed_gate_on_the_first_task_is_fixed_before_the_next_starts(
     fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
     script = tmp_path / "flaky-gate.sh"
-    # (The first gate run fails when README says 1.1; after the fix it passes.)
     script.write_text(
         "if [ -f README.md ] && grep -q 1.1 README.md; then\n"
         "  echo 'check failed on purpose' >&2; exit 1\n"
@@ -277,8 +304,7 @@ def test_a_restart_while_one_gate_runs_and_one_waits_forgets_neither(
     """63.1's restart case: one gate running and one waiting, the server restarts, both finish."""
     _fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
-    script = tmp_path / "slow-gate.sh"
-    script.write_text("sleep 4\n")
+    script = _wait_gate(tmp_path)
     the_setup(
         served,
         checkout,
@@ -298,6 +324,7 @@ def test_a_restart_while_one_gate_runs_and_one_waits_forgets_neither(
     served.wait_for("one running and one waiting gate", one_running_one_waiting)
     served.stop()
     served.start()
+    _release(tmp_path)
 
     def both_passed() -> bool:
         jobs = _gates(served)
@@ -312,8 +339,7 @@ def test_max_open_tasks_one_keeps_the_second_task_queued(
     """`max_open_tasks` 1: the second task waits on the agent's queue until the first is done."""
     _fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
-    script = tmp_path / "slow-gate.sh"
-    script.write_text("sleep 5\n")
+    script = _wait_gate(tmp_path)
     the_setup(
         served,
         checkout,
@@ -327,28 +353,24 @@ def test_max_open_tasks_one_keeps_the_second_task_queued(
     served.start()
     served.wait_for("the first task's gate", lambda: bool(_gates(served)))
     assert _tasks(served)["1.1"]["state"] == "in_progress"
-    # (The dispatcher's tick has had time to see the second task.)
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 1
     while time.monotonic() < deadline:
         assert _tasks(served)["1.2"]["state"] == "queued"
-        time.sleep(0.2)
+        time.sleep(0.1)
     info = _agent(served)
     open_tasks = [_dict(one) for one in _list(info["open"]) if _is_dict(one)]
     assert [one["key"] for one in open_tasks] == ["1.1"]
+    _release(tmp_path)
 
 
 def test_four_agents_on_one_slot_wait_in_order_and_the_cli_hints_gates_per_host(
     served: Served, github: tuple[FakeGitHub, str], tmp_path: Path
 ) -> None:
     """Load: four agents, one gate slot; jobs wait in order, none is forgotten, and
-    `udl orch agents` points at `gates_per_host` when more than two wait."""
+    `udl orch agents` points at `gates_per_host` when more than two wait on a host."""
     _fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
-    script = tmp_path / "slow-gate.sh"
-    marker = tmp_path / "first-gate-ran"
-    script.write_text(
-        f"if [ ! -f {marker} ]; then\n  touch {marker}\n  sleep 25\nfi\nexit 0\n"
-    )
+    script = _wait_gate(tmp_path)
     the_setup(
         served,
         checkout,
@@ -389,7 +411,6 @@ def test_four_agents_on_one_slot_wait_in_order_and_the_cli_hints_gates_per_host(
 
     served.wait_for("four gate jobs with one running", four_queued)
     jobs = _gates(served)
-    # (Newest first in the list; the oldest is the one running, the rest wait.)
     ordered = list(reversed(jobs))
     assert ordered[0]["state"] == "running"
     assert all(job["state"] == "waiting" for job in ordered[1:])
@@ -397,6 +418,8 @@ def test_four_agents_on_one_slot_wait_in_order_and_the_cli_hints_gates_per_host(
     assert len(set(waiting)) == 3
     listed = served.cli("orch", "agents")
     assert "gates_per_host" in listed
+    assert "local has 3 gate jobs waiting" in listed
+    _release(tmp_path)
 
     def all_passed() -> bool:
         return len(_gates(served)) == 4 and all(job["state"] == "passed" for job in _gates(served))
@@ -408,11 +431,10 @@ def test_a_held_host_lets_the_running_gate_finish_and_starts_nothing_new(
     served: Served, github: tuple[FakeGitHub, str], tmp_path: Path
 ) -> None:
     """27.13's held host: the gate already running finishes, the waiting one starts only after
-    the issue is cleared."""
+    the issue is cleared, and a held host gets no gates_per_host hint."""
     _fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
-    script = tmp_path / "slow-gate.sh"
-    script.write_text("sleep 4\n")
+    script = _wait_gate(tmp_path)
     the_setup(
         served,
         checkout,
@@ -431,17 +453,18 @@ def test_a_held_host_lets_the_running_gate_finish_and_starts_nothing_new(
 
     served.wait_for("one running and one waiting gate", one_running_one_waiting)
     _set_host_issue(served, closed=False)
+    _release(tmp_path)
 
     def first_passed() -> bool:
         jobs = _gates(served)
         return any(job["state"] == "passed" for job in jobs)
 
     served.wait_for("the running gate to finish", first_passed)
-    # (The waiting one stays waiting while the host is held.)
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 1
     while time.monotonic() < deadline:
         assert any(job["state"] == "waiting" for job in _gates(served))
-        time.sleep(0.2)
+        time.sleep(0.1)
+    assert "gates_per_host" not in served.cli("orch", "agents")
     _set_host_issue(served, closed=True)
 
     def both_passed() -> bool:
@@ -449,3 +472,146 @@ def test_a_held_host_lets_the_running_gate_finish_and_starts_nothing_new(
         return len(jobs) == 2 and all(job["state"] == "passed" for job in jobs)
 
     served.wait_for("the waiting gate to run once the host is clear", both_passed)
+
+
+def test_three_pulls_wait_on_checks_then_a_failed_check_is_fixed_before_the_fourth_starts(
+    served: Served, github: tuple[FakeGitHub, str], tmp_path: Path
+) -> None:
+    """63.6's done-when: three independent tasks all have pulls open with checks still running;
+    a check fails on the first, it is fixed, and only then does the fourth task start."""
+    fake, github_url = github
+    checkout, origin = a_repo(tmp_path)
+    the_setup(served, checkout, _plan(tmp_path, PLAN_FOUR), github_url, gate=["true"])
+    served.cli("orch", "agents", "set", "--name", "worker", "--max-open-tasks", "3")
+    for key in ("1.2", "1.3", "1.4"):
+        served.cli("orch", "queue", "add", key, "--agent", "worker")
+    served.script(
+        [
+            _push_turn("1.1"),
+            _push_turn("1.2"),
+            _push_turn("1.3"),
+            a_turn(
+                {"shell": ["sh", "-c", "echo fixed > README.md"]},
+                {"shell": ["git", "add", "-A"]},
+                {"shell": ["git", "commit", "-m", "fix: the check"]},
+                {"mcp": {"tool": "orch_push", "arguments": {"key": "1.1", "title": "It 1.1"}}},
+                when="its checks failed",
+            ),
+            a_turn(
+                {"mcp": {"tool": "orch_ready", "arguments": {"key": "1.1", "note": "fixed"}}},
+                when="its pull is ready to merge",
+            ),
+            _push_turn("1.4"),
+        ]
+    )
+    served.start()
+
+    def three_pulls() -> bool:
+        return len(fake.pulls.get("yelrom0/udl") or []) >= 3 and all(
+            _head(served, origin, key) for key in ("1.1", "1.2", "1.3")
+        )
+
+    served.wait_for("three pulls open", three_pulls)
+    for key in ("1.1", "1.2", "1.3"):
+        head = _head(served, origin, key)
+        fake.set_checks(head, check_run_body("ci", None), repo="yelrom0/udl")
+    for key in ("1.1", "1.2", "1.3"):
+        head = _head(served, origin, key)
+        for pull in fake.pulls["yelrom0/udl"]:
+            if pull.head.sha != head:
+                fake.push(head, repo="yelrom0/udl", number=pull.number)
+                break
+
+    def three_wait_on_checks() -> bool:
+        info = _agent(served)
+        open_tasks = [_dict(one) for one in _list(info["open"]) if _is_dict(one)]
+        return [one["key"] for one in open_tasks] == ["1.1", "1.2", "1.3"] and all(
+            one["waits_for"] == "ci" for one in open_tasks
+        )
+
+    served.wait_for("three pulls waiting on checks", three_wait_on_checks)
+    first_head = _head(served, origin, "1.1")
+    first_pull = next(pull for pull in fake.pulls["yelrom0/udl"] if pull.head.sha == first_head)
+    fake.finish_check(first_head, "failure", repo="yelrom0/udl")
+
+    def failed_check_seen() -> bool:
+        return (
+            any(
+                one["waits_for"] == "ci" and one["state"] == "waiting"
+                for one in (_dict(one) for one in _list(_agent(served)["open"]) if _is_dict(one))
+            )
+            and _tasks(served)["1.1"]["state"] == "in_progress"
+        )
+
+    served.wait_for("the failed check on the first task", failed_check_seen)
+    assert _tasks(served)["1.4"]["state"] == "queued"
+
+    def fixed_head() -> bool:
+        return bool(_head(served, origin, "1.1")) and _head(served, origin, "1.1") != first_head
+
+    served.wait_for("the fix pushed", fixed_head)
+    new_head = _head(served, origin, "1.1")
+    fake.push(new_head, repo="yelrom0/udl", number=first_pull.number)
+    fake.comments[f"yelrom0/udl#{first_pull.number}"] = [comment_body(1, CLEAN_REVIEW, login=BOT)]
+    fake.set_checks(new_head, check_run_body("ci", "success"), repo="yelrom0/udl")
+
+    served.wait_for("the first task ready", lambda: _tasks(served)["1.1"]["state"] == "ready")
+    served.wait_for(
+        "the fourth task started", lambda: _tasks(served)["1.4"]["state"] == "in_progress"
+    )
+
+
+def test_a_local_gate_failing_on_the_second_task_lets_the_others_go_on(
+    served: Served, github: tuple[FakeGitHub, str], tmp_path: Path
+) -> None:
+    """The card: the local gate fails on the second task while the first and third go on."""
+    _fake, github_url = github
+    checkout, _origin = a_repo(tmp_path)
+    script = tmp_path / "second-fails.sh"
+    script.write_text(
+        "if pwd | grep -q 1.2 && [ -f README.md ] && grep -q 1.2 README.md; then\n"
+        "  echo 'check failed on purpose' >&2; exit 1\n"
+        "fi\nexit 0\n"
+    )
+    the_setup(
+        served,
+        checkout,
+        _plan(tmp_path, PLAN_FOUR),
+        github_url,
+        gate=["sh", str(script)],
+    )
+    served.cli("orch", "agents", "set", "--name", "worker", "--max-open-tasks", "3")
+    for key in ("1.2", "1.3", "1.4"):
+        served.cli("orch", "queue", "add", key, "--agent", "worker")
+    served.script(
+        [
+            _push_turn("1.1"),
+            _push_turn("1.2"),
+            _push_turn("1.3"),
+            a_turn(
+                {"shell": ["sh", "-c", "echo fixed > README.md"]},
+                {"shell": ["git", "add", "-A"]},
+                {"shell": ["git", "commit", "-m", "fix: the gate"]},
+                {"mcp": {"tool": "orch_push", "arguments": {"key": "1.2", "title": "It 1.2"}}},
+                when="check failed on purpose",
+            ),
+            _push_turn("1.4"),
+        ]
+    )
+    served.start()
+
+    def second_failed() -> bool:
+        return any(job["state"] == "failed" for job in _gates(served))
+
+    served.wait_for("the second task's gate to fail", second_failed)
+
+    def others_passed() -> bool:
+        passed = {str(job["task"]) for job in _gates(served) if job["state"] == "passed"}
+        return {"1.1", "1.3"} <= passed
+
+    served.wait_for("the other tasks' gates to pass", others_passed)
+
+    def second_fixed() -> bool:
+        return any(job["task"] == "1.2" and job["state"] == "passed" for job in _gates(served))
+
+    served.wait_for("the second task's gate to pass after the fix", second_fixed)
