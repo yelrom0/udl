@@ -905,15 +905,12 @@ class HubOperations:
                     else AccessNoticeKind.HUB_ADMIN_TAKEN
                 ),
             )
-        stored = await self.services.hub.upsert_records(
-            [
-                user.model_copy(update={"hub_admin": request.hub_admin}),
-                *([notice] if notice is not None else []),
-            ]
-        )
-        updated = stored[0]
-        if not isinstance(updated, User):
-            raise RuntimeError("the updated record is not a user")
+        updated = await self._swap_user(user, hub_admin=request.hub_admin)
+        if notice is not None:
+            try:
+                await self.services.hub.upsert_record(notice)
+            except Exception:
+                log.exception("Writing an access notice for %r failed", user.handle)
         return self._user_summary(updated, admin=True)
 
     async def list_my_sessions(self, request: ListMySessionsRequest) -> SessionList:

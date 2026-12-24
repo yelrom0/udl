@@ -1754,11 +1754,10 @@ async def test_a_notice_is_in_the_same_write_as_the_change(
         SetMembershipRequest(workspace="a", user="bob", role=Role.ADMIN),
         OWNER,
     )
-    await call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER)
     await call(hub, "reset_sign_in", ResetSignInRequest(user="bob"), OWNER)
 
-    assert len(batches) == 4
-    for batch, kind in zip(batches, [Membership, Membership, User, SignInReset], strict=True):
+    assert len(batches) == 3
+    for batch, kind in zip(batches, [Membership, Membership, SignInReset], strict=True):
         assert any(isinstance(record, kind) for record in batch)
         assert sum(isinstance(record, AccessNotice) for record in batch) == 1
 
@@ -1785,10 +1784,6 @@ async def test_a_failed_batch_write_leaves_neither_the_change_nor_a_notice(
         )
     assert await hub.db.list_records(Membership, RecordQuery(where={"user": "bob"})) == []
     assert await hub.db.list_records(AccessNotice, RecordQuery()) == []
-    with pytest.raises(DatabaseError, match="disk full"):
-        await call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER)
-    found = await hub.db.list_records(User, RecordQuery(where={"handle": "bob"}))
-    assert found[0].hub_admin is False
     with pytest.raises(DatabaseError, match="disk full"):
         await call(hub, "reset_sign_in", ResetSignInRequest(user="bob"), OWNER)
     assert await hub.db.list_records(SignInReset, RecordQuery()) == []
@@ -1819,6 +1814,56 @@ async def test_a_notice_that_cannot_be_written_does_not_undo_a_removal(
         )
     assert result.removed is True
     assert await hub.db.list_records(Membership, RecordQuery(where={"user": "bob"})) == []
+    assert "notice" in caplog.text.lower()
+
+
+async def test_setting_hub_admin_keeps_another_field_changed_in_between(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bob = await add_user(hub, "bob")
+    plugin = hub.db.database(hub.db.primary)
+    original_list = plugin.list_records
+    original_upsert = hub.db.upsert_record
+    changed = False
+
+    async def list_then_change(kind: type[Record], query: RecordQuery) -> list[Record]:
+        nonlocal changed
+        found = await original_list(kind, query)
+        if kind is User and not changed and found:
+            changed = True
+            await hub.clock.advance(timedelta(seconds=1))
+            await original_upsert(found[0].model_copy(update={"email": "new@example.com"}))
+        return found
+
+    monkeypatch.setattr(plugin, "list_records", list_then_change)
+    result = await call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER)
+    assert result.hub_admin is True
+    stored = await hub.db.list_records(User, RecordQuery(where={"handle": "bob"}))
+    assert stored[0].hub_admin is True
+    assert stored[0].email == "new@example.com"
+    notices = await original_list(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert [notice.what for notice in notices] == [AccessNoticeKind.HUB_ADMIN_GIVEN]
+
+
+async def test_a_hub_admin_notice_that_cannot_be_written_is_logged_and_keeps_the_change(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await add_user(hub, "bob")
+    original = hub.db.upsert_record
+
+    async def fail_notice(record: Record) -> Record:
+        if isinstance(record, AccessNotice):
+            raise RuntimeError("disk full")
+        return await original(record)
+
+    monkeypatch.setattr(hub.db, "upsert_record", fail_notice)
+    with caplog.at_level(logging.ERROR):
+        result = await call(
+            hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER
+        )
+    assert result.hub_admin is True
+    stored = await hub.db.list_records(User, RecordQuery(where={"handle": "bob"}))
+    assert stored[0].hub_admin is True
     assert "notice" in caplog.text.lower()
 
 
