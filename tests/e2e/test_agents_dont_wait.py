@@ -12,12 +12,13 @@ the others go on.
 import asyncio
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, TypeGuard
 
 # Package Imports
+import httpx
 import pytest
 import uvicorn
 
@@ -32,10 +33,9 @@ from integration.plugins.apps.orch.test_end_to_end import (
     Served,
     a_repo,
     a_turn,
-    the_setup,
 )
 from support.git import git
-from support.github import FakeGitHub, check_run_body, comment_body, repo_body
+from support.github import TOKEN, FakeGitHub, check_run_body, comment_body, repo_body
 from support.ports import free_port
 from udl.config import Settings
 from udl.core.service import UDLService
@@ -141,22 +141,132 @@ def _push_turn(key: str) -> dict[str, object]:
     )
 
 
+def _http(served: Served, method: str, path: str, body: object) -> object:
+    """One request to the running server, with the owner's API key."""
+    answer = httpx.request(
+        method,
+        f"{served.url}{path}",
+        json=body,
+        headers={"X-API-Key": API_KEY},
+        timeout=30,
+    )
+    assert answer.status_code < 300, f"{method} {path}: {answer.status_code} {answer.text}"
+    return answer.json() if answer.content else None
+
+
+def _setup(
+    served: Served,
+    checkout: Path,
+    plan: Path,
+    github_url: str,
+    *,
+    gate: list[str] | None = None,
+    max_open_tasks: int | None = None,
+    extra_agents: Sequence[str] = (),
+    queue: Sequence[tuple[str, str]] = (),
+    script: Sequence[dict[str, object]] = (),
+) -> None:
+    """A person's setup over HTTP, after the server has started; the agents are enabled last."""
+    served.start()
+    _http(
+        served,
+        "POST",
+        "/accounts",
+        {
+            "integration": "github",
+            "name": "yelrom0",
+            "method": "tokens",
+            "access": [],
+            "options": {"api_url": github_url, "repos": ["yelrom0/udl"]},
+            "tokens": {"token": TOKEN},
+        },
+    )
+    _http(
+        served,
+        "PUT",
+        "/hosts",
+        {
+            "host": {
+                "name": "local",
+                "transport": "local",
+                "work_dir": str(served.root / "work"),
+            },
+            "update": {"work_dir": str(served.root / "work")},
+        },
+    )
+    served.call("set_project", {"name": "udl", "title": "udl", "review_bot": BOT})
+    served.call(
+        "set_repo",
+        {
+            "project": "udl",
+            "name": "udl",
+            "github": "yelrom0/udl",
+            "account": "github:yelrom0",
+            "checkouts": {"local": str(checkout)},
+            "gate": gate or ["make", "check"],
+        },
+    )
+    worker: dict[str, object] = {
+        "name": "worker",
+        "title": "worker",
+        "runner": "scripted",
+        "host": "local",
+        "max_nudges": 50,
+        "enabled": False,
+    }
+    if max_open_tasks is not None:
+        worker["max_open_tasks"] = max_open_tasks
+    served.call("set_agent", worker)
+    for name in extra_agents:
+        served.call(
+            "set_agent",
+            {
+                "name": name,
+                "title": name,
+                "runner": "scripted",
+                "host": "local",
+                "max_nudges": 50,
+                "enabled": False,
+            },
+        )
+    _http(
+        served,
+        "PUT",
+        "/actions/watch-pulls",
+        {"plugin": "notify", "options": {"title": "A pull changed"}},
+    )
+    _http(
+        served,
+        "PUT",
+        "/subscriptions/watch-pulls",
+        {"events": ["github.pr.*"], "actions": ["watch-pulls"]},
+    )
+    served.call("import_plan", {"files": [str(plan)]})
+    served.call("assign", {"key": "1.1", "agent": "worker"})
+    for key, name in queue:
+        served.call("assign", {"key": key, "agent": name})
+    if script:
+        served.script(script)
+    for name in ("worker", *extra_agents):
+        served.call("set_agent", {"name": name, "enabled": True})
+
+
 def _tasks(served: Served) -> dict[str, dict[str, object]]:
-    listed = _dict(served.json("orch", "tasks", "--project", "udl", "--json"))
+    listed = _dict(served.call("list_tasks", {"project": "udl"}))
     return {str(one["key"]): _dict(one) for one in _list(listed["tasks"]) if _is_dict(one)}
 
 
 def _agent(served: Served, name: str = "worker") -> dict[str, object]:
-    return _dict(served.json("orch", "agents", "show", name, "--json"))
+    return _dict(served.call("get_agent", {"name": name}))
 
 
 def _gates(served: Served) -> list[dict[str, object]]:
-    listed = _dict(served.json("orch", "gates", "list", "--project", "udl", "--json"))
+    listed = _dict(served.call("gates", {"project": "udl"}))
     return [_dict(one) for one in _list(listed["items"]) if _is_dict(one)]
 
 
-def _head(served: Served, origin: Path, key: str) -> str:
-    branch = str(_tasks(served)[key].get("branch") or "")
+def _head(origin: Path, key: str, tasks: dict[str, dict[str, object]]) -> str:
+    branch = str(tasks[key].get("branch") or "")
     if not branch:
         return ""
     try:
@@ -200,17 +310,15 @@ def test_an_agent_s_three_tasks_start_together_and_show_what_each_waits_for(
     _fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
     script = _wait_gate(tmp_path)
-    the_setup(
+    _setup(
         served,
         checkout,
         _plan(tmp_path, PLAN_FOUR),
         github_url,
         gate=["sh", str(script)],
+        queue=[(key, "worker") for key in ("1.2", "1.3", "1.4")],
+        script=[_push_turn(key) for key in ("1.1", "1.2", "1.3")],
     )
-    for key in ("1.2", "1.3", "1.4"):
-        served.cli("orch", "queue", "add", key, "--agent", "worker")
-    served.script([_push_turn(key) for key in ("1.1", "1.2", "1.3")])
-    served.start()
 
     def three_open() -> bool:
         tasks = _tasks(served)
@@ -249,17 +357,15 @@ def test_a_failed_gate_on_the_first_task_is_fixed_before_the_next_starts(
         "  echo 'check failed on purpose' >&2; exit 1\n"
         "fi\nexit 0\n"
     )
-    the_setup(
+    _setup(
         served,
         checkout,
         _plan(tmp_path, PLAN_FOUR),
         github_url,
         gate=["sh", str(script)],
-    )
-    served.cli("orch", "agents", "set", "--name", "worker", "--max-open-tasks", "1")
-    served.cli("orch", "queue", "add", "1.2", "--agent", "worker")
-    served.script(
-        [
+        max_open_tasks=1,
+        queue=[("1.2", "worker")],
+        script=[
             a_turn(
                 {"shell": ["sh", "-c", "echo 1.1 > README.md"]},
                 {"shell": ["git", "add", "-A"]},
@@ -279,9 +385,8 @@ def test_a_failed_gate_on_the_first_task_is_fixed_before_the_next_starts(
                 when="its pull is ready to merge",
             ),
             _push_turn("1.2"),
-        ]
+        ],
     )
-    served.start()
 
     def failed_once() -> bool:
         return any(job["state"] == "failed" for job in _gates(served))
@@ -307,16 +412,15 @@ def test_a_restart_while_one_gate_runs_and_one_waits_forgets_neither(
     _fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
     script = _wait_gate(tmp_path)
-    the_setup(
+    _setup(
         served,
         checkout,
         _plan(tmp_path, PLAN_FOUR),
         github_url,
         gate=["sh", str(script)],
+        queue=[("1.2", "worker")],
+        script=[_push_turn("1.1"), _push_turn("1.2")],
     )
-    served.cli("orch", "queue", "add", "1.2", "--agent", "worker")
-    served.script([_push_turn("1.1"), _push_turn("1.2")])
-    served.start()
 
     def one_running_one_waiting() -> bool:
         jobs = _gates(served)
@@ -342,17 +446,16 @@ def test_max_open_tasks_one_keeps_the_second_task_queued(
     _fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
     script = _wait_gate(tmp_path)
-    the_setup(
+    _setup(
         served,
         checkout,
         _plan(tmp_path, PLAN_FOUR),
         github_url,
         gate=["sh", str(script)],
+        max_open_tasks=1,
+        queue=[("1.2", "worker")],
+        script=[_push_turn("1.1"), _push_turn("1.2")],
     )
-    served.cli("orch", "agents", "set", "--name", "worker", "--max-open-tasks", "1")
-    served.cli("orch", "queue", "add", "1.2", "--agent", "worker")
-    served.script([_push_turn("1.1"), _push_turn("1.2")])
-    served.start()
     served.wait_for("the first task's gate", lambda: bool(_gates(served)))
     assert _tasks(served)["1.1"]["state"] == "in_progress"
     deadline = time.monotonic() + 1
@@ -373,39 +476,16 @@ def test_four_agents_on_one_slot_wait_in_order_and_the_cli_hints_gates_per_host(
     _fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
     script = _wait_gate(tmp_path)
-    the_setup(
+    _setup(
         served,
         checkout,
         _plan(tmp_path, PLAN_FOUR),
         github_url,
         gate=["sh", str(script)],
+        extra_agents=("worker2", "worker3", "worker4"),
+        queue=[("1.2", "worker2"), ("1.3", "worker3"), ("1.4", "worker4")],
+        script=[_push_turn(key) for key in ("1.1", "1.2", "1.3", "1.4")],
     )
-    for number in (2, 3, 4):
-        served.cli(
-            "orch",
-            "agents",
-            "set",
-            "--name",
-            f"worker{number}",
-            "--title",
-            f"worker{number}",
-            "--runner",
-            "scripted",
-            "--host",
-            "local",
-            "--max-nudges",
-            "50",
-        )
-    for key, name in (
-        ("1.1", "worker"),
-        ("1.2", "worker2"),
-        ("1.3", "worker3"),
-        ("1.4", "worker4"),
-    ):
-        if key != "1.1":
-            served.cli("orch", "queue", "add", key, "--agent", name)
-    served.script([_push_turn(key) for key in ("1.1", "1.2", "1.3", "1.4")])
-    served.start()
 
     def four_queued() -> bool:
         jobs = _gates(served)
@@ -437,16 +517,15 @@ def test_a_held_host_lets_the_running_gate_finish_and_starts_nothing_new(
     _fake, github_url = github
     checkout, _origin = a_repo(tmp_path)
     script = _wait_gate(tmp_path)
-    the_setup(
+    _setup(
         served,
         checkout,
         _plan(tmp_path, PLAN_FOUR),
         github_url,
         gate=["sh", str(script)],
+        queue=[("1.2", "worker")],
+        script=[_push_turn("1.1"), _push_turn("1.2")],
     )
-    served.cli("orch", "queue", "add", "1.2", "--agent", "worker")
-    served.script([_push_turn("1.1"), _push_turn("1.2")])
-    served.start()
 
     def one_running_one_waiting() -> bool:
         jobs = _gates(served)
@@ -483,12 +562,15 @@ def test_three_pulls_wait_on_checks_then_a_failed_check_is_fixed_before_the_four
     a check fails on the first, it is fixed, and only then does the fourth task start."""
     fake, github_url = github
     checkout, origin = a_repo(tmp_path)
-    the_setup(served, checkout, _plan(tmp_path, PLAN_FOUR), github_url, gate=["true"])
-    served.cli("orch", "agents", "set", "--name", "worker", "--max-open-tasks", "3")
-    for key in ("1.2", "1.3", "1.4"):
-        served.cli("orch", "queue", "add", key, "--agent", "worker")
-    served.script(
-        [
+    _setup(
+        served,
+        checkout,
+        _plan(tmp_path, PLAN_FOUR),
+        github_url,
+        gate=["true"],
+        max_open_tasks=3,
+        queue=[(key, "worker") for key in ("1.2", "1.3", "1.4")],
+        script=[
             _push_turn("1.1"),
             _push_turn("1.2"),
             _push_turn("1.3"),
@@ -504,21 +586,20 @@ def test_three_pulls_wait_on_checks_then_a_failed_check_is_fixed_before_the_four
                 when="its pull is ready to merge",
             ),
             _push_turn("1.4"),
-        ]
+        ],
     )
-    served.start()
+
+    def heads() -> dict[str, str]:
+        tasks = _tasks(served)
+        return {key: _head(origin, key, tasks) for key in ("1.1", "1.2", "1.3")}
 
     def three_pulls() -> bool:
-        return len(fake.pulls.get("yelrom0/udl") or []) >= 3 and all(
-            _head(served, origin, key) for key in ("1.1", "1.2", "1.3")
-        )
+        return len(fake.pulls.get("yelrom0/udl") or []) >= 3 and all(heads().values())
 
     served.wait_for("three pulls open", three_pulls)
-    for key in ("1.1", "1.2", "1.3"):
-        head = _head(served, origin, key)
+    for head in heads().values():
         fake.set_checks(head, check_run_body("ci", None), repo="yelrom0/udl")
-    for key in ("1.1", "1.2", "1.3"):
-        head = _head(served, origin, key)
+    for head in heads().values():
         for pull in fake.pulls["yelrom0/udl"]:
             if pull.head.sha != head:
                 fake.push(head, repo="yelrom0/udl", number=pull.number)
@@ -532,7 +613,7 @@ def test_three_pulls_wait_on_checks_then_a_failed_check_is_fixed_before_the_four
         )
 
     served.wait_for("three pulls waiting on checks", three_wait_on_checks)
-    first_head = _head(served, origin, "1.1")
+    first_head = heads()["1.1"]
     first_pull = next(pull for pull in fake.pulls["yelrom0/udl"] if pull.head.sha == first_head)
     fake.finish_check(first_head, "failure", repo="yelrom0/udl")
 
@@ -549,10 +630,10 @@ def test_three_pulls_wait_on_checks_then_a_failed_check_is_fixed_before_the_four
     assert _tasks(served)["1.4"]["state"] == "queued"
 
     def fixed_head() -> bool:
-        return bool(_head(served, origin, "1.1")) and _head(served, origin, "1.1") != first_head
+        return bool(heads()["1.1"]) and heads()["1.1"] != first_head
 
     served.wait_for("the fix pushed", fixed_head)
-    new_head = _head(served, origin, "1.1")
+    new_head = heads()["1.1"]
     fake.push(new_head, repo="yelrom0/udl", number=first_pull.number)
     fake.comments[f"yelrom0/udl#{first_pull.number}"] = [comment_body(1, CLEAN_REVIEW, login=BOT)]
     fake.set_checks(new_head, check_run_body("ci", "success"), repo="yelrom0/udl")
@@ -575,18 +656,15 @@ def test_a_local_gate_failing_on_the_second_task_lets_the_others_go_on(
         "  echo 'check failed on purpose' >&2; exit 1\n"
         "fi\nexit 0\n"
     )
-    the_setup(
+    _setup(
         served,
         checkout,
         _plan(tmp_path, PLAN_FOUR),
         github_url,
         gate=["sh", str(script)],
-    )
-    served.cli("orch", "agents", "set", "--name", "worker", "--max-open-tasks", "3")
-    for key in ("1.2", "1.3", "1.4"):
-        served.cli("orch", "queue", "add", key, "--agent", "worker")
-    served.script(
-        [
+        max_open_tasks=3,
+        queue=[(key, "worker") for key in ("1.2", "1.3", "1.4")],
+        script=[
             _push_turn("1.1"),
             _push_turn("1.2"),
             _push_turn("1.3"),
@@ -598,9 +676,8 @@ def test_a_local_gate_failing_on_the_second_task_lets_the_others_go_on(
                 when="check failed on purpose",
             ),
             _push_turn("1.4"),
-        ]
+        ],
     )
-    served.start()
 
     def second_failed() -> bool:
         return any(job["state"] == "failed" for job in _gates(served))
