@@ -438,8 +438,11 @@ async def _rebase_stacked(
     new_base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
     old_base = task.base_sha or ""
     if old_base and old_base != new_base:
-        await _rebase_onto(shell, path, new_base, old_base, key=task.key)
-        await TaskRecords(records).save_task(task.model_copy(update={"base_sha": new_base}))
+        if await _contains(shell, path, new_base):
+            await TaskRecords(records).save_task(task.model_copy(update={"base_sha": new_base}))
+        else:
+            await _rebase_onto(shell, path, new_base, old_base, key=task.key)
+            await TaskRecords(records).save_task(task.model_copy(update={"base_sha": new_base}))
     elif not old_base:
         await TaskRecords(records).save_task(task.model_copy(update={"base_sha": new_base}))
     return new_base

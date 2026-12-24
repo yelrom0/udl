@@ -8,6 +8,7 @@ that branch gets commits or merges, on real git repositories.
 """
 
 # System Imports
+import contextlib
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -283,6 +284,47 @@ async def test_closing_the_below_pull_blocks_the_upper_task(
     assert saved is not None
     assert saved.state == BLOCKED
     assert saved.blocked_on is not None and "closed" in saved.blocked_on
+
+
+async def test_a_resolved_conflict_does_not_replay_below_commits_on_the_next_push(
+    store: tuple[AppRecords, Repo], home: Path
+) -> None:
+    records, repo = store
+    below, below_path = await _ready_worktree(records, repo, home, "F-1.1")
+    upper, path = await _stacked(records, repo, home, below, "F-1.2")
+    (path / "F-1.2.txt").write_text("upper\n")
+    git("add", "F-1.2.txt", cwd=path)
+    git("commit", "-m", "upper change", cwd=path)
+    (below_path / "F-1.2.txt").write_text("below\n")
+    git("add", "F-1.2.txt", cwd=below_path)
+    git("commit", "-m", "below change", cwd=below_path)
+    git("push", "origin", f"{below.branch}:refs/heads/{below.branch}", cwd=below_path)
+    checkout = home / "checkout"
+    git("merge", "--squash", f"origin/{below.branch}", cwd=checkout)
+    git("commit", "-m", "squash F-1.1", cwd=checkout)
+    git("push", "origin", "main", cwd=checkout)
+    await TaskRecords(records).move(
+        await TaskRecords(records).task("udl", below.key) or below,
+        MERGED,
+        by=Principal(kind="human", name="user:test"),
+    )
+    saved = await TaskRecords(records).task("udl", upper.key)
+    assert saved is not None
+    with pytest.raises(NotAllowed, match="does not rebase"):
+        await check_push(saved, repo=repo, shell=shell_for(_host(home)), records=records)
+    (path / "F-1.2.txt").write_text("resolved one\n")
+    git("add", "F-1.2.txt", cwd=path)
+    with contextlib.suppress(AssertionError):
+        git("-c", "core.editor=true", "rebase", "--continue", cwd=path)
+    (path / "F-1.2.txt").write_text("resolved two\n")
+    git("add", "F-1.2.txt", cwd=path)
+    git("-c", "core.editor=true", "rebase", "--continue", cwd=path)
+    saved = await TaskRecords(records).task("udl", upper.key)
+    assert saved is not None
+    check = await check_push(saved, repo=repo, shell=shell_for(_host(home)), records=records)
+    log = git("log", "--format=%s", "origin/main..HEAD", cwd=path)
+    assert log.splitlines() == ["upper change", "feat: F-1.2"]
+    assert check.base == git("rev-parse", "origin/main", cwd=checkout)
 
 
 async def test_a_merged_pull_below_uses_the_base_branch_before_its_state_moves(
