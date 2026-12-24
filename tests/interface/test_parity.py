@@ -146,6 +146,14 @@ MATRIX: dict[str, tuple[str | tuple[str, ...], str]] = {
         ("oauth approve", "oauth refuse"),
         "PATCH /hub/oauth/clients",
     ),
+    "list_roles": ("roles", "GET /roles"),
+    "set_role": ("roles set", "PUT /roles/{name}"),
+    "delete_role": ("roles rm", "DELETE /roles/{name}"),
+    "list_bindings": ("bindings", "GET /bindings"),
+    "bind_role": ("bindings add", "POST /bindings"),
+    "unbind_role": ("bindings rm", "DELETE /bindings"),
+    "set_access_rule": ("rules set", "PUT /rules"),
+    "delete_access_rule": ("rules rm", "DELETE /rules/{rule_id}"),
 }
 
 # Interface-only, so exempt: they run the other interfaces, need a browser on the user's

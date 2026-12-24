@@ -22,8 +22,8 @@ import pytest
 from support.engine import settings
 from support.orch import orch_registry
 from udl.core.operations import Operation, OperationRegistry, Touches
-from udl.db.records import RecordQuery
 from udl.core.service import UDLService
+from udl.db.records import RecordQuery
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch.models import MergePolicy

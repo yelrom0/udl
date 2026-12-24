@@ -90,12 +90,30 @@ _SEGMENT = st.one_of(
     st.sampled_from(["a*", "b*", "ab*", "*"]),
 )
 _KIND = st.sampled_from(["project", "feature", "agent", "host", "account"])
+
+
+def _project(s: str) -> str:
+    return f"project:{s}"
+
+
+def _feature(a: str, b: str) -> str:
+    return f"feature:{a}/{b}"
+
+
+def _task(a: str, b: str, c: str) -> str:
+    return f"feature:{a}/{b}/{c}"
+
+
+def _other(k: str, s: str) -> str:
+    return f"{k}:{s}"
+
+
 _PATTERN = st.one_of(
     st.sampled_from(["*", "workspace", "hub"]),
-    st.builds(lambda s: f"project:{s}", _SEGMENT),
-    st.builds(lambda a, b: f"feature:{a}/{b}", _SEGMENT, _SEGMENT),
-    st.builds(lambda a, b, c: f"feature:{a}/{b}/{c}", _SEGMENT, _SEGMENT, _SEGMENT),
-    st.builds(lambda k, s: f"{k}:{s}", _KIND, _SEGMENT),
+    st.builds(_project, _SEGMENT),
+    st.builds(_feature, _SEGMENT, _SEGMENT),
+    st.builds(_task, _SEGMENT, _SEGMENT, _SEGMENT),
+    st.builds(_other, _KIND, _SEGMENT),
 )
 
 
@@ -159,17 +177,17 @@ def test_no_kind_name_type_allows_a_star_or_a_slash() -> None:
     from udl.plugins.apps.orch.models import GitHubAccount, Key
     from udl.plugins.integrations.base import AccountName
 
-    for kind in (
-        Name,
-        Key,
-        HostName,
-        GitHubAccount,
-        GroupName,
-        RoleName,
-        ScheduleName,
-        AccountName,
-    ):
-        adapter = TypeAdapter(kind)
+    adapters: list[TypeAdapter[str]] = [
+        TypeAdapter(Name),
+        TypeAdapter(Key),
+        TypeAdapter(HostName),
+        TypeAdapter(GitHubAccount),
+        TypeAdapter(GroupName),
+        TypeAdapter(RoleName),
+        TypeAdapter(ScheduleName),
+        TypeAdapter(AccountName),
+    ]
+    for adapter in adapters:
         for bad in ("a*b", "a/b", "*", "a*", "a/", "/a"):
             with pytest.raises(ValidationError):
                 adapter.validate_python(bad)

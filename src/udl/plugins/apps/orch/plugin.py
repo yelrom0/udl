@@ -4075,12 +4075,30 @@ class Orch(AppPlugin[OrchSettings]):
         and newest first within them, actions now/after/later), so one call is what a person
         reads today in human-comms.md. It reads: nothing changes."""
         read = await self._read_filter()
-        project = await self._project_for_read(request.project, read)
         visibility = await _visibility_for(self._permission_service())
         principal = principals.current_principal.get()
         who = request.who
         if who is None:
             who = "all" if principal is None or principal.is_owner or principal.is_agent else "me"
+        if request.project is None:
+            visible = await self._visible_projects(
+                await stored.ProjectRecords(self.records).projects()
+            )
+            if not visible:
+                # (No project they may read and none named: the inbox is empty.)
+                every = await stored.ProjectRecords(self.records).projects()
+                if not every:
+                    raise NotAllowed(
+                        "There is no project to work in",
+                        hint="Add one first: a project is what features, tasks and queues are of.",
+                    )
+                return Inbox(
+                    project=every[0].name,
+                    who=who,
+                    merge=MergeList(),
+                    updated_at=self.clock.now(),
+                )
+        project = await self._project_for_read(request.project, read)
         merge = await self.merge_list(MergeListRequest(project=project), service=service)
         hub = service.hub_db
         from udl.people.grants import needs_permission_check

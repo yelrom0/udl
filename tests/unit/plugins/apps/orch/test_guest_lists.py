@@ -18,7 +18,7 @@ from support.engine import settings
 from support.orch import orch_registry
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
-from udl.errors import DoesNotExist, NotAllowed
+from udl.errors import DoesNotExist
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.policy import Statement

@@ -32,7 +32,6 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, Sec
 # Local Imports
 from udl.automations.events import EventType
 from udl.clock import pause
-from udl.core.operations import account_resource
 from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
 from udl.plugins.integrations.base import (
     AccountHandle,
@@ -50,6 +49,7 @@ from udl.plugins.integrations.base import (
     OperationHints,
     StateStore,
     UISpec,
+    account_resource,
     integration_operation,
     ui_field,
 )

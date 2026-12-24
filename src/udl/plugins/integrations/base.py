@@ -44,6 +44,7 @@ from udl.core.operations import (
     Operation,
     OperationHints,
     UISpec,
+    account_resource,
     ui_field,
     valid_name,
 )
@@ -79,6 +80,7 @@ __all__ = [
     "OperationHints",
     "StateStore",
     "UISpec",
+    "account_resource",
     "integration_operation",
     "ui_field",
 ]

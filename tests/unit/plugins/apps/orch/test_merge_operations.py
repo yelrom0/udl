@@ -208,7 +208,9 @@ def test_the_operations_and_their_hints() -> None:
 
     assert offered["merge_list"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(read_only=True, open_world=True, resource=project_resource)
+    ) == OperationHints(
+        read_only=True, open_world=True, filters_itself=True, resource=project_resource
+    )
     assert offered["merge_list"].request is MergeListRequest
     assert offered["merge_list"].response is MergeList
     # (28.7: not admin — a project's merger may be a reviewer, and the role table cannot know
