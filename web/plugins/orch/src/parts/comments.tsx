@@ -129,7 +129,7 @@ function loadDraft(item: string | undefined): LoadedDraft | null {
  * `notes`, `onAdd` and a source for `@` are all it is given.
  */
 export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps) {
-	const initial = loadDraft(item);
+	const [initial] = useState(() => loadDraft(item));
 	const [kind, setKind] = useState(initial?.kind ?? "progress");
 	const [text, setText] = useState(initial?.text ?? "");
 	const [caret, setCaret] = useState(0);

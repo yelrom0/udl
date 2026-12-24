@@ -252,6 +252,20 @@ describe("<Comments>", () => {
 		expect(text[cut.length]).toBe(" ");
 	});
 
+	it("reads the stored draft once, not on every drawing", () => {
+		localStorage.clear();
+		const getItem = vi.spyOn(Storage.prototype, "getItem");
+		const { rerender } = render(<Comments notes={NOTES} onAdd={async () => {}} item="task:lazy" />);
+		const draftReads = () =>
+			getItem.mock.calls.filter(([key]) => key === "udl-comments-draft:task:lazy").length;
+		const reads = draftReads();
+		expect(reads).toBeGreaterThanOrEqual(1);
+		rerender(<Comments notes={NOTES} onAdd={async () => {}} item="task:lazy" />);
+		rerender(<Comments notes={NOTES} onAdd={async () => {}} item="task:lazy" />);
+		expect(draftReads()).toBe(reads);
+		getItem.mockRestore();
+	});
+
 	it("names each Reply button after its note, says whom it answers and focuses the box", () => {
 		render(<Comments notes={NOTES} onAdd={async () => {}} />);
 		const reply = screen.getByRole("button", { name: "Reply to claude: Reviewed." });
