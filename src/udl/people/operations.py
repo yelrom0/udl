@@ -9,11 +9,11 @@ them in the people area.
 """
 
 # System Imports
-from typing import Final, Self
+from typing import Final
 from uuid import UUID
 
 # Package Imports
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 # Local Imports
 from udl.auth.addresses import locked_address
@@ -259,12 +259,6 @@ class ResetSignInLockRequest(_Frozen):
     @classmethod
     def _address(cls, value: str | None) -> str | None:
         return None if value is None else locked_address(value)
-
-    @model_validator(mode="after")
-    def _exactly_one(self) -> Self:
-        if (self.user is None) == (self.address is None):
-            raise ValueError("Name an account or an address, not both.")
-        return self
 
 
 class SignInLockCleared(_Frozen):

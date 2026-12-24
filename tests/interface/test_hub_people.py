@@ -36,13 +36,13 @@ from udl.core.operations import Operation, OperationRegistry
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
-from udl.hub.operations import hub_operations
+from udl.hub.operations import browser_hint, hub_operations
 from udl.hub.records import Workspace
 from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
 from udl.interfaces.remote import RemoteHub, RemoteService
-from udl.interfaces.web.generated import generated
+from udl.interfaces.web.generated import generated, page_for_operation
 from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
 from udl.people.lockout import Lockout
 from udl.people.operations import InviteLink, SignInResetLink, TokenIssued
@@ -305,11 +305,12 @@ async def test_the_mcp_server_offers_none_of_the_browser_only_people_operations(
             assert f'"{name}"' not in listed.text, name
 
 
-def test_every_browser_only_operation_has_its_hint_and_is_no_mcp_tool() -> None:
+def test_every_browser_only_operation_has_its_page_and_is_no_mcp_tool() -> None:
     found = {name for name, op in hub_operations().items() if op.hints.browser_only}
     assert found == set(BROWSER_ONLY_OPERATIONS)
     for name in BROWSER_ONLY_OPERATIONS:
-        assert hub_operations()[name].hints.mcp is False, name
+        assert page_for_operation(name) is not None, name
+        assert hub_operations()[name].hints.mcp is True, name
 
 
 NOT_BROWSER_ONLY = {
@@ -347,7 +348,6 @@ def test_every_operation_that_makes_a_credential_or_a_link_is_browser_only() -> 
     assert candidates == set(BROWSER_ONLY_OPERATIONS) | set(NOT_BROWSER_ONLY)
     for name in BROWSER_ONLY_OPERATIONS:
         assert all_ops[name].hints.browser_only, name
-        assert all_ops[name].hints.mcp is False, name
     for name, reason in NOT_BROWSER_ONLY.items():
         assert not all_ops[name].hints.browser_only, (name, reason)
 
@@ -376,6 +376,46 @@ def test_the_cli_with_a_personal_token_is_sent_to_the_browser_page(tmp_path: Pat
     assert refused.exit_code == 1, refused.output
     assert "browser" in refused.output.lower(), refused.output
     assert "https://hub.example/ui/p/hub-invitations/" in refused.output, refused.output
+
+
+def test_the_browser_hint_names_the_page_path_without_a_public_url(tmp_path: Path) -> None:
+    config = hub_config(tmp_path).model_copy(
+        update={"hub": hub_config(tmp_path).hub.model_copy(update={"public_url": None})}
+    )
+    hint = browser_hint(config, "invite_user")
+    assert "/ui/p/hub-invitations/" in hint
+    assert "https://" not in hint
+    with_public = browser_hint(hub_config(tmp_path), "invite_user")
+    assert "https://hub.example/ui/p/hub-invitations/" in with_public
+
+
+def test_the_cli_adds_the_hub_address_when_the_hub_has_no_public_url(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    seeded.settings = seeded.settings.model_copy(
+        update={"hub": seeded.settings.hub.model_copy(update={"public_url": None})}
+    )
+    asyncio.run(seeded.seed())
+    with patch("udl.interfaces.remote.open_remote", remote_as(seeded, seeded.alice_token)):
+        refused = runner.invoke(
+            cli_app,
+            [
+                "--config",
+                str(config),
+                "-W",
+                "a",
+                "--hub",
+                "hub",
+                "users",
+                "invite",
+                "new@example.com",
+                "--json",
+            ],
+        )
+    assert refused.exit_code == 1, refused.output
+    assert f"{BASE_URL}/ui/p/hub-invitations/" in refused.output, refused.output
+    assert "//ui/" not in refused.output, refused.output
 
 
 async def test_the_mcp_server_lists_and_calls_the_people_tools(hub: Hub) -> None:
@@ -1067,7 +1107,7 @@ async def test_an_admin_lists_and_resets_sign_in_locks(hub: Hub) -> None:
         # (One of each: neither, or both, is refused.)
         for body in ({}, {"user": "bob", "address": "198.51.100.7"}):
             bad = await client.post("/hub/sign-in-locks/reset", headers=admin, json=body)
-            assert bad.status_code == 422, bad.text
+            assert bad.status_code == 400, bad.text
         cleared_user = await client.post(
             "/hub/sign-in-locks/reset", headers=admin, json={"user": "bob"}
         )

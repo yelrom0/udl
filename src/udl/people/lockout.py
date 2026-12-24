@@ -65,7 +65,7 @@ class Attempt:
         self._keys = keys
         self._known = known
         self._done = False
-        self._generations: dict[Key, int] = {}
+        self._generations: dict[Key, object] = {}
 
     async def __aenter__(self) -> Self:
         self._generations = self._lockout.start(self._user, self._keys, known=self._known)
@@ -76,8 +76,11 @@ class Attempt:
         if self._done:
             return None
         self._done = True
+        until = self._lockout.record_failure(
+            self._user, self._keys, known=self._known, generations=self._generations
+        )
         self._lockout.release(self._keys, self._generations)
-        return self._lockout.record_failure(self._user, self._keys, known=self._known)
+        return until
 
     def succeeded(self) -> None:
         """The check passed: the account's failures are cleared and the place is given back."""
@@ -95,9 +98,11 @@ class Attempt:
     ) -> None:
         if not self._done:
             self._done = True
-            self._lockout.release(self._keys, self._generations)
             if exc_type is not None and issubclass(exc_type, asyncio.CancelledError):
-                self._lockout.record_failure(self._user, self._keys, known=self._known)
+                self._lockout.record_failure(
+                    self._user, self._keys, known=self._known, generations=self._generations
+                )
+            self._lockout.release(self._keys, self._generations)
 
 
 class Lockout:
@@ -110,7 +115,7 @@ class Lockout:
         self._failures: dict[Key, list[datetime]] = {}
         self._locked: dict[Key, datetime] = {}
         self._in_progress: dict[Key, int] = {}
-        self._generation: dict[Key, int] = {}
+        self._generation: dict[Key, object] = {}
         self._names: OrderedDict[str, None] = OrderedDict()
 
     def _keys(self, user: str, client: str) -> tuple[Key, Key]:
@@ -173,7 +178,7 @@ class Lockout:
     def _limit(self, key: Key) -> int:
         return self.account_limit() if key[0] == "user" else self.address_limit()
 
-    def start(self, user: str, keys: tuple[Key, Key], *, known: bool) -> dict[Key, int]:
+    def start(self, user: str, keys: tuple[Key, Key], *, known: bool) -> dict[Key, object]:
         """Check the counts and take the attempt's place, with no await in between. `keys` is
         the user key and the client key from `_keys`; `known` says whether `user` has an account
         (an unknown name enters the capped list, a known one leaves it). Answers each key's
@@ -193,32 +198,50 @@ class Lockout:
                     retry_after=1,
                 )
         self._touch_name(user, known=known)
-        generations = {key: self._generation.get(key, 0) for key in keys}
+        generations: dict[Key, object] = {}
+        for key in keys:
+            generations[key] = self._generation.setdefault(key, object())
         for key in keys:
             self._in_progress[key] = self._in_progress.get(key, 0) + 1
         return generations
 
-    def release(self, keys: tuple[Key, Key], generations: dict[Key, int] | None = None) -> None:
+    def release(self, keys: tuple[Key, Key], generations: dict[Key, object] | None = None) -> None:
         """Give back an attempt's place in both counts. An attempt whose key was reset in the
         meantime no longer holds a place there."""
         for key in keys:
-            if generations is not None and generations.get(key, 0) != self._generation.get(key, 0):
+            if generations is not None and generations.get(key) is not self._generation.get(key):
                 continue
             count = self._in_progress.get(key, 0)
             if count <= 1:
                 self._in_progress.pop(key, None)
+                if generations is not None and self._generation.get(key) is generations.get(key):
+                    self._generation.pop(key, None)
             else:
                 self._in_progress[key] = count - 1
 
-    def record_failure(self, user: str, keys: tuple[Key, Key], *, known: bool) -> datetime | None:
+    def record_failure(
+        self,
+        user: str,
+        keys: tuple[Key, Key],
+        *,
+        known: bool,
+        generations: dict[Key, object] | None = None,
+    ) -> datetime | None:
         """Count a failure for both keys and return the lock's end when one starts."""
         now = self._clock.now()
         self._prune(now)
         if self._active_lock(keys, now) is not None:
             return None
+        valid = [
+            key
+            for key in keys
+            if generations is None or generations.get(key) is self._generation.get(key)
+        ]
+        if not valid:
+            return None
         self._touch_name(user, known=known)
         until: datetime | None = None
-        for key in keys:
+        for key in valid:
             recent = [*self._recent(key, now), now]
             self._failures[key] = recent
             if len(recent) >= self._limit(key):
@@ -251,7 +274,7 @@ class Lockout:
         self._failures.pop(key, None)
         self._locked.pop(key, None)
         self._in_progress.pop(key, None)
-        self._generation[key] = self._generation.get(key, 0) + 1
+        self._generation.pop(key, None)
 
     def reset_user(self, user: str) -> None:
         """Clear an account's failures, lock and attempts in progress."""

@@ -64,6 +64,7 @@ export function SignInLocksView({ run }: OperationViewProps) {
 			const value = await run({});
 			setAccounts(accountsOf(value));
 			setAddresses(addressesOf(value));
+			setProblem(null);
 		} catch (error) {
 			setProblem(saidBy(error));
 		}

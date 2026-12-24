@@ -345,6 +345,10 @@ async def test_a_person_lists_and_revokes_their_oauth_grants(tmp_path: Path) -> 
         assert (await client.get("/hub/oauth/grants", headers=bob_headers)).json()["grants"] == []
         refused = await client.delete(f"/hub/oauth/grants/{grant.id}", headers=bob_headers)
         assert refused.status_code == 404, refused.text
+        key_refused = await client.delete(
+            f"/hub/oauth/grants/{grant.id}", headers={"X-API-Key": KEY}
+        )
+        assert key_refused.status_code == 404, key_refused.text
         revoked = await client.delete(f"/hub/oauth/grants/{grant.id}", headers=alice_headers)
         assert revoked.status_code == 200, revoked.text
         assert revoked.json()["revoked"] is True

@@ -591,9 +591,17 @@ async def _oauth_grant(hub: DBManager, app: FastAPI, user: User) -> tuple[str, s
 
 
 async def _end_oauth_grant(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
     ops = HubOperations(app.state.workspace_services)
     granted = app.state.oauth_test
-    await ops.revoke_oauth_grant(RevokeOAuthGrantRequest(grant_id=granted.grant.id))
+    token = current_principal.set(
+        Principal(kind=PrincipalKind.USER, name=user.handle, user_id=user.id)
+    )
+    try:
+        await ops.revoke_oauth_grant(RevokeOAuthGrantRequest(grant_id=granted.grant.id))
+    finally:
+        current_principal.reset(token)
 
 
 async def _end_oauth_revoke(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
