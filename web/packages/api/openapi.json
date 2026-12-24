@@ -9021,9 +9021,15 @@
         "description": "A model this person can use here, as `@` offers it (66.1).",
         "properties": {
           "costs_money": {
-            "default": false,
-            "title": "Costs Money",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Costs Money"
           },
           "host": {
             "anyOf": [

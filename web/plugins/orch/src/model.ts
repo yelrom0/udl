@@ -209,7 +209,7 @@ export interface Mentionable {
 	readonly provider?: string | null;
 	readonly host?: string | null;
 	readonly model: string;
-	readonly costs_money: boolean;
+	readonly costs_money: boolean | null;
 }
 
 export interface Note {

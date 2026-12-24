@@ -8866,11 +8866,8 @@ export interface components {
          * @description A model this person can use here, as `@` offers it (66.1).
          */
         Mentionable: {
-            /**
-             * Costs Money
-             * @default false
-             */
-            costs_money: boolean;
+            /** Costs Money */
+            costs_money?: boolean | null;
             /** Host */
             host?: string | null;
             /** @default model */

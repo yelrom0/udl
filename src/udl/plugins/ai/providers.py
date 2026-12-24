@@ -168,6 +168,20 @@ class AIProviders:
         self._service.require_local_for(provider, options)
         return self._make(provider, options)
 
+    async def local_for(self, name: str) -> bool | None:
+        """Whether the provider called `name` starts a program on this machine (True), runs
+        elsewhere (False), or udl cannot tell (None)."""
+        try:
+            found = await self._connections(name)
+            connection = found[0]
+            provider = self._plugin(connection.plugin)
+            options = await load_secrets(
+                provider.options_of(connection.options), self._service.secrets
+            )
+        except UDLError, PluginError, ValidationError, SecretStoreError:
+            return None
+        return provider.local_for(options)
+
     async def _health(self, connection: AIProviderConnection) -> ProviderHealth | None:
         """Whether `connection` answers, or None when udl cannot even make it (its plugin is
         gone, or its options are not its plugin's: the list says so, and never fails)."""

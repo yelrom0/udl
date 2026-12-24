@@ -70,6 +70,7 @@ from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch import suggest as suggested
 from udl.plugins.apps.orch import workspace as space
+from udl.plugins.apps.orch.fallback import is_free
 from udl.plugins.apps.orch.agents import (
     Agent,
     AgentInfo,
@@ -1331,7 +1332,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_mentionable",
                 title="Models you can ask with @",
-                hints=OperationHints(read_only=True, open_world=True, local=True),
+                hints=OperationHints(read_only=True, open_world=True),
                 cli=CLISpec(path=("orch", "mentionable")),
             ),
             cls.operation(
@@ -2934,6 +2935,7 @@ class Orch(AppPlugin[OrchSettings]):
         project = await self._project(request.project)
         owners = await self._owner_ids(project, request.owner_kind, request.owner)
         notes = stored.NoteRecords(self.records)
+        reply_to = request.reply_to
         if request.reply_to is not None:
             reply = await notes.get(request.reply_to)
             if (
@@ -2945,6 +2947,15 @@ class Orch(AppPlugin[OrchSettings]):
                     "A reply must be to a note on the same item",
                     hint="Name a note of this task, feature, question or action as `reply_to`.",
                 )
+            current = reply
+            seen: set[UUID] = {current.id}
+            while current.reply_to is not None and current.reply_to not in seen:
+                parent = await notes.get(current.reply_to)
+                if parent is None:
+                    break
+                seen.add(parent.id)
+                current = parent
+            reply_to = current.id
         chosen: list[Mention] = []
         if request.mentions:
             offered = await self.list_mentionable(
@@ -2982,7 +2993,7 @@ class Orch(AppPlugin[OrchSettings]):
                 note_kind=request.note_kind,
                 text=request.text,
                 author=who,
-                reply_to=request.reply_to,
+                reply_to=reply_to,
                 mentions=chosen,
                 asked_by=who if chosen else "",
             )
@@ -2996,33 +3007,45 @@ class Orch(AppPlugin[OrchSettings]):
         each with a short name, where it runs and whether it costs money per use. A name that
         two hosts or providers share is told apart by the host (or provider) in it."""
         await self._project(request.project)
-        runners = await self.list_runners(ListRunnersRequest())
         found: list[Mentionable] = []
-        for status in runners.items:
-            if status.health.problems:
-                continue
-            for model in status.models:
-                found.append(
-                    Mentionable(
-                        name=model.name,
-                        runner=status.runner,
-                        host=status.host,
-                        model=model.id,
-                        costs_money=False,
-                    )
-                )
-        detail = await service.call("list_ai_models", {})
+        if service.allows_local():
+            try:
+                runners = await self.list_runners(ListRunnersRequest())
+            except UDLError, PluginError, ValidationError, SecretStoreError:
+                runners = None
+            if runners is not None:
+                for status in runners.items:
+                    if status.health.problems:
+                        continue
+                    for model in status.models:
+                        found.append(
+                            Mentionable(
+                                name=model.name,
+                                runner=status.runner,
+                                host=status.host,
+                                model=model.id,
+                                costs_money=not is_free(model.id),
+                            )
+                        )
         from udl.plugins.ai.models import AIModelList
 
-        models = AIModelList.model_validate(detail.model_dump())
+        try:
+            detail = await service.call("list_ai_models", {})
+            models = AIModelList.model_validate(detail.model_dump())
+        except UDLError, PluginError, ValidationError, SecretStoreError:
+            models = AIModelList()
+        known: dict[str, bool | None] = {}
         for model in models.models:
+            if model.provider not in known:
+                known[model.provider] = await service.ai.local_for(model.provider)
+            local = known[model.provider]
             found.append(
                 Mentionable(
                     name=model.name,
                     provider=model.provider,
                     host=model.provider,
                     model=model.name,
-                    costs_money=True,
+                    costs_money=None if local is None else not local,
                 )
             )
         counts: dict[str, int] = {}

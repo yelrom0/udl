@@ -2,7 +2,7 @@ import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { completed, completing, matching } from "../chat/keys";
 import { useKeys } from "../hooks";
-import { asArray, asFlag, asObject, asText, messageOf } from "../json";
+import { asArray, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import type { Mentionable, Note } from "../model";
 import { Section } from "../sections";
@@ -49,7 +49,7 @@ export function mentionablesOf(value: JsonValue): readonly Mentionable[] {
 			provider: provider === "" ? null : provider,
 			host: host === "" ? null : host,
 			model: asText(one.model),
-			costs_money: asFlag(one.costs_money),
+			costs_money: typeof one.costs_money === "boolean" ? one.costs_money : null,
 		};
 	});
 }
@@ -74,12 +74,43 @@ function draftKey(item: string | undefined): string {
 	return `udl-comments-draft:${item ?? "page"}`;
 }
 
-function loadDraft(item: string | undefined): { text: string; kind: string } | null {
+function mentionFromName(name: string): Mentionable {
+	return {
+		name,
+		kind: "model",
+		runner: null,
+		provider: null,
+		host: null,
+		model: name,
+		costs_money: null,
+	};
+}
+
+interface LoadedDraft {
+	readonly text: string;
+	readonly kind: string;
+	readonly replyTo: string | null;
+	readonly mentions: readonly Mentionable[];
+}
+
+function loadDraft(item: string | undefined): LoadedDraft | null {
 	if (typeof localStorage === "undefined") return null;
 	const raw = localStorage.getItem(draftKey(item));
 	if (raw === null) return null;
 	try {
-		return JSON.parse(raw) as { text: string; kind: string };
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== "object" || parsed === null) return null;
+		const record = parsed as Record<string, unknown>;
+		const text = typeof record.text === "string" ? record.text : "";
+		const kind =
+			typeof record.kind === "string" && KINDS.includes(record.kind) ? record.kind : "progress";
+		const replyTo = typeof record.reply_to === "string" ? record.reply_to : null;
+		const mentions = Array.isArray(record.mentions)
+			? record.mentions
+					.filter((one): one is string => typeof one === "string")
+					.map(mentionFromName)
+			: [];
+		return { text, kind, replyTo, mentions };
 	} catch {
 		return null;
 	}
@@ -93,11 +124,13 @@ function loadDraft(item: string | undefined): { text: string; kind: string } | n
  * `notes`, `onAdd` and a source for `@` are all it is given.
  */
 export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps) {
-	const [kind, setKind] = useState(() => loadDraft(item)?.kind ?? "progress");
-	const [text, setText] = useState(() => loadDraft(item)?.text ?? "");
+	const initial = loadDraft(item);
+	const [kind, setKind] = useState(initial?.kind ?? "progress");
+	const [text, setText] = useState(initial?.text ?? "");
 	const [caret, setCaret] = useState(0);
-	const [replyTo, setReplyTo] = useState<string | null>(null);
-	const [mentions, setMentions] = useState<readonly Mentionable[]>([]);
+	const [replyTo, setReplyTo] = useState<string | null>(initial?.replyTo ?? null);
+	const [mentions, setMentions] = useState<readonly Mentionable[]>(initial?.mentions ?? []);
+	const [loadedItem, setLoadedItem] = useState(item);
 	const [removed, setRemoved] = useState<Mentionable | null>(null);
 	const [offered, setOffered] = useState<MentionSource | null>(null);
 	const [picking, setPicking] = useState(false);
@@ -112,12 +145,57 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 	};
 
 	useEffect(() => {
-		if (typeof localStorage !== "undefined") {
-			localStorage.setItem(draftKey(item), JSON.stringify({ text, kind }));
-		}
-	}, [item, text, kind]);
+		if (loadedItem === item) return;
+		const draft = loadDraft(item);
+		setKind(draft?.kind ?? "progress");
+		setText(draft?.text ?? "");
+		setReplyTo(draft?.replyTo ?? null);
+		setMentions(draft?.mentions ?? []);
+		setRemoved(null);
+		setError(null);
+		setLoadedItem(item);
+	}, [item, loadedItem]);
 
-	const top = useMemo(() => notes.filter((one) => !one.reply_to), [notes]);
+	useEffect(() => {
+		if (loadedItem !== item || typeof localStorage === "undefined") return;
+		const key = draftKey(item);
+		if (text.trim() === "") {
+			localStorage.removeItem(key);
+			return;
+		}
+		localStorage.setItem(
+			key,
+			JSON.stringify({
+				text,
+				kind,
+				reply_to: replyTo,
+				mentions: mentions.map((one) => one.name),
+			}),
+		);
+	}, [loadedItem, item, text, kind, replyTo, mentions]);
+
+	const rootOf = useCallback(
+		(note: Note): Note => {
+			let current = note;
+			const seen = new Set<string>();
+			while (current.reply_to != null && !seen.has(current.reply_to)) {
+				seen.add(current.reply_to);
+				const parent = notes.find((one) => one.id === current.reply_to);
+				if (parent === undefined) break;
+				current = parent;
+			}
+			return current;
+		},
+		[notes],
+	);
+	const top = useMemo(
+		() => notes.filter((one) => one.reply_to == null || rootOf(one) === one),
+		[notes, rootOf],
+	);
+	const replyingTo = useMemo(
+		() => notes.find((one) => one.id === replyTo) ?? null,
+		[notes, replyTo],
+	);
 	const found = completing(text, caret);
 	const asking = picking && found !== null && found.kind === "@" ? found : null;
 
@@ -219,8 +297,12 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 			)}
 			{onAdd !== undefined && note.id != null && (
 				<button
+					aria-label={`Reply to ${note.author}: ${note.text}`}
 					className="btn btn-ghost btn-xs"
-					onClick={() => setReplyTo(note.id ?? null)}
+					onClick={() => {
+						setReplyTo(note.id ?? null);
+						box.current?.focus();
+					}}
 					type="button"
 				>
 					Reply
@@ -244,7 +326,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 					{top.map((note) =>
 						draw(
 							note,
-							notes.filter((one) => one.reply_to === note.id),
+							notes.filter((one) => one.id !== note.id && rootOf(one) === note),
 						),
 					)}
 				</ol>
@@ -253,7 +335,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 				<div className="flex flex-col gap-2">
 					{replyTo !== null && (
 						<p className="text-xs opacity-70">
-							Replying to a note.{" "}
+							Replying to {replyingTo?.author ?? "a note"}.{" "}
 							<button className="link" onClick={() => setReplyTo(null)} type="button">
 								Cancel reply
 							</button>
@@ -342,8 +424,14 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 											>
 												{one.name}{" "}
 												<span className="opacity-60">{one.host ?? one.provider ?? one.runner}</span>
-												{one.costs_money && (
+												{one.costs_money === true && (
 													<span className="badge badge-warning badge-xs">paid</span>
+												)}
+												{one.costs_money === false && (
+													<span className="badge badge-success badge-xs">free</span>
+												)}
+												{one.costs_money === null && (
+													<span className="badge badge-ghost badge-xs">cost unknown</span>
 												)}
 											</button>
 										))}

@@ -25,6 +25,7 @@ from udl.plugins.apps.orch.models import (
     AddNoteRequest,
     AQuestion,
     FeatureInfo,
+    MentionableList,
     NoteInfo,
     Question,
     TaskInfo,
@@ -157,6 +158,32 @@ async def test_a_reply_is_to_a_note_of_the_same_task(service: UDLService) -> Non
     ]
 
 
+async def test_a_reply_to_a_reply_is_kept_on_the_thread_s_top_note(service: UDLService) -> None:
+    first = await a_note(service, owner_kind="task", owner="26.1", text="First.")
+    reply = await a_note(
+        service,
+        owner_kind="task",
+        owner="26.1",
+        text="A reply.",
+        reply_to=str(first.id),
+    )
+    second = await a_note(
+        service,
+        owner_kind="task",
+        owner="26.1",
+        text="A reply to the reply.",
+        reply_to=str(reply.id),
+    )
+    assert second.reply_to == first.id
+    read = await service.call("orch_get_task", {"key": "26.1"})
+    assert isinstance(read, TaskInfo)
+    assert [(note.text, note.reply_to) for note in read.notes] == [
+        ("First.", None),
+        ("A reply.", first.id),
+        ("A reply to the reply.", first.id),
+    ]
+
+
 async def test_a_reply_to_a_note_of_another_task_is_refused(service: UDLService) -> None:
     first = await a_note(service, owner_kind="task", owner="26.1", text="First.")
     with pytest.raises(NotAllowed, match="same item"):
@@ -213,7 +240,7 @@ async def test_a_picked_model_is_held_as_the_mention(
         )
 
     monkeypatch.setattr(Orch, "list_runners", offered)
-    listed = await service.call("orch_list_mentionable", {})
+    listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
     assert [one.name for one in listed.models] == ["sonnet"]
     made = await a_note(
         service,
@@ -226,6 +253,106 @@ async def test_a_picked_model_is_held_as_the_mention(
     assert made.mentions[0].model == "claude-sonnet"
     assert made.mentions[0].runner == "claude-code"
     assert made.asked_by == "user:owner"
+
+
+def test_list_mentionable_is_not_a_local_operation() -> None:
+    offered = {op.name: op for op in Orch.operations()}
+
+    assert offered["list_mentionable"].hints.local is False
+
+
+async def test_list_mentionable_offers_no_runners_without_local_work(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refuse(self: Orch, request: Any) -> Any:
+        raise AssertionError("runners should not be asked without local work")
+
+    def no_local(_self: UDLService) -> bool:
+        return False
+
+    monkeypatch.setattr(Orch, "list_runners", refuse)
+    monkeypatch.setattr(UDLService, "allows_local", no_local)
+    listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
+    assert listed.models == []
+
+
+async def test_a_runner_s_models_say_whether_they_are_free(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.runners.base import RunnerHealth, RunnerModel
+    from udl.plugins.runners.manage import RunnerStatus, RunnerStatusList
+
+    async def offered(self: Orch, request: Any) -> RunnerStatusList:
+        return RunnerStatusList(
+            items=[
+                RunnerStatus(
+                    host="local",
+                    runner="claude-code",
+                    health=RunnerHealth(installed=True, signed_in=True),
+                    models=[
+                        RunnerModel(id="deepseek:free", name="deepseek-free"),
+                        RunnerModel(id="claude-sonnet", name="sonnet"),
+                    ],
+                )
+            ]
+        )
+
+    monkeypatch.setattr(Orch, "list_runners", offered)
+    listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
+    assert [(one.name, one.costs_money) for one in listed.models] == [
+        ("deepseek-free", False),
+        ("sonnet", True),
+    ]
+
+
+async def test_a_provider_s_models_say_whether_they_run_here(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.ai.models import AIModel, AIModelList
+    from udl.plugins.ai.providers import AIProviders
+
+    async def models(self: AIProviders, request: Any) -> AIModelList:
+        return AIModelList(
+            models=[
+                AIModel(provider="local", name="llama"),
+                AIModel(provider="cloud", name="gpt"),
+                AIModel(provider="unknown", name="mystery"),
+            ]
+        )
+
+    async def local_for(self: AIProviders, name: str) -> bool | None:
+        return {"local": True, "cloud": False, "unknown": None}[name]
+
+    monkeypatch.setattr(AIProviders, "models", models)
+    monkeypatch.setattr(AIProviders, "local_for", local_for)
+    listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
+    assert [(one.name, one.costs_money) for one in listed.models] == [
+        ("llama", False),
+        ("gpt", True),
+        ("mystery", None),
+    ]
+
+
+async def test_a_runner_that_cannot_be_asked_leaves_the_provider_models(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.ai.models import AIModel, AIModelList
+    from udl.plugins.ai.providers import AIProviders
+
+    async def broken(self: Orch, request: Any) -> Any:
+        raise NotAllowed("no runners")
+
+    async def models(self: AIProviders, request: Any) -> AIModelList:
+        return AIModelList(models=[AIModel(provider="cloud", name="gpt")])
+
+    async def local_for(self: AIProviders, name: str) -> bool | None:
+        return False
+
+    monkeypatch.setattr(Orch, "list_runners", broken)
+    monkeypatch.setattr(AIProviders, "models", models)
+    monkeypatch.setattr(AIProviders, "local_for", local_for)
+    listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
+    assert [one.name for one in listed.models] == ["gpt"]
 
 
 async def test_a_note_hangs_on_a_question_and_is_read_back(service: UDLService) -> None:

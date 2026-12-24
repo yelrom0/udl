@@ -314,8 +314,8 @@ class Mentionable(BaseModel):
     """Where it runs (a host, or the provider's service)."""
     model: str
     """The model's name."""
-    costs_money: bool = False
-    """Whether using it costs money per use."""
+    costs_money: bool | None = None
+    """Whether using it costs money per use; None when udl cannot tell."""
 
 
 class ListMentionableRequest(BaseModel):
