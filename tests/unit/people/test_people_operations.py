@@ -1706,12 +1706,8 @@ async def test_the_unseen_count_goes_when_the_notices_are_seen(hub: Hub) -> None
     ).marked == 0
 
 
-async def test_notices_are_kept_for_a_year_and_deleted_with_the_account(hub: Hub) -> None:
-    from udl.people.notices import (
-        forget_access_notices,
-        list_access_notices,
-        record_access_notice,
-    )
+async def test_notices_are_kept_for_a_year(hub: Hub) -> None:
+    from udl.people.notices import list_access_notices, record_access_notice
 
     bob = await add_user(hub, "bob")
     await record_access_notice(
@@ -1724,18 +1720,6 @@ async def test_notices_are_kept_for_a_year_and_deleted_with_the_account(hub: Hub
     )
     later = hub.clock.now() + timedelta(days=366)
     assert await list_access_notices(hub.db, bob.id, now=later) == []
-    assert await forget_access_notices(hub.db, bob.id) == 0
-
-    await record_access_notice(
-        hub.db,
-        user="bob",
-        user_id=bob.id,
-        what=AccessNoticeKind.ROLE_CHANGED,
-        workspace="a",
-        by=OWNER,
-    )
-    assert await forget_access_notices(hub.db, bob.id) == 1
-    assert await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id})) == []
 
 
 async def test_a_notice_is_in_the_same_write_as_the_change(

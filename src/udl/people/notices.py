@@ -24,7 +24,6 @@ ACCESS_NOTICE_KEEP = timedelta(days=365)
 __all__ = [
     "ACCESS_NOTICE_KEEP",
     "actor_label",
-    "forget_access_notices",
     "list_access_notices",
     "make_access_notice",
     "mark_access_notices_seen",
@@ -118,11 +117,3 @@ async def mark_access_notices_seen(
     await hub.upsert_records(marked)
     return len(marked)
 
-
-async def forget_access_notices(hub: DBManager, user_id: UUID) -> int:
-    """Delete every notice for an account that is gone; returns how many were deleted."""
-    deleted = 0
-    for notice in await hub.list_records(AccessNotice, RecordQuery(where={"user_id": user_id})):
-        if await hub.delete_record(AccessNotice, notice.id):
-            deleted += 1
-    return deleted
