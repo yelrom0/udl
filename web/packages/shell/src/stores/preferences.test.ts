@@ -45,6 +45,58 @@ describe("the preferences store", () => {
 		expect(preferences.getState().loaded).toBe(true);
 	});
 
+	it("keeps what was set and removed while the first read is still waiting", async () => {
+		let finishLoad: (response: Response) => void = () => {};
+		const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method === "PUT") {
+				return Promise.resolve(answer(204));
+			}
+			if (init?.method === "DELETE") {
+				return Promise.resolve(answer(204));
+			}
+			return new Promise<Response>((resolve) => {
+				finishLoad = resolve;
+			});
+		});
+		vi.stubGlobal("fetch", fetch);
+
+		const loading = preferences.getState().load();
+		const setting = preferences.getState().set("a", { new: true });
+		const forgetting = preferences.getState().forget("b");
+		finishLoad(answer(200, { a: { old: true }, b: { old: true }, c: { keep: true } }));
+		await Promise.all([loading, setting, forgetting]);
+
+		expect(preferences.getState().values).toEqual({ a: { new: true }, c: { keep: true } });
+		expect(preferences.getState().loaded).toBe(true);
+	});
+
+	it("goes back to the server's value when a write during the first read fails", async () => {
+		let finishLoad: (response: Response) => void = () => {};
+		let finishWrite: (response: Response) => void = () => {};
+		const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method === "PUT") {
+				return new Promise<Response>((resolve) => {
+					finishWrite = resolve;
+				});
+			}
+			return new Promise<Response>((resolve) => {
+				finishLoad = resolve;
+			});
+		});
+		vi.stubGlobal("fetch", fetch);
+
+		const loading = preferences.getState().load();
+		const saving = preferences.getState().set("board", { view: "list" });
+		finishLoad(answer(200, { board: { view: "columns" } }));
+		await loading;
+		expect(preferences.getState().values.board).toEqual({ view: "list" });
+
+		finishWrite(answer(500, { message: "no" }));
+		await expect(saving).resolves.toBe(false);
+
+		expect(preferences.getState().values.board).toEqual({ view: "columns" });
+	});
+
 	it("shows a write at once, then goes back and says so when it fails", async () => {
 		let finish: (response: Response) => void = () => {};
 		const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
