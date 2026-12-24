@@ -11,10 +11,8 @@ fixture site
 # System Imports
 import os
 import signal
-import socket
 import subprocess
 import sys
-import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,19 +23,14 @@ import pytest
 from mcp import Client, StdioServerParameters
 
 # Local Imports
+from support.e2e import wait_until
 from support.fixture_site import FixtureSite, Page
+from support.ports import free_port
 from udl.config import Settings
 from udl.core.models import ConfigInfo, DownloadBatch, ProbeReport
 from udl.core.operations import Operation
 from udl.db.models import JobStatus
 from udl.interfaces.api.app import create_app
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-        return port
 
 
 def write_config(tmp_path: Path, port: int) -> Path:
@@ -70,16 +63,12 @@ def served(tmp_path: Path) -> Iterator[Served]:
             stderr=subprocess.STDOUT,
         )
     url = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 30
-    while True:
-        try:
-            httpx.get(f"{url}/openapi.json", timeout=1).raise_for_status()
-            break
-        except httpx.HTTPError:
-            if process.poll() is not None or time.monotonic() > deadline:
-                process.kill()
-                pytest.fail(f"udl serve did not start:\n{log.read_text()}")
-            time.sleep(0.1)
+    try:
+        wait_until(f"{url}/openapi.json", process)
+    except RuntimeError, TimeoutError:
+        process.kill()
+        process.wait()
+        pytest.fail(f"udl serve did not start:\n{log.read_text()}")
     yield Served(url, process, log)
     process.send_signal(signal.SIGINT)
     try:

@@ -10,7 +10,6 @@ wrong
 """
 
 # System Imports
-import socket
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +20,7 @@ from pytest_httpserver import HTTPServer
 # Local Imports
 from support.browser import needs_chromium
 from support.fixture_site import FixtureSite, Page
+from support.ports import free_port
 from udl.chains.models import StepTrace, TagChain
 from udl.errors import ConfigError, ErrorCode
 from udl.plugins.downloaders.base import DownloadContext, ProbeContext, ProbeResult
@@ -129,9 +129,7 @@ async def test_a_chain_s_headers_go_with_the_page_s_requests(httpserver: HTTPSer
 
 
 async def test_a_page_that_cannot_be_reached_is_a_network_error() -> None:
-    with socket.socket() as closed:
-        closed.bind(("127.0.0.1", 0))
-        port = closed.getsockname()[1]
+    port = free_port()
 
     result = await probe("video@src", f"http://127.0.0.1:{port}/watch")
 
