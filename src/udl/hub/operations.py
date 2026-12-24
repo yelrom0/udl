@@ -781,6 +781,8 @@ class HubOperations:
     async def reset_sign_in_lock(self, request: ResetSignInLockRequest) -> SignInLockCleared:
         lockout = self._sign_in_lockout()
         who = current_principal.get() or OWNER
+        if (request.user is None) == (request.address is None):
+            raise ConfigError("Name an account or an address, not both")
         if request.user is not None:
             lockout.reset_user(request.user)
             log.info("%s cleared the sign-in lock for account %s", who.name, request.user)
