@@ -58,7 +58,13 @@ export const Route = createRootRoute({
 				}
 			}
 		}
-		if (state === "signed-out" && path !== "/login" && path !== "/pair" && path !== "/invite") {
+		if (
+			state === "signed-out" &&
+			path !== "/login" &&
+			path !== "/pair" &&
+			path !== "/invite" &&
+			path !== "/reset"
+		) {
 			if (path === "/authorize" || path === "/device") {
 				const next = `/ui${location.pathname}${location.searchStr}`;
 				throw redirect({ to: "/login", search: { next } });
@@ -99,7 +105,13 @@ function Layout() {
 	}, [theme]);
 
 	useEffect(() => {
-		if (state === "signed-out" && path !== "/pair" && path !== "/login" && path !== "/invite") {
+		if (
+			state === "signed-out" &&
+			path !== "/pair" &&
+			path !== "/login" &&
+			path !== "/invite" &&
+			path !== "/reset"
+		) {
 			if (path === "/authorize" || path === "/device") {
 				const next = `${window.location.pathname}${window.location.search}`;
 				void navigate({ to: "/login", search: { next } });

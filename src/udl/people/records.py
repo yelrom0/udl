@@ -34,6 +34,9 @@ type UserHandle = Annotated[str, StringConstraints(pattern=USER_HANDLE_PATTERN)]
 INVITE_LIFETIME = timedelta(days=7)
 """How long an invitation works."""
 
+RESET_LIFETIME = timedelta(hours=24)
+"""How long a sign-in reset link works."""
+
 OAUTH_ACCESS_PREFIX: Final = "udl_oat_"
 """What every OAuth access token starts with."""
 
@@ -183,6 +186,33 @@ class Invite(Record):
             role=Role.MEMBER,
             email="bob@example.com",
             token_hash=hashlib.sha256(b"example-invite-token").hexdigest(),
+            created_by="admin",
+        )
+
+
+class SignInReset(Record):
+    """A link that lets a person replace their sign-in methods and sign in (32.16): it lasts
+    24 hours, is stored only as a hash, and is refused once used or when its sender loses
+    hub.admin."""
+
+    kind = "sign_in_reset"
+    indexed = ("user", "user_id", "token_hash", "expires_at", "created_by", "used")
+    unique = (("token_hash",),)
+    scope = RecordScope.HUB
+
+    user: UserHandle
+    user_id: UUID
+    token_hash: TokenHash
+    expires_at: AwareDatetime = Field(default_factory=lambda: utcnow() + RESET_LIFETIME)
+    created_by: UserHandle
+    used: bool = False
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            user="alice",
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            token_hash=hashlib.sha256(b"example-reset-token").hexdigest(),
             created_by="admin",
         )
 

@@ -18,6 +18,7 @@ import { Route as InviteRouteImport } from './routes/invite'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as PairRouteImport } from './routes/pair'
 import { Route as PluginsRouteImport } from './routes/plugins'
+import { Route as ResetRouteImport } from './routes/reset'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as AccountsIndexRouteImport } from './routes/accounts/index'
 import { Route as ActionsIndexRouteImport } from './routes/actions/index'
@@ -75,6 +76,11 @@ const PairRoute = PairRouteImport.update({
 const PluginsRoute = PluginsRouteImport.update({
   id: '/plugins',
   path: '/plugins',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ResetRoute = ResetRouteImport.update({
+  id: '/reset',
+  path: '/reset',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -153,6 +159,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/pair': typeof PairRoute
   '/plugins': typeof PluginsRoute
+  '/reset': typeof ResetRoute
   '/settings': typeof SettingsRoute
   '/accounts/': typeof AccountsIndexRoute
   '/actions/': typeof ActionsIndexRoute
@@ -177,6 +184,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/pair': typeof PairRoute
   '/plugins': typeof PluginsRoute
+  '/reset': typeof ResetRoute
   '/settings': typeof SettingsRoute
   '/accounts': typeof AccountsIndexRoute
   '/actions': typeof ActionsIndexRoute
@@ -202,6 +210,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/pair': typeof PairRoute
   '/plugins': typeof PluginsRoute
+  '/reset': typeof ResetRoute
   '/settings': typeof SettingsRoute
   '/accounts/': typeof AccountsIndexRoute
   '/actions/': typeof ActionsIndexRoute
@@ -228,6 +237,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/pair'
     | '/plugins'
+    | '/reset'
     | '/settings'
     | '/accounts/'
     | '/actions/'
@@ -252,6 +262,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/pair'
     | '/plugins'
+    | '/reset'
     | '/settings'
     | '/accounts'
     | '/actions'
@@ -276,6 +287,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/pair'
     | '/plugins'
+    | '/reset'
     | '/settings'
     | '/accounts/'
     | '/actions/'
@@ -301,6 +313,7 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   PairRoute: typeof PairRoute
   PluginsRoute: typeof PluginsRoute
+  ResetRoute: typeof ResetRoute
   SettingsRoute: typeof SettingsRoute
   AccountsIndexRoute: typeof AccountsIndexRoute
   ActionsIndexRoute: typeof ActionsIndexRoute
@@ -379,6 +392,13 @@ declare module '@tanstack/react-router' {
       path: '/plugins'
       fullPath: '/plugins'
       preLoaderRoute: typeof PluginsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reset': {
+      id: '/reset'
+      path: '/reset'
+      fullPath: '/reset'
+      preLoaderRoute: typeof ResetRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -485,6 +505,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   PairRoute: PairRoute,
   PluginsRoute: PluginsRoute,
+  ResetRoute: ResetRoute,
   SettingsRoute: SettingsRoute,
   AccountsIndexRoute: AccountsIndexRoute,
   ActionsIndexRoute: ActionsIndexRoute,

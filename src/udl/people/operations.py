@@ -197,6 +197,24 @@ class InviteRevoked(_Frozen):
     revoked: bool = Field(description="True when the invitation existed and was revoked.")
 
 
+class ResetSignInRequest(_Frozen):
+    """Give a person a new way in."""
+
+    user: UserHandle = Field(
+        description="The user's handle.",
+        json_schema_extra=ui_field(label="User", placeholder="alice"),
+    )
+
+
+class SignInResetLink(_Frozen):
+    """A new way in, and the link that opens it."""
+
+    id: UUID = Field(description="The reset's id.")
+    user: UserHandle = Field(description="The user whose sign-in will be reset.")
+    link: str = Field(description="The link to send them: its secret is in the fragment.")
+    expires_at: AwareDatetime = Field(description="When the link stops working.")
+
+
 class SetMembershipRequest(_Frozen):
     """Give a user a role in a workspace."""
 

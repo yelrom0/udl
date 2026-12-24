@@ -621,6 +621,43 @@ async def test_no_password_code_or_token_is_logged_or_stored(
                 "/auth/invite/passkey/verify",
                 {"token": too_long_token, "credential": {}, "name": "Passkey"},
             ),
+            # sign-in resets
+            ("/auth/reset/lookup", {}),
+            ("/auth/reset/lookup", {"token": ""}),
+            ("/auth/reset/lookup", {"token": too_long_token}),
+            ("/auth/reset/password/options", {}),
+            ("/auth/reset/password/options", {"token": too_long_token}),
+            (
+                "/auth/reset/password/accept",
+                {"token": "x", "password": "short", "code": invalid_code},
+            ),
+            (
+                "/auth/reset/password/accept",
+                {"token": "x", "password": too_long_password, "code": invalid_code},
+            ),
+            (
+                "/auth/reset/password/accept",
+                {"token": "x", "password": invalid_password, "code": too_long_code},
+            ),
+            (
+                "/auth/reset/password/accept",
+                {
+                    "token": too_long_token,
+                    "password": invalid_password,
+                    "code": invalid_code,
+                },
+            ),
+            ("/auth/reset/passkey/options", {}),
+            ("/auth/reset/passkey/options", {"token": too_long_token}),
+            ("/auth/reset/passkey/verify", {"token": "x", "name": "Passkey"}),
+            (
+                "/auth/reset/passkey/verify",
+                {"token": "x", "credential": {}, "name": too_long_name},
+            ),
+            (
+                "/auth/reset/passkey/verify",
+                {"token": too_long_token, "credential": {}, "name": "Passkey"},
+            ),
             # account
             ("/auth/account/password", {"new_password": invalid_password}),
             (
@@ -692,6 +729,37 @@ async def test_no_password_code_or_token_is_logged_or_stored(
             )
             for label, secret in values.items():
                 assert not secret_in_text(secret, refused.text), f"the {label} was echoed by {path}"
+
+        # 8. A sign-in reset link: its token, new TOTP secret, code, password and recovery codes.
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_app), base_url=BASE_URL
+        ) as admin_client:
+            made = await admin_client.post("/hub/users/alice/reset-sign-in", headers=HEADERS)
+            assert made.status_code == 201, made.text
+            reset_link = made.json()["link"]
+            reset_token = reset_link.split("#", 1)[1]
+            remember("sign-in reset token", reset_token)
+            found = await admin_client.post("/auth/reset/lookup", json={"token": reset_token})
+            assert found.status_code == 200, found.text
+            reset_options = await admin_client.post(
+                "/auth/reset/password/options", json={"token": reset_token}
+            )
+            assert reset_options.status_code == 200, reset_options.text
+            reset_secret = reset_options.json()["secret"]
+            remember("reset TOTP secret", reset_secret)
+            await clock.advance(timedelta(seconds=30))
+            reset_code = totp(reset_secret, at=clock.now())
+            remember("reset TOTP code", reset_code)
+            reset_password = "Reset Password 32.12 #9!"  # noqa: S105
+            remember("reset password", reset_password)
+            reset_accepted = await admin_client.post(
+                "/auth/reset/password/accept",
+                json={"token": reset_token, "password": reset_password, "code": reset_code},
+            )
+            assert reset_accepted.status_code == 200, reset_accepted.text
+            for index, code in enumerate(reset_accepted.json()["recovery_codes"]):
+                remember(f"reset recovery code {index}", code)
+            remember("session cookie from reset", session_cookie(reset_accepted))
 
         # (A workspace request makes sure the default workspace database exists too.)
         sites = await client.get("/sites", headers=write_headers(sign_in_cookie))
