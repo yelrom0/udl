@@ -970,44 +970,40 @@ async def test_end_handles_a_missing_record_and_swap_races(
     assert again.state is GateState.STOPPED
     # Swap fails, then fresh record is gone.
     job2 = _job(service)
-    await GateJobRecords(AppRecords(service.db)).save(job2)
-    original = gates._records.swap  # pyright: ignore[reportPrivateUsage]
-    calls = {"n": 0}
+    records = AppRecords(service.db)
+    await GateJobRecords(records).save(job2)
 
-    async def gone(*args: object, **kwargs: object) -> bool:
-        calls["n"] += 1
-        await gates._records.delete(GateJob, job2.id)  # pyright: ignore[reportPrivateUsage]
+    async def gone(store: AppRecords, old: GateJob, new: GateJob) -> bool:
+        await store.delete(GateJob, job2.id)
         return False
 
-    monkeypatch.setattr(gates._records, "swap", gone)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(AppRecords, "swap", gone)
     ended = await gates._end(job2, state=GateState.PASSED)  # pyright: ignore[reportPrivateUsage]
     assert ended.state is GateState.PASSED
     # Swap fails, fresh record ended by someone else.
     job3 = _job(service)
-    await GateJobRecords(AppRecords(service.db)).save(job3)
+    await GateJobRecords(records).save(job3)
 
-    async def ended_elsewhere(old: GateJob, new: GateJob) -> bool:
-        await gates._jobs.save(  # pyright: ignore[reportPrivateUsage]
-            old.model_copy(update={"state": GateState.STOPPED, "why": "someone else"})
-        )
+    async def ended_elsewhere(store: AppRecords, old: GateJob, new: GateJob) -> bool:
+        await store.save(old.model_copy(update={"state": GateState.STOPPED, "why": "someone else"}))
         return False
 
-    monkeypatch.setattr(gates._records, "swap", ended_elsewhere)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(AppRecords, "swap", ended_elsewhere)
     ended3 = await gates._end(job3, state=GateState.PASSED)  # pyright: ignore[reportPrivateUsage]
     assert ended3.state is GateState.STOPPED
     # Swap keeps failing while the record is still active.
     job4 = _job(service)
-    await GateJobRecords(AppRecords(service.db)).save(job4)
+    await GateJobRecords(records).save(job4)
 
-    async def never(old: GateJob, new: GateJob) -> bool:
+    async def never(store: AppRecords, old: GateJob, new: GateJob) -> bool:
         return False
 
-    monkeypatch.setattr(gates._records, "swap", never)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(AppRecords, "swap", never)
     ended4 = await gates._end(job4, state=GateState.PASSED)  # pyright: ignore[reportPrivateUsage]
     assert ended4.state is GateState.WAITING
     # Missing record.
     job5 = _job(service)
-    monkeypatch.setattr(gates._records, "swap", original)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.undo()
     ended5 = await gates._end(job5, state=GateState.PASSED)  # pyright: ignore[reportPrivateUsage]
     assert ended5.id == job5.id
 
