@@ -471,3 +471,39 @@ async def test_an_ai_request_with_a_float_is_stored_as_a_string(tmp_path: Path) 
         assert await load_content(service.db, "hub", entries[0].asked) is not None
     finally:
         await service.close()
+
+
+async def test_entry_view_asks_for_its_seq_not_the_whole_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.contents import entry_view
+    from udl.db.records import Record
+
+    async with await _manager(tmp_path) as db:
+        log = AuditLog(db, "hub")
+        for number in range(1, 4):
+            await log.append(
+                AuditEntry(
+                    log="hub",
+                    actor="agent:a",
+                    via=AuditVia.MCP,
+                    action=f"change-{number}",
+                    outcome=AuditOutcome.OK,
+                    by=DecidedBy.AI,
+                )
+            )
+        original = db.list_records
+        asked: list[tuple[type[object], RecordQuery]] = []
+
+        async def counting[R: Record](kind: type[R], query: RecordQuery) -> list[R]:
+            asked.append((kind, query))
+            return await original(kind, query)
+
+        monkeypatch.setattr(db, "list_records", counting)
+        view = await entry_view(db, "hub", 2)
+        assert view is not None
+        assert view.action == "change-2"
+        assert any(
+            kind is AuditEntry and query.limit == 1 and query.where.get("seq") == 2
+            for kind, query in asked
+        )

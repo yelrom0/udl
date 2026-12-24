@@ -17,12 +17,11 @@ def test_verify_passes_on_an_intact_log(tmp_path: Path) -> None:
     assert '"ok":true' in result.stdout.replace(" ", "")
 
 
-def test_verify_refuses_while_the_log_is_off(tmp_path: Path) -> None:
+def test_verify_works_while_the_log_is_off(tmp_path: Path) -> None:
     harness = Harness(tmp_path)
-    result = CLI(harness)("audit", "verify")
-    assert result.exit_code != 0
-    assert "The audit log is off" in result.output
-    assert "udl audit on" in result.output
+    result = CLI(harness)("audit", "verify", "--json")
+    assert result.exit_code == 0, result.output
+    assert '"ok":true' in result.stdout.replace(" ", "")
 
 
 def test_show_names_who_asked_and_what_came_back(tmp_path: Path) -> None:
