@@ -22,6 +22,7 @@ revalidated each load, by its ETag.
 
 # System Imports
 import hashlib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
@@ -94,7 +95,7 @@ def add_web_routes(app: FastAPI, settings: Settings, dist: Path | None = None) -
         return JSONResponse({"detail": "Not Found"}, 404, headers=HEADERS)
 
     async def asset(request: Request) -> Response:
-        return _file(built / "assets", request.path_params["path"], cache=_IMMUTABLE)
+        return file_response(built / "assets", request.path_params["path"], cache=_IMMUTABLE)
 
     async def plugin_file(request: Request) -> Response:
         bundle = plugin_dir(
@@ -102,7 +103,7 @@ def add_web_routes(app: FastAPI, settings: Settings, dist: Path | None = None) -
         )
         if bundle is None:
             return PlainTextResponse("not found", 404, headers=HEADERS)
-        return _file(
+        return file_response(
             bundle.dir,
             request.path_params["path"],
             cache=_NO_CACHE,
@@ -148,12 +149,12 @@ def add_web_routes(app: FastAPI, settings: Settings, dist: Path | None = None) -
         if_none_match = request.headers.get("if-none-match")
         relative = request.path_params["path"]
         if relative:
-            answer = _file(built, relative, cache=_NO_CACHE, if_none_match=if_none_match)
+            answer = file_response(built, relative, cache=_NO_CACHE, if_none_match=if_none_match)
             if answer.status_code in {200, 304}:
                 return answer
         if not (built / "index.html").is_file():
             return HTMLResponse(NO_BUILD, headers={**HEADERS, "Cache-Control": _NO_CACHE})
-        return _file(built, "index.html", cache=_NO_CACHE, if_none_match=if_none_match)
+        return file_response(built, "index.html", cache=_NO_CACHE, if_none_match=if_none_match)
 
     for route in (
         Route("/", root, methods=["GET"]),
@@ -174,20 +175,26 @@ def plugin_dir(settings: Settings, plugins: PluginRegistry, name: str) -> UIBund
     return ui_bundles(settings, plugins).get(name)
 
 
-def _file(root: Path, relative: str, *, cache: str, if_none_match: str | None = None) -> Response:
+def file_response(
+    root: Path,
+    relative: str,
+    *,
+    cache: str,
+    if_none_match: str | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> Response:
     """`relative` in `root` with its headers, a 304 when the client's ETag is still current, or
     a 404 when it is not there (or leads outside `root`)."""
+    base = HEADERS if headers is None else headers
     path = _inside(root, relative)
     if path is None or not path.is_file():
-        return PlainTextResponse("not found", 404, headers=HEADERS)
+        return PlainTextResponse("not found", 404, headers=base)
     # (The stat is given, so the ETag is there before the answer is sent: it is what a plugin's
     # bundle is revalidated by.)
-    answer = FileResponse(
-        path, headers={**HEADERS, "Cache-Control": cache}, stat_result=path.stat()
-    )
+    answer = FileResponse(path, headers={**base, "Cache-Control": cache}, stat_result=path.stat())
     etag = answer.headers["etag"]
     if if_none_match is not None and etag in {part.strip() for part in if_none_match.split(",")}:
-        return Response(status_code=304, headers={**HEADERS, "Cache-Control": cache, "ETag": etag})
+        return Response(status_code=304, headers={**base, "Cache-Control": cache, "ETag": etag})
     return answer
 
 

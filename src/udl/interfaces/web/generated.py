@@ -249,6 +249,7 @@ _HUB_PAGES: Final[
                 "People",
                 ("get_user", "disable_user", "enable_user", "set_hub_admin"),
             ),
+            ("Sign-in locks", ("list_sign_in_locks", "reset_sign_in_lock")),
             (
                 "OAuth programs",
                 ("list_oauth_clients", "set_oauth_client", "delete_oauth_client"),

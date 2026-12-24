@@ -57,7 +57,12 @@ async def hub_service(request: Request) -> HubOperations:
     workspaces = request.app.state.workspace_services
     if workspaces is None:
         raise not_a_hub("hub")
-    return HubOperations(workspaces, request.app.state.workspace_runtimes)
+    return HubOperations(
+        workspaces,
+        request.app.state.workspace_runtimes,
+        lambda: request.app.state.oauth_server,
+        lambda: getattr(request.app.state, "lockout", None),
+    )
 
 
 HubDep = Annotated[HubOperations, Depends(hub_service)]

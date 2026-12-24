@@ -8,7 +8,7 @@ import json
 import secrets
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 from urllib.parse import parse_qs, quote, urlsplit
@@ -26,24 +26,38 @@ from pydantic import AnyUrl, SecretStr
 # Local Imports
 from support.api import BASE_URL
 from support.clock import FakeClock
+from support.engine import connection
 from support.interfaces import Harness
-from udl.config import APISettings, WebSettings
+from udl.config import APISettings, DBSettings, Settings, WebSettings
+from udl.core.jobs import InstanceLock
+from udl.core.service import UDLService
 from udl.db.manager import DBManager
+from udl.db.models import Site
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
-from udl.hub.records import Workspace
+from udl.hub.records import Workspace, WorkspaceStatus
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
-from udl.people.oauth_server import OAuthClientError, OAuthError, OAuthFetchError, OAuthServer
+from udl.people.oauth_server import (
+    AuthorizationCode,
+    AuthorizationRequest,
+    DevicePending,
+    OAuthClientError,
+    OAuthError,
+    OAuthFetchError,
+    OAuthServer,
+)
 from udl.people.records import (
     AccessToken,
     Membership,
     OAuthClient,
+    OAuthClientSource,
     OAuthGrant,
     Role,
     User,
     UserStatus,
 )
+from udl.people.tokens import AccessTokens
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
 
@@ -91,6 +105,51 @@ async def hub_client(
     )
     harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
+    ):
+        hub = app.state.workspace_services.hub
+        await hub.upsert_record(Workspace(name="default"))
+        yield client, clock, app
+
+
+@asynccontextmanager
+async def real_hub_client(
+    tmp_path: Path,
+) -> AsyncGenerator[tuple[httpx.AsyncClient, FakeClock, FastAPI]]:
+    clock = FakeClock()
+    harness = Harness(
+        tmp_path,
+        clock=clock,
+        api=APISettings(api_key=SecretStr(KEY)),
+        hub=hub_settings(tmp_path),
+        web=WebSettings(enabled=True),
+    )
+    harness.registry.register(DATABASES, SQLitePlugin)
+    calls = 0
+
+    def make_service(config: Settings) -> UDLService:
+        nonlocal calls
+        calls += 1
+        db = DBManager(
+            DBSettings(connections=[connection(primary=True)]),
+            harness.registry,
+            clock=clock,
+        )
+        return UDLService(
+            config,
+            registry=harness.registry,
+            databases=db,
+            clock=clock,
+            secrets=harness.secrets,
+            cookies=harness.cookies,
+            lock=InstanceLock(tmp_path / f"lock-{calls}"),
+            progress_interval=0,
+        )
+
+    app = create_app(harness.settings, make_service=make_service)
     transport = httpx.ASGITransport(app=app)
     async with (
         app.router.lifespan_context(app),
@@ -508,6 +567,170 @@ async def test_an_oauth_access_token_is_limited_to_its_grant_workspace(tmp_path:
         assert "is about your whole account" in own_account, own_account
 
 
+@pytest.mark.parametrize("also_default", [False, True])
+async def test_a_root_mcp_grant_for_a_workspace_reads_and_writes_that_workspace(
+    tmp_path: Path, also_default: bool
+) -> None:
+    async with real_hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        await hub.upsert_record(Workspace(name="beta"))
+        user = await _add_user(hub, "alice", workspace="beta")
+        if also_default:
+            await hub.upsert_record(Membership(user="alice", workspace="default", role=Role.OWNER))
+        workspaces = app.state.workspace_services
+        beta_service = await workspaces.get("beta")
+        default_service = await workspaces.get("default")
+        await beta_service.db.upsert_site(Site(key="beta.example", name="Beta"))
+        await default_service.db.upsert_site(Site(key="default.example", name="Default"))
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client,
+            app,
+            user,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+            workspace="beta",
+        )
+        exchanged = await _exchange(
+            client,
+            code=code,
+            client_id=client_id,
+            verifier=verifier,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        init = await client.post("/mcp", json=INITIALIZE, headers=headers)
+        assert init.status_code == 200, init.text
+        session = {**headers, "mcp-session-id": init.headers["mcp-session-id"]}
+
+        async def call(name: str, arguments: dict[str, str]) -> str:
+            answer = await client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                },
+                headers=session,
+            )
+            assert answer.status_code == 200, answer.text
+            return answer.text
+
+        listed = await call("list_sites", {})
+        assert "beta.example" in listed, listed
+        assert "default.example" not in listed, listed
+        deleted = await call("delete_site", {"site": "beta.example"})
+        assert '"iserror":true' not in deleted.lower(), deleted
+        assert await beta_service.db.get_site("beta.example") is None
+        assert await default_service.db.get_site("default.example") is not None
+
+
+async def test_an_mcp_session_runs_each_message_as_its_own_token_and_workspace(
+    tmp_path: Path,
+) -> None:
+    async with real_hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        await hub.upsert_record(Workspace(name="beta"))
+        alice = await _add_user(hub, "alice", workspace="beta")
+        bob = await _add_user(hub, "bob", workspace="default", role=Role.MEMBER, hub_admin=False)
+        workspaces = app.state.workspace_services
+        beta_service = await workspaces.get("beta")
+        default_service = await workspaces.get("default")
+        await beta_service.db.upsert_site(Site(key="beta.example", name="Beta"))
+        await default_service.db.upsert_site(Site(key="default.example", name="Default"))
+        client_id = await _register(client)
+        tokens: dict[str, str] = {}
+        for handle, user, workspace in (
+            ("alice", alice, "beta"),
+            ("bob", bob, "default"),
+        ):
+            verifier, challenge = _pkce()
+            code, _ = await _issue_code(
+                client,
+                app,
+                user,
+                client_id=client_id,
+                verifier=verifier,
+                challenge=challenge,
+                resource=f"{ORIGIN}/mcp",
+                workspace=workspace,
+            )
+            exchanged = await _exchange(
+                client,
+                code=code,
+                client_id=client_id,
+                verifier=verifier,
+                resource=f"{ORIGIN}/mcp",
+            )
+            assert exchanged.status_code == 200, exchanged.text
+            tokens[handle] = exchanged.json()["access_token"]
+        alice_headers = {**MCP_HEADERS, "Authorization": f"Bearer {tokens['alice']}"}
+        bob_headers = {**MCP_HEADERS, "Authorization": f"Bearer {tokens['bob']}"}
+        init = await client.post("/mcp", json=INITIALIZE, headers=alice_headers)
+        assert init.status_code == 200, init.text
+        session_id = init.headers["mcp-session-id"]
+
+        async def call(headers: dict[str, str], name: str, arguments: dict[str, str]) -> str:
+            answer = await client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                },
+                headers={**headers, "mcp-session-id": session_id},
+            )
+            assert answer.status_code == 200, answer.text
+            return answer.text
+
+        me = await call(bob_headers, "get_me", {})
+        assert '"iserror":true' not in me.lower(), me
+        assert "bob" in me, me
+        assert "default" in me, me
+        listed = await call(bob_headers, "list_sites", {})
+        assert "default.example" in listed, listed
+        assert "beta.example" not in listed, listed
+
+
+async def test_a_grant_for_beta_works_at_its_workspace_path(tmp_path: Path) -> None:
+    async with real_hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        await hub.upsert_record(Workspace(name="beta"))
+        user = await _add_user(hub, "alice", workspace="beta")
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client,
+            app,
+            user,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/w/beta/mcp",
+            workspace="beta",
+        )
+        exchanged = await _exchange(
+            client,
+            code=code,
+            client_id=client_id,
+            verifier=verifier,
+            resource=f"{ORIGIN}/w/beta/mcp",
+        )
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        init = await client.post("/w/beta/mcp", json=INITIALIZE, headers=headers)
+        assert init.status_code == 200, init.text
+        assert (await client.post("/mcp", json=INITIALIZE, headers=headers)).status_code == 403
+
+
 async def test_disabling_a_user_deletes_their_oauth_grants(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, _clock, app):
         hub = _hub(app)
@@ -785,6 +1008,7 @@ async def test_page_answer_checks_workspace_scopes_and_answers_once(tmp_path: Pa
             "scopes": ["read", "write"],
             "approved": True,
             "workspace": "acme",
+            "refusal": None,
         }
         wrong_workspace = await _approve(
             client, app, user, request_id=request_id, workspace="other"
@@ -989,11 +1213,123 @@ async def test_device_grant_gives_a_personal_token_and_polls(tmp_path: Path) -> 
         assert again.json()["error"] == "expired_token"
 
 
-@pytest.mark.parametrize("role", [Role.MEMBER, Role.GUEST])
-async def test_a_member_and_a_guest_can_use_both_pages(tmp_path: Path, role: Role) -> None:
+async def test_a_device_approval_for_a_workspace_deleted_elsewhere_is_refused(
+    tmp_path: Path,
+) -> None:
     async with hub_client(tmp_path) as (client, _clock, app):
         hub = _hub(app)
-        user = await _add_user(hub, "bob", role=role, hub_admin=False)
+        user = await _add_user(hub, "alice")
+        started = await client.post(
+            "/oauth/device_authorization",
+            data={"client_id": "udl-cli", "scope": "read", "name": "laptop"},
+        )
+        assert started.status_code == 200, started.text
+        body = started.json()
+        cookie = await _cookie_for(app, user)
+        approved = await client.post(
+            "/auth/oauth/device",
+            params={"user_code": body["user_code"]},
+            json={"allow": True, "workspace": "acme", "scopes": ["read"]},
+            headers=_page_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        # (Another process deletes the workspace and its memberships; this server's memory
+        # still holds the approved device.)
+        for membership in await hub.list_records(
+            Membership, RecordQuery(where={"workspace": "acme"})
+        ):
+            await hub.delete_record(Membership, membership.id)
+        for workspace in await hub.list_records(Workspace, RecordQuery(where={"name": "acme"})):
+            await hub.delete_record(Workspace, workspace.id)
+        polled = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "device_code": body["device_code"],
+                "client_id": "udl-cli",
+            },
+        )
+        assert polled.status_code == 400, polled.text
+        assert polled.json()["error"] == "access_denied"
+        assert await hub.list_records(AccessToken, RecordQuery()) == []
+
+
+async def test_a_device_approval_for_a_suspended_workspace_is_refused(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "alice")
+        started = await client.post(
+            "/oauth/device_authorization",
+            data={"client_id": "udl-cli", "scope": "read", "name": "laptop"},
+        )
+        assert started.status_code == 200, started.text
+        body = started.json()
+        cookie = await _cookie_for(app, user)
+        approved = await client.post(
+            "/auth/oauth/device",
+            params={"user_code": body["user_code"]},
+            json={"allow": True, "workspace": "acme", "scopes": ["read"]},
+            headers=_page_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        [workspace] = await hub.list_records(Workspace, RecordQuery(where={"name": "acme"}))
+        await hub.upsert_record(workspace.model_copy(update={"status": WorkspaceStatus.SUSPENDED}))
+        polled = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "device_code": body["device_code"],
+                "client_id": "udl-cli",
+            },
+        )
+        assert polled.status_code == 400, polled.text
+        assert polled.json()["error"] == "access_denied"
+        assert await hub.list_records(AccessToken, RecordQuery()) == []
+
+
+async def test_a_member_connects_a_client_with_only_the_read_scope(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client,
+            app,
+            user,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            scope="read",
+            allowed_scopes=["read"],
+        )
+        exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        init = await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        assert init.status_code == 200, init.text
+        session = {**headers, "mcp-session-id": init.headers["mcp-session-id"]}
+        answer = await client.post(
+            "/w/acme/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "get_status", "arguments": {}},
+            },
+            headers=session,
+        )
+        assert answer.status_code == 200, answer.text
+        assert '"iserror":true' not in answer.text.lower(), answer.text
+
+
+async def test_a_guest_is_refused_on_the_consent_page_and_at_the_answer(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.GUEST, hub_admin=False)
         client_id = await _register(client)
         verifier, challenge = _pkce()
         start = await _authorize(
@@ -1004,14 +1340,19 @@ async def test_a_member_and_a_guest_can_use_both_pages(tmp_path: Path, role: Rol
         cookie = await _cookie_for(app, user)
         page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
         assert page.status_code == 200, page.text
-        assert page.json()["workspaces"] == ["acme"]
+        assert page.json()["workspaces"] == []
+        assert "mcp.connect" in str(page.json()["refusal"])
+        assert "admin" in str(page.json()["refusal"]).lower()
         answered = await client.post(
             f"/auth/oauth/requests/{request_id}",
             json={"allow": True, "workspace": "acme", "scopes": ["read"]},
             headers=_page_headers(cookie),
         )
-        assert answered.status_code == 200, answered.text
+        assert answered.status_code == 400, answered.text
+        assert "mcp.connect" in answered.text
+        assert "admin" in answered.text.lower()
 
+        # (The device page stays as it is: `udl login` signs in udl's own CLI.)
         started = await client.post(
             "/oauth/device_authorization",
             data={"client_id": "udl-cli", "scope": "read write", "name": "laptop"},
@@ -1029,6 +1370,185 @@ async def test_a_member_and_a_guest_can_use_both_pages(tmp_path: Path, role: Rol
         )
         assert allowed.status_code == 200, allowed.text
         assert allowed.json()["status"] == "approved"
+
+
+async def test_a_person_with_no_workspace_is_told_to_ask_for_an_invitation(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await hub.upsert_record(
+            User(
+                handle="bob",
+                display_name="Bob",
+                email="bob@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=False,
+            )
+        )
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == []
+        refusal = str(page.json()["refusal"])
+        assert "not a member of any workspace" in refusal
+        assert "invite" in refusal
+        assert "mcp.connect" not in refusal
+
+
+async def test_a_person_with_workspaces_but_no_mcp_connect_is_told_the_permission(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.GUEST, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == []
+        refusal = str(page.json()["refusal"])
+        assert "mcp.connect" in refusal
+        assert "any workspace" in refusal
+        assert "admin" in refusal.lower()
+
+
+async def test_a_hub_admin_who_is_a_guest_in_a_workspace_may_connect(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.GUEST, hub_admin=True)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == ["acme"]
+        issued = await AccessTokens(hub, clock=clock).issue("bob", "bob-token", scopes=["read"])
+        answer = await client.post(
+            "/w/acme/mcp",
+            json=INITIALIZE,
+            headers={**MCP_HEADERS, "Authorization": f"Bearer {issued.token}"},
+        )
+        assert answer.status_code == 200, answer.text
+
+
+async def test_a_person_with_mcp_connect_in_one_of_two_workspaces_is_offered_that_one(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
+        await hub.upsert_record(Workspace(name="other"))
+        await hub.upsert_record(Membership(user="bob", workspace="other", role=Role.GUEST))
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == ["acme"]
+        refused = await client.post(
+            f"/auth/oauth/requests/{request_id}",
+            json={"allow": True, "workspace": "other", "scopes": ["read"]},
+            headers=_page_headers(cookie),
+        )
+        assert refused.status_code == 400, refused.text
+        assert "mcp.connect" in refused.text
+
+
+async def test_losing_mcp_connect_refuses_the_code_exchange(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client, app, user, client_id=client_id, verifier=verifier, challenge=challenge
+        )
+        [membership] = await hub.list_records(Membership, RecordQuery(where={"user": "bob"}))
+        await hub.upsert_record(membership.model_copy(update={"role": Role.GUEST}))
+        exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert exchanged.status_code == 400, exchanged.text
+        assert "mcp.connect" in exchanged.text
+        assert await hub.list_records(OAuthGrant, RecordQuery()) == []
+
+
+async def test_losing_mcp_connect_ends_a_running_client_at_the_next_call_and_refresh(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.MEMBER, hub_admin=False)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client, app, user, client_id=client_id, verifier=verifier, challenge=challenge
+        )
+        exchanged = await _exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        refresh = str(exchanged.json()["refresh_token"])
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        assert (
+            await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        ).status_code == 200
+
+        [membership] = await hub.list_records(Membership, RecordQuery(where={"user": "bob"}))
+        await hub.upsert_record(membership.model_copy(update={"role": Role.GUEST}))
+        refused = await client.post("/w/acme/mcp", json=INITIALIZE, headers=headers)
+        assert refused.status_code == 403, refused.text
+        assert "mcp.connect" in refused.text
+        assert "admin" in refused.text.lower()
+        refreshed = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+                "client_id": client_id,
+                "resource": f"{ORIGIN}/w/acme/mcp",
+            },
+        )
+        assert refreshed.status_code == 400, refreshed.text
+        assert "mcp.connect" in refreshed.text
+        assert await hub.list_records(OAuthGrant, RecordQuery()) == []
 
 
 async def test_device_grant_is_only_for_the_cli_and_wrong_codes_are_limited(
@@ -2345,3 +2865,335 @@ async def test_auth_methods_says_whether_oauth_is_on(tmp_path: Path) -> None:
         answer = await client.get("/auth/methods")
         assert answer.status_code == 200
         assert answer.json() == {"people": True, "oauth": True}
+
+
+async def test_a_redirect_uri_has_a_length_limit_at_registration(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, _app):
+        base = "https://example.com/"
+        at_limit = base + "a" * (2048 - len(base))
+        ok = await client.post(
+            "/oauth/register",
+            json={"client_name": "ok", "redirect_uris": [at_limit]},
+        )
+        assert ok.status_code == 201, ok.text
+        too_long = await client.post(
+            "/oauth/register",
+            json={"client_name": "long", "redirect_uris": [at_limit + "a"]},
+        )
+        assert too_long.status_code == 400, too_long.text
+
+
+async def test_registered_clients_are_capped_and_evict_the_busiest_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (_client, clock, app):
+        hub = _hub(app)
+        server = app.state.oauth_server
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 3)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 2)
+
+        async def register(address: str) -> str:
+            answer = await server.register_client(
+                {"client_name": "x", "redirect_uris": ["https://example.com/cb"]},
+                address=address,
+            )
+            return str(answer["client_id"])
+
+        quiet = await register("198.51.100.1")
+        await clock.advance(timedelta(seconds=1))
+        busy: list[str] = []
+        for _ in range(3):
+            busy.append(await register("203.0.113.1"))
+            await clock.advance(timedelta(seconds=1))
+        found = [
+            one
+            for one in await hub.list_records(OAuthClient, RecordQuery())
+            if one.source is OAuthClientSource.REGISTERED
+        ]
+        ids = {one.client_id for one in found}
+        assert len(ids) == 2
+        assert quiet in ids
+        assert busy[-1] in ids
+        assert busy[0] not in ids
+
+
+async def test_concurrent_registrations_do_not_pass_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (_client, _clock, app):
+        hub = _hub(app)
+        server = app.state.oauth_server
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 2)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 1)
+
+        async def register() -> None:
+            await server.register_client(
+                {"client_name": "x", "redirect_uris": ["https://example.com/cb"]},
+                address="203.0.113.1",
+            )
+
+        await asyncio.gather(*(register() for _ in range(6)))
+        found = [
+            one
+            for one in await hub.list_records(OAuthClient, RecordQuery())
+            if one.source is OAuthClientSource.REGISTERED
+        ]
+        assert len(found) <= 2
+
+
+async def test_granted_clients_do_not_count_toward_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_client(tmp_path) as (_client, clock, app):
+        hub = _hub(app)
+        server = app.state.oauth_server
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 10)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 5)
+
+        async def register(address: str) -> str:
+            answer = await server.register_client(
+                {"client_name": "x", "redirect_uris": ["https://example.com/cb"]},
+                address=address,
+            )
+            return str(answer["client_id"])
+
+        granted = [await register(f"198.51.100.{index}") for index in range(1, 5)]
+        for client_id in granted:
+            example = OAuthGrant.example()
+            await hub.upsert_record(
+                example.model_copy(
+                    update={
+                        "client_id": client_id,
+                        "family_hash": secrets.token_hex(32),
+                        "access_hash": secrets.token_hex(32),
+                        "refresh_hash": secrets.token_hex(32),
+                        "access_expires_at": clock.now() + timedelta(hours=1),
+                        "refresh_expires_at": clock.now() + timedelta(hours=1),
+                    }
+                )
+            )
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 2)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 1)
+        fresh = await register("203.0.113.1")
+        found = [
+            one
+            for one in await hub.list_records(OAuthClient, RecordQuery())
+            if one.source is OAuthClientSource.REGISTERED
+        ]
+        assert {one.client_id for one in found} == {*granted, fresh}
+
+
+@pytest.mark.parametrize("kind", ["request", "code", "device"])
+async def test_clients_in_progress_stay_when_the_cap_is_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from udl.people.oauth_server import AuthorizationCode, AuthorizationRequest, DevicePending
+
+    async with hub_client(tmp_path) as (_client, clock, app):
+        server = app.state.oauth_server
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 10)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 5)
+
+        async def register(address: str) -> str:
+            answer = await server.register_client(
+                {"client_name": "x", "redirect_uris": ["https://example.com/cb"]},
+                address=address,
+            )
+            return str(answer["client_id"])
+
+        busy = await register("198.51.100.1")
+        other = await register("198.51.100.2")
+        now = clock.now()
+        if kind == "request":
+            server._requests[uuid4()] = AuthorizationRequest(
+                id=uuid4(),
+                client_id=busy,
+                client_name="x",
+                redirect_uri="https://example.com/cb",
+                state=None,
+                code_challenge="c",
+                resource=server.root_resource(),
+                scopes=(),
+                expires_at=now + timedelta(minutes=5),
+            )
+        elif kind == "code":
+            server._codes["h"] = AuthorizationCode(
+                code_hash="h",
+                client_id=busy,
+                redirect_uri="https://example.com/cb",
+                resource=server.root_resource(),
+                scopes=(),
+                workspace="default",
+                user_id=uuid4(),
+                user_handle="alice",
+                code_challenge="c",
+                expires_at=now + timedelta(minutes=5),
+            )
+        else:
+            server._devices["h"] = DevicePending(
+                device_hash="h",
+                user_code="ABCD",
+                client_id=busy,
+                name="x",
+                scopes=(),
+                expires_at=now + timedelta(minutes=5),
+            )
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 2)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 1)
+        fresh = await register("203.0.113.1")
+        hub = _hub(app)
+        found = [
+            one.client_id
+            for one in await hub.list_records(OAuthClient, RecordQuery())
+            if one.source is OAuthClientSource.REGISTERED
+        ]
+        assert busy in found
+        assert fresh in found
+        assert other not in found
+
+
+def test_a_client_document_redirect_uri_has_the_same_length_limit() -> None:
+    from udl.people.oauth_server import _parse_document  # pyright: ignore[reportPrivateUsage]
+
+    base = "https://example.com/"
+    at_limit = base + "a" * (2048 - len(base))
+    url = "https://example.com/client.json"
+
+    def body(uri: str) -> bytes:
+        return json.dumps(
+            {
+                "client_id": url,
+                "client_name": "doc",
+                "redirect_uris": [uri],
+                "token_endpoint_auth_method": "none",
+            }
+        ).encode()
+
+    headers = {"content-type": "application/json"}
+    now = datetime.now(UTC)
+    good = _parse_document(body(at_limit), url, headers, now)
+    assert at_limit in good.redirect_uris
+    with pytest.raises(OAuthFetchError):
+        _parse_document(body(at_limit + "a"), url, headers, now)
+
+
+async def test_after_a_restart_the_oldest_registered_client_is_evicted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.people.oauth_server import OAuthServer
+
+    async with hub_client(tmp_path) as (_client, clock, app):
+        hub = _hub(app)
+        server = app.state.oauth_server
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 10)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 5)
+
+        async def register(on: OAuthServer, address: str) -> str:
+            answer = await on.register_client(
+                {"client_name": "x", "redirect_uris": ["https://example.com/cb"]},
+                address=address,
+            )
+            return str(answer["client_id"])
+
+        old = await register(server, "198.51.100.1")
+        await clock.advance(timedelta(seconds=1))
+        newer = await register(server, "198.51.100.2")
+        restarted = OAuthServer(hub, app.state.settings, clock=clock)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_MAX", 2)
+        monkeypatch.setattr("udl.people.oauth_server.REGISTERED_LOW_WATER", 2)
+        fresh = await register(restarted, "203.0.113.1")
+        found = [
+            one.client_id
+            for one in await hub.list_records(OAuthClient, RecordQuery())
+            if one.source is OAuthClientSource.REGISTERED
+        ]
+        assert old not in found
+        assert newer in found
+        assert fresh in found
+
+
+async def test_forget_client_drops_its_address_and_open_entries(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, _clock, app):
+        server = app.state.oauth_server
+        assert server is not None
+        kept = "udl_oc_kept"
+        gone = "udl_oc_gone"
+        server._client_addresses[kept] = "198.51.100.1"
+        server._client_addresses[gone] = "203.0.113.1"
+        now = datetime.now(UTC)
+        server._requests = {
+            uuid4(): AuthorizationRequest(
+                id=uuid4(),
+                client_id=gone,
+                client_name="x",
+                redirect_uri="https://example.com/cb",
+                state=None,
+                code_challenge="x",
+                resource="https://example.com/mcp",
+                scopes=(),
+                expires_at=now,
+            ),
+            uuid4(): AuthorizationRequest(
+                id=uuid4(),
+                client_id=kept,
+                client_name="x",
+                redirect_uri="https://example.com/cb",
+                state=None,
+                code_challenge="x",
+                resource="https://example.com/mcp",
+                scopes=(),
+                expires_at=now,
+            ),
+        }
+        server._codes = {
+            "gone": AuthorizationCode(
+                code_hash="gone",
+                client_id=gone,
+                redirect_uri="https://example.com/cb",
+                resource="https://example.com/mcp",
+                scopes=(),
+                workspace="demo",
+                user_id=uuid4(),
+                user_handle="alice",
+                code_challenge="x",
+                expires_at=now,
+            ),
+            "kept": AuthorizationCode(
+                code_hash="kept",
+                client_id=kept,
+                redirect_uri="https://example.com/cb",
+                resource="https://example.com/mcp",
+                scopes=(),
+                workspace="demo",
+                user_id=uuid4(),
+                user_handle="alice",
+                code_challenge="x",
+                expires_at=now,
+            ),
+        }
+        server._devices = {
+            "gone": DevicePending(
+                device_hash="gone",
+                user_code="AAAA",
+                client_id=gone,
+                name="x",
+                scopes=(),
+                expires_at=now,
+            ),
+            "kept": DevicePending(
+                device_hash="kept",
+                user_code="BBBB",
+                client_id=kept,
+                name="x",
+                scopes=(),
+                expires_at=now,
+            ),
+        }
+        server._device_codes = {"AAAA": "gone", "BBBB": "kept"}
+        server.forget_client(gone)
+        assert gone not in server._client_addresses
+        assert kept in server._client_addresses
+        assert [one.client_id for one in server._requests.values()] == [kept]
+        assert list(server._codes) == ["kept"]
+        assert list(server._devices) == ["kept"]
+        assert server._device_codes == {"BBBB": "kept"}

@@ -57,7 +57,10 @@ from udl.errors import (
 from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
+from udl.people.leaving import forget_workspace
+from udl.people.lockout import Lockout
 from udl.people.memberships import Memberships
+from udl.people.oauth_server import OAuthServer
 from udl.people.operations import (
     CreateTokenRequest,
     DeleteOAuthClientRequest,
@@ -74,8 +77,11 @@ from udl.people.operations import (
     ListMySessionsRequest,
     ListOAuthClientsRequest,
     ListOAuthGrantsRequest,
+    ListSignInLocksRequest,
     ListTokensRequest,
     ListUsersRequest,
+    LockedAccount,
+    LockedAddress,
     Me,
     MemberRemoved,
     OAuthClientDeleted,
@@ -85,6 +91,7 @@ from udl.people.operations import (
     OAuthGrantRevoked,
     OAuthGrantSummary,
     RemoveMemberRequest,
+    ResetSignInLockRequest,
     ResetSignInRequest,
     RevokeInviteRequest,
     RevokeOAuthGrantRequest,
@@ -96,6 +103,8 @@ from udl.people.operations import (
     SetHubAdminRequest,
     SetMembershipRequest,
     SetOAuthClientRequest,
+    SignInLockCleared,
+    SignInLocks,
     SignInResetLink,
     TokenIssued,
     TokenList,
@@ -104,7 +113,7 @@ from udl.people.operations import (
     UserList,
     UserSummary,
 )
-from udl.people.principals import OWNER, Principal, PrincipalKind
+from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import (
     INVITE_LIFETIME,
     RESET_LIFETIME,
@@ -251,10 +260,39 @@ class HubOperations:
     they are running)."""
 
     def __init__(
-        self, services: WorkspaceServices, runtimes: WorkspaceRuntimes | None = None
+        self,
+        services: WorkspaceServices,
+        runtimes: WorkspaceRuntimes | None = None,
+        oauth_server: Callable[[], OAuthServer | None] | None = None,
+        lockout: Callable[[], Lockout | None] | None = None,
     ) -> None:
         self.services = services
         self.runtimes = runtimes
+        self.oauth_server = oauth_server
+        self.lockout = lockout
+
+    def _sign_in_lockout(self) -> Lockout:
+        found = self.lockout() if self.lockout is not None else None
+        if found is None:
+            raise ConfigError(
+                "Sign-in locks are kept by a running hub",
+                hint="Use the running hub's API or a logged-in hub (`--hub <name>`).",
+            )
+        return found
+
+    def _forget_oauth(self, workspace: str) -> None:
+        if self.oauth_server is None:
+            return
+        server = self.oauth_server()
+        if server is not None:
+            server.forget_workspace(workspace)
+
+    def _forget_oauth_client(self, client_id: str) -> None:
+        if self.oauth_server is None:
+            return
+        server = self.oauth_server()
+        if server is not None:
+            server.forget_client(client_id)
 
     @property
     def hub(self) -> DatabasePlugin:
@@ -715,6 +753,29 @@ class HubOperations:
             expires_at=stored.expires_at,
         )
 
+    async def list_sign_in_locks(self, request: ListSignInLocksRequest) -> SignInLocks:
+        locks = self._sign_in_lockout().locks()
+        return SignInLocks(
+            accounts=[LockedAccount(user=one.user, until=one.until) for one in locks.accounts],
+            addresses=[
+                LockedAddress(address=one.address, until=one.until) for one in locks.addresses
+            ],
+        )
+
+    async def reset_sign_in_lock(self, request: ResetSignInLockRequest) -> SignInLockCleared:
+        who = current_principal.get() or OWNER
+        match (request.user, request.address):
+            case (None, str(address)):
+                self._sign_in_lockout().reset_address(address)
+                log.info("%s cleared the sign-in lock for address %s", who.name, address)
+                return SignInLockCleared(address=address)
+            case (str(user), None):
+                self._sign_in_lockout().reset_user(user)
+                log.info("%s cleared the sign-in lock for account %s", who.name, user)
+                return SignInLockCleared(user=user)
+            case _:
+                raise ConfigError("Name an account or an address, not both")
+
     async def list_invites(self, request: ListInvitesRequest) -> InviteList:
         await self._workspace(request.workspace)
         found = await self.hub.list_records(
@@ -1038,7 +1099,9 @@ class HubOperations:
             OAuthGrant, RecordQuery(where={"client_id": request.client_id})
         ):
             await self.hub.delete_record(OAuthGrant, grant.id)
-        return OAuthClientDeleted(deleted=await self.hub.delete_record(OAuthClient, found[0].id))
+        deleted = await self.hub.delete_record(OAuthClient, found[0].id)
+        self._forget_oauth_client(request.client_id)
+        return OAuthClientDeleted(deleted=deleted)
 
     async def set_oauth_client(self, request: SetOAuthClientRequest) -> OAuthClientSummary:
         found = await self.hub.list_records(
@@ -1087,14 +1150,36 @@ class HubOperations:
 
     async def create_workspace(self, request: CreateWorkspaceRequest) -> Workspace:
         _check_name(request.name)
+        existing = await self.hub.list_records(
+            Workspace, RecordQuery(where={"name": request.name}, limit=1)
+        )
+        if existing:
+            raise AlreadyExists(
+                f"There already is a workspace called {request.name!r}",
+                hint="Choose another name, or show it with `udl workspaces show`.",
+            )
         try:
-            await self.hub.upsert_record(Workspace(name=request.name, title=request.title))
+            workspace = await self.hub.upsert_record(
+                Workspace(
+                    name=request.name,
+                    title=request.title,
+                    status=WorkspaceStatus.SUSPENDED,
+                )
+            )
         except DuplicateKey as e:
             raise AlreadyExists(
                 f"There already is a workspace called {request.name!r}",
                 hint="Choose another name, or show it with `udl workspaces show`.",
             ) from e
-        return await self._workspace(request.name)
+        try:
+            await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+            await self.hub.upsert_record(
+                workspace.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+            )
+            return await self._workspace(request.name)
+        except Exception:
+            await self._abandon_new_workspace(workspace, drop_storage=False)
+            raise
 
     async def suspend_workspace(self, request: WorkspaceRequest) -> Workspace:
         workspace = await self._workspace(request.name)
@@ -1164,6 +1249,7 @@ class HubOperations:
         if self.runtimes is not None:
             await self.runtimes.stop(workspace.name)
         await self.services.close(workspace.name)
+        await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
         await self._drop_secrets(workspace.name)
         await self._drop_databases(workspace)
         await self.hub.delete_record(Workspace, workspace.id)
@@ -1292,10 +1378,11 @@ class HubOperations:
                 hint="Choose another workspace name, or remove that storage first.",
             )
         try:
-            await self.hub.upsert_record(
+            stored = await self.hub.upsert_record(
                 Workspace(
                     name=request.name,
                     title=manifest.title if manifest is not None else "",
+                    status=WorkspaceStatus.SUSPENDED,
                 )
             )
         except DuplicateKey as e:
@@ -1303,40 +1390,95 @@ class HubOperations:
                 f"There already is a workspace called {request.name!r}",
                 hint="Choose another name for the imported workspace.",
             ) from e
-        service: UDLService | None = None
-        # (Open a copy: connecting may migrate the export file, and the export must stay exactly
-        # as it was.)
-        with tempfile.TemporaryDirectory(prefix="udl-import-") as directory:
-            copy = Path(directory) / path.name
-            shutil.copyfile(path, copy)
-            source = _sqlite(self.services, "import", copy)
-            try:
-                service = await self.services.get(request.name)
-                target = service.db.database(service.db.primary)
+        try:
+            await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+            await self.hub.upsert_record(
+                stored.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+            )
+            # (Open a copy: connecting may migrate the export file, and the export must stay
+            # exactly as it was.)
+            with tempfile.TemporaryDirectory(prefix="udl-import-") as directory:
+                copy = Path(directory) / path.name
+                shutil.copyfile(path, copy)
+                source = _sqlite(self.services, "import", copy)
                 try:
+                    service = await self.services.get(request.name)
+                    target = service.db.database(service.db.primary)
                     await source.connect()
                     await _copy_workspace(source, target)
                 finally:
                     await source.close()
+            return await self._workspace(request.name)
+        except Exception:
+            await self._abandon_new_workspace(stored, drop_storage=True)
+            raise
+
+    async def _abandon_new_workspace(self, workspace: Workspace, *, drop_storage: bool) -> None:
+        """Clean up after a new workspace record was stored SUSPENDED and its operation failed.
+        Every step is tried even if an earlier one fails; when one failed, the record is left
+        DELETING so `udl workspaces delete` finishes it, otherwise it is deleted.
+
+        `drop_storage` is true for an import (which checked the storage was empty and owns it);
+        a create has written nothing but the record, so it never drops shared databases or
+        secrets."""
+        failed = False
+        try:
+            await self.services.close(workspace.name)
+        except Exception:
+            failed = True
+            log.warning(
+                "Could not close workspace %r after a failed operation",
+                workspace.name,
+                exc_info=True,
+            )
+        try:
+            await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
+        except Exception:
+            failed = True
+            log.warning(
+                "Could not forget workspace %r after a failed operation",
+                workspace.name,
+                exc_info=True,
+            )
+        if drop_storage:
+            try:
+                await self._drop_secrets(workspace.name)
             except Exception:
-                if service is not None:
-                    await self.services.close(request.name)
-                workspace = await self.hub.list_records(
-                    Workspace, RecordQuery(where={"name": request.name}, limit=1)
+                failed = True
+                log.warning(
+                    "Could not drop workspace %r's secrets after a failed operation",
+                    workspace.name,
+                    exc_info=True,
                 )
-                if workspace:
-                    try:
-                        await self._drop_secrets(request.name)
-                        await self._drop_databases(workspace[0])
-                    except Exception:
-                        log.warning("Could not clean up after a failed import", exc_info=True)
-                        await self.hub.upsert_record(
-                            workspace[0].model_copy(update={"status": WorkspaceStatus.DELETING})
-                        )
-                    else:
-                        await self.hub.delete_record(Workspace, workspace[0].id)
-                raise
-        return await self._workspace(request.name)
+            try:
+                await self._drop_databases(workspace)
+            except Exception:
+                failed = True
+                log.warning(
+                    "Could not drop workspace %r's databases after a failed operation",
+                    workspace.name,
+                    exc_info=True,
+                )
+        if not failed:
+            try:
+                await self.hub.delete_record(Workspace, workspace.id)
+                return
+            except Exception:
+                log.warning(
+                    "Could not delete workspace %r's record after a failed operation",
+                    workspace.name,
+                    exc_info=True,
+                )
+        try:
+            await self.hub.upsert_record(
+                workspace.model_copy(update={"status": WorkspaceStatus.DELETING})
+            )
+        except Exception:
+            log.warning(
+                "Could not mark workspace %r deleting after a failed operation",
+                workspace.name,
+                exc_info=True,
+            )
 
     def _ensure_droppable(self, workspace: Workspace) -> None:
         """Refuse before marking or removing anything when a plugin cannot drop its storage
@@ -1815,6 +1957,33 @@ def _make_hub_operations() -> dict[str, Operation]:
             api=APISpec("POST", "/hub/users/{user}/reset-sign-in", status=201),
             hints=OperationHints(admin=True, mcp=False, permission="hub.admin"),
             hub_rule="hub",
+        ),
+        Operation(
+            name="list_sign_in_locks",
+            title="Show locked sign-ins",
+            request=ListSignInLocksRequest,
+            response=SignInLocks,
+            summary="Show locked sign-ins",
+            description="The accounts and client addresses whose sign-in is locked now.",
+            method=HubOperations.list_sign_in_locks,
+            api=APISpec("GET", "/hub/sign-in-locks", status=200),
+            hints=OperationHints(
+                read_only=True, idempotent=True, admin=True, permission="hub.admin"
+            ),
+            hub_rule="hub",
+        ),
+        Operation(
+            name="reset_sign_in_lock",
+            title="Reset a sign-in lock",
+            request=ResetSignInLockRequest,
+            response=SignInLockCleared,
+            summary="Reset a sign-in lock",
+            description="Clear one account's or one client address's sign-in failures and lock.",
+            method=HubOperations.reset_sign_in_lock,
+            api=APISpec("POST", "/hub/sign-in-locks/reset", status=200),
+            hints=OperationHints(admin=True, permission="hub.admin", mcp=False),
+            hub_rule="hub",
+            ui=UISpec(hidden=True),
         ),
         Operation(
             name="set_membership",
