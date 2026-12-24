@@ -12,8 +12,6 @@
 
 import type { JsonObject, JsonValue, OperationViewProps, UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useState } from "react";
-import { coalesced, on } from "../stores/once";
-import { localTime, stateWords } from "../task/tests";
 import {
 	type HarnessState,
 	type Machine,
@@ -22,6 +20,8 @@ import {
 	runnerProblemsOf,
 	type SignInReport,
 } from "../model";
+import { coalesced, on } from "../stores/once";
+import { localTime, stateWords } from "../task/tests";
 
 /** The operation a button runs, and what it takes. */
 type Act = (name: string, request: JsonObject) => Promise<void>;
