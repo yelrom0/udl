@@ -219,6 +219,8 @@ class Repo(Record):
     """The branch PRs go into."""
     gate: Gate = Field(default_factory=lambda: ["make", "check"])
     """The argv that is its gate, run before a push (e.g. ["make", "check"])."""
+    checks: dict[Name, Gate] = Field(default_factory=dict)
+    """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
     gate_cleanup: Gate | None = None
     """An argv run in the worktree after a gate that was stopped (27.12)."""
     checkouts: dict[HostName, str] = Field(default_factory=dict)
@@ -235,6 +237,7 @@ class Repo(Record):
             account="github:yelrom0",
             base_branch="main",
             gate=["make", "check"],
+            checks={"unit": ["make", "test-unit"]},
             checkouts={"local": "~/Documents/code/udl"},
             branch_pattern="{type}/{key}-{slug}",
         )
@@ -881,6 +884,8 @@ class GateJob(Record):
     """The commit the job runs on."""
     origin_sha: str = ""
     """Origin's tip of the branch when we looked ("" when it is not there yet)."""
+    base: str = ""
+    """The commit the branch was built on when the job was queued (63.2)."""
     state: GateState = GateState.WAITING
     """Where it is."""
     title: str = ""
@@ -917,6 +922,7 @@ class GateJob(Record):
             check="gate",
             sha="0123456789abcdef0123456789abcdef01234567",
             origin_sha="fedcba9876543210fedcba9876543210fedcba98",
+            base="1111111111111111111111111111111111111111",
             state=GateState.PASSED,
             title="It",
             body="What it says.",

@@ -246,6 +246,7 @@ def test_every_operation_an_implementer_may_call_is_named_as_one(name: str) -> N
         "orch_get_task",
         "orch_add_note",
         "orch_push",
+        "orch_run_checks",
         "orch_ready",
         "github_get_pull",
     ],

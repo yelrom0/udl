@@ -251,6 +251,7 @@ from udl.plugins.apps.orch.models import (
     Repo,
     Reviewed,
     ReviewRequest,
+    RunChecksRequest,
     SearchRequest,
     SetActionRequest,
     SetAutoMergeRequest,
@@ -738,6 +739,7 @@ _PROJECT_OPERATIONS: Final = (
     "reorder_queue",
     "unassign",
     "push",
+    "run_checks",
     "pr_status",
     "gates",
     "get_queue",
@@ -1057,24 +1059,6 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(read_only=True, open_world=True),
             ),
             cls.operation(
-                "gates",
-                title="Gate jobs",
-                hints=OperationHints(read_only=True),
-                cli=CLISpec(path=("orch", "gates", "list")),
-            ),
-            cls.operation(
-                "get_gate",
-                title="One gate job",
-                hints=OperationHints(read_only=True),
-                cli=CLISpec(path=("orch", "gates", "show"), arguments=("job",)),
-            ),
-            cls.operation(
-                "stop_gate",
-                title="Stop a gate job",
-                hints=OperationHints(destructive=True, permission="orch.write"),
-                cli=CLISpec(path=("orch", "gates", "stop"), arguments=("job",)),
-            ),
-            cls.operation(
                 "get_queue",
                 title="An agent's queue",
                 hints=OperationHints(read_only=True),
@@ -1134,6 +1118,29 @@ class Orch(AppPlugin[OrchSettings]):
                 "ready",
                 title="Mark a task's pull ready",
                 hints=OperationHints(open_world=True),
+            ),
+            cls.operation(
+                "run_checks",
+                title="Run a repo check",
+                hints=OperationHints(open_world=True, local=True, permission="orch.write"),
+            ),
+            cls.operation(
+                "gates",
+                title="Gate jobs",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "gates", "list")),
+            ),
+            cls.operation(
+                "get_gate",
+                title="One gate job",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "gates", "show"), arguments=("job",)),
+            ),
+            cls.operation(
+                "stop_gate",
+                title="Stop a gate job",
+                hints=OperationHints(destructive=True, permission="orch.write"),
+                cli=CLISpec(path=("orch", "gates", "stop"), arguments=("job",)),
             ),
             cls.operation(
                 "merge_list",
@@ -4771,26 +4778,12 @@ class Orch(AppPlugin[OrchSettings]):
             )
         shell = await hosts.shell(host.name)
         gates = self._gates
+        inline = False
         if gates is None:
             from udl.automations.runtime import automations_state
 
             state, _ = await automations_state(service)
-            if not state.runs:
-                result = await space.push(
-                    task,
-                    repo=repo,
-                    host=host,
-                    shell=shell,
-                    service=service,
-                    records=self.records,
-                    title=request.title,
-                    body=request.body,
-                    within=timedelta(minutes=self.settings.gate_minutes),
-                    memory=self.settings.gate_memory,
-                    cleanup=repo.gate_cleanup,
-                    slots=self.settings.gates_per_host,
-                )
-                return result.model_copy(update={"ahead": 0})
+            inline = not state.runs
             gates = gates_jobs.GateJobs(
                 self.records,
                 service=service,
@@ -4799,6 +4792,54 @@ class Orch(AppPlugin[OrchSettings]):
                 repo_of=self._repo_of,
             )
         checked = await space.check_push(task, repo=repo, shell=shell, records=self.records)
+        passed = await gates.passed_gate(
+            project=task.project,
+            task=task.key,
+            host=host.name,
+            sha=checked.sha,
+            base=checked.base,
+        )
+        if passed is not None:
+            ran = gates_jobs.GateJobs.gate_run(passed)
+            if ran is not None:
+                result = await space.finish_push(
+                    task,
+                    check=checked,
+                    repo=repo,
+                    shell=shell,
+                    service=service,
+                    records=self.records,
+                    title=request.title,
+                    body=request.body,
+                    ran=ran,
+                )
+                return result.model_copy(
+                    update={"ahead": 0, "job": passed.id, "state": GateState.PASSED}
+                )
+        if inline:
+            ran = await space.run_gate(
+                task,
+                repo=repo,
+                host=host,
+                shell=shell,
+                service=service,
+                within=timedelta(minutes=self.settings.gate_minutes),
+                memory=self.settings.gate_memory,
+                cleanup=repo.gate_cleanup,
+                slots=self.settings.gates_per_host,
+            )
+            result = await space.finish_push(
+                task,
+                check=checked,
+                repo=repo,
+                shell=shell,
+                service=service,
+                records=self.records,
+                title=request.title,
+                body=request.body,
+                ran=ran,
+            )
+            return result.model_copy(update={"ahead": 0})
         job = await gates.submit(
             project=task.project,
             task=task.key,
@@ -4808,6 +4849,7 @@ class Orch(AppPlugin[OrchSettings]):
             check="gate",
             sha=checked.sha,
             origin_sha=checked.origin_sha,
+            base=checked.base,
             title=request.title or "",
             body=request.body or "",
         )
@@ -4831,6 +4873,125 @@ class Orch(AppPlugin[OrchSettings]):
         if ended.state is not GateState.PASSED:
             raise NotAllowed(
                 ended.why or f"the gate job {ended.state.value}",
+                hint=ended.output or None,
+            )
+        return gates_jobs.GateJobs.result(ended, task=task, ahead=0)
+
+    async def run_checks(self, request: RunChecksRequest) -> PushResult:
+        """Run a repo check (63.2): the gate, or a named check, in the task's worktree.
+
+        Only the task's own agent (or someone with `orch.write`) may; the check is a GateJob of
+        purpose `checks` on the agent's host, with the same caps and lane as a push's gate."""
+        tasks = stored.TaskRecords(self.records)
+        project = await self._project(request.project)
+        task = await tasks.task(project, request.key)
+        if task is None:
+            raise NotAllowed(
+                f"There is no task {request.key!r} in {project!r}",
+                hint="List them with `udl orch queue`.",
+            )
+        from udl.core.service import principal  # (the caller's, as each interface set it)
+
+        who = principal()
+        if who is not None and who.is_agent and who.name != task.assignee:
+            raise NotAllowed(
+                f"{task.key!r} is not yours to check: it is {task.assignee or 'nobody'}'s",
+                hint="An agent runs checks only on its own task.",
+            )
+        repo = await self._repo_of(task)
+        check_name = request.check
+        if check_name != "gate" and check_name not in repo.checks:
+            check_names = ", ".join(sorted(repo.checks))
+            raise NotAllowed(
+                f"{repo.name!r} has no check {check_name!r}"
+                + (f" (its checks: {check_names})" if check_names else ""),
+                hint=(
+                    f"The checks: {check_names}"
+                    if check_names
+                    else "It has no named checks: run `gate`, or add them in the repo's settings."
+                ),
+            )
+        agent = (
+            await stored.AgentRecords(self.records).agent(task.assignee)
+            if task.assignee and not names.is_person(task.assignee)
+            else None
+        )
+        service = self.service
+        if service is None:
+            raise NotAllowed("The orch app is not running on a service")
+        hosts = service.hosts
+        host = await hosts.get(agent.host if agent is not None else LOCAL)
+        monitor = self.monitor(service)
+        await monitor.freshly(host.name)
+        if await monitor.held(host.name):
+            issues = await stored.HostIssueRecords(self.records).for_host(host.name)
+            raise NotAllowed(
+                f"{host.name!r} is held: it is in trouble",
+                hint="\n".join(f"{one.issue}: {one.detail} {one.hint}" for one in issues)
+                or "A check found it unhealthy; `udl orch hosts health` says what.",
+            )
+        shell = await hosts.shell(host.name)
+        gates = self._gates
+        inline = False
+        if gates is None:
+            from udl.automations.runtime import automations_state
+
+            state, _ = await automations_state(service)
+            inline = not state.runs
+            gates = gates_jobs.GateJobs(
+                self.records,
+                service=service,
+                clock=self.clock,
+                settings=self.settings,
+                repo_of=self._repo_of,
+            )
+        checked = await space.check_checks(task, repo=repo, shell=shell, records=self.records)
+        job = await gates.submit(
+            project=task.project,
+            task=task.key,
+            agent=task.assignee or (who.name if who is not None else "owner"),
+            host=host.name,
+            purpose=GatePurpose.CHECKS,
+            check=check_name,
+            sha=checked.sha,
+            origin_sha=checked.origin_sha,
+            base=checked.base,
+            title="",
+            body="",
+        )
+        if inline:
+            ended = await gates.run_now(job.id)
+            if ended is None:
+                raise NotAllowed(
+                    f"The gate job {job.id} is gone",
+                    hint="List the gate jobs with `udl orch gates`.",
+                )
+            if ended.state is not GateState.PASSED:
+                raise NotAllowed(
+                    ended.why or f"the check {ended.state.value}",
+                    hint=ended.output or None,
+                )
+            return gates_jobs.GateJobs.result(ended, task=task, ahead=0)
+        if not request.wait:
+            ahead = await gates.ahead(job)
+            return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
+        ended = await gates.wait(
+            job.id,
+            within=timedelta(minutes=self.settings.gate_minutes) + space.GATE_MARGIN,
+        )
+        if ended is None:
+            raise NotAllowed(
+                f"The gate job {job.id} is gone",
+                hint="List the gate jobs with `udl orch gates`.",
+            )
+        if ended.state in (GateState.WAITING, GateState.RUNNING):
+            raise NotAllowed(
+                f"The gate job {job.id} has not ended yet",
+                hint="List the gate jobs with `udl orch gates`.",
+            )
+        if ended.state is not GateState.PASSED:
+            raise NotAllowed(
+                ended.why or f"the check {ended.state.value}",
                 hint=ended.output or None,
             )
         return gates_jobs.GateJobs.result(ended, task=task, ahead=0)
