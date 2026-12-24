@@ -24,6 +24,7 @@ from udl.db.models import utcnow
 from udl.db.records import Name, Record, RecordScope
 from udl.hub.records import WorkspaceName
 from udl.people.policy import WORKSPACE, Statement
+from udl.people.resources import ResourcePattern
 from udl.plugins.secrets.base import SecretRef
 
 USER_HANDLE_PATTERN = r"^[a-z0-9][a-z0-9_-]{1,38}$"
@@ -276,7 +277,7 @@ class RoleBinding(Record):
     workspace: WorkspaceName
     subject: RoleSubject
     role: RoleName
-    resource: str = Field(default=WORKSPACE, min_length=1, max_length=200)
+    resource: ResourcePattern = Field(default=WORKSPACE, min_length=1, max_length=200)
     expires_at: AwareDatetime | None = None
     created_by: str = ""
 

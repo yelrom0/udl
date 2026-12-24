@@ -308,10 +308,10 @@ def test_project_statements_are_bound_to_one_project() -> None:
     assert not evaluate(guest, "orch.read", "project:beta").allowed
 
 
-def test_project_statements_escape_glob_characters_in_the_project_name() -> None:
-    statements = project_statements("viewer", "alpha*")
+def test_project_statements_use_the_project_name_as_it_is() -> None:
+    statements = project_statements("viewer", "alpha")
 
-    assert evaluate(statements, "orch.read", "project:alpha*").allowed
+    assert evaluate(statements, "orch.read", "project:alpha").allowed
     assert not evaluate(statements, "orch.read", "project:alphab").allowed
 
 

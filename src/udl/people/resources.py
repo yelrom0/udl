@@ -3,14 +3,20 @@
 - resources.py -
 ---------------
 
-The resource hierarchy (57.3), pure: a resource's parents, and how resource patterns match,
-cover, overlap and intersect. `workspace` is the parent of every resource except `hub`;
-`feature:<project>/<feature>` sits in `project:<project>`, and a task sits in its feature.
+The resource hierarchy and the simple resource-pattern grammar (57.2 / 57.3), pure.
+
+A pattern is `*`, `workspace`, `hub` or `<kind>:<segments>`: `project:P`, `feature:P/F`,
+`feature:P/F/T`, or another kind with one segment. A segment is a name, or the beginning of a
+name with one `*` at its end (`42*`, `*`). A `*` never crosses a `/`: no `?`, no `[...]`, and no
+`*` in front.
 """
 
 # System Imports
-from fnmatch import fnmatchcase
-from typing import Final
+import re
+from typing import Annotated, Final
+
+# Package Imports
+from pydantic import AfterValidator
 
 HUB: Final = "hub"
 WORKSPACE: Final = "workspace"
@@ -20,289 +26,132 @@ __all__ = [
     "EVERY",
     "HUB",
     "WORKSPACE",
+    "ResourcePattern",
     "covers",
     "intersect",
     "matches",
     "overlaps",
     "parents",
+    "validate_resource_pattern",
 ]
 
-
-def _has_glob(pattern: str) -> bool:
-    return any(character in pattern for character in "*?[")
-
-
-def _simple_prefix(pattern: str) -> str | None:
-    """The prefix of a simple trailing-`*` glob (`project:u*` -> `project:u`), or None."""
-    if pattern == EVERY:
-        return ""
-    if pattern.endswith("*") and not _has_glob(pattern[:-1]):
-        return pattern[:-1]
-    return None
+_KIND_RE: Final = re.compile(r"^[a-z][a-z0-9_-]*$")
+_SEGMENT_RE: Final = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_.:@-]*\*?|\*)$")
+_FORMS: Final = (
+    "A resource pattern is *, workspace, hub or <kind>:<segments>: project:P, "
+    "feature:P/F, feature:P/F/T, or another kind with one segment; a segment is a name or a "
+    "name's beginning with one * at its end (no ?, no [...], no * in front, and * never crosses /)"
+)
 
 
-def parents(resource: str) -> tuple[str, ...]:
-    """The ancestors of `resource`, nearest first: a task's feature, its project, `workspace`;
-    `workspace` for everything else except `hub`, which has none."""
-    if resource in (HUB, WORKSPACE):
-        return ()
-    if resource.startswith("project:"):
-        return (WORKSPACE,)
-    if resource.startswith("feature:"):
-        body = resource[len("feature:") :]
-        parts = body.split("/")
-        ancestors: list[str] = []
-        if len(parts) >= 3:
-            ancestors.append(f"feature:{parts[0]}/{parts[1]}")
-        if len(parts) >= 2:
-            ancestors.append(f"project:{parts[0]}")
-        ancestors.append(WORKSPACE)
-        return tuple(ancestors)
-    return (WORKSPACE,)
+def validate_resource_pattern(value: str) -> str:
+    """Check a resource pattern against the simple grammar and return it unchanged."""
+    if value in (EVERY, WORKSPACE, HUB):
+        return value
+    kind, separator, body = value.partition(":")
+    if not separator or not _KIND_RE.fullmatch(kind) or kind in (HUB, WORKSPACE):
+        raise ValueError(_FORMS)
+    segments = body.split("/")
+    if kind == "project":
+        counts = (1,)
+    elif kind == "feature":
+        counts = (2, 3)
+    else:
+        counts = (1,)
+    if len(segments) not in counts:
+        raise ValueError(_FORMS)
+    if any(not _SEGMENT_RE.fullmatch(segment) for segment in segments):
+        raise ValueError(_FORMS)
+    return value
 
 
-def matches(pattern: str, resource: str) -> bool:
-    """Whether a statement on `pattern` covers the concrete `resource`.
+ResourcePattern = Annotated[str, AfterValidator(validate_resource_pattern)]
+"""A validated resource pattern."""
 
-    A statement on a parent covers its children; one on a child says nothing about the parent.
-    `hub` is covered only by a statement naming `hub` itself (`*` never reaches it)."""
-    if resource == HUB:
-        return pattern == HUB
+
+def _parse(pattern: str) -> tuple[str, ...]:
     if pattern == HUB:
-        return False
-    if pattern == EVERY:
-        return True
-    if fnmatchcase(resource, pattern):
-        return True
-    return any(fnmatchcase(ancestor, pattern) for ancestor in parents(resource))
+        return ("hub",)
+    if pattern in (EVERY, WORKSPACE):
+        return ()
+    kind, _, body = pattern.partition(":")
+    segments = tuple(body.split("/"))
+    return ("tree" if kind in ("project", "feature") else kind, *segments)
 
 
-def _pattern_covers(saver: str, given: str) -> bool:
-    """Whether every string `given` matches is also matched by `saver` (plain fnmatch patterns,
-    no hierarchy)."""
-    if saver == EVERY:
-        return True
-    if given == EVERY:
-        return saver == EVERY
-    if not _has_glob(given):
-        return fnmatchcase(given, saver)
-    if not _has_glob(saver):
-        return False
-    if saver == given:
-        return True
-    saver_prefix = _simple_prefix(saver)
-    given_prefix = _simple_prefix(given)
-    if saver_prefix is not None and given_prefix is not None:
-        return given_prefix.startswith(saver_prefix)
-    return False
+def _segment_covers(saver: str, given: str) -> bool:
+    if saver.endswith("*"):
+        return given.rstrip("*").startswith(saver[:-1])
+    return saver == given
 
 
-def _feature_parts(pattern: str) -> tuple[str, str | None]:
-    """A feature pattern's project part and feature part (None when it has no slash)."""
-    rest = pattern[len("feature:") :]
-    if "/" in rest:
-        project, feature = rest.split("/", 1)
-        return project, feature
-    return rest, None
-
-
-def _project_covers_feature(project_pattern: str, feature_pattern: str) -> bool:
-    project_part, _ = _feature_parts(feature_pattern)
-    return _pattern_covers(project_pattern, project_part)
-
-
-def _feature_covers(saver: str, given: str) -> bool:
-    if saver == "feature:*":
-        return True
-    if _pattern_covers(saver, given):
-        return True
-    saver_prefix = _simple_prefix(saver)
-    given_prefix = _simple_prefix(given)
-    if saver_prefix is not None and given_prefix is not None:
-        return given_prefix.startswith(saver_prefix)
-    return False
+def _segment_both(first: str, second: str) -> str | None:
+    if _segment_covers(first, second):
+        return second
+    if _segment_covers(second, first):
+        return first
+    return None
 
 
 def covers(saver: str, given: str) -> bool:
-    """Whether every resource `given` matches is also matched by `saver` (a parent covers its
-    children; a child never covers its parent)."""
-    if given == HUB:
-        return saver == HUB
-    if saver == HUB:
-        return False
-    if given in (EVERY, WORKSPACE):
-        return saver in (EVERY, WORKSPACE)
-    if saver in (EVERY, WORKSPACE):
-        return True
-    if saver == given:
-        return True
-    if not _has_glob(given):
-        return matches(saver, given)
-    if not _has_glob(saver):
-        return False
-    if saver.startswith("project:") and given.startswith("feature:"):
-        return _project_covers_feature(saver[len("project:") :], given)
-    if saver.startswith("feature:") and given.startswith("feature:"):
-        return _feature_covers(saver, given)
-    return _pattern_covers(saver, given)
-
-
-def _feature_pattern_matches_project(project: str, pattern: str) -> bool:
-    project_part, _ = _feature_parts(pattern)
-    return fnmatchcase(project, project_part)
-
-
-def _feature_pattern_for_project(project: str, pattern: str) -> str | None:
-    """A pattern matching `pattern`'s resources whose project is `project`, or None."""
-    rest = pattern[len("feature:") :]
-    if "/" in rest:
-        project_part, feature_part = rest.split("/", 1)
-        if not fnmatchcase(project, project_part):
-            return None
-        if _has_glob(project_part):
-            return f"feature:{project}/{feature_part}"
-        return pattern if project_part == project else None
-    project_part = rest
-    if not fnmatchcase(project, project_part):
-        return None
-    return f"feature:{project}/*"
-
-
-def _intersect_exact(exact: str, pattern: str) -> str | None:
-    """`exact` intersected with `pattern` (one of them has no glob), or None."""
-    if matches(pattern, exact):
-        return exact
-    if exact.startswith("project:") and pattern.startswith("feature:"):
-        return _feature_pattern_for_project(exact[len("project:") :], pattern)
-    if exact.startswith("feature:") and pattern.startswith("feature:"):
-        if pattern.startswith(exact + "/"):
-            return pattern
-        exact_project, exact_feature = _feature_parts(exact)
-        pattern_project, pattern_feature = _feature_parts(pattern)
-        if (
-            exact_feature is not None
-            and pattern_feature is not None
-            and fnmatchcase(exact_project, pattern_project)
-            and fnmatchcase(exact_feature, pattern_feature)
-        ):
-            return pattern
-    return None
-
-
-def intersect(first: str, second: str) -> str | None:
-    """A resource pattern matching only where both `first` and `second` match, or None when the
-    overlap is nowhere or cannot be named."""
-    if first == HUB or second == HUB:
-        return HUB if first == HUB and second == HUB else None
-    if first == EVERY:
-        return second
-    if second == EVERY:
-        return first
-    if first == WORKSPACE:
-        return second
-    if second == WORKSPACE:
-        return first
-    if first == second:
-        return first
-    first_glob = _has_glob(first)
-    second_glob = _has_glob(second)
-    if not first_glob and not second_glob:
-        return None
-    if not first_glob:
-        return _intersect_exact(first, second)
-    if not second_glob:
-        return _intersect_exact(second, first)
-    if covers(first, second):
-        return second
-    if covers(second, first):
-        return first
-    if first.startswith("project:") and second.startswith("feature:"):
-        first_prefix = _simple_prefix(first)
-        project_pattern = first_prefix[len("project:") :] if first_prefix is not None else None
-        project_part, feature_part = _feature_parts(second)
-        if (
-            project_pattern is not None
-            and project_part
-            and feature_part is not None
-            and project_part.startswith(project_pattern)
-            and _has_glob(project_part)
-        ):
-            return f"feature:{project_part}/{feature_part}"
-        return None
-    if second.startswith("project:") and first.startswith("feature:"):
-        return intersect(second, first)
-    return None
-
-
-def _project_prefix_overlaps_feature(project_prefix: str, feature_pattern: str) -> bool:
-    project_part, _ = _feature_parts(feature_pattern)
-    project_prefix = project_prefix.rstrip("*")
-    feature_prefix = project_part.rstrip("*")
-    if not project_prefix or not feature_prefix:
-        return True
-    return feature_prefix.startswith(project_prefix) or project_prefix.startswith(feature_prefix)
-
-
-def _feature_prefix_overlaps(first: str, second: str) -> bool:
-    first_prefix = _simple_prefix(first)
-    second_prefix = _simple_prefix(second)
-    if first_prefix is None or second_prefix is None:
-        return False
-    if not first_prefix or not second_prefix:
-        return True
-    return first_prefix.startswith(second_prefix) or second_prefix.startswith(first_prefix)
-
-
-def _feature_pattern_touches_feature(pattern: str, feature: str) -> bool:
-    if pattern.startswith(feature + "/"):
-        return True
-    pattern_prefix = _simple_prefix(pattern)
-    if pattern_prefix is not None:
-        return (feature + "/").startswith(pattern_prefix) or pattern_prefix.startswith(
-            feature + "/"
-        )
-    pattern_project, pattern_feature = _feature_parts(pattern)
-    exact_project, exact_feature = _feature_parts(feature)
-    if not fnmatchcase(exact_project, pattern_project):
-        return False
-    if pattern_feature is None or exact_feature is None:
-        return True
-    return fnmatchcase(exact_feature, pattern_feature) or fnmatchcase(
-        exact_feature + "/x", pattern_feature
+    """Whether every resource `given` matches is also matched by `saver`."""
+    first, second = _parse(saver), _parse(given)
+    if ("hub",) in (first, second):
+        return first == second
+    return len(first) <= len(second) and all(
+        x == y if index == 0 else _segment_covers(x, y)
+        for index, (x, y) in enumerate(zip(first, second, strict=False))
     )
 
 
+def matches(pattern: str, resource: str) -> bool:
+    """Whether `pattern` matches the concrete `resource`."""
+    return covers(pattern, resource)
+
+
+def intersect(first: str, second: str) -> str | None:
+    """A resource pattern matching exactly where both `first` and `second` match, or None."""
+    first_path, second_path = _parse(first), _parse(second)
+    if ("hub",) in (first_path, second_path):
+        return first if first_path == second_path else None
+    if len(first_path) >= len(second_path):
+        longer, shorter, name = first_path, second_path, first
+    else:
+        longer, shorter, name = second_path, first_path, second
+    if not shorter:
+        return name
+    if longer[0] != shorter[0]:
+        return None
+    segments: list[str] = []
+    for one, other in zip(longer[1:], shorter[1:], strict=False):
+        both = _segment_both(one, other)
+        if both is None:
+            return None
+        segments.append(both)
+    kind = name.partition(":")[0]
+    tail = longer[len(shorter) :]
+    return f"{kind}:" + "/".join([*segments, *tail])
+
+
 def overlaps(first: str, second: str) -> bool:
-    """Whether two resource patterns match at least one common resource."""
-    if first == HUB or second == HUB:
-        return first == HUB and second == HUB
-    if first in (EVERY, WORKSPACE) or second in (EVERY, WORKSPACE):
-        return True
-    if intersect(first, second) is not None:
-        return True
-    if first == second:
-        return True
-    first_glob = _has_glob(first)
-    second_glob = _has_glob(second)
-    if not first_glob or not second_glob:
-        exact, pattern = (first, second) if not first_glob else (second, first)
-        if matches(pattern, exact):
-            return True
-        if exact.startswith("project:") and pattern.startswith("feature:"):
-            return _feature_pattern_matches_project(exact[len("project:") :], pattern)
-        if exact.startswith("feature:") and pattern.startswith("feature:"):
-            return _feature_pattern_touches_feature(pattern, exact)
-        return False
-    first_prefix = _simple_prefix(first)
-    second_prefix = _simple_prefix(second)
-    if first_prefix is not None and second_prefix is not None:
-        if first_prefix.startswith(second_prefix) or second_prefix.startswith(first_prefix):
-            return True
-        if first.startswith("project:") and second.startswith("feature:"):
-            return _project_prefix_overlaps_feature(first_prefix[len("project:") :], second)
-        if second.startswith("project:") and first.startswith("feature:"):
-            return _project_prefix_overlaps_feature(second_prefix[len("project:") :], first)
-        if first.startswith("feature:") and second.startswith("feature:"):
-            return _feature_prefix_overlaps(first, second)
-        return False
-    return False
+    """Whether two patterns match at least one common resource."""
+    return intersect(first, second) is not None
+
+
+def parents(resource: str) -> tuple[str, ...]:
+    """The ancestors of a concrete resource, nearest first: a task's feature, its project,
+    `workspace`; `workspace` for every other non-hub resource; none for `hub`."""
+    if resource == HUB:
+        return ()
+    if resource == WORKSPACE:
+        return ()
+    path = _parse(resource)
+    if path[0] == "tree":
+        segments = path[1:]
+        if len(segments) == 1:
+            return (WORKSPACE,)
+        if len(segments) == 2:
+            return (f"project:{segments[0]}", WORKSPACE)
+        if len(segments) >= 3:
+            return (f"feature:{segments[0]}/{segments[1]}", f"project:{segments[0]}", WORKSPACE)
+    return (WORKSPACE,)

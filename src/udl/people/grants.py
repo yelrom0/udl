@@ -38,7 +38,7 @@ from udl.people.records import (
     Role,
     RoleBinding,
 )
-from udl.people.resources import HUB, intersect, overlaps
+from udl.people.resources import HUB, intersect
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 
@@ -85,17 +85,12 @@ def _without_hub(statements: Sequence[Statement]) -> tuple[Statement, ...]:
 
 
 def _restrict_statement(statement: Statement, resource: str) -> Statement | None:
-    """`statement` limited to where `resource` also matches; None when nowhere.
-
-    When the overlap of two globs cannot be named, an allow is dropped (safe) while a deny
-    keeps the binding's resource: rather too wide than gone."""
+    """`statement` limited to where `resource` also matches; None when nowhere."""
     if resource == WORKSPACE and all(pattern != HUB for pattern in statement.resources):
         return statement
     kept: list[str] = []
     for pattern in statement.resources:
         intersected = intersect(pattern, resource)
-        if intersected is None and statement.effect == "deny" and overlaps(pattern, resource):
-            intersected = resource
         if intersected is not None and intersected not in kept:
             kept.append(intersected)
     if not kept:

@@ -16,7 +16,11 @@ from typing import Final, Literal
 from pydantic import BaseModel, ConfigDict
 
 # Local Imports
-from udl.people.resources import EVERY, WORKSPACE
+from udl.people.resources import (
+    EVERY,
+    WORKSPACE,
+    ResourcePattern,
+)
 from udl.people.resources import matches as matches_resource
 
 Effect = Literal["allow", "deny"]
@@ -49,8 +53,8 @@ class Statement(BaseModel):
     """Whether it allows or denies."""
     permissions: tuple[str, ...]
     """Permission names or globs (e.g. ``*.read``)."""
-    resources: tuple[str, ...] = (EVERY,)
-    """Resource names or globs (default: every resource)."""
+    resources: tuple[ResourcePattern, ...] = (EVERY,)
+    """Resource names or patterns (default: every resource)."""
 
 
 class Decision(BaseModel):
@@ -93,6 +97,11 @@ def matches_permission(pattern: str, permission: str, effect: Effect) -> bool:
     return _matches_permission(pattern, permission, effect)
 
 
+def _matches_resource(pattern: str, resource: str) -> bool:
+    """Whether a statement on `pattern` covers `resource` (the resource hierarchy)."""
+    return matches_resource(pattern, resource)
+
+
 def _matches(statement: Statement, permission: str, resource: str) -> bool:
     """Whether `statement` speaks about this permission and resource."""
     # `hub.*` permissions count only on the hub itself: a workspace statement cannot grant them.
@@ -101,7 +110,7 @@ def _matches(statement: Statement, permission: str, resource: str) -> bool:
     return any(
         _matches_permission(pattern, permission, statement.effect)
         for pattern in statement.permissions
-    ) and any(matches_resource(pattern, resource) for pattern in statement.resources)
+    ) and any(_matches_resource(pattern, resource) for pattern in statement.resources)
 
 
 def _statement_key(statement: Statement) -> tuple[str, tuple[str, ...], tuple[str, ...]]:

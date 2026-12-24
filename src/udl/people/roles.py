@@ -278,10 +278,7 @@ def effective_allows(statements: Sequence[Statement], resource: str) -> list[Sta
 
 
 def _effective_statements(statements: Sequence[Statement], resource: str) -> list[Statement]:
-    """`statements` limited to where `resource` also matches, for allows and denies.
-
-    An allow whose glob overlap cannot be named is dropped (safe); a deny whose overlap cannot
-    be named keeps the binding's resource: rather too wide than gone."""
+    """`statements` limited to where `resource` also matches, for allows and denies."""
     effective: list[Statement] = []
     for statement in statements:
         if resource == WORKSPACE and all(pattern != HUB for pattern in statement.resources):
@@ -290,8 +287,6 @@ def _effective_statements(statements: Sequence[Statement], resource: str) -> lis
         kept: list[str] = []
         for pattern in statement.resources:
             intersected = intersect(pattern, resource)
-            if intersected is None and statement.effect == "deny" and overlaps(pattern, resource):
-                intersected = resource
             if intersected is not None and intersected not in kept:
                 kept.append(intersected)
         if kept:
