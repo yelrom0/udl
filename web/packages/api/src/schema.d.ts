@@ -2928,6 +2928,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/run_test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.
+         * @description Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.
+         *
+         *     Only the task's own agent (or someone with `orch.write`) may; the test is a GateJob of
+         *     purpose `test`, does not take a gate lane slot, and an agent has at most
+         *     `tests_per_agent` at once.
+         */
+        post: operations["orch_run_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/runner_install": {
         parameters: {
             query?: never;
@@ -7357,10 +7381,10 @@ export interface components {
         };
         /**
          * GatePurpose
-         * @description What a gate job is for (63.1): a push's gate, or a check named by 63.2.
+         * @description What a gate job is for (63.1): a push's gate, a named check, or a test (63.7).
          * @enum {string}
          */
-        GatePurpose: "push" | "checks";
+        GatePurpose: "push" | "checks" | "test";
         /**
          * GateRun
          * @description The gate a push ran: how it ended, and the end of what it printed.
@@ -11539,6 +11563,32 @@ export interface components {
          * @enum {string}
          */
         RunStatus: "queued" | "running" | "awaiting_approval" | "succeeded" | "failed" | "cancelled" | "skipped";
+        /**
+         * RunTestRequest
+         * @description Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.
+         */
+        RunTestRequest: {
+            /**
+             * Args
+             * @description Arguments appended to the test's argv, each a plain argument.
+             */
+            args?: string[];
+            /**
+             * Key
+             * @description The task whose worktree it runs in.
+             */
+            key: string;
+            /** @description The project it is in (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The test name from the repo's `tests`. */
+            test: components["schemas"]["Name"];
+            /**
+             * Wait
+             * @description Hold until the test job has ended (else answer at once with the queued job).
+             * @default true
+             */
+            wait: boolean;
+        };
         /**
          * RunnerFailed
          * @description The harness failed: its message is what it said (or what udl could see), never a secret.
@@ -25720,6 +25770,84 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RunChecksRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_run_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunTestRequest"];
             };
         };
         responses: {

@@ -148,6 +148,7 @@ export const operations = {
 	orch_resume_agent: { method: "post", path: "/plugins/orch/resume_agent" },
 	orch_review_task: { method: "post", path: "/plugins/orch/review_task" },
 	orch_run_checks: { method: "post", path: "/plugins/orch/run_checks" },
+	orch_run_test: { method: "post", path: "/plugins/orch/run_test" },
 	orch_runner_install: { method: "post", path: "/plugins/orch/runner_install" },
 	orch_runner_login: { method: "post", path: "/plugins/orch/runner_login" },
 	orch_runner_login_reply: { method: "post", path: "/plugins/orch/runner_login_reply" },

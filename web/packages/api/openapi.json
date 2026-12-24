@@ -6138,10 +6138,11 @@
         "type": "object"
       },
       "GatePurpose": {
-        "description": "What a gate job is for (63.1): a push's gate, or a check named by 63.2.",
+        "description": "What a gate job is for (63.1): a push's gate, a named check, or a test (63.7).",
         "enum": [
           "push",
-          "checks"
+          "checks",
+          "test"
         ],
         "title": "GatePurpose",
         "type": "string"
@@ -13446,6 +13447,54 @@
         ],
         "title": "RunStatus",
         "type": "string"
+      },
+      "RunTestRequest": {
+        "additionalProperties": false,
+        "description": "Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.",
+        "properties": {
+          "args": {
+            "description": "Arguments appended to the test's argv, each a plain argument.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Args",
+            "type": "array"
+          },
+          "key": {
+            "description": "The task whose worktree it runs in.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project it is in (None: the only one, while udl has one)."
+          },
+          "test": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The test name from the repo's `tests`."
+          },
+          "wait": {
+            "default": true,
+            "description": "Hold until the test job has ended (else answer at once with the queued job).",
+            "title": "Wait",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "test"
+        ],
+        "title": "RunTestRequest",
+        "type": "object"
       },
       "RunnerFailed": {
         "additionalProperties": false,
@@ -33778,6 +33827,103 @@
           }
         ],
         "summary": "Run a repo check (63.2): the gate, or a named check, in the task's worktree.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/run_test": {
+      "post": {
+        "description": "Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.\n\nOnly the task's own agent (or someone with `orch.write`) may; the test is a GateJob of\npurpose `test`, does not take a gate lane slot, and an agent has at most\n`tests_per_agent` at once.",
+        "operationId": "orch_run_test",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.",
         "tags": [
           "orch"
         ]
