@@ -790,7 +790,16 @@ def _scan_found(
             matched = _found_match(pid, argv, cwd, cgroup, uid, [(task, commands, worktree)], proc)
             if matched is None:
                 continue
-            matched_task, name, command, unit = matched
+            matched_task, name, command, _cgroup_text = matched
+            unit = next(
+                (
+                    part
+                    for part in cgroup.strip().split("/")
+                    if part.startswith(unit_prefix)
+                    or (isinstance(harness, str) and part.startswith(harness))
+                ),
+                cgroup.strip(),
+            )
             minutes = next((m for n, _c, m in commands if n == name), 10)
             matches[pid] = (matched_task, name, command, unit, agent, minutes)
             break
