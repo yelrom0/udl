@@ -1,7 +1,7 @@
 """Gate jobs (63.1): pushes queue a gate job and answer at once; the dispatcher runs it.
 
 A job is kept in `GateJob` records so a queued or running gate survives a restart: a job that
-was running when udl stopped is given back once, and one that was interrupted twice is void.
+was running when udl stopped is given back once, and one that was interrupted twice is failed.
 """
 
 # System Imports
@@ -134,7 +134,8 @@ class GateJobs:
                             }
                         )
                 else:
-                    await self.stop(existing.id, "replaced by a newer push")
+                    with contextlib.suppress(NotAllowed):
+                        await self.stop(existing.id, "replaced by a newer push")
             job = GateJob(
                 project=project,
                 task=task,
@@ -149,9 +150,20 @@ class GateJobs:
                 body=body,
                 queued_at=now,
             )
-            await self._jobs.save(job)
+            saved = await self._jobs.save(job)
+            active = [
+                one
+                for one in await self._jobs.jobs(project=project, task=task)
+                if one.state in (GateState.WAITING, GateState.RUNNING)
+            ]
+            if len(active) > 1:
+                winner = min(active, key=lambda one: (one.queued_at, one.created_at, one.id))
+                if winner.id != saved.id:
+                    with contextlib.suppress(NotAllowed):
+                        await self.stop(saved.id, f"replaced by {winner.id}")
+                    return winner
             self.wake()
-            return job
+            return saved
 
     async def ahead(self, job: GateJob) -> int:
         """How many active jobs are before `job` on its host."""
@@ -169,20 +181,18 @@ class GateJobs:
 
     async def wait(self, job_id: UUID, *, within: timedelta) -> GateJob | None:
         """Wait until `job_id` has ended, or `within` passes; answer its newest record."""
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + within.total_seconds()
+        deadline = self._clock.now() + within
         while True:
             found = await self._jobs.job(job_id)
             if found is None:
                 return None
             if found.state not in (GateState.WAITING, GateState.RUNNING):
                 return found
-            remaining = deadline - loop.time()
-            if remaining <= 0:
+            if self._clock.now() >= deadline:
                 return found
             event = self._events_by_job.setdefault(job_id, asyncio.Event())
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(event.wait(), timeout=min(POLL_SECONDS, remaining))
+                await asyncio.wait_for(event.wait(), timeout=POLL_SECONDS)
             event.clear()
 
     def _finished(self, job_id: UUID) -> None:
@@ -237,34 +247,56 @@ class GateJobs:
     async def run(self, stop: asyncio.Event) -> None:
         """Run queued jobs until `stop` is set (the dispatcher starts this)."""
         await self.recover()
-        while not stop.is_set():
-            try:
-                await self._reap_changed()
-                await self._schedule()
-            except Exception:
-                log.warning("scheduling gate jobs", exc_info=True)
-            self._wake.clear()
-            waiting = asyncio.ensure_future(self._wake.wait())
-            stopping = asyncio.ensure_future(stop.wait())
-            ticking = asyncio.ensure_future(self._clock.sleep(timedelta(seconds=POLL_SECONDS)))
-            try:
-                await asyncio.wait(
-                    {waiting, stopping, ticking},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-            finally:
-                for task in (waiting, stopping, ticking):
-                    task.cancel()
-                await asyncio.gather(waiting, stopping, ticking, return_exceptions=True)
-                current = asyncio.current_task()
-                if current is not None and current.cancelling():
-                    raise asyncio.CancelledError
-            if stop.is_set():
-                break
-        for task in list(self._tasks.values()):
-            task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        watcher: asyncio.Task[None] | None = None
+        if self._events is not None:
+            watcher = asyncio.create_task(self._watch_tasks())
+        try:
+            while not stop.is_set():
+                try:
+                    await self._reap_changed()
+                    await self._schedule()
+                except Exception:
+                    log.warning("scheduling gate jobs", exc_info=True)
+                self._wake.clear()
+                waiting = asyncio.ensure_future(self._wake.wait())
+                stopping = asyncio.ensure_future(stop.wait())
+                ticking = asyncio.ensure_future(self._clock.sleep(timedelta(seconds=POLL_SECONDS)))
+                try:
+                    await asyncio.wait(
+                        {waiting, stopping, ticking},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    for task in (waiting, stopping, ticking):
+                        task.cancel()
+                    await asyncio.gather(waiting, stopping, ticking, return_exceptions=True)
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise asyncio.CancelledError
+                if stop.is_set():
+                    break
+        finally:
+            if watcher is not None:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+            for task in list(self._tasks.values()):
+                task.cancel()
+            if self._tasks:
+                await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+
+    async def _watch_tasks(self) -> None:
+        """Wake the worker when a task changes, so a stopped task's job is reaped at once."""
+        events = self._events
+        if events is None:
+            return
+        try:
+            async with events.subscribe("orch.task.changed") as subs:
+                async for _ in subs:
+                    self.wake()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("watching task changes for gate jobs", exc_info=True)
 
     async def recover(self) -> None:
         """Give back jobs that were running when udl stopped; fail one stopped twice."""
@@ -339,6 +371,7 @@ class GateJobs:
         """Drop a finished job's task from the worker's bookkeeping."""
         self._tasks.pop(job_id, None)
         self._task_hosts.pop(job_id, None)
+        self.wake()
 
     async def _execute(self, queued: GateJob) -> None:
         """Run one job on its host's lane and record how it ended."""
