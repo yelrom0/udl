@@ -159,7 +159,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 							/>
 							<PullCard id="pull" links={info.links} page={page} readiness={readiness} />
 							<Section id="tests" page={page} title="Tests here">
-								<TestsHere ctx={ctx} key={key} project={project} />
+								<TestsHere ctx={ctx} project={project} repo={task.repo ?? ""} task={key} />
 							</Section>
 							<Links
 								id="links"

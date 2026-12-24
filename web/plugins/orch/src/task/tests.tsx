@@ -11,6 +11,9 @@ export interface GateRow {
 	readonly state: string;
 	readonly host: string;
 	readonly queued_at: string;
+	readonly started_at: string;
+	readonly ended_at: string;
+	readonly why: string;
 	readonly output: string;
 	readonly pull: string;
 }
@@ -40,6 +43,9 @@ function rowOf(value: unknown): GateRow {
 		state: text(one.state),
 		host: text(one.host),
 		queued_at: text(one.queued_at),
+		started_at: text(one.started_at),
+		ended_at: text(one.ended_at),
+		why: text(one.why),
 		output: text(one.output),
 		pull: text(one.pull),
 	};
@@ -55,6 +61,47 @@ function testOf(value: unknown): FoundTestRow {
 		host: text(one.host),
 		agent: text(one.agent),
 	};
+}
+
+/** The words a job's state is shown in (63.5): a person reads them, not the enum. */
+export function stateWords(state: string): string {
+	switch (state) {
+		case "waiting":
+			return "Waiting its turn";
+		case "running":
+			return "Running";
+		case "passed":
+			return "Passed";
+		case "failed":
+			return "Failed";
+		case "stopped":
+			return "Stopped";
+		case "void":
+			return "Voided";
+		default:
+			return state;
+	}
+}
+
+const ENDED = new Set(["passed", "failed", "stopped", "void"]);
+
+/** A timestamp in the reader's own time zone (63.5). */
+export function localTime(value: string): string {
+	if (value === "") {
+		return "";
+	}
+	const at = new Date(value);
+	if (Number.isNaN(at.getTime())) {
+		return value;
+	}
+	return new Intl.DateTimeFormat(undefined, {
+		year: "numeric",
+		month: "short",
+		day: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+		timeZoneName: "short",
+	}).format(at);
 }
 
 function checksOf(value: unknown): RepoChecks[] {
@@ -78,41 +125,49 @@ function checksOf(value: unknown): RepoChecks[] {
  * tests found in its worktree, each with a stop button. */
 export function TestsHere({
 	ctx,
-	key,
+	task,
 	project,
+	repo,
 }: {
 	readonly ctx: UIContext;
-	readonly key: string;
+	readonly task: string;
 	readonly project: string;
+	readonly repo: string;
 }) {
 	const [gates, setGates] = useState<readonly GateRow[]>([]);
+	const [outputs, setOutputs] = useState<Readonly<Record<string, string>>>({});
 	const [tests, setTests] = useState<readonly FoundTestRow[]>([]);
 	const [repos, setRepos] = useState<readonly RepoChecks[]>([]);
 	const [busy, setBusy] = useState(false);
 	const read = useCallback(async () => {
 		const [listed, found, info] = await Promise.all([
-			orNone(ctx.call("orch_gates", { project, task: key, limit: 50 })),
-			orNone(ctx.call("orch_list_tests", { project, task: key, limit: 50 })),
+			orNone(ctx.call("orch_gates", { project, task, limit: 50 })),
+			orNone(ctx.call("orch_list_tests", { project, task, limit: 50 })),
 			orNone(ctx.call("orch_get_project", { name: project })),
 		]);
 		const listedObject = (listed ?? {}) as Record<string, unknown>;
 		const foundObject = (found ?? {}) as Record<string, unknown>;
 		const summaries = Array.isArray(listedObject.items) ? listedObject.items : [];
-		const rows = summaries.map(rowOf);
-		const withOutput = await Promise.all(
-			rows.map(async (row) => {
-				if (row.output !== "" || !["passed", "failed", "stopped", "void"].includes(row.state)) {
-					return row;
-				}
-				const one = await orNone(ctx.call("orch_get_gate", { job: row.id }));
-				return one === undefined ? row : { ...row, ...rowOf(one) };
-			}),
-		);
-		setGates(withOutput);
+		const rows = summaries
+			.map(rowOf)
+			.slice()
+			.sort((a, b) => b.queued_at.localeCompare(a.queued_at));
+		setGates(rows);
+		// (Only the newest ended job's output is read by itself; the others when opened.)
+		const newestEnded = rows.find((row) => ENDED.has(row.state));
+		if (newestEnded !== undefined && newestEnded.output === "") {
+			const one = await orNone(ctx.call("orch_get_gate", { job: newestEnded.id }));
+			if (one !== undefined) {
+				const full = rowOf(one);
+				setOutputs((previous) => ({ ...previous, [newestEnded.id]: full.output }));
+			}
+		}
 		const items = Array.isArray(foundObject.items) ? foundObject.items : [];
 		setTests(items.map(testOf));
-		setRepos(checksOf(info));
-	}, [ctx, key, project]);
+		setRepos(
+			checksOf(info).filter((one) => repo !== "" && one.name === repo),
+		);
+	}, [ctx, task, project, repo]);
 	useEffect(() => {
 		let stopped = false;
 		const reads = coalesced(async () => {
@@ -136,6 +191,14 @@ export function TestsHere({
 			}
 		};
 	}, [ctx, read]);
+	const open = async (id: string): Promise<void> => {
+		try {
+			const one = await ctx.call("orch_get_gate", { job: id });
+			setOutputs((previous) => ({ ...previous, [id]: rowOf(one).output }));
+		} catch (failure) {
+			ctx.toast(messageOf(failure), "error");
+		}
+	};
 	const act = async (name: string, request: Record<string, string>): Promise<void> => {
 		setBusy(true);
 		try {
@@ -157,7 +220,7 @@ export function TestsHere({
 							disabled={busy}
 							key={`${repo.name}:${check}`}
 							onClick={() => {
-								void act("orch_run_checks", { key, project, check });
+								void act("orch_run_checks", { key: task, project, check });
 							}}
 							type="button"
 						>
@@ -173,12 +236,12 @@ export function TestsHere({
 					{gates.map((job) => (
 						<li
 							className="flex flex-col gap-1 rounded-lg border border-base-content/20 p-2"
-							key={job.id}
+							key={`${job.id}-${job.queued_at}`}
 						>
 							<div className="flex flex-wrap items-center gap-2 text-xs">
 								<span className="font-mono">{job.check}</span>
 								<span className="badge badge-ghost badge-sm border-base-content/20">
-									{job.state}
+									{stateWords(job.state)}
 								</span>
 								<span className="opacity-60">{job.host}</span>
 								{job.pull !== "" && (
@@ -199,10 +262,25 @@ export function TestsHere({
 									</button>
 								)}
 							</div>
-							{job.output !== "" && (
+							<p className="text-xs opacity-60">
+								{job.queued_at === "" ? "" : `Queued ${localTime(job.queued_at)}`}
+								{job.ended_at === "" ? "" : ` · ended ${localTime(job.ended_at)}`}
+							</p>
+							{job.why !== "" && <p className="text-xs text-error">{job.why}</p>}
+							{(outputs[job.id] ?? job.output) !== "" ? (
 								<pre className="max-h-48 overflow-auto whitespace-pre-wrap text-xs">
-									{job.output}
+									{outputs[job.id] ?? job.output}
 								</pre>
+							) : (
+								ENDED.has(job.state) && (
+									<button
+										className="btn btn-xs btn-ghost self-start"
+										onClick={() => void open(job.id)}
+										type="button"
+									>
+										Show output
+									</button>
+								)
 							)}
 						</li>
 					))}

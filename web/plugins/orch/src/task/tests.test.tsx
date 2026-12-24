@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { fakeCtx } from "../testing/fake";
-import { TestsHere } from "./tests";
+import { localTime, stateWords, TestsHere } from "./tests";
 
 const GATE = {
 	id: "job-1",
@@ -10,20 +10,36 @@ const GATE = {
 	state: "passed",
 	host: "local",
 	queued_at: "2026-12-25T02:00:00Z",
+	started_at: "2026-12-25T02:00:05Z",
+	ended_at: "2026-12-25T02:03:00Z",
+	why: "",
 	output: "all good",
 	pull: "https://github.com/yelrom0/udl/pull/9",
 };
 
 describe("TestsHere", () => {
-	it("draws jobs, their output, checks and found tests and stops them", async () => {
-		const fake = fakeCtx((name) => {
+	it("draws jobs newest first with words and local times, reads only the newest output, and opens the rest", async () => {
+		const fake = fakeCtx((name, request) => {
 			if (name === "orch_gates") {
 				return {
-					items: [GATE, { ...GATE, id: "job-3", state: "failed", output: "" }],
+					items: [
+						{
+							...GATE,
+							id: "job-3",
+							state: "failed",
+							queued_at: "2026-12-25T01:00:00Z",
+							why: "make check failed",
+							output: "",
+						},
+						{ ...GATE, output: "" },
+					],
 				};
 			}
 			if (name === "orch_get_gate") {
-				return { ...GATE, id: "job-3", output: "failed tail" };
+				const job = request?.job;
+				return job === "job-3"
+					? { ...GATE, id: "job-3", output: "failed tail" }
+					: { ...GATE, id: "job-1", output: "all good" };
 			}
 			if (name === "orch_list_tests") {
 				return {
@@ -35,9 +51,20 @@ describe("TestsHere", () => {
 			}
 			return {};
 		});
-		render(<TestsHere ctx={fake.ctx} key="1" project="udl" />);
+		render(<TestsHere ctx={fake.ctx} project="udl" repo="udl" task="1" />);
 		await waitFor(() => expect(screen.getByText("all good")).toBeTruthy());
-		expect(screen.getByText("failed tail")).toBeTruthy();
+		// (Only the newest ended job was read by itself.)
+		expect(fake.calls.filter((call) => call.name === "orch_get_gate")).toHaveLength(1);
+		expect(screen.getByText("Passed")).toBeTruthy();
+		expect(screen.getByText("Failed")).toBeTruthy();
+		expect(screen.getByText("make check failed")).toBeTruthy();
+		const rows = screen.getByLabelText("Gate jobs").querySelectorAll("li");
+		expect(rows[0]?.textContent).toContain("Passed");
+		expect(rows[1]?.textContent).toContain("Failed");
+		expect(document.body.textContent).toContain(`Queued ${localTime(GATE.queued_at)}`);
+		expect(document.body.textContent).toContain("ended ");
+		fireEvent.click(screen.getByRole("button", { name: "Show output" }));
+		await waitFor(() => expect(screen.getByText("failed tail")).toBeTruthy());
 		expect(screen.getByText("unit")).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Stop" }));
 		await waitFor(() =>
@@ -48,6 +75,26 @@ describe("TestsHere", () => {
 		await waitFor(() =>
 			expect(fake.calls.some((call) => call.name === "orch_run_checks")).toBe(true),
 		);
+		expect(
+			fake.calls.find((call) => call.name === "orch_run_checks")?.request,
+		).toMatchObject({ key: "1", project: "udl", check: "gate" });
+	});
+
+	it("offers only the task's own repo checks", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_get_project") {
+				return {
+					repos: [
+						{ name: "udl", checks: { e2e: ["make", "e2e"] } },
+						{ name: "other", checks: { lint: ["make", "lint"] } },
+					],
+				};
+			}
+			return { items: [] };
+		});
+		render(<TestsHere ctx={fake.ctx} project="udl" repo="udl" task="1" />);
+		await waitFor(() => expect(screen.getByRole("button", { name: "Run e2e" })).toBeTruthy());
+		expect(screen.queryByRole("button", { name: "Run lint" })).toBeNull();
 	});
 
 	it("stops a waiting gate job", async () => {
@@ -60,8 +107,9 @@ describe("TestsHere", () => {
 			}
 			return { items: [] };
 		});
-		render(<TestsHere ctx={fake.ctx} key="1" project="udl" />);
+		render(<TestsHere ctx={fake.ctx} project="udl" repo="udl" task="1" />);
 		await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy());
+		expect(screen.getByText("Waiting its turn")).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Stop" }));
 		await waitFor(() =>
 			expect(fake.calls.some((call) => call.name === "orch_stop_gate")).toBe(true),
@@ -75,7 +123,7 @@ describe("TestsHere", () => {
 			}
 			return { items: [], repos: [{ name: "udl", checks: { e2e: ["make"] } }] };
 		});
-		render(<TestsHere ctx={fake.ctx} key="1" project="udl" />);
+		render(<TestsHere ctx={fake.ctx} project="udl" repo="udl" task="1" />);
 		await waitFor(() => expect(screen.getByText("No gate job yet.")).toBeTruthy());
 		fireEvent.click(screen.getByRole("button", { name: "Run e2e" }));
 		await waitFor(() => expect(fake.toasts[0]?.message).toContain("nope"));
@@ -89,7 +137,7 @@ describe("TestsHere", () => {
 			spy();
 			return original(name, request);
 		};
-		render(<TestsHere ctx={fake.ctx} key="1" project="udl" />);
+		render(<TestsHere ctx={fake.ctx} project="udl" repo="udl" task="1" />);
 		await waitFor(() => expect(spy).toHaveBeenCalled());
 		const before = spy.mock.calls.length;
 		fake.emit("orch.gate.ended", {});
@@ -110,11 +158,11 @@ describe("TestsHere", () => {
 				return { items: [null, { id: 1, name: 2, command: 3, host: 4, agent: 5 }] };
 			}
 			if (name === "orch_get_project") {
-				return { repos: [null, { name: 3, checks: null }] };
+				return { repos: [null, { name: "udl", checks: null }] };
 			}
 			return null;
 		});
-		render(<TestsHere ctx={fake.ctx} key="1" project="udl" />);
+		render(<TestsHere ctx={fake.ctx} project="udl" repo="udl" task="1" />);
 		await waitFor(() =>
 			expect(fake.calls.some((call) => call.name === "orch_get_gate")).toBe(true),
 		);
@@ -123,9 +171,19 @@ describe("TestsHere", () => {
 
 	it("does not read after it has gone", async () => {
 		const fake = fakeCtx(() => ({ items: [], repos: [] }));
-		const { unmount } = render(<TestsHere ctx={fake.ctx} key="1" project="udl" />);
+		const { unmount } = render(<TestsHere ctx={fake.ctx} project="udl" repo="udl" task="1" />);
 		unmount();
 		await Promise.resolve();
 		expect(fake.calls.length).toBe(0);
+	});
+
+	it("names every job state in words", () => {
+		expect(stateWords("waiting")).toBe("Waiting its turn");
+		expect(stateWords("running")).toBe("Running");
+		expect(stateWords("void")).toBe("Voided");
+		expect(stateWords("stopped")).toBe("Stopped");
+		expect(stateWords("other")).toBe("other");
+		expect(localTime("")).toBe("");
+		expect(localTime("not a date")).toBe("not a date");
 	});
 });

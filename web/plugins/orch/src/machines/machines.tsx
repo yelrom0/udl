@@ -12,6 +12,8 @@
 
 import type { JsonObject, JsonValue, OperationViewProps, UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useState } from "react";
+import { coalesced, on } from "../stores/once";
+import { localTime, stateWords } from "../task/tests";
 import {
 	type HarnessState,
 	type Machine,
@@ -32,6 +34,7 @@ interface HostJob {
 	readonly check: string;
 	readonly state: string;
 	readonly queued_at: string;
+	readonly why: string;
 }
 
 /** One found test as a host's card shows it (63.5, 63.8). */
@@ -61,6 +64,7 @@ function hostJobsOf(value: JsonValue | undefined): HostJob[] {
 				check: text(one.check),
 				state: text(one.state),
 				queued_at: text(one.queued_at),
+				why: text(one.why),
 			};
 		})
 		.filter((one) => one.state === "waiting" || one.state === "running");
@@ -310,8 +314,36 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 	}, [ctx, run]);
 
 	useEffect(() => {
-		void read();
-	}, [read]);
+		let stopped = false;
+		const reads = coalesced(async () => {
+			if (!stopped) {
+				await read();
+			}
+		});
+		const unsubscribes = on(
+			ctx,
+			[
+				"orch.gate.started",
+				"orch.gate.ended",
+				"orch.host.unhealthy",
+				"orch.host.healthy",
+				"orch.agent.changed",
+				"orch.agent.limited",
+				"orch.agent.idle",
+			],
+			() => {
+				void reads.ask();
+			},
+		);
+		void reads.ask();
+		return () => {
+			stopped = true;
+			reads.stop();
+			for (const unsubscribe of unsubscribes) {
+				unsubscribe();
+			}
+		};
+	}, [ctx, read]);
 
 	const act = useCallback(
 		async (name: string, request: JsonObject) => {
@@ -452,11 +484,15 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 										.map((job) => (
 											<li className="flex flex-wrap items-center gap-2 text-xs" key={job.id}>
 												<span className="badge badge-ghost badge-sm border-base-content/20">
-													{job.state}
+													{stateWords(job.state)}
 												</span>
 												<span className="font-mono">{job.task}</span>
 												<span>{job.agent}</span>
 												<span className="opacity-70">{job.check}</span>
+												{job.queued_at !== "" && (
+													<span className="opacity-60">{`queued ${localTime(job.queued_at)}`}</span>
+												)}
+												{job.why !== "" && <span className="text-error">{job.why}</span>}
 												<button
 													className="btn btn-xs btn-ghost"
 													disabled={busy !== null}

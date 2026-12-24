@@ -545,6 +545,18 @@ describe("the machines view (29.9)", () => {
 		expect(await screen.findByRole("heading", { name: "local" })).toBeTruthy();
 	});
 
+	it("reads again once for a burst of gate and host events", async () => {
+		const fake = fakeCtx(() => answer);
+		const run = vi.fn(async () => answer);
+		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={run} />);
+		await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+		fake.emit("orch.gate.started", {});
+		fake.emit("orch.gate.ended", {});
+		fake.emit("orch.host.healthy", {});
+		await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+		expect(run).toHaveBeenCalledTimes(2);
+	});
+
 	it("reads the list again when a checked sign-in is done", async () => {
 		const fake = fakeCtx((name) => {
 			if (name === "orch_runner_login") {
