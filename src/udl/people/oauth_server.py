@@ -411,7 +411,7 @@ def redirect_uri_problem(value: object) -> str | None:
         return "A redirect address is not a valid URL"
     if parts.fragment:
         return "A redirect address cannot have a fragment"
-    if parts.username or parts.password:
+    if _has_credentials(parts):
         return "A redirect address cannot have credentials in it"
     if not parts.hostname:
         return "A redirect address needs a host"
@@ -420,6 +420,10 @@ def redirect_uri_problem(value: object) -> str | None:
     if parts.scheme == "http" and is_loopback_host(parts.hostname):
         return None
     return "A redirect address must use HTTPS, or plain HTTP on localhost"
+
+
+def _has_credentials(parts: SplitResult) -> bool:
+    return parts.username is not None or parts.password is not None
 
 
 def _effective_port(parts: SplitResult) -> int | None:
@@ -441,6 +445,8 @@ def redirect_matches(registered: str, requested: str) -> bool:
         reg = urlsplit(registered)
         req = urlsplit(requested)
     except ValueError:
+        return False
+    if _has_credentials(req) or _has_credentials(reg):
         return False
     if not (reg.scheme == "http" and req.scheme == "http"):
         return False

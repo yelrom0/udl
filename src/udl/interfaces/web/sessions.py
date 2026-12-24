@@ -76,6 +76,7 @@ from udl.people.tokens import AccessTokens
 
 # The cookie the browser keeps, and the header a script must add to a write that uses it.
 SESSION_COOKIE: Final = "udl_session"
+SESSION_COOKIE_HTTPS: Final = "__Host-udl_session"
 CSRF_HEADER: Final = "X-UDL-CSRF"
 CSRF_VALUE: Final = "1"
 
@@ -433,12 +434,18 @@ def pairing_links(settings: Settings, code: str) -> list[str]:
     return [f"{base}/ui/pair#{code}" for base in _web_bases(settings)]
 
 
+def session_cookie_name(settings: Settings) -> str:
+    """The session cookie's name: `__Host-` over HTTPS so a neighbouring subdomain cannot set
+    it, and `udl_session` on plain HTTP localhost."""
+    return SESSION_COOKIE_HTTPS if is_https(settings) else SESSION_COOKIE
+
+
 def set_session_cookie(
     answer: Response, token: str, settings: Settings, store: SessionStore
 ) -> None:
     """Give `answer` a session cookie for `token` (a sign-in by the key, a pairing or a passkey)."""
     answer.set_cookie(
-        SESSION_COOKIE,
+        session_cookie_name(settings),
         token,
         max_age=int(store.ttl.total_seconds()),
         httponly=True,
@@ -451,7 +458,7 @@ def set_session_cookie(
 def set_person_session_cookie(answer: Response, token: str, settings: Settings) -> None:
     """Give `answer` the cookie of a signed-in person's session (12 hours)."""
     answer.set_cookie(
-        SESSION_COOKIE,
+        session_cookie_name(settings),
         token,
         max_age=int(PERSON_SESSION_IDLE.total_seconds()),
         httponly=True,
@@ -461,9 +468,15 @@ def set_person_session_cookie(answer: Response, token: str, settings: Settings) 
     )
 
 
-def clear_session_cookie(answer: Response) -> None:
-    """Tell the browser to drop its session cookie."""
-    answer.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+def clear_session_cookie(answer: Response, settings: Settings) -> None:
+    """Tell the browser to drop its session cookie (the same name and `secure` as it was set)."""
+    answer.delete_cookie(
+        session_cookie_name(settings),
+        path="/",
+        httponly=True,
+        samesite="strict",
+        secure=is_https(settings),
+    )
 
 
 async def require_confirmed(
@@ -564,13 +577,14 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
     async def sign_out(request: Request) -> Response:
         refuse_token_headers(request.headers)
         check_write_origin(settings, request.method, request.headers)
-        token = request.cookies.get(SESSION_COOKIE)
+        name = session_cookie_name(settings)
+        token = request.cookies.get(name)
         await store.sign_out(token)
         person_store: PersonSessions | None = getattr(request.app.state, "person_sessions", None)
         if person_store is not None:
             await person_store.sign_out(token)
         answer = Response(status_code=204)
-        clear_session_cookie(answer)
+        clear_session_cookie(answer, settings)
         return answer
 
     for route in (
@@ -845,7 +859,7 @@ async def _cookie_principal(
     via: Caller,
     note: bool = True,
 ) -> Principal | None:
-    token = request.cookies.get(SESSION_COOKIE)
+    token = request.cookies.get(session_cookie_name(settings))
     if not token:
         return None
     if people is not None:
@@ -972,11 +986,6 @@ async def _header_principal(
             Membership,
             RecordQuery(where={"user": user.handle, "workspace": workspace}, limit=1),
         )
-        if not memberships and not user.hub_admin:
-            raise NotAllowed(
-                f"{user.handle} is not a member of workspace {workspace!r}",
-                hint="Ask a workspace admin for an invitation.",
-            )
         role = str(memberships[0].role) if memberships else None
         return Principal(
             kind=PrincipalKind.USER,

@@ -20,6 +20,8 @@ from udl.core.service import UDLService
 from udl.errors import ErrorInfo
 from udl.hub.config import not_a_hub
 from udl.hub.operations import HubOperations
+from udl.hub.records import workspace_not_found
+from udl.people.principals import PrincipalKind, current_principal
 
 
 async def service(request: Request) -> UDLService:
@@ -31,6 +33,14 @@ async def service(request: Request) -> UDLService:
         if name != "default":
             raise not_a_hub(name)
         return request.app.state.service
+    who = current_principal.get()
+    if (
+        who is not None
+        and who.kind is PrincipalKind.USER
+        and not who.is_hub_admin
+        and who.role is None
+    ):
+        raise workspace_not_found(name)
     return await workspaces.get(name)
 
 

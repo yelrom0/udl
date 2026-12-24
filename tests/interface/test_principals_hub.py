@@ -883,16 +883,15 @@ async def test_each_role_reaches_what_its_permissions_allow_over_http(tmp_path: 
             refused = await client.post("/plugins/orch/list_projects", json={}, headers=headers)
             assert refused.status_code == 403, (refused.status_code, refused.text)
 
-        # (A person without a membership may use their account page, never an operation; their
-        # personal token is refused at authentication.)
+        # (A person without a membership may use their account page and read the shell's
+        # metadata, never an operation: the workspace they ask for does not exist for them.)
         cookie, token = await both(nomem)
         assert (await client.get("/auth/account", headers=cookie)).status_code == 200
         refused = await client.post("/plugins/orch/list_projects", json={}, headers=cookie)
-        assert refused.status_code == 403, (refused.status_code, refused.text)
-        refused = await client.get("/ui/generated.json", headers=token)
-        assert refused.status_code == 403, (refused.status_code, refused.text)
+        assert refused.status_code == 404, (refused.status_code, refused.text)
+        assert (await client.get("/ui/generated.json", headers=token)).status_code == 200
         refused = await client.post("/plugins/orch/list_projects", json={}, headers=token)
-        assert refused.status_code == 403, (refused.status_code, refused.text)
+        assert refused.status_code == 404, (refused.status_code, refused.text)
 
 
 async def test_two_users_each_see_only_their_own_inbox_over_http_and_mcp(
@@ -1048,7 +1047,7 @@ async def test_a_removed_members_session_is_refused_at_the_next_request(
         )
         await hub.delete_record(Membership, membership.id)
         refused = await client.post("/plugins/orch/list_projects", json={}, headers=cookie)
-        assert refused.status_code == 403, (refused.status_code, refused.text)
+        assert refused.status_code == 404, (refused.status_code, refused.text)
         assert (await client.get("/auth/account", headers=cookie)).status_code == 200
 
 

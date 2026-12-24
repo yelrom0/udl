@@ -1409,7 +1409,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         signed_out = ended > 0 and session.signed_in_with == f"passkey:{credential_id}"
         response = answer(request, {"removed": True, "signed_out": signed_out})
         if signed_out:
-            clear_session_cookie(response)
+            clear_session_cookie(response, settings)
         return response
 
     for route in (

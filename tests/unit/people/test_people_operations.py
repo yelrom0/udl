@@ -426,8 +426,8 @@ async def test_a_workspace_admin_manages_users_and_invites_in_their_workspace_on
     with pytest.raises(NotAllowed):
         await call(hub, "get_user", GetUserRequest(user="carol"), alice)
 
-    # (Alice is only a member in b, so managing b is refused.)
-    with pytest.raises(NotAllowed):
+    # (Alice is not a member of b, so b is a workspace she cannot see.)
+    with pytest.raises(DoesNotExist):
         await call(
             hub,
             "invite_user",

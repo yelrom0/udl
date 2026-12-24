@@ -56,7 +56,7 @@ from udl.errors import (
     NotAllowed,
 )
 from udl.hub.manager import connections_for
-from udl.hub.records import Workspace, WorkspaceStatus
+from udl.hub.records import Workspace, WorkspaceStatus, workspace_not_found
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.access_changes import notify_access_changed
 from udl.people.leaving import forget_workspace
@@ -386,6 +386,18 @@ class HubOperations:
             elif rule == "workspace":
                 workspace = getattr(request, "workspace", None)
                 if isinstance(workspace, str) and workspace:
+                    if who.kind is PrincipalKind.USER and not who.is_hub_admin:
+                        member = bool(
+                            await self.hub.list_records(
+                                Membership,
+                                RecordQuery(
+                                    where={"user": who.name, "workspace": workspace},
+                                    limit=1,
+                                ),
+                            )
+                        )
+                        if not member:
+                            raise workspace_not_found(workspace)
                     await self._require_on_workspace(who, workspace, required_permission(op))
                 else:
                     await self._require_hub(who, name)
@@ -456,10 +468,7 @@ class HubOperations:
     async def _workspace(self, name: str) -> Workspace:
         found = await self.hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
         if not found:
-            raise DoesNotExist(
-                f"No workspace called {name!r}",
-                hint="List the workspaces with `udl workspaces` (or GET /hub/workspaces).",
-            )
+            raise workspace_not_found(name)
         return found[0]
 
     def _memberships(self) -> Memberships:
@@ -530,7 +539,10 @@ class HubOperations:
         from udl.people.grants import statements_for
         from udl.people.policy import evaluate
 
-        record = await self._workspace(workspace)
+        try:
+            record = await self._workspace(workspace)
+        except DoesNotExist:
+            return False
         async with self.services.read_database(record) as db:
             statements = await statements_for(
                 who,
