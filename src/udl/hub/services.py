@@ -335,12 +335,14 @@ class WorkspaceServices:
                 clock=self.clock,
                 secrets=self._store_for(workspace.name, config, node_db=workspace.node_db),
                 workspace=workspace.name,
+                workspace_id=str(workspace.id),
                 workspace_lock=not workspace.node_db,
                 hub_db=self._hub,
             )
         else:
             service = self._make_service(config)
             service.workspace = workspace.name
+            service.workspace_id = str(workspace.id)
             service.hub_db = self._hub
             if not workspace.node_db:
                 service.use_workspace_lock(workspace.name)

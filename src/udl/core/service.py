@@ -293,12 +293,16 @@ class UDLService:
         progress_interval: float = 0.25,
         person: Person | None = None,
         workspace: str | None = None,
+        workspace_id: str | None = None,
         workspace_lock: bool = True,
         hub_db: DBManager | None = None,
     ) -> None:
         self.settings = settings
         self.workspace = workspace
         """The workspace this service belongs to on a hub, or None on a standalone udl."""
+        self.workspace_id = workspace_id
+        """The workspace's own id on a hub, so a new workspace of the same name starts its own
+        audit log."""
         self.hub_db = hub_db
         """The hub's database when this service belongs to a hub's workspace (None standalone)."""
         self.clock: Clock = clock or SystemClock()
@@ -388,6 +392,12 @@ class UDLService:
         self._plugin_settings = PluginSettingsManager(
             settings, registry, self.db, lambda: self.secrets
         )
+
+    @property
+    def audit_log(self) -> str:
+        """The name of this service's audit log: the workspace's id on a hub, its name
+        standalone, or `hub`."""
+        return self.workspace_id or self.workspace or "hub"
 
     def use_workspace_lock(self, workspace: str) -> None:
         """Hold this workspace's own instance lock (a service a hub made for it)."""
@@ -504,7 +514,7 @@ class UDLService:
             pending = self._audit_pending
             try:
                 if isinstance(pending, AuditEntry):
-                    await AuditLog(self.db, self.workspace or "hub").append(pending)
+                    await AuditLog(self.db, self.audit_log).append(pending)
                 self._audit_blocked = None
                 self._audit_pending = None
             except Exception as audit_error:
@@ -602,7 +612,7 @@ class UDLService:
             outcome = AuditOutcome.FAILED
             code = ErrorCode.UDL_ERROR
         entry = AuditEntry(
-            log=self.workspace or "hub",
+            log=self.audit_log,
             at=at,
             actor=_principal_label(who),
             on_behalf_of=_on_behalf_of(who),
@@ -618,7 +628,7 @@ class UDLService:
         )
         for attempt in range(2):
             try:
-                await AuditLog(self.db, self.workspace or "hub").append(entry)
+                await AuditLog(self.db, self.audit_log).append(entry)
                 self._audit_blocked = None
                 self._audit_pending = None
                 return

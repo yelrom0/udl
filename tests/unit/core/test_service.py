@@ -1565,6 +1565,89 @@ async def test_the_config_says_when_its_secret_store_cannot_be_used(
     assert shown.secret_store is None
 
 
+async def test_the_caller_waits_for_the_audit_entry_to_be_stored(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+
+    service = await make()
+    original = AuditLog.append
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        started.set()
+        await release.wait()
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", hold)
+    task = asyncio.create_task(service.call("download", DownloadRequest(urls=[A])))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    assert not task.done()
+
+    release.set()
+    await asyncio.wait_for(task, timeout=5)
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == ["download"]
+
+
+async def test_a_transient_audit_failure_is_retried(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+
+    service = await make()
+    original = AuditLog.append
+    calls = 0
+
+    async def fail_once(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise DatabaseError("audit storage blinked")
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", fail_once)
+    await service.call("download", DownloadRequest(urls=[A]))
+
+    assert calls == 2
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == ["download"]
+
+
+async def test_a_workspace_call_writes_to_the_workspace_log(make: Make) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make(workspace="acme")
+    await service.call("download", DownloadRequest(urls=[A]))
+
+    assert [entry.action for entry in await AuditLog(service.db, "acme").entries()] == ["download"]
+    assert await AuditLog(service.db, "hub").entries() == []
+
+
+async def test_the_entry_names_the_principal_and_interface(make: Make) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditOutcome, AuditVia, DecidedBy
+    from udl.core.operations import Caller, current_caller
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    service = await make()
+    who = Principal(kind=PrincipalKind.OWNER, name="owner", via=Caller.MCP)
+    principal_token = current_principal.set(who)
+    caller_token = current_caller.set(Caller.MCP)
+    try:
+        await service.call("download", DownloadRequest(urls=[A]))
+    finally:
+        current_principal.reset(principal_token)
+        current_caller.reset(caller_token)
+
+    entry = (await AuditLog(service.db, "hub").entries())[0]
+    assert entry.actor == "owner:owner"
+    assert entry.via is AuditVia.MCP
+    assert entry.by is DecidedBy.AI
+    assert entry.outcome is AuditOutcome.OK
+
+
 async def test_a_write_call_writes_an_audit_entry_before_it_returns(make: Make) -> None:
     from udl.audit.log import AuditLog
     from udl.audit.models import AuditOutcome, DecidedBy

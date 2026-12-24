@@ -207,9 +207,9 @@ class DBManager:
 
     def _check_scope(self, kind: type[Record]) -> None:
         """Refuse a kind that does not belong in this manager's database: a workspace's database
-        keeps no hub-level records, and the hub's keeps no workspace ones. A standalone node
-        keeps both."""
-        if self._role is DBRole.HUB and kind.scope is not RecordScope.HUB:
+        keeps no hub-level records, and the hub's keeps no workspace ones (an append-only audit
+        log is kept in the hub's database too). A standalone node keeps both."""
+        if self._role is DBRole.HUB and kind.scope is not RecordScope.HUB and not kind.append_only:
             raise DatabaseError(
                 f"{kind.kind} records belong to a workspace, not the hub's database",
                 hint="Store workspace records in the workspace's database.",

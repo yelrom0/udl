@@ -13,6 +13,8 @@ from udl.audit.models import AuditEntry
 from udl.core.operations import Operation
 from udl.core.service import UDLService
 from udl.errors import UDLError
+from udl.hub.operations import hub_operations
+from udl.plugins.apps.orch.plugin import Orch
 
 
 class Dummy(BaseModel):
@@ -75,3 +77,16 @@ async def test_reads_setting_records_ordinary_reads(tmp_path: Path) -> None:
         assert [entry.action for entry in entries] == [op.name]
     finally:
         await service.close()
+
+
+def test_the_reads_that_must_be_recorded_are_sensitive(tmp_path: Path) -> None:
+    service = Harness(tmp_path).service()
+    every: list[Operation] = [
+        *service.operations,
+        *hub_operations().values(),
+        *Orch.operations(),
+    ]
+    sensitive = {op.name for op in every if op.hints.sensitive}
+    assert sensitive >= {"export_chain", "get_session", "export_workspace", "list_tokens"}
+    assert "get_config" not in sensitive
+    assert "get_workspace" not in sensitive

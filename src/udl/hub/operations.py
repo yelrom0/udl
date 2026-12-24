@@ -33,6 +33,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 # Local Imports
+from udl.audit.log import move_log
 from udl.automations.runtime import WorkspaceRuntimeStatus
 from udl.config import DBConnectionConfig, Settings, data_dir, expand_path
 from udl.core.operations import (
@@ -1199,6 +1200,8 @@ class HubOperations:
         if self.runtimes is not None:
             await self.runtimes.stop(workspace.name)
         await self.services.close(workspace.name)
+        async with self.services.temporary(workspace) as service:
+            await move_log(service.db, self.services.hub, str(workspace.id))
         await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
         await self._drop_secrets(workspace.name)
         await self._drop_databases(workspace)

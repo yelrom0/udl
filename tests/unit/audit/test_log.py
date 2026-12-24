@@ -11,13 +11,13 @@ import pytest
 # Local Imports
 from support.clock import FakeClock
 from support.engine import connection, registry, settings
-from udl.audit.log import AuditLog, entry_hash
+from udl.audit.log import AuditLog, entry_hash, verify_entries
 from udl.audit.models import AuditEntry, AuditOutcome, AuditVia, DecidedBy
 from udl.config import DBConnectionConfig
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.db.sync import sync
-from udl.errors import Conflict, DuplicateKey, NotAllowed
+from udl.errors import Conflict, DatabaseError, DuplicateKey, NotAllowed
 from udl.plugins.databases.memory import MemoryDatabase
 from udl.plugins.databases.sqlite import SQLitePlugin
 
@@ -63,19 +63,39 @@ async def test_append_numbers_entries_and_chains_them(plugin: str, tmp_path: Pat
         second = await log.append(an_entry(action="orch_get_task"))
 
         assert (first.log, first.seq, first.prev_hash) == ("hub", 1, "")
+        assert (first.asked, first.answered) == ("", "")
         assert first.hash == entry_hash(first)
         assert (second.log, second.seq, second.prev_hash) == ("hub", 2, first.hash)
         assert second.hash == entry_hash(second)
         assert [one.id for one in await log.entries()] == [first.id, second.id]
 
 
+async def test_verify_entries_names_the_first_bad_entry(plugin: str, tmp_path: Path) -> None:
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        first = await log.append(an_entry())
+        second = await log.append(an_entry(action="orch_get_task"))
+        stored = await log.entries()
+        verify_entries(stored, "hub")
+        assert first.hash == stored[0].hash
+        assert second.prev_hash == first.hash
+
+        broken = [stored[0], stored[1].model_copy(update={"action": "changed"})]
+        with pytest.raises(DatabaseError, match="entry 2"):
+            verify_entries(broken, "hub")
+
+
 def test_the_hash_covers_asked_and_answered() -> None:
     base = an_entry()
     asked = base.model_copy(update={"asked": "a" * 64})
     answered = base.model_copy(update={"answered": "b" * 64})
+    changed = base.model_copy(update={"changed": ["udl:task:udl/1"]})
+    correlation = base.model_copy(update={"correlation": "event-1"})
     assert entry_hash(base) != entry_hash(asked)
     assert entry_hash(base) != entry_hash(answered)
     assert entry_hash(asked) != entry_hash(answered)
+    assert entry_hash(base) != entry_hash(changed)
+    assert entry_hash(base) != entry_hash(correlation)
 
 
 async def test_concurrent_appends_do_not_fork_the_chain(plugin: str, tmp_path: Path) -> None:

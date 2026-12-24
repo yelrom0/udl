@@ -32,6 +32,8 @@ from typer.testing import CliRunner
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import registry, settings
+from udl.audit.log import AuditLog
+from udl.audit.models import AuditEntry, AuditOutcome, AuditVia, DecidedBy
 from udl.automations.events import EventRecord
 from udl.automations.models import SetScheduleRequest
 from udl.automations.runtime import AutomationState
@@ -332,6 +334,91 @@ async def test_delete_refuses_wrong_confirm_node_db_and_the_hubs_database(tmp_pa
         )
         assert found
         assert found[0].status is WorkspaceStatus.ACTIVE
+
+
+async def test_a_hub_workspace_writes_to_a_log_named_by_its_id(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        workspace = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        service = await services.get("a")
+        with pytest.raises(ValidationError):
+            await service.call("download", {"urls": []})
+        entries = await AuditLog(service.db, str(workspace.id)).entries()
+        assert [entry.action for entry in entries] == ["download"]
+        assert entries[0].outcome is AuditOutcome.REFUSED
+        assert await AuditLog(service.db, "a").entries() == []
+        await service.close()
+
+
+async def test_deleting_a_workspace_moves_its_log_and_a_new_one_starts_its_own(
+    tmp_path: Path,
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        workspace = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        service = await services.get("a")
+        entry = await AuditLog(service.db, str(workspace.id)).append(
+            AuditEntry(
+                log=str(workspace.id),
+                at=hub.clock.now(),
+                actor="user:alice",
+                via=AuditVia.API,
+                action="download",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.HUMAN,
+            )
+        )
+        await service.close()
+
+        await ops.delete_workspace(DeleteWorkspaceRequest(name="a", confirm="a"))
+        moved = await AuditLog(services.hub, str(workspace.id)).entries()
+        assert [one.id for one in moved] == [entry.id]
+        assert moved[0].hash == entry.hash
+
+        new = await ops.create_workspace(CreateWorkspaceRequest(name="a"))
+        fresh = await services.get("a")
+        assert await AuditLog(fresh.db, str(new.id)).entries() == []
+        await fresh.close()
+
+
+async def test_a_workspace_with_a_broken_log_is_not_deleted(tmp_path: Path) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        workspace = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        service = await services.get("a")
+        entry = await AuditLog(service.db, str(workspace.id)).append(
+            AuditEntry(
+                log=str(workspace.id),
+                at=hub.clock.now(),
+                actor="user:alice",
+                via=AuditVia.API,
+                action="download",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.HUMAN,
+            )
+        )
+        tampered = entry.model_copy(update={"action": "changed"})
+        await service.db.database(service.db.primary).upsert_record(tampered)
+        await service.close()
+
+        with pytest.raises(DatabaseError):
+            await ops.delete_workspace(DeleteWorkspaceRequest(name="a", confirm="a"))
+        still = await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}))
+        assert still
+        assert (tmp_path / "workspaces" / "a.db").exists()
 
 
 async def test_delete_drops_the_database_and_empties_the_workspaces_secrets(tmp_path: Path) -> None:
