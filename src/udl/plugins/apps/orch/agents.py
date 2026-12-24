@@ -213,7 +213,7 @@ class Agent(_Model):
     """What it is told of itself, as markdown, added to its instructions."""
     max_nudges: PositiveInt = 3
     """How many times it may be nudged towards finishing a task before a person is asked."""
-    max_open_tasks: PositiveInt = 3
+    max_open_tasks: int = Field(default=3, ge=1, le=10)
     """How many tasks it may have in progress at once (63.3): more wait on its queue."""
     enabled: bool = True
     """Whether udl starts sessions for it at all."""

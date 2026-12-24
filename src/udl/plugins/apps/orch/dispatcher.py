@@ -739,11 +739,15 @@ class Dispatcher:
             return
         if await self._merging(agent):
             return
+        seen: set[UUID] = set()
         while True:
             task = await self._pick(agent)
             if task is None:
                 await self._idle_told(agent)
                 return
+            if task.id in seen:
+                return  # (one round per task: a waiting choice never spins the loop)
+            seen.add(task.id)
             self._idle.discard(agent.name)
             task = await self._started(agent, task)
             session = await self._session_for(agent, task)
@@ -1169,7 +1173,7 @@ class Dispatcher:
                     times.append(one.updated_at)
             for _, message in await self._person_messages(task, session):
                 times.append(message.at)
-        return max(times) if times else None
+        return min(times) if times else None
 
     async def _open_entries(
         self, agent: stored.Agent, projects: Sequence[str]
@@ -1184,12 +1188,19 @@ class Dispatcher:
                 session = await self._session_on(agent.name, task)
                 waiting = await self._waiting_of(task, session)
                 news_at = await self._news_at(task, session)
+                held = waiting in ("tests", "limit", "ci", "bot")
+                if waiting in ("ci", "bot") and session is not None:
+                    what, _, _ = await self._what_changed(task, session, Telling())
+                    if what is not None and what != "it has no pull yet":
+                        held = False
+                        now = self._clock.now()
+                        news_at = now if news_at is None else min(news_at, now)
                 entries.append(
                     choosing.OpenTask(
                         project=task.project,
                         key=task.key,
                         position=task.position,
-                        waiting=waiting in ("tests", "limit", "other"),
+                        waiting=held,
                         news_at=news_at,
                         last_on_at=None if session is None else session.updated_at,
                     )
@@ -1729,7 +1740,7 @@ class Dispatcher:
         task: stored.Task,
         kind: WaitKind,
     ) -> stored.AgentSession:
-        """Open `task`'s wait of `kind` and set its session `waiting` (63.3)."""
+        """Open `task`'s wait of `kind` (63.3); the open wait record is what holds it."""
         await stored.WaitRecords(self._records).opening(task.id, kind, at=self._clock.now())
         return session
 

@@ -758,7 +758,7 @@ class Agent(Record):
     projects: list[Name] = Field(default_factory=list)
     brief: str = ""
     max_nudges: PositiveInt = 3
-    max_open_tasks: PositiveInt = 3
+    max_open_tasks: int = Field(default=3, ge=1, le=10)
     """How many tasks it may have in progress at once (63.3): more wait on its queue."""
     enabled: bool = True
     paused: bool = False
@@ -2509,6 +2509,17 @@ class SessionRecords:
         for found in await self.sessions(agent):
             if found.state is not SessionState.ENDED:
                 return found
+        return None
+
+    async def waiting(self, agent: str) -> list[AgentSession]:
+        """The sessions of `agent` that are set aside (`WAITING`), newest first (63.3)."""
+        return [one for one in await self.sessions(agent) if one.state is SessionState.WAITING]
+
+    async def of_task(self, agent: str, task: str) -> AgentSession | None:
+        """`agent`'s newest session on `task` that has not ended, or None (63.3)."""
+        for one in await self.sessions(agent):
+            if one.task == task and one.state is not SessionState.ENDED:
+                return one
         return None
 
     async def save_event(self, event: SessionEvent) -> SessionEvent:
