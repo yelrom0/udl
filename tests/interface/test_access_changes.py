@@ -47,10 +47,9 @@ from udl.people.operations import (
     RevokeOAuthGrantRequest,
     SetMembershipRequest,
 )
-from udl.people.records import AccessToken, Membership, Role, User, UserStatus
+from udl.people.records import AccessToken, Membership, ProjectRole, Role, User, UserStatus
 from udl.people.tokens import AccessTokens, hash_token
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import (
     Agent as AgentRecord,
 )
@@ -60,8 +59,10 @@ from udl.plugins.apps.orch.records import (
     Chat,
     ChatRecords,
     ChatTokenRecords,
+    Project,
+    ProjectMember,
 )
-from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
+from udl.plugins.apps.orch.tokens import issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
 
@@ -548,7 +549,6 @@ async def _mcp_headers_for(
 
 
 async def _agent_token(hub: DBManager, app: FastAPI, user: User) -> tuple[str, str]:
-    ROLE_OPERATIONS[AgentRole.IMPLEMENTER] = frozenset({"get_status"})
     ws = await app.state.workspace_services.get("default")
     records = AppRecords(ws.db)
     await AgentRecords(records).save_agent(
@@ -620,7 +620,8 @@ async def _end_oauth_refresh_twice(
         first = await client.post("/oauth/token", data=data)
         assert first.status_code == 200, first.text
         second = await client.post("/oauth/token", data=data)
-        assert second.status_code in (400, 401), second.text
+        assert second.status_code == 400, second.text
+        assert second.json()["error"] == "invalid_grant"
 
 
 async def _end_oauth_client_deleted(
@@ -664,7 +665,7 @@ async def test_every_way_of_ending_access_ends_an_mcp_get_stream_at_once(
 ) -> None:
     async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
         await add_user(hub, "bob", role=Role.OWNER)
-        user = await add_user(hub, "alice", role=Role.ADMIN)
+        user = await add_user(hub, "alice", role=Role.MEMBER)
         mode, credential = await opener(hub, app, user)
         if mode == "cookie":
             headers = await _mcp_headers_for(client, cookie=credential)
@@ -829,3 +830,22 @@ async def test_an_open_download_stream_ends_at_once_when_its_token_is_revoked(
         later = await client.get(f"/downloads/{job['id']}", headers={"X-API-Key": KEY})
         assert later.status_code == 200
         assert later.json()["status"] != "cancelled"
+
+
+async def test_a_guest_project_member_is_refused_on_events_and_mcp(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.GUEST)
+        records = AppRecords(app.state.service.db)
+        await records.save(Project(name="udl", title="udl"))
+        await records.save(ProjectMember(project="udl", user="alice", role=ProjectRole.GUEST))
+        token = await token_for(hub, "alice", scopes=("read",))
+        events = await client.get("/events/stream", headers={"Authorization": f"Bearer {token}"})
+        assert events.status_code == 403, events.text
+        assert events.json()["code"] == "not_allowed", events.text
+        mcp = await client.post(
+            "/mcp",
+            json=INITIALIZE,
+            headers={"Authorization": f"Bearer {token}", **MCP_HEADERS},
+        )
+        assert mcp.status_code == 403, mcp.text
+        assert mcp.json()["code"] == "not_allowed", mcp.text
