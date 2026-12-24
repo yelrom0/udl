@@ -4,11 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 from udl.core.service import UDLService
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.records import (
-    AgentSession,
-    SessionRecords,
-    SessionState,
-)
+from udl.plugins.apps.orch.agents import SessionState
+from udl.plugins.apps.orch.records import AgentSession, SessionRecords
 from udl.plugins.runners.base import SessionRef
 
 
@@ -44,7 +41,9 @@ async def test_current_is_the_running_session_and_waiting_holds_the_set_aside(
     assert current.task == "26.1"
     waiting = await sessions.waiting("deepseek-a")
     assert [one.task for one in waiting] == ["26.2"]
-    assert (await sessions.current_or_waiting("deepseek-a")).task == "26.1"
+    chosen = await sessions.current_or_waiting("deepseek-a")
+    assert chosen is not None
+    assert chosen.task == "26.1"
 
 
 async def test_current_or_waiting_falls_back_to_the_newest_set_aside(

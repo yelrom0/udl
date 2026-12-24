@@ -4590,9 +4590,9 @@ async def test_an_answer_on_a_set_aside_task_brings_it_back(service: UDLService)
         task = await tasks.task("udl", key)
         assert task is not None
         await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
-    await WaitRecords(records).opening(
-        (await tasks.task("udl", "F-1.1")).id, "tests", at=datetime.now(UTC)
-    )
+    first = await tasks.task("udl", "F-1.1")
+    assert first is not None
+    await WaitRecords(records).opening(first.id, "tests", at=datetime.now(UTC))
     await SessionRecords(records).save_session(
         AgentSession(
             agent=AGENT,
