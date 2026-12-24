@@ -563,7 +563,7 @@ class GroupChangedData(_Data):
     workspace: str
     """The workspace the group is in."""
     group: str
-    """The group's slug."""
+    """The group's name."""
     added: list[str] = Field(default_factory=list[str])
     """The members added: `user:<handle>` or `agent:<name>`."""
     removed: list[str] = Field(default_factory=list[str])

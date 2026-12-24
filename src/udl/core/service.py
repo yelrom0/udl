@@ -2096,18 +2096,7 @@ class UDLService:
         for member in members:
             by_group.setdefault(member.group, []).append(member.member)
         return GroupList(
-            groups=[
-                GroupSummary(
-                    id=group.id,
-                    workspace=group.workspace,
-                    name=group.name,
-                    title=group.title,
-                    description=group.description,
-                    managed_by=group.managed_by,
-                    members=by_group.get(group.name, []),
-                )
-                for group in found
-            ]
+            groups=[_group_summary(group, by_group.get(group.name, [])) for group in found]
         )
 
     @operation(
@@ -2122,15 +2111,7 @@ class UDLService:
         groups = self.groups()
         group = await groups.get(request.name)
         members = await groups.members(request.name)
-        return GroupSummary(
-            id=group.id,
-            workspace=group.workspace,
-            name=group.name,
-            title=group.title,
-            description=group.description,
-            managed_by=group.managed_by,
-            members=[one.member for one in members],
-        )
+        return _group_summary(group, [one.member for one in members])
 
     @operation(
         "set_group",
@@ -2144,15 +2125,7 @@ class UDLService:
         groups = self.groups()
         group = await groups.set(request.name, title=request.title, description=request.description)
         members = await groups.members(request.name)
-        return GroupSummary(
-            id=group.id,
-            workspace=group.workspace,
-            name=group.name,
-            title=group.title,
-            description=group.description,
-            managed_by=group.managed_by,
-            members=[one.member for one in members],
-        )
+        return _group_summary(group, [one.member for one in members])
 
     @operation(
         "delete_group",
@@ -2231,6 +2204,19 @@ class UDLService:
             registry=self.registry,
         )
         return evaluate(statements, "hub.admin", "hub").allowed
+
+
+def _group_summary(group: Group, members: list[str]) -> GroupSummary:
+    """A group as the operations show it."""
+    return GroupSummary(
+        id=group.id,
+        workspace=group.workspace,
+        name=group.name,
+        title=group.title,
+        description=group.description,
+        managed_by=group.managed_by,
+        members=members,
+    )
 
 
 async def _suggestions(

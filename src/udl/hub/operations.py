@@ -46,7 +46,7 @@ from udl.core.operations import (
 )
 from udl.core.service import UDLService
 from udl.db.models import DownloadQuery, SiteQuery
-from udl.db.records import Record, RecordQuery, RecordScope, record_kind, record_kinds
+from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
     ConfigError,
@@ -57,7 +57,6 @@ from udl.errors import (
 from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
-from udl.people.groups import Groups, publish_group_changed
 from udl.people.memberships import Memberships
 from udl.people.operations import (
     CreateTokenRequest,
@@ -110,7 +109,6 @@ from udl.people.records import (
     INVITE_LIFETIME,
     RESET_LIFETIME,
     AccessToken,
-    Group,
     Invite,
     Membership,
     OAuthClient,
@@ -390,28 +388,10 @@ class HubOperations:
     def _memberships(self) -> Memberships:
         return Memberships(self.services.hub, on_removed=self._forget_person)
 
-    def _groups(self, workspace: WorkspaceName) -> Groups:
-        async def agent_exists(name: str) -> bool:
-            service = await self.services.get(workspace)
-            kind = record_kind("orch_agent")
-            found = await service.db.list_records(kind, RecordQuery(where={"name": name}, limit=1))
-            return bool(found)
-
-        async def changed(group: Group, added: list[str], removed: list[str]) -> None:
-            service = await self.services.get(workspace)
-            await publish_group_changed(service.bus, workspace, group.name, added, removed)
-
-        return Groups(
-            self.services.hub,
-            hub=True,
-            workspace=workspace,
-            agent_exists=agent_exists,
-            on_changed=changed,
-        )
-
     async def _forget_person(self, user: UserHandle, workspace: WorkspaceName) -> None:
         await self.services.forget_person(workspace, user)
-        await self._groups(workspace).remove_member_everywhere(f"user:{user}")
+        service = await self.services.get(workspace)
+        await service.groups().remove_member_everywhere(f"user:{user}")
 
     async def _user(self, handle: str) -> User:
         found = await self.hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))

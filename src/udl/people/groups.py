@@ -160,15 +160,21 @@ class Groups:
         existing = await self._find_member(name, member)
         if existing is not None:
             return existing
-        stored = await self._db.upsert_record(
-            GroupMember(
-                workspace=self._workspace,
-                group=name,
-                member=member,
-                added_by=added_by,
-                managed_by="people",
+        try:
+            stored = await self._db.upsert_record(
+                GroupMember(
+                    workspace=self._workspace,
+                    group=name,
+                    member=member,
+                    added_by=added_by,
+                    managed_by="people",
+                )
             )
-        )
+        except DuplicateKey:
+            existing = await self._find_member(name, member)
+            if existing is not None:
+                return existing
+            raise
         await self._changed(group, [member], [])
         return stored
 

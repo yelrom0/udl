@@ -17,7 +17,7 @@ import pytest
 # Local Imports
 from udl.config import DBConnectionConfig, DBSettings
 from udl.db.manager import DBManager
-from udl.db.records import RecordScope
+from udl.db.records import Record, RecordScope
 from udl.errors import ConfigError, DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
@@ -121,6 +121,34 @@ async def test_a_group_takes_only_real_members_of_its_workspace(
             await groups.add("missing", "user:alice")
         assert await groups.remove("editors", "user:alice") is True
         assert await groups.remove("editors", "user:alice") is False
+
+
+async def test_two_adds_at_once_answer_the_member_that_is_there(
+    registry: PluginRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_manager(hub_settings(), registry) as db:
+        await seed_hub(db)
+        groups = Groups(db, hub=True, workspace="acme", agent_exists=no_agents)
+        await groups.set("editors")
+        original = db.upsert_record
+        gate = asyncio.Event()
+        entered = 0
+
+        async def slow_upsert[R: Record](record: R) -> R:
+            nonlocal entered
+            entered += 1
+            if entered == 2:
+                gate.set()
+            await gate.wait()
+            return await original(record)
+
+        monkeypatch.setattr(db, "upsert_record", slow_upsert)
+        first, second = await asyncio.gather(
+            groups.add("editors", "user:alice"),
+            groups.add("editors", "user:alice"),
+        )
+        assert first == second
+        assert [one.member for one in await groups.members("editors")] == ["user:alice"]
 
 
 async def test_agents_must_exist_to_join_a_group(registry: PluginRegistry) -> None:
