@@ -38,7 +38,7 @@ from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.operations import browser_hint, hub_operations
-from udl.hub.records import Workspace
+from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
@@ -48,6 +48,8 @@ from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
 from udl.people.lockout import Lockout
 from udl.people.operations import InviteLink, SignInResetLink, TokenIssued
 from udl.people.records import (
+    Group,
+    GroupMember,
     Membership,
     OAuthClient,
     OAuthClientSource,
@@ -1403,6 +1405,71 @@ async def test_removing_a_member_takes_them_out_of_groups(hub: Hub) -> None:
         shown = await client.get("/groups/editors", headers=a)
         assert shown.status_code == 200, shown.text
         assert shown.json()["members"] == []
+
+
+async def test_leaving_a_suspended_workspace_takes_the_member_out_of_its_groups(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post(
+                "/groups/editors/members",
+                json={"member": "user:alice"},
+                headers=a,
+            )
+        ).status_code in (200, 201)
+        suspended = await client.post("/hub/workspaces/a/suspend")
+        assert suspended.status_code == 200, suspended.text
+        removed = await client.delete("/hub/members/alice", params={"workspace": "a"})
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["removed"] is True
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        assert (
+            await services.hub.list_records(GroupMember, RecordQuery(where={"workspace": "a"}))
+            == []
+        )
+        assert (
+            await services.hub.list_records(
+                Membership, RecordQuery(where={"workspace": "a", "user": "alice"})
+            )
+            == []
+        )
+
+
+async def test_leaving_a_workspace_whose_service_cannot_start_takes_the_member_out_of_its_groups(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub.client() as client:
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        await services.hub.upsert_record(Workspace(name="b"))
+        await services.hub.upsert_record(Membership(user="alice", workspace="b", role=Role.ADMIN))
+        await services.hub.upsert_record(Group(workspace="b", name="editors"))
+        await services.hub.upsert_record(
+            GroupMember(workspace="b", group="editors", member="user:alice")
+        )
+        original = UDLService.start
+
+        async def failing_start(self: UDLService) -> None:
+            if self.workspace == "b":
+                raise RuntimeError("this workspace cannot start")
+            await original(self)
+
+        monkeypatch.setattr(UDLService, "start", failing_start)
+        removed = await client.delete("/hub/members/alice", params={"workspace": "b"})
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["removed"] is True
+        assert (
+            await services.hub.list_records(GroupMember, RecordQuery(where={"workspace": "b"}))
+            == []
+        )
+        assert (
+            await services.hub.list_records(
+                Membership, RecordQuery(where={"workspace": "b", "user": "alice"})
+            )
+            == []
+        )
 
 
 async def test_deleting_an_agent_takes_it_out_of_groups(hub: Hub) -> None:
