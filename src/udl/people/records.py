@@ -137,10 +137,10 @@ class User(Record):
         )
 
 
-GROUP_SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,62}$"
-"""A group's slug: lowercase letters, digits, `_` and `-`, up to 63 characters."""
+GROUP_NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,62}$"
+"""A group's name: lowercase letters, digits, `_` and `-`, up to 63 characters."""
 
-type GroupSlug = Annotated[str, StringConstraints(pattern=GROUP_SLUG_PATTERN)]
+type GroupName = Annotated[str, StringConstraints(pattern=GROUP_NAME_PATTERN)]
 """What a group is called in its workspace (lowercase, and unique there)."""
 
 GROUP_PROVIDER_PATTERN = r"^(people|provider:[a-z0-9][a-z0-9_-]*)$"
@@ -161,12 +161,12 @@ class Group(Record):
     group; its members are named `user:<handle>` and `agent:<name>`."""
 
     kind = "group"
-    indexed = ("workspace", "slug", "managed_by")
-    unique = (("workspace", "slug"),)
+    indexed = ("workspace", "name", "managed_by")
+    unique = (("workspace", "name"),)
     scope = RecordScope.HUB
 
     workspace: WorkspaceName
-    slug: GroupSlug
+    name: GroupName
     title: str = ""
     description: str = ""
     managed_by: GroupProvider = "people"
@@ -175,7 +175,7 @@ class Group(Record):
     def example(cls) -> Self:
         return cls(
             workspace="acme",
-            slug="editors",
+            name="editors",
             title="Editors",
             description="People who may edit the workspace's content.",
         )
@@ -185,17 +185,19 @@ class GroupMember(Record):
     """A person or agent in a group (57.1), named `user:<handle>` or `agent:<name>`."""
 
     kind = "group_member"
-    indexed = ("workspace", "group", "member")
+    indexed = ("workspace", "group", "member", "managed_by")
     unique = (("workspace", "group", "member"),)
     scope = RecordScope.HUB
 
     workspace: WorkspaceName
-    group: GroupSlug
+    group: GroupName
     member: GroupMemberName
+    added_by: str = ""
+    managed_by: GroupProvider = "people"
 
     @classmethod
     def example(cls) -> Self:
-        return cls(workspace="acme", group="editors", member="user:alice")
+        return cls(workspace="acme", group="editors", member="user:alice", added_by="user:alice")
 
 
 class Membership(Record):

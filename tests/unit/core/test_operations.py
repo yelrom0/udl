@@ -156,6 +156,12 @@ def test_every_operation_says_whether_it_is_admin() -> None:
         "pair_browser": True,
         "list_browsers": True,
         "forget_browser": True,
+        "list_groups": False,
+        "get_group": False,
+        "set_group": True,
+        "delete_group": True,
+        "add_to_group": True,
+        "remove_from_group": True,
     }
 
 
@@ -688,6 +694,12 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "pair_browser": False,
         "list_browsers": False,
         "forget_browser": False,
+        "list_groups": False,
+        "get_group": False,
+        "set_group": False,
+        "delete_group": False,
+        "add_to_group": False,
+        "remove_from_group": False,
     }
 
 

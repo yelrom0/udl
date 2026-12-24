@@ -253,7 +253,6 @@ app.add_typer(hub.app, name="hub")
 app.add_typer(workspaces.app, name="workspaces")
 app.command("me")(people.me)
 app.add_typer(people.users, name="users")
-app.add_typer(people.groups, name="groups")
 app.add_typer(people.tokens, name="tokens")
 app.add_typer(people.sessions, name="sessions")
 app.add_typer(people.oauth, name="oauth")
@@ -278,7 +277,7 @@ add_commands(
         **hosts.RENDERERS,
         **secrets.RENDERERS,
     },
-    helps={**ai.HELPS, **automations.HELPS, **hosts.HELPS, **secrets.HELPS},
+    helps={**ai.HELPS, **automations.HELPS, **hosts.HELPS, **people.HELPS, **secrets.HELPS},
     groups={
         ("accounts",): accounts.app,
         ("fetch",): fetch.app,

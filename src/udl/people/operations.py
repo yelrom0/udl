@@ -21,8 +21,8 @@ from udl.hub.records import WorkspaceName
 from udl.people.principals import PrincipalKind
 from udl.people.records import (
     GroupMemberName,
+    GroupName,
     GroupProvider,
-    GroupSlug,
     OAuthClientSource,
     Role,
     TokenScope,
@@ -537,18 +537,13 @@ class SetOAuthClientRequest(_Frozen):
 class ListGroupsRequest(_Frozen):
     """A workspace's groups."""
 
-    workspace: WorkspaceName = Field(
-        description="The workspace whose groups to list.",
-        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
-    )
-
 
 class GroupSummary(_Frozen):
     """A group of people and agents in a workspace."""
 
     id: UUID = Field(description="The group's id.")
     workspace: WorkspaceName = Field(description="The workspace it belongs to.")
-    slug: GroupSlug = Field(description="Its slug, unique in the workspace.")
+    name: GroupName = Field(description="Its name, unique in the workspace.")
     title: str = Field(default="", description="Its title.")
     description: str = Field(default="", description="What it is for.")
     managed_by: GroupProvider = Field(description="Who manages it: people or provider:<name>.")
@@ -560,30 +555,22 @@ class GroupSummary(_Frozen):
 class GroupList(_Frozen):
     """A workspace's groups."""
 
-    groups: list[GroupSummary] = Field(description="The groups, by slug.")
+    groups: list[GroupSummary] = Field(description="The groups, by name.")
 
 
 class GetGroupRequest(_Frozen):
     """One group of a workspace."""
 
-    workspace: WorkspaceName = Field(
-        description="The workspace the group is in.",
-        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
-    )
-    slug: GroupSlug = Field(
-        description="The group's slug.", json_schema_extra=ui_field(label="Group")
+    name: GroupName = Field(
+        description="The group's name.", json_schema_extra=ui_field(label="Group")
     )
 
 
 class SetGroupRequest(_Frozen):
     """Create a group, or change its title and description."""
 
-    workspace: WorkspaceName = Field(
-        description="The workspace the group is in.",
-        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
-    )
-    slug: GroupSlug = Field(
-        description="The group's slug.", json_schema_extra=ui_field(label="Group")
+    name: GroupName = Field(
+        description="The group's name.", json_schema_extra=ui_field(label="Group")
     )
     title: str | None = Field(
         default=None, description="Its title.", json_schema_extra=ui_field(label="Title")
@@ -591,50 +578,32 @@ class SetGroupRequest(_Frozen):
     description: str | None = Field(
         default=None, description="What it is for.", json_schema_extra=ui_field(label="Description")
     )
-    managed_by: GroupProvider = Field(
-        default="people", description="Who manages it: people or provider:<name>."
-    )
 
 
 class DeleteGroupRequest(_Frozen):
     """Delete a group of a workspace."""
 
-    workspace: WorkspaceName = Field(
-        description="The workspace the group is in.",
-        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
-    )
-    slug: GroupSlug = Field(
-        description="The group's slug.", json_schema_extra=ui_field(label="Group")
-    )
-    force: bool = Field(
-        default=False,
-        description="Remove the role bindings that name the group too.",
+    name: GroupName = Field(
+        description="The group's name.", json_schema_extra=ui_field(label="Group")
     )
 
 
 class GroupDeleted(_Frozen):
-    """Whether a group was deleted, and the bindings removed with it."""
+    """Whether a group was deleted."""
 
     deleted: bool = Field(description="True when the group existed and was deleted.")
-    bindings_removed: list[str] = Field(
-        default_factory=list, description="The role bindings removed because force was set."
-    )
 
 
 type _GroupMemberInput = Annotated[str, StringConstraints(pattern=r"^(user|agent|group):\S+$")]
-"""A member named in a request: user:<handle>, agent:<name> or group:<slug> (refused with a
+"""A member named in a request: user:<handle>, agent:<name> or group:<name> (refused with a
 clear reason by the operation, since groups do not nest)."""
 
 
 class AddToGroupRequest(_Frozen):
     """Add a person or agent to a group."""
 
-    workspace: WorkspaceName = Field(
-        description="The workspace the group is in.",
-        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
-    )
-    slug: GroupSlug = Field(
-        description="The group's slug.", json_schema_extra=ui_field(label="Group")
+    name: GroupName = Field(
+        description="The group's name.", json_schema_extra=ui_field(label="Group")
     )
     member: _GroupMemberInput = Field(
         description="The member to add: user:<handle> or agent:<name>.",
@@ -645,12 +614,8 @@ class AddToGroupRequest(_Frozen):
 class RemoveFromGroupRequest(_Frozen):
     """Remove a person or agent from a group."""
 
-    workspace: WorkspaceName = Field(
-        description="The workspace the group is in.",
-        json_schema_extra=ui_field(widget="workspace", label="Workspace", placeholder="default"),
-    )
-    slug: GroupSlug = Field(
-        description="The group's slug.", json_schema_extra=ui_field(label="Group")
+    name: GroupName = Field(
+        description="The group's name.", json_schema_extra=ui_field(label="Group")
     )
     member: _GroupMemberInput = Field(
         description="The member to remove: user:<handle> or agent:<name>.",

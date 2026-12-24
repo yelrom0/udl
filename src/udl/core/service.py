@@ -150,6 +150,7 @@ from udl.core.tools import Toolbox
 from udl.core.urls import URL
 from udl.db.manager import DBManager
 from udl.db.models import DownloadQuery, JobStatus, Site, SiteQuery, Strategy, StrategySource
+from udl.db.records import RecordQuery, record_kind
 from udl.db.sync import sync
 from udl.errors import (
     AuthRequired,
@@ -205,8 +206,21 @@ from udl.integrations.models import (
 )
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
+from udl.people.operations import (
+    AddToGroupRequest,
+    DeleteGroupRequest,
+    GetGroupRequest,
+    GroupDeleted,
+    GroupList,
+    GroupMemberRemoved,
+    GroupSummary,
+    ListGroupsRequest,
+    RemoveFromGroupRequest,
+    SetGroupRequest,
+)
 from udl.people.policy import Statement
 from udl.people.principals import Principal, current_principal
+from udl.people.records import Group, GroupMember
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -251,6 +265,7 @@ from udl.plugins.sites.base import SitePlugin
 
 if TYPE_CHECKING:
     from udl.fetch.window import Person
+    from udl.people.groups import Groups
     from udl.plugins.ai.base import AnAI, ProviderOptions
 
 log = logging.getLogger(__name__)
@@ -390,6 +405,31 @@ class UDLService:
         """Hold this workspace's own instance lock (a service a hub made for it)."""
         self._lock.release()
         self._lock = InstanceLock(data_dir() / "workspaces" / f"{workspace}.lock")
+
+    def groups(self) -> Groups:
+        """This workspace's groups (on a hub, in the hub's database)."""
+        from udl.people.groups import Groups, publish_group_changed
+
+        workspace = self.workspace or "default"
+
+        async def agent_exists(name: str) -> bool:
+            try:
+                kind = record_kind("orch_agent")
+            except KeyError:
+                return False
+            found = await self.db.list_records(kind, RecordQuery(where={"name": name}, limit=1))
+            return bool(found)
+
+        async def changed(group: Group, added: list[str], removed: list[str]) -> None:
+            await publish_group_changed(self.bus, workspace, group.name, added, removed)
+
+        return Groups(
+            self.hub_db or self.db,
+            agent_exists=agent_exists,
+            hub=self.hub_db is not None,
+            workspace=workspace,
+            on_changed=changed,
+        )
 
     @property
     def secrets(self) -> SecretStore:
@@ -2039,6 +2079,119 @@ class UDLService:
     async def forget_browser(self, request: ForgetBrowserRequest) -> Deleted:
         """End a browser's session at once: it must pair again to use the web UI."""
         return Deleted(deleted=await self.sessions.forget(request.id))
+
+    @operation(
+        "list_groups",
+        title="List groups",
+        hints=OperationHints(read_only=True, idempotent=True, permission="people.read"),
+        cli=CLISpec(path=("groups",)),
+        api=APISpec(method="GET", path="/groups"),
+    )
+    async def list_groups(self, request: ListGroupsRequest) -> GroupList:
+        """List a workspace's groups, with their members."""
+        groups = self.groups()
+        found = await groups.list()
+        members = await groups.all_members()
+        by_group: dict[str, list[str]] = {}
+        for member in members:
+            by_group.setdefault(member.group, []).append(member.member)
+        return GroupList(
+            groups=[
+                GroupSummary(
+                    id=group.id,
+                    workspace=group.workspace,
+                    name=group.name,
+                    title=group.title,
+                    description=group.description,
+                    managed_by=group.managed_by,
+                    members=by_group.get(group.name, []),
+                )
+                for group in found
+            ]
+        )
+
+    @operation(
+        "get_group",
+        title="Show a group",
+        hints=OperationHints(read_only=True, idempotent=True, permission="people.read"),
+        cli=CLISpec(path=("groups", "show"), arguments=("name",)),
+        api=APISpec(method="GET", path="/groups/{name}"),
+    )
+    async def get_group(self, request: GetGroupRequest) -> GroupSummary:
+        """Show a group and its members."""
+        groups = self.groups()
+        group = await groups.get(request.name)
+        members = await groups.members(request.name)
+        return GroupSummary(
+            id=group.id,
+            workspace=group.workspace,
+            name=group.name,
+            title=group.title,
+            description=group.description,
+            managed_by=group.managed_by,
+            members=[one.member for one in members],
+        )
+
+    @operation(
+        "set_group",
+        title="Create or change a group",
+        hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
+        cli=CLISpec(path=("groups", "set"), arguments=("name",)),
+        api=APISpec(method="PUT", path="/groups/{name}"),
+    )
+    async def set_group(self, request: SetGroupRequest) -> GroupSummary:
+        """Create a group, or change its title and description."""
+        groups = self.groups()
+        group = await groups.set(request.name, title=request.title, description=request.description)
+        members = await groups.members(request.name)
+        return GroupSummary(
+            id=group.id,
+            workspace=group.workspace,
+            name=group.name,
+            title=group.title,
+            description=group.description,
+            managed_by=group.managed_by,
+            members=[one.member for one in members],
+        )
+
+    @operation(
+        "delete_group",
+        title="Delete a group",
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, permission="people.admin"
+        ),
+        cli=CLISpec(path=("groups", "rm"), arguments=("name",)),
+        api=APISpec(method="DELETE", path="/groups/{name}"),
+    )
+    async def delete_group(self, request: DeleteGroupRequest) -> GroupDeleted:
+        """Delete a group and its memberships."""
+        return GroupDeleted(deleted=await self.groups().delete(request.name))
+
+    @operation(
+        "add_to_group",
+        title="Add to a group",
+        hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
+        cli=CLISpec(path=("groups", "add"), arguments=("name", "member")),
+        api=APISpec(method="POST", path="/groups/{name}/members"),
+    )
+    async def add_to_group(self, request: AddToGroupRequest) -> GroupMember:
+        """Add a person (user:<handle>) or agent (agent:<name>) to a group."""
+        who = current_principal.get()
+        added_by = who.name if who is not None else ""
+        return await self.groups().add(request.name, request.member, added_by=added_by)
+
+    @operation(
+        "remove_from_group",
+        title="Remove from a group",
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, permission="people.admin"
+        ),
+        cli=CLISpec(path=("groups", "remove"), arguments=("name", "member")),
+        api=APISpec(method="DELETE", path="/groups/{name}/members/{member}"),
+    )
+    async def remove_from_group(self, request: RemoveFromGroupRequest) -> GroupMemberRemoved:
+        """Remove a person or agent from a group."""
+        return GroupMemberRemoved(removed=await self.groups().remove(request.name, request.member))
 
     @operation("get_config", title="Show the settings", hints=OperationHints(read_only=True))
     async def get_config(self, request: GetConfigRequest) -> ConfigInfo:

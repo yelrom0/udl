@@ -16,8 +16,8 @@ from uuid import uuid4
 
 # Local Imports
 from udl.db.manager import DBManager
-from udl.db.records import Record, RecordQuery, record_kind
-from udl.errors import AlreadyExists, ConfigError, DoesNotExist, DuplicateKey, InUse, NotAllowed
+from udl.db.records import RecordQuery
+from udl.errors import AlreadyExists, ConfigError, DoesNotExist, DuplicateKey, NotAllowed
 from udl.people.records import (
     GROUP_MEMBER_PATTERN,
     Group,
@@ -45,16 +45,16 @@ class Groups:
         self,
         db: DBManager,
         *,
+        agent_exists: AgentExists,
         hub: bool = True,
         workspace: str = "default",
-        agent_exists: AgentExists | None = None,
         on_changed: Changed | None = None,
         owner: UserHandle = "owner",
     ) -> None:
         self._db = db
+        self._agent_exists = agent_exists
         self._hub = hub
         self._workspace = workspace
-        self._agent_exists = agent_exists
         self._on_changed = on_changed
         self._owner = owner
 
@@ -63,48 +63,55 @@ class Groups:
         return self._workspace
 
     async def list(self) -> list[Group]:
-        """The workspace's groups, by slug."""
+        """The workspace's groups, by name."""
         found = await self._db.list_records(
             Group, RecordQuery(where={"workspace": self._workspace})
         )
-        return sorted(found, key=lambda group: group.slug)
+        return sorted(found, key=lambda group: group.name)
 
-    async def get(self, slug: str) -> Group:
-        """The group called `slug`. Raises DoesNotExist when there is none."""
+    async def get(self, name: str) -> Group:
+        """The group called `name`. Raises DoesNotExist when there is none."""
         found = await self._db.list_records(
-            Group, RecordQuery(where={"workspace": self._workspace, "slug": slug}, limit=1)
+            Group, RecordQuery(where={"workspace": self._workspace, "name": name}, limit=1)
         )
         if not found:
             raise DoesNotExist(
-                f"No group called {slug!r} in workspace {self._workspace!r}",
+                f"No group called {name!r} in workspace {self._workspace!r}",
                 hint="List the groups with `udl groups`.",
             )
         return found[0]
 
-    async def members(self, slug: str) -> list[GroupMember]:
-        """The members of the group called `slug`, by name."""
-        await self.get(slug)
+    async def members(self, name: str) -> list[GroupMember]:
+        """The members of the group called `name`, by name."""
+        await self.get(name)
         found = await self._db.list_records(
-            GroupMember, RecordQuery(where={"workspace": self._workspace, "group": slug})
+            GroupMember, RecordQuery(where={"workspace": self._workspace, "group": name})
         )
         return sorted(found, key=lambda member: member.member)
 
+    async def all_members(self) -> list[GroupMember]:
+        """Every group membership of the workspace, in one query."""
+        found = await self._db.list_records(
+            GroupMember, RecordQuery(where={"workspace": self._workspace})
+        )
+        return sorted(found, key=lambda member: (member.group, member.member))
+
     async def set(
         self,
-        slug: str,
+        name: str,
         *,
         title: str | None = None,
         description: str | None = None,
         managed_by: str = "people",
     ) -> Group:
-        """Create the group called `slug`, or change its title and description.
+        """Create the group called `name`, or change its title and description.
 
         A group managed by a provider is read-only by hand."""
-        existing = await self._find(slug)
+        existing = await self._find(name)
         if existing is not None:
             if existing.managed_by != "people":
                 raise NotAllowed(
-                    f"The group {slug!r} is managed by {existing.managed_by}",
+                    f"The group {name!r} is managed by {existing.managed_by}",
                     hint="Change it in the provider that manages it.",
                 )
             updates: dict[str, object] = {}
@@ -119,47 +126,57 @@ class Groups:
                 )
             if not updates:
                 return existing
-            return await self._db.upsert_record(existing.model_copy(update=updates))
+            changed = await self._db.upsert_record(existing.model_copy(update=updates))
+            await self._changed(changed, [], [])
+            return changed
         try:
             group = Group(
                 workspace=self._workspace,
-                slug=slug,
+                name=name,
                 title=title or "",
                 description=description or "",
                 managed_by=managed_by,
             )
         except ValueError as error:
             raise ConfigError(
-                f"The group {slug!r} is not valid: {error}",
-                hint="Use a lowercase slug and people or provider:<name> for its manager.",
+                f"The group {name!r} is not valid: {error}",
+                hint="Use a lowercase name and people or provider:<name> for its manager.",
             ) from None
         try:
-            return await self._db.upsert_record(group)
+            created = await self._db.upsert_record(group)
         except DuplicateKey:
             raise AlreadyExists(
-                f"A group called {slug!r} already exists in workspace {self._workspace!r}",
+                f"A group called {name!r} already exists in workspace {self._workspace!r}",
                 hint="Change it with set_group instead.",
             ) from None
+        await self._changed(created, [], [])
+        return created
 
-    async def add(self, slug: str, member: str) -> GroupMember:
-        """Add `member` (`user:<handle>` or `agent:<name>`) to the group called `slug`."""
-        group = await self.get(slug)
+    async def add(self, name: str, member: str, *, added_by: str = "") -> GroupMember:
+        """Add `member` (`user:<handle>` or `agent:<name>`) to the group called `name`."""
+        group = await self.get(name)
         self._check_mutable(group)
         await self._check_member(member)
-        existing = await self._find_member(slug, member)
+        existing = await self._find_member(name, member)
         if existing is not None:
             return existing
         stored = await self._db.upsert_record(
-            GroupMember(workspace=self._workspace, group=slug, member=member)
+            GroupMember(
+                workspace=self._workspace,
+                group=name,
+                member=member,
+                added_by=added_by,
+                managed_by="people",
+            )
         )
         await self._changed(group, [member], [])
         return stored
 
-    async def remove(self, slug: str, member: str) -> bool:
-        """Remove `member` from the group called `slug`; True when they were in it."""
-        group = await self.get(slug)
+    async def remove(self, name: str, member: str) -> bool:
+        """Remove `member` from the group called `name`; True when they were in it."""
+        group = await self.get(name)
         self._check_mutable(group)
-        existing = await self._find_member(slug, member)
+        existing = await self._find_member(name, member)
         if existing is None:
             return False
         removed = await self._db.delete_record(GroupMember, existing.id)
@@ -167,28 +184,15 @@ class Groups:
             await self._changed(group, [], [member])
         return removed
 
-    async def delete(self, slug: str, *, force: bool = False) -> bool:
-        """Delete a group and its memberships.
-
-        Raises InUse while a role binding names the group, unless `force` is true (which deletes
-        those bindings too)."""
-        group = await self.get(slug)
+    async def delete(self, name: str) -> bool:
+        """Delete a group and its memberships."""
+        group = await self.get(name)
         self._check_mutable(group)
-        bindings = await self._bindings_for_group(group)
-        if bindings and not force:
-            labels = ", ".join(self._binding_label(binding) for binding in bindings)
-            raise InUse(
-                f"The group {slug!r} is named by role bindings: {labels}",
-                hint="Remove those bindings, or delete the group with force to remove them too.",
-            )
-        if bindings:
-            for binding in bindings:
-                await self._db.delete_record(type(binding), binding.id)
-        members = await self.members(slug)
+        members = await self.members(name)
         for member in members:
             await self._db.delete_record(GroupMember, member.id)
         deleted = await self._db.delete_record(Group, group.id)
-        if deleted and members:
+        if deleted:
             await self._changed(group, [], [one.member for one in members])
         return deleted
 
@@ -206,22 +210,17 @@ class Groups:
                     await self._changed(group, [], [member])
         return removed
 
-    async def binding_labels(self, slug: str) -> list[str]:
-        """The role bindings that name the group called `slug`, as readable labels."""
-        group = await self.get(slug)
-        return [self._binding_label(binding) for binding in await self._bindings_for_group(group)]
-
-    async def _find(self, slug: str) -> Group | None:
+    async def _find(self, name: str) -> Group | None:
         found = await self._db.list_records(
-            Group, RecordQuery(where={"workspace": self._workspace, "slug": slug}, limit=1)
+            Group, RecordQuery(where={"workspace": self._workspace, "name": name}, limit=1)
         )
         return found[0] if found else None
 
-    async def _find_member(self, slug: str, member: str) -> GroupMember | None:
+    async def _find_member(self, name: str, member: str) -> GroupMember | None:
         found = await self._db.list_records(
             GroupMember,
             RecordQuery(
-                where={"workspace": self._workspace, "group": slug, "member": member}, limit=1
+                where={"workspace": self._workspace, "group": name, "member": member}, limit=1
             ),
         )
         return found[0] if found else None
@@ -229,7 +228,7 @@ class Groups:
     def _check_mutable(self, group: Group) -> None:
         if group.managed_by != "people":
             raise NotAllowed(
-                f"The group {group.slug!r} is managed by {group.managed_by}",
+                f"The group {group.name!r} is managed by {group.managed_by}",
                 hint="Change it in the provider that manages it.",
             )
 
@@ -262,54 +261,16 @@ class Groups:
                     hint="On a standalone udl only its owner and its agents are people here.",
                 )
             return
-        if not await self._agent_stands(name):
+        if not await self._agent_exists(name):
             raise NotAllowed(
                 f"No agent called {name!r} in this workspace",
                 hint="Create the agent before adding it to a group.",
             )
 
-    async def _agent_stands(self, name: str) -> bool:
-        if self._agent_exists is not None:
-            return await self._agent_exists(name)
-        kind = _record_kind("orch_agent")
-        if kind is None:
-            return False
-        if "name" in kind.indexed:
-            found = await self._db.list_records(kind, RecordQuery(where={"name": name}, limit=1))
-            return bool(found)
-        found = await self._db.list_records(kind, RecordQuery())
-        return any(getattr(record, "name", None) == name for record in found)
-
-    async def _bindings_for_group(self, group: Group) -> list[Record]:
-        kind = _record_kind("role_binding")
-        if kind is None:
-            return []
-        if "workspace" in kind.indexed:
-            found = await self._db.list_records(
-                kind, RecordQuery(where={"workspace": group.workspace})
-            )
-        else:
-            found = await self._db.list_records(kind, RecordQuery())
-        subject = f"group:{group.slug}"
-        return [one for one in found if getattr(one, "subject", None) == subject]
-
-    def _binding_label(self, binding: Record) -> str:
-        role = getattr(binding, "role", "")
-        resource = getattr(binding, "resource", "")
-        return f"{role} on {resource}"
-
     async def _changed(self, group: Group, added: Sequence[str], removed: Sequence[str]) -> None:
-        if self._on_changed is None or not (added or removed):
+        if self._on_changed is None:
             return
         await self._on_changed(group, list(added), list(removed))
-
-
-def _record_kind(name: str) -> type[Record] | None:
-    """The record kind called `name`, when it has been registered (e.g. role_binding, from 57.2)."""
-    try:
-        return record_kind(name)
-    except KeyError:
-        return None
 
 
 async def publish_group_changed(

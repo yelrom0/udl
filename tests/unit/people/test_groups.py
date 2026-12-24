@@ -4,9 +4,8 @@
 ---------------
 
 Groups of people and agents (57.1): their records, the provider that keeps them, and the
-rules that a group's members are real members of its workspace, that groups do not nest, that
-a provider-managed group is read-only by hand, and that deleting a group is refused while a
-role binding names it.
+rules that a group's members are real members of its workspace, that groups do not nest, and
+that a provider-managed group is read-only by hand.
 """
 
 # System Imports
@@ -18,8 +17,8 @@ import pytest
 # Local Imports
 from udl.config import DBConnectionConfig, DBSettings
 from udl.db.manager import DBManager
-from udl.db.records import RECORD_KINDS, Record, RecordScope
-from udl.errors import ConfigError, DoesNotExist, InUse, NotAllowed
+from udl.db.records import RecordScope
+from udl.errors import ConfigError, DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.groups import Groups
@@ -42,6 +41,10 @@ def hub_settings() -> HubSettings:
     )
 
 
+async def no_agents(name: str) -> bool:
+    return False
+
+
 async def seed_hub(db: DBManager) -> None:
     await db.upsert_record(
         User(handle="alice", email="alice@example.com", status=UserStatus.ACTIVE)
@@ -56,38 +59,42 @@ def test_groups_are_hub_records_with_their_constraints() -> None:
     member = GroupMember.example()
     assert group.scope is RecordScope.HUB
     assert member.scope is RecordScope.HUB
-    assert Group.unique == (("workspace", "slug"),)
+    assert Group.unique == (("workspace", "name"),)
     assert GroupMember.unique == (("workspace", "group", "member"),)
-    assert group.slug == "editors"
+    assert group.name == "editors"
     assert group.managed_by == "people"
     assert member.member == "user:alice"
+    assert member.added_by == "user:alice"
+    assert member.managed_by == "people"
 
 
 def test_a_group_provider_is_people_or_a_provider_name() -> None:
-    assert Group(workspace="acme", slug="editors", managed_by="provider:gmail").managed_by == (
+    assert Group(workspace="acme", name="editors", managed_by="provider:gmail").managed_by == (
         "provider:gmail"
     )
     with pytest.raises(ValueError, match="pattern"):
-        Group(workspace="acme", slug="editors", managed_by="gmail")
+        Group(workspace="acme", name="editors", managed_by="gmail")
 
 
 async def test_groups_are_listed_created_changed_and_deleted(registry: PluginRegistry) -> None:
     async with hub_manager(hub_settings(), registry) as db:
         await seed_hub(db)
-        groups = Groups(db, hub=True, workspace="acme")
+        groups = Groups(db, hub=True, workspace="acme", agent_exists=no_agents)
         created = await groups.set("editors", title="Editors", description="People who edit")
-        assert created.slug == "editors"
+        assert created.name == "editors"
         assert created.managed_by == "people"
-        assert [one.slug for one in await groups.list()] == ["editors"]
+        assert [one.name for one in await groups.list()] == ["editors"]
         assert (await groups.get("editors")).title == "Editors"
         changed = await groups.set("editors", title="Writers")
         assert changed.title == "Writers"
-        other = await Groups(db, hub=True, workspace="other").set("editors")
-        assert other.slug == "editors"  # (unique per workspace)
+        other = await Groups(db, hub=True, workspace="other", agent_exists=no_agents).set("editors")
+        assert other.name == "editors"  # (unique per workspace)
         assert await groups.delete("editors") is True
         with pytest.raises(DoesNotExist):
             await groups.get("editors")
-        assert (await Groups(db, hub=True, workspace="other").get("editors")).slug == "editors"
+        assert (
+            await Groups(db, hub=True, workspace="other", agent_exists=no_agents).get("editors")
+        ).name == "editors"
 
 
 async def test_a_group_takes_only_real_members_of_its_workspace(
@@ -95,10 +102,11 @@ async def test_a_group_takes_only_real_members_of_its_workspace(
 ) -> None:
     async with hub_manager(hub_settings(), registry) as db:
         await seed_hub(db)
-        groups = Groups(db, hub=True, workspace="acme")
+        groups = Groups(db, hub=True, workspace="acme", agent_exists=no_agents)
         await groups.set("editors")
-        added = await groups.add("editors", "user:alice")
+        added = await groups.add("editors", "user:alice", added_by="user:alice")
         assert added.member == "user:alice"
+        assert added.added_by == "user:alice"
         assert await groups.add("editors", "user:alice") == added
         assert [one.member for one in await groups.members("editors")] == ["user:alice"]
         with pytest.raises(NotAllowed):
@@ -134,7 +142,7 @@ async def test_agents_must_exist_to_join_a_group(registry: PluginRegistry) -> No
 async def test_a_provider_managed_group_is_read_only_by_hand(registry: PluginRegistry) -> None:
     async with hub_manager(hub_settings(), registry) as db:
         await seed_hub(db)
-        groups = Groups(db, hub=True, workspace="acme")
+        groups = Groups(db, hub=True, workspace="acme", agent_exists=no_agents)
         await groups.set("mail-team", managed_by="provider:gmail")
         with pytest.raises(NotAllowed, match="provider:gmail"):
             await groups.add("mail-team", "user:alice")
@@ -142,42 +150,6 @@ async def test_a_provider_managed_group_is_read_only_by_hand(registry: PluginReg
             await groups.set("mail-team", title="Nope")
         with pytest.raises(NotAllowed, match="provider:gmail"):
             await groups.delete("mail-team")
-
-
-async def test_deleting_a_group_refuses_while_a_role_binding_names_it(
-    registry: PluginRegistry,
-) -> None:
-    class RoleBinding(Record):
-        kind = "role_binding"
-        indexed = ("workspace", "subject")
-        scope = RecordScope.HUB
-
-        workspace: str
-        subject: str
-        role: str
-        resource: str
-
-        @classmethod
-        def example(cls) -> RoleBinding:
-            return cls(workspace="acme", subject="group:editors", role="writer", resource="proj")
-
-    try:
-        async with hub_manager(hub_settings(), registry) as db:
-            await seed_hub(db)
-            groups = Groups(db, hub=True, workspace="acme")
-            await groups.set("editors")
-            binding = await db.upsert_record(
-                RoleBinding(
-                    workspace="acme", subject="group:editors", role="writer", resource="proj"
-                )
-            )
-            with pytest.raises(InUse, match="writer on proj"):
-                await groups.delete("editors")
-            assert await db.get_record(RoleBinding, binding.id) is not None
-            assert await groups.delete("editors", force=True) is True
-            assert await db.get_record(RoleBinding, binding.id) is None
-    finally:
-        RECORD_KINDS.pop("role_binding", None)
 
 
 async def test_membership_changes_say_who_was_added_and_removed(
@@ -188,19 +160,20 @@ async def test_membership_changes_say_who_was_added_and_removed(
         changes: list[tuple[str, list[str], list[str]]] = []
 
         async def changed(group: Group, added: list[str], removed: list[str]) -> None:
-            changes.append((group.slug, added, removed))
+            changes.append((group.name, added, removed))
 
-        groups = Groups(db, hub=True, workspace="acme", on_changed=changed)
+        groups = Groups(db, hub=True, workspace="acme", agent_exists=no_agents, on_changed=changed)
         await groups.set("editors")
+        await groups.set("editors", title="Writers")
         await groups.add("editors", "user:alice")
         await groups.remove("editors", "user:alice")
-        await groups.add("editors", "user:alice")
         await groups.delete("editors")
         assert changes == [
+            ("editors", [], []),
+            ("editors", [], []),
             ("editors", ["user:alice"], []),
             ("editors", [], ["user:alice"]),
-            ("editors", ["user:alice"], []),
-            ("editors", [], ["user:alice"]),
+            ("editors", [], []),
         ]
 
 
@@ -209,12 +182,12 @@ async def test_removing_a_member_takes_them_out_of_every_group(
 ) -> None:
     async with hub_manager(hub_settings(), registry) as db:
         await seed_hub(db)
-        groups = Groups(db, hub=True, workspace="acme")
+        groups = Groups(db, hub=True, workspace="acme", agent_exists=no_agents)
         await groups.set("editors")
         await groups.set("writers")
         await groups.add("editors", "user:alice")
         await groups.add("writers", "user:alice")
-        await groups.remove_member_everywhere("user:alice")
+        assert await groups.remove_member_everywhere("user:alice") == 2
         assert await groups.members("editors") == []
         assert await groups.members("writers") == []
 
@@ -231,7 +204,12 @@ async def test_a_standalone_udl_keeps_groups_with_its_owner_and_agents(
         await db.upsert_record(
             AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
         )
-        groups = Groups(db, hub=False, workspace="default")
+        groups = Groups(
+            db,
+            hub=False,
+            workspace="default",
+            agent_exists=lambda name: asyncio.sleep(0, result=name == "bot"),
+        )
         await groups.set("editors")
         await groups.add("editors", "user:owner")
         await groups.add("editors", "agent:bot")

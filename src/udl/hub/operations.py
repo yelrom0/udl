@@ -60,25 +60,17 @@ from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.groups import Groups, publish_group_changed
 from udl.people.memberships import Memberships
 from udl.people.operations import (
-    AddToGroupRequest,
     CreateTokenRequest,
-    DeleteGroupRequest,
     DeleteOAuthClientRequest,
     DisableUserRequest,
     EnableUserRequest,
-    GetGroupRequest,
     GetMeRequest,
     GetUserRequest,
-    GroupDeleted,
-    GroupList,
-    GroupMemberRemoved,
-    GroupSummary,
     InviteLink,
     InviteList,
     InviteRevoked,
     InviteSummary,
     InviteUserRequest,
-    ListGroupsRequest,
     ListInvitesRequest,
     ListMySessionsRequest,
     ListOAuthClientsRequest,
@@ -93,7 +85,6 @@ from udl.people.operations import (
     OAuthGrantList,
     OAuthGrantRevoked,
     OAuthGrantSummary,
-    RemoveFromGroupRequest,
     RemoveMemberRequest,
     ResetSignInRequest,
     RevokeInviteRequest,
@@ -103,7 +94,6 @@ from udl.people.operations import (
     SessionList,
     SessionRevoked,
     SessionSummary,
-    SetGroupRequest,
     SetHubAdminRequest,
     SetMembershipRequest,
     SetOAuthClientRequest,
@@ -121,7 +111,6 @@ from udl.people.records import (
     RESET_LIFETIME,
     AccessToken,
     Group,
-    GroupMember,
     Invite,
     Membership,
     OAuthClient,
@@ -410,7 +399,7 @@ class HubOperations:
 
         async def changed(group: Group, added: list[str], removed: list[str]) -> None:
             service = await self.services.get(workspace)
-            await publish_group_changed(service.bus, workspace, group.slug, added, removed)
+            await publish_group_changed(service.bus, workspace, group.name, added, removed)
 
         return Groups(
             self.services.hub,
@@ -808,60 +797,6 @@ class HubOperations:
         if who is not None and existing.role is Role.OWNER:
             await self._require_on_workspace(who, request.workspace, "workspace.owners")
         return MemberRemoved(removed=await memberships.remove(request.user, request.workspace))
-
-    def _group_summary(self, group: Group, members: list[GroupMember]) -> GroupSummary:
-        return GroupSummary(
-            id=group.id,
-            workspace=group.workspace,
-            slug=group.slug,
-            title=group.title,
-            description=group.description,
-            managed_by=group.managed_by,
-            members=[one.member for one in members],
-        )
-
-    async def list_groups(self, request: ListGroupsRequest) -> GroupList:
-        await self._workspace(request.workspace)
-        groups = self._groups(request.workspace)
-        summaries: list[GroupSummary] = []
-        for group in await groups.list():
-            members = await groups.members(group.slug)
-            summaries.append(self._group_summary(group, members))
-        return GroupList(groups=summaries)
-
-    async def get_group(self, request: GetGroupRequest) -> GroupSummary:
-        await self._workspace(request.workspace)
-        groups = self._groups(request.workspace)
-        group = await groups.get(request.slug)
-        return self._group_summary(group, await groups.members(group.slug))
-
-    async def set_group(self, request: SetGroupRequest) -> GroupSummary:
-        await self._workspace(request.workspace)
-        groups = self._groups(request.workspace)
-        group = await groups.set(
-            request.slug,
-            title=request.title,
-            description=request.description,
-            managed_by=request.managed_by,
-        )
-        return self._group_summary(group, await groups.members(group.slug))
-
-    async def delete_group(self, request: DeleteGroupRequest) -> GroupDeleted:
-        await self._workspace(request.workspace)
-        groups = self._groups(request.workspace)
-        labels = await groups.binding_labels(request.slug)
-        deleted = await groups.delete(request.slug, force=request.force)
-        return GroupDeleted(deleted=deleted, bindings_removed=labels if request.force else [])
-
-    async def add_to_group(self, request: AddToGroupRequest) -> GroupMember:
-        await self._workspace(request.workspace)
-        return await self._groups(request.workspace).add(request.slug, request.member)
-
-    async def remove_from_group(self, request: RemoveFromGroupRequest) -> GroupMemberRemoved:
-        await self._workspace(request.workspace)
-        return GroupMemberRemoved(
-            removed=await self._groups(request.workspace).remove(request.slug, request.member)
-        )
 
     async def disable_user(self, request: DisableUserRequest) -> UserSummary:
         from udl.people.principals import current_principal
@@ -1925,81 +1860,6 @@ def _make_hub_operations() -> dict[str, Operation]:
             method=HubOperations.remove_member,
             api=APISpec("DELETE", "/hub/members/{user}", status=200),
             hints=OperationHints(destructive=True, admin=True),
-            hub_rule="workspace",
-        ),
-        Operation(
-            name="list_groups",
-            title="List a workspace's groups",
-            request=ListGroupsRequest,
-            response=GroupList,
-            summary="List a workspace's groups",
-            description="The groups of a workspace, with their members (names only).",
-            method=HubOperations.list_groups,
-            api=APISpec("GET", "/hub/groups", status=200),
-            hints=OperationHints(read_only=True, idempotent=True, permission="people.read"),
-            hub_rule="workspace",
-        ),
-        Operation(
-            name="get_group",
-            title="Show a group",
-            request=GetGroupRequest,
-            response=GroupSummary,
-            summary="Show a group",
-            description="One group of a workspace and its members.",
-            method=HubOperations.get_group,
-            api=APISpec("GET", "/hub/groups/{slug}", status=200),
-            hints=OperationHints(read_only=True, idempotent=True, permission="people.read"),
-            hub_rule="workspace",
-        ),
-        Operation(
-            name="set_group",
-            title="Save a group",
-            request=SetGroupRequest,
-            response=GroupSummary,
-            summary="Save a group",
-            description="Create a group of people and agents, or change its title and description.",
-            method=HubOperations.set_group,
-            api=APISpec("PUT", "/hub/groups/{slug}", status=200),
-            hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
-            hub_rule="workspace",
-        ),
-        Operation(
-            name="delete_group",
-            title="Delete a group",
-            request=DeleteGroupRequest,
-            response=GroupDeleted,
-            summary="Delete a group",
-            description=(
-                "Delete a group and its memberships; refused while a role binding names it, "
-                "unless force is set."
-            ),
-            method=HubOperations.delete_group,
-            api=APISpec("DELETE", "/hub/groups/{slug}", status=200),
-            hints=OperationHints(destructive=True, admin=True, permission="people.admin"),
-            hub_rule="workspace",
-        ),
-        Operation(
-            name="add_to_group",
-            title="Add to a group",
-            request=AddToGroupRequest,
-            response=GroupMember,
-            summary="Add a person or agent to a group",
-            description="Add an existing workspace member or agent to a group.",
-            method=HubOperations.add_to_group,
-            api=APISpec("POST", "/hub/groups/{slug}/members", status=201),
-            hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
-            hub_rule="workspace",
-        ),
-        Operation(
-            name="remove_from_group",
-            title="Remove from a group",
-            request=RemoveFromGroupRequest,
-            response=GroupMemberRemoved,
-            summary="Remove a person or agent from a group",
-            description="Remove a person or agent from a group.",
-            method=HubOperations.remove_from_group,
-            api=APISpec("DELETE", "/hub/groups/{slug}/members/{member}", status=200),
-            hints=OperationHints(destructive=True, admin=True, permission="people.admin"),
             hub_rule="workspace",
         ),
         Operation(

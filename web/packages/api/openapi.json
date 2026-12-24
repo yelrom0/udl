@@ -934,19 +934,9 @@
               "label": "Member",
               "placeholder": "user:alice"
             }
-          },
-          "workspace": {
-            "$ref": "#/components/schemas/WorkspaceName",
-            "description": "The workspace the group is in.",
-            "x-udl-ui": {
-              "label": "Workspace",
-              "placeholder": "default",
-              "widget": "workspace"
-            }
           }
         },
         "required": [
-          "workspace",
           "member"
         ],
         "title": "AddToGroupRequestBody",
@@ -6532,16 +6522,8 @@
       },
       "GroupDeleted": {
         "additionalProperties": false,
-        "description": "Whether a group was deleted, and the bindings removed with it.",
+        "description": "Whether a group was deleted.",
         "properties": {
-          "bindings_removed": {
-            "description": "The role bindings removed because force was set.",
-            "items": {
-              "type": "string"
-            },
-            "title": "Bindings Removed",
-            "type": "array"
-          },
           "deleted": {
             "description": "True when the group existed and was deleted.",
             "title": "Deleted",
@@ -6559,7 +6541,7 @@
         "description": "A workspace's groups.",
         "properties": {
           "groups": {
-            "description": "The groups, by slug.",
+            "description": "The groups, by name.",
             "items": {
               "$ref": "#/components/schemas/GroupSummary"
             },
@@ -6576,18 +6558,27 @@
       "GroupMember": {
         "description": "A person or agent in a group (57.1), named `user:<handle>` or `agent:<name>`.",
         "properties": {
+          "added_by": {
+            "default": "",
+            "title": "Added By",
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
             "type": "string"
           },
           "group": {
-            "$ref": "#/components/schemas/GroupSlug"
+            "$ref": "#/components/schemas/GroupName"
           },
           "id": {
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "managed_by": {
+            "$ref": "#/components/schemas/GroupProvider",
+            "default": "people"
           },
           "member": {
             "$ref": "#/components/schemas/GroupMemberName"
@@ -6629,12 +6620,12 @@
         "title": "GroupMemberRemoved",
         "type": "object"
       },
-      "GroupProvider": {
-        "pattern": "^(people|provider:[a-z0-9][a-z0-9_-]*)$",
+      "GroupName": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
         "type": "string"
       },
-      "GroupSlug": {
-        "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+      "GroupProvider": {
+        "pattern": "^(people|provider:[a-z0-9][a-z0-9_-]*)$",
         "type": "string"
       },
       "GroupSummary": {
@@ -6665,9 +6656,9 @@
             "title": "Members",
             "type": "array"
           },
-          "slug": {
-            "$ref": "#/components/schemas/GroupSlug",
-            "description": "Its slug, unique in the workspace."
+          "name": {
+            "$ref": "#/components/schemas/GroupName",
+            "description": "Its name, unique in the workspace."
           },
           "title": {
             "default": "",
@@ -6683,7 +6674,7 @@
         "required": [
           "id",
           "workspace",
-          "slug",
+          "name",
           "managed_by"
         ],
         "title": "GroupSummary",
@@ -15224,11 +15215,6 @@
               "label": "Description"
             }
           },
-          "managed_by": {
-            "$ref": "#/components/schemas/GroupProvider",
-            "default": "people",
-            "description": "Who manages it: people or provider:<name>."
-          },
           "title": {
             "anyOf": [
               {
@@ -15243,20 +15229,8 @@
             "x-udl-ui": {
               "label": "Title"
             }
-          },
-          "workspace": {
-            "$ref": "#/components/schemas/WorkspaceName",
-            "description": "The workspace the group is in.",
-            "x-udl-ui": {
-              "label": "Workspace",
-              "placeholder": "default",
-              "widget": "workspace"
-            }
           }
         },
-        "required": [
-          "workspace"
-        ],
         "title": "SetGroupRequestBody",
         "type": "object"
       },
@@ -23289,6 +23263,604 @@
         ]
       }
     },
+    "/groups": {
+      "get": {
+        "description": "List a workspace's groups, with their members.",
+        "operationId": "list_groups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List a workspace's groups, with their members.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups/{name}": {
+      "delete": {
+        "description": "Delete a group and its memberships.",
+        "operationId": "delete_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete a group and its memberships.",
+        "tags": [
+          "udl"
+        ]
+      },
+      "get": {
+        "description": "Show a group and its members.",
+        "operationId": "get_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Show a group and its members.",
+        "tags": [
+          "udl"
+        ]
+      },
+      "put": {
+        "description": "Create a group, or change its title and description.",
+        "operationId": "set_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetGroupRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Create a group, or change its title and description.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups/{name}/members": {
+      "post": {
+        "description": "Add a person (user:<handle>) or agent (agent:<name>) to a group.",
+        "operationId": "add_to_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddToGroupRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMember"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Add a person (user:<handle>) or agent (agent:<name>) to a group.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups/{name}/members/{member}": {
+      "delete": {
+        "description": "Remove a person or agent from a group.",
+        "operationId": "remove_from_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          },
+          {
+            "description": "The member to remove: user:<handle> or agent:<name>.",
+            "in": "path",
+            "name": "member",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/_GroupMemberInput",
+              "description": "The member to remove: user:<handle> or agent:<name>."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMemberRemoved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Remove a person or agent from a group.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
     "/hosts": {
       "get": {
         "description": "List the hosts agents run on: this machine (local, always there) and any others\n(reached over SSH), with how each is reached and whether udl uses it.",
@@ -23656,688 +24228,6 @@
         "summary": "Check a host: run `uname -a` there, and look for the tools the runners need (git,",
         "tags": [
           "udl"
-        ]
-      }
-    },
-    "/hub/groups": {
-      "get": {
-        "description": "The groups of a workspace, with their members (names only).",
-        "operationId": "list_groups",
-        "parameters": [
-          {
-            "description": "The workspace whose groups to list.",
-            "in": "query",
-            "name": "workspace",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/WorkspaceName",
-              "description": "The workspace whose groups to list.",
-              "x-udl-ui": {
-                "label": "Workspace",
-                "placeholder": "default",
-                "widget": "workspace"
-              }
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GroupList"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
-        "summary": "List a workspace's groups",
-        "tags": [
-          "hub"
-        ]
-      }
-    },
-    "/hub/groups/{slug}": {
-      "delete": {
-        "description": "Delete a group and its memberships; refused while a role binding names it, unless force is set.",
-        "operationId": "delete_group",
-        "parameters": [
-          {
-            "description": "The group's slug.",
-            "in": "path",
-            "name": "slug",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/GroupSlug",
-              "description": "The group's slug."
-            }
-          },
-          {
-            "description": "The workspace the group is in.",
-            "in": "query",
-            "name": "workspace",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/WorkspaceName",
-              "description": "The workspace the group is in.",
-              "x-udl-ui": {
-                "label": "Workspace",
-                "placeholder": "default",
-                "widget": "workspace"
-              }
-            }
-          },
-          {
-            "description": "Remove the role bindings that name the group too.",
-            "in": "query",
-            "name": "force",
-            "required": false,
-            "schema": {
-              "default": false,
-              "description": "Remove the role bindings that name the group too.",
-              "title": "Force",
-              "type": "boolean"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GroupDeleted"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
-        "summary": "Delete a group",
-        "tags": [
-          "hub"
-        ]
-      },
-      "get": {
-        "description": "One group of a workspace and its members.",
-        "operationId": "get_group",
-        "parameters": [
-          {
-            "description": "The group's slug.",
-            "in": "path",
-            "name": "slug",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/GroupSlug",
-              "description": "The group's slug."
-            }
-          },
-          {
-            "description": "The workspace the group is in.",
-            "in": "query",
-            "name": "workspace",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/WorkspaceName",
-              "description": "The workspace the group is in.",
-              "x-udl-ui": {
-                "label": "Workspace",
-                "placeholder": "default",
-                "widget": "workspace"
-              }
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GroupSummary"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
-        "summary": "Show a group",
-        "tags": [
-          "hub"
-        ]
-      },
-      "put": {
-        "description": "Create a group of people and agents, or change its title and description.",
-        "operationId": "set_group",
-        "parameters": [
-          {
-            "description": "The group's slug.",
-            "in": "path",
-            "name": "slug",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/GroupSlug",
-              "description": "The group's slug."
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetGroupRequestBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GroupSummary"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
-        "summary": "Save a group",
-        "tags": [
-          "hub"
-        ]
-      }
-    },
-    "/hub/groups/{slug}/members": {
-      "post": {
-        "description": "Add an existing workspace member or agent to a group.",
-        "operationId": "add_to_group",
-        "parameters": [
-          {
-            "description": "The group's slug.",
-            "in": "path",
-            "name": "slug",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/GroupSlug",
-              "description": "The group's slug."
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AddToGroupRequestBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GroupMember"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
-        "summary": "Add a person or agent to a group",
-        "tags": [
-          "hub"
-        ]
-      }
-    },
-    "/hub/groups/{slug}/members/{member}": {
-      "delete": {
-        "description": "Remove a person or agent from a group.",
-        "operationId": "remove_from_group",
-        "parameters": [
-          {
-            "description": "The group's slug.",
-            "in": "path",
-            "name": "slug",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/GroupSlug",
-              "description": "The group's slug."
-            }
-          },
-          {
-            "description": "The member to remove: user:<handle> or agent:<name>.",
-            "in": "path",
-            "name": "member",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/_GroupMemberInput",
-              "description": "The member to remove: user:<handle> or agent:<name>."
-            }
-          },
-          {
-            "description": "The workspace the group is in.",
-            "in": "query",
-            "name": "workspace",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/WorkspaceName",
-              "description": "The workspace the group is in.",
-              "x-udl-ui": {
-                "label": "Workspace",
-                "placeholder": "default",
-                "widget": "workspace"
-              }
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GroupMemberRemoved"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorInfo"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
-        "summary": "Remove a person or agent from a group",
-        "tags": [
-          "hub"
         ]
       }
     },

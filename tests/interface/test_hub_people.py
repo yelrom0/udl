@@ -576,26 +576,6 @@ def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
         )
     if name == "remove_member":
         return "DELETE", "/hub/members/nobody", {"params": {"workspace": "a"}}
-    if name == "list_groups":
-        return "GET", "/hub/groups", {"params": {"workspace": "a"}}
-    if name == "get_group":
-        return "GET", "/hub/groups/nobody", {"params": {"workspace": "a"}}
-    if name == "set_group":
-        return "PUT", "/hub/groups/nobody", {"json": {"workspace": "a", "title": "Nobody"}}
-    if name == "delete_group":
-        return "DELETE", "/hub/groups/nobody", {"params": {"workspace": "a"}}
-    if name == "add_to_group":
-        return (
-            "POST",
-            "/hub/groups/nobody/members",
-            {"json": {"workspace": "a", "member": "user:alice"}},
-        )
-    if name == "remove_from_group":
-        return (
-            "DELETE",
-            "/hub/groups/nobody/members/user:alice",
-            {"params": {"workspace": "a"}},
-        )
     if name == "disable_user":
         return "POST", "/hub/users/nobody/disable", {}
     if name == "enable_user":
@@ -663,14 +643,8 @@ WORKSPACE_ADMIN = {
     "revoke_invite",
     "set_membership",
     "remove_member",
-    "list_groups",
-    "get_group",
-    "set_group",
-    "delete_group",
-    "add_to_group",
-    "remove_from_group",
 }
-WORKSPACE_READ = {"list_groups", "get_group"}
+WORKSPACE_READ: set[str] = set()
 OWN = {
     "get_me",
     "list_my_sessions",
@@ -944,48 +918,46 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
 async def test_groups_are_managed_through_the_api_and_events_say_who_changed(hub: Hub) -> None:
     from udl.automations.events import EventRecord
 
+    a = {"X-UDL-Workspace": "a"}
     async with hub.client() as client:
         made = await client.put(
-            "/hub/groups/editors",
-            json={"workspace": "a", "title": "Editors", "description": "People who edit"},
+            "/groups/editors",
+            json={"title": "Editors", "description": "People who edit"},
+            headers=a,
         )
         assert made.status_code == 200, made.text
-        assert made.json()["slug"] == "editors"
+        assert made.json()["name"] == "editors"
         assert made.json()["title"] == "Editors"
         assert made.json()["members"] == []
 
         added = await client.post(
-            "/hub/groups/editors/members",
-            json={"workspace": "a", "member": "user:alice"},
+            "/groups/editors/members",
+            json={"member": "user:alice"},
+            headers=a,
         )
         assert added.status_code in (200, 201), added.text
         assert added.json()["member"] == "user:alice"
 
-        shown = await client.get("/hub/groups/editors", params={"workspace": "a"})
+        shown = await client.get("/groups/editors", headers=a)
         assert shown.status_code == 200, shown.text
         assert shown.json()["members"] == ["user:alice"]
 
-        listed = await client.get("/hub/groups", params={"workspace": "a"})
+        listed = await client.get("/groups", headers=a)
         assert listed.status_code == 200, listed.text
-        assert [one["slug"] for one in listed.json()["groups"]] == ["editors"]
+        assert [one["name"] for one in listed.json()["groups"]] == ["editors"]
 
-        changed = await client.put(
-            "/hub/groups/editors", json={"workspace": "a", "title": "Writers"}
-        )
+        changed = await client.put("/groups/editors", json={"title": "Writers"}, headers=a)
         assert changed.status_code == 200, changed.text
         assert changed.json()["title"] == "Writers"
         assert changed.json()["description"] == "People who edit"
 
-        removed = await client.delete(
-            "/hub/groups/editors/members/user:alice", params={"workspace": "a"}
-        )
+        removed = await client.delete("/groups/editors/members/user:alice", headers=a)
         assert removed.status_code == 200, removed.text
         assert removed.json()["removed"] is True
 
-        deleted = await client.delete("/hub/groups/editors", params={"workspace": "a"})
+        deleted = await client.delete("/groups/editors", headers=a)
         assert deleted.status_code == 200, deleted.text
         assert deleted.json()["deleted"] is True
-        assert deleted.json()["bindings_removed"] == []
 
         assert hub.app is not None
         services: WorkspaceServices = hub.app.state.workspace_services
@@ -1004,33 +976,38 @@ async def test_groups_are_managed_through_the_api_and_events_say_who_changed(hub
 
 
 async def test_groups_refuse_an_outsider_and_a_nested_group(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
     async with hub.client() as client:
-        assert (await client.put("/hub/groups/editors", json={"workspace": "a"})).status_code == 200
+        assert (await client.put("/groups/editors", json={}, headers=a)).status_code == 200
         outsider = await client.post(
-            "/hub/groups/editors/members",
-            json={"workspace": "a", "member": "user:nobody"},
+            "/groups/editors/members",
+            json={"member": "user:nobody"},
+            headers=a,
         )
         assert outsider.status_code == 403, outsider.text
         nested = await client.post(
-            "/hub/groups/editors/members",
-            json={"workspace": "a", "member": "group:other"},
+            "/groups/editors/members",
+            json={"member": "group:other"},
+            headers=a,
         )
         assert nested.status_code == 403, nested.text
         assert "nest" in nested.text.lower()
 
 
 async def test_removing_a_member_takes_them_out_of_groups(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
     async with hub.client() as client:
-        assert (await client.put("/hub/groups/editors", json={"workspace": "a"})).status_code == 200
+        assert (await client.put("/groups/editors", json={}, headers=a)).status_code == 200
         assert (
             await client.post(
-                "/hub/groups/editors/members",
-                json={"workspace": "a", "member": "user:alice"},
+                "/groups/editors/members",
+                json={"member": "user:alice"},
+                headers=a,
             )
         ).status_code in (200, 201)
         removed = await client.delete("/hub/members/alice", params={"workspace": "a"})
         assert removed.status_code == 200, removed.text
-        shown = await client.get("/hub/groups/editors", params={"workspace": "a"})
+        shown = await client.get("/groups/editors", headers=a)
         assert shown.status_code == 200, shown.text
         assert shown.json()["members"] == []
 
@@ -1038,9 +1015,7 @@ async def test_removing_a_member_takes_them_out_of_groups(hub: Hub) -> None:
 async def test_deleting_an_agent_takes_it_out_of_groups(hub: Hub) -> None:
     hub.registry.register(APPS, Orch)
     async with hub.client() as client:
-        assert (
-            await client.put("/hub/groups/editors", json={"workspace": "default"})
-        ).status_code == 200
+        assert (await client.put("/groups/editors", json={})).status_code == 200
         assert hub.app is not None
         services: WorkspaceServices = hub.app.state.workspace_services
         service = await services.get("default")
@@ -1048,13 +1023,34 @@ async def test_deleting_an_agent_takes_it_out_of_groups(hub: Hub) -> None:
             AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
         )
         added = await client.post(
-            "/hub/groups/editors/members",
-            json={"workspace": "default", "member": "agent:bot"},
+            "/groups/editors/members",
+            json={"member": "agent:bot"},
         )
         assert added.status_code in (200, 201), added.text
         deleted = await service.call("orch_delete_agent", {"name": "bot"})
         assert deleted.deleted is True
-        shown = await client.get("/hub/groups/editors", params={"workspace": "default"})
+        shown = await client.get("/groups/editors")
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == []
+
+
+async def test_deleting_an_agent_gone_already_takes_it_out_of_groups(hub: Hub) -> None:
+    hub.registry.register(APPS, Orch)
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={})).status_code == 200
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("default")
+        agents = AgentRecords(AppRecords(service.db))
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
+        )
+        added = await client.post("/groups/editors/members", json={"member": "agent:bot"})
+        assert added.status_code in (200, 201), added.text
+        assert await agents.delete_agent("bot") is True
+        again = await service.call("orch_delete_agent", {"name": "bot"})
+        assert again.deleted is False
+        shown = await client.get("/groups/editors")
         assert shown.status_code == 200, shown.text
         assert shown.json()["members"] == []
 
@@ -1064,38 +1060,81 @@ def test_the_cli_groups_commands_work_on_a_hub(tmp_path: Path) -> None:
     config = write_config(tmp_path)
     seeded = Hub(tmp_path)
     asyncio.run(seeded.seed())
-    base = ["--config", str(config), "groups"]
+    base = ["--config", str(config), "-W", "a", "groups"]
 
-    made = runner.invoke(
-        cli_app,
-        [*base, "set", "editors", "--workspace", "a", "--title", "Editors", "--json"],
-    )
+    made = runner.invoke(cli_app, [*base, "set", "editors", "--title", "Editors", "--json"])
     assert made.exit_code == 0, made.output
-    assert json.loads(made.output)["slug"] == "editors"
+    assert json.loads(made.output)["name"] == "editors"
 
-    added = runner.invoke(
-        cli_app, [*base, "add", "editors", "user:alice", "--workspace", "a", "--json"]
-    )
+    added = runner.invoke(cli_app, [*base, "add", "editors", "user:alice", "--json"])
     assert added.exit_code == 0, added.output
     assert json.loads(added.output)["member"] == "user:alice"
 
-    shown = runner.invoke(cli_app, [*base, "show", "editors", "--workspace", "a", "--json"])
+    shown = runner.invoke(cli_app, [*base, "show", "editors", "--json"])
     assert shown.exit_code == 0, shown.output
     assert json.loads(shown.output)["members"] == ["user:alice"]
 
-    listed = runner.invoke(cli_app, [*base, "--workspace", "a", "--json"])
+    listed = runner.invoke(cli_app, [*base, "--json"])
     assert listed.exit_code == 0, listed.output
-    assert [one["slug"] for one in json.loads(listed.output)["groups"]] == ["editors"]
+    assert [one["name"] for one in json.loads(listed.output)["groups"]] == ["editors"]
 
-    removed = runner.invoke(
-        cli_app, [*base, "remove", "editors", "user:alice", "--workspace", "a", "--json"]
-    )
+    removed = runner.invoke(cli_app, [*base, "remove", "editors", "user:alice", "--json"])
     assert removed.exit_code == 0, removed.output
     assert json.loads(removed.output)["removed"] is True
 
-    deleted = runner.invoke(cli_app, [*base, "rm", "editors", "--workspace", "a", "--json"])
+    deleted = runner.invoke(cli_app, [*base, "rm", "editors", "--json"])
     assert deleted.exit_code == 0, deleted.output
     assert json.loads(deleted.output)["deleted"] is True
+
+
+def test_the_cli_groups_commands_work_on_a_standalone_udl(tmp_path: Path) -> None:
+    from support.cli import CLI
+    from support.interfaces import Harness
+
+    cli = CLI(Harness(tmp_path))
+    made = cli("groups", "set", "editors", "--title", "Editors", "--json")
+    assert made.exit_code == 0, made.output
+    assert json.loads(made.output)["name"] == "editors"
+    added = cli("groups", "add", "editors", "user:owner", "--json")
+    assert added.exit_code == 0, added.output
+    assert json.loads(added.output)["member"] == "user:owner"
+    shown = cli("groups", "show", "editors", "--json")
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["members"] == ["user:owner"]
+    listed = cli("groups", "--json")
+    assert listed.exit_code == 0, listed.output
+    assert [one["name"] for one in json.loads(listed.output)["groups"]] == ["editors"]
+    removed = cli("groups", "remove", "editors", "user:owner", "--json")
+    assert removed.exit_code == 0, removed.output
+    assert json.loads(removed.output)["removed"] is True
+    deleted = cli("groups", "rm", "editors", "--json")
+    assert deleted.exit_code == 0, deleted.output
+    assert json.loads(deleted.output)["deleted"] is True
+
+
+async def test_groups_are_managed_through_the_api_on_a_standalone_udl(tmp_path: Path) -> None:
+    from support.api import client_for
+    from support.interfaces import Harness
+
+    harness = Harness(tmp_path)
+    async with client_for(harness) as client:
+        made = await client.put("/groups/editors", json={"title": "Editors"})
+        assert made.status_code == 200, made.text
+        assert made.json()["name"] == "editors"
+        added = await client.post("/groups/editors/members", json={"member": "user:owner"})
+        assert added.status_code in (200, 201), added.text
+        shown = await client.get("/groups/editors")
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == ["user:owner"]
+        listed = await client.get("/groups")
+        assert listed.status_code == 200, listed.text
+        assert [one["name"] for one in listed.json()["groups"]] == ["editors"]
+        removed = await client.delete("/groups/editors/members/user:owner")
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["removed"] is True
+        deleted = await client.delete("/groups/editors")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted"] is True
 
 
 async def test_generated_ui_has_no_hub_pages_without_a_hub(tmp_path: Path) -> None:

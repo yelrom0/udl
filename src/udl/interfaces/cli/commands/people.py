@@ -52,13 +52,6 @@ oauth = typer.Typer(
     invoke_without_command=True,
     rich_markup_mode="markdown",
 )
-groups = typer.Typer(
-    help="Groups of people and agents.",
-    no_args_is_help=False,
-    invoke_without_command=True,
-    rich_markup_mode="markdown",
-)
-
 WorkspaceOption = Annotated[
     str | None,
     typer.Option(
@@ -283,129 +276,7 @@ def set_hub_admin(
 mark(set_hub_admin, "set_hub_admin")
 
 
-@groups.callback(invoke_without_command=True)
-def list_groups(
-    ctx: typer.Context,
-    workspace: WorkspaceOption = None,
-    as_json: JsonOption = False,
-) -> None:
-    """List a workspace's groups."""
-    if ctx.invoked_subcommand is None:
-        _call(ctx, "list_groups", {"workspace": _workspace(ctx, workspace)}, as_json)
-
-
-mark(list_groups, "list_groups")
-
-
-@groups.command("show")
-def get_group(
-    ctx: typer.Context,
-    slug: str,
-    workspace: WorkspaceOption = None,
-    as_json: JsonOption = False,
-) -> None:
-    """Show a group and its members."""
-    _call(
-        ctx,
-        "get_group",
-        {"workspace": _workspace(ctx, workspace), "slug": slug},
-        as_json,
-    )
-
-
-mark(get_group, "get_group")
-
-
-@groups.command("set")
-def set_group(
-    ctx: typer.Context,
-    slug: str,
-    title: Annotated[str | None, typer.Option(help="The group's title.")] = None,
-    description: Annotated[str | None, typer.Option(help="What the group is for.")] = None,
-    managed_by: Annotated[
-        str, typer.Option("--managed-by", help="Who manages it: people or provider:<name>.")
-    ] = "people",
-    workspace: WorkspaceOption = None,
-    as_json: JsonOption = False,
-) -> None:
-    """Create a group, or change its title and description."""
-    _call(
-        ctx,
-        "set_group",
-        {
-            "workspace": _workspace(ctx, workspace),
-            "slug": slug,
-            "title": title,
-            "description": description,
-            "managed_by": managed_by,
-        },
-        as_json,
-    )
-
-
-mark(set_group, "set_group")
-
-
-@groups.command("rm")
-def delete_group(
-    ctx: typer.Context,
-    slug: str,
-    force: Annotated[
-        bool, typer.Option("--force", help="Remove the role bindings that name the group too.")
-    ] = False,
-    workspace: WorkspaceOption = None,
-    as_json: JsonOption = False,
-) -> None:
-    """Delete a group and its memberships."""
-    _call(
-        ctx,
-        "delete_group",
-        {"workspace": _workspace(ctx, workspace), "slug": slug, "force": force},
-        as_json,
-    )
-
-
-mark(delete_group, "delete_group")
-
-
-@groups.command("add")
-def add_to_group(
-    ctx: typer.Context,
-    slug: str,
-    member: str,
-    workspace: WorkspaceOption = None,
-    as_json: JsonOption = False,
-) -> None:
-    """Add a person (user:<handle>) or agent (agent:<name>) to a group."""
-    _call(
-        ctx,
-        "add_to_group",
-        {"workspace": _workspace(ctx, workspace), "slug": slug, "member": member},
-        as_json,
-    )
-
-
-mark(add_to_group, "add_to_group")
-
-
-@groups.command("remove")
-def remove_from_group(
-    ctx: typer.Context,
-    slug: str,
-    member: str,
-    workspace: WorkspaceOption = None,
-    as_json: JsonOption = False,
-) -> None:
-    """Remove a person or agent from a group."""
-    _call(
-        ctx,
-        "remove_from_group",
-        {"workspace": _workspace(ctx, workspace), "slug": slug, "member": member},
-        as_json,
-    )
-
-
-mark(remove_from_group, "remove_from_group")
+HELPS = {"groups": "Groups of people and agents."}
 
 
 @sessions.callback(invoke_without_command=True)

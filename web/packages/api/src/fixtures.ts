@@ -156,7 +156,7 @@ export const fixtures = {
 				"description": "",
 				"id": "text",
 				"managed_by": "text",
-				"slug": "text",
+				"name": "text",
 				"title": "",
 				"workspace": "text"
 			}
