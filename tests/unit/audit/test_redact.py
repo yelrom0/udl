@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, cast
 
 # Package Imports
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import BaseModel, Field, JsonValue, SecretStr
@@ -117,3 +118,39 @@ def test_every_response_model_masks_its_secret_fields() -> None:
             assert raw not in str(out), (op.name, name)
             checked += 1
     assert checked > 0
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4",
+        "github_pat_" + "A1b2C3d4E5f6G7h8I9j0_ABCDEF",
+        "sk-ant-" + "api03-A1b2C3d4E5f6G7h8I9j0",
+        "xoxb-" + "1234567890-ABCDEFGHIJKLMNOP",
+        "AKIA" + "ABCDEFGHIJKLMNOP",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "A1b2C3d4E5f6G7h8I9j0",
+        "udl_pat_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4",
+        "udl_agent_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4",
+    ],
+)
+def test_well_known_token_shapes_are_masked(raw: str) -> None:
+    from udl.audit.redact import mask_secrets
+
+    masked = mask_secrets(f"before {raw} after")
+    assert raw not in masked
+    assert masked == f"before {MASK} after"
+
+
+def test_plain_text_and_short_words_are_not_masked() -> None:
+    from udl.audit.redact import mask_secrets
+
+    assert mask_secrets("the token is fine") == "the token is fine"
+
+
+def test_values_from_the_secret_store_are_masked() -> None:
+    class Answer(BaseModel):
+        text: str
+
+    secret = "stored-secret-value"  # noqa: S105 - (a test value)
+    out = redact(Answer(text=f"value={secret}"), secrets=[secret])
+    assert out["text"] == f"value={MASK}"

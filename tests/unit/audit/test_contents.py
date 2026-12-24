@@ -507,3 +507,55 @@ async def test_entry_view_asks_for_its_seq_not_the_whole_log(
             kind is AuditEntry and query.limit == 1 and query.where.get("seq") == 2
             for kind, query in asked
         )
+
+
+async def test_audit_call_masks_values_kept_in_the_secret_store_in_request_and_answer(
+    tmp_path: Path,
+) -> None:
+    from pydantic import BaseModel, SecretStr
+
+    from support.interfaces import Harness
+    from udl.audit.contents import load_content
+    from udl.audit.redact import MASK
+    from udl.audit.writer import audit_call
+    from udl.people.principals import Principal, PrincipalKind
+    from udl.plugins.secrets.base import SecretRef
+
+    secret = "stored-secret-value-123"  # noqa: S105 - (a test value)
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    await service.secrets.set(SecretRef.of("test", "value"), SecretStr(secret))
+    op = service.operations.get("get_config")
+
+    class Ask(BaseModel):
+        note: str
+
+    class Answer(BaseModel):
+        text: str
+
+    try:
+        await audit_call(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=op,
+            who=Principal(kind=PrincipalKind.USER, name="alice"),
+            request=Ask(note=f"asked with {secret}"),
+            result=Answer(text=f"answered with {secret}"),
+            error=None,
+            workspace="default",
+            secret_store=service.secrets,
+        )
+        entries = await AuditLog(service.db, "hub").entries()
+        assert len(entries) == 1
+        assert entries[0].request["note"] == f"asked with {MASK}"
+        assert entries[0].answered
+        answered = await load_content(service.db, "hub", entries[0].answered)
+        assert secret not in str(answered)
+        assert answered["text"] == f"answered with {MASK}"
+    finally:
+        await service.close()
