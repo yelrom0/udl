@@ -200,11 +200,9 @@ class ProjectMember(Record):
         return cls(project="udl", user="alice", role=ProjectRole.CONTRIBUTOR)
 
 
-def _project_member_changed(record: object) -> None:
+def _project_member_changed(record: ProjectMember) -> None:
     """Tell waiting streams when a project member's role changes or the member is removed."""
-    user = getattr(record, "user", None)
-    if isinstance(user, str):
-        notify_access_changed(handle=user)
+    notify_access_changed(handle=record.user)
 
 
 watch_records(ProjectMember, _project_member_changed)
