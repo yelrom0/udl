@@ -16,6 +16,7 @@ from udl.plugins.apps.orch import reaper
 from udl.plugins.apps.orch.gate_jobs import GateJobs
 from udl.plugins.apps.orch.models import GatePurpose, GateState
 from udl.plugins.apps.orch.records import FoundTest, GateJobRecords, Repo, Task
+from udl.plugins.apps.orch.settings import OrchSettings
 
 
 def _current_unit() -> str:
@@ -176,10 +177,11 @@ async def test_telling_the_agent_writes_an_ended_test_job_with_why_and_output(
     gates = GateJobs(
         records, service=service, clock=clock, settings=service.settings, repo_of=repo_of
     )
+    reaper_settings = OrchSettings()
     instance = reaper.Reaper(
         records=records,
         clock=clock,
-        settings=service.settings,
+        settings=reaper_settings,
         service=service,
         gates=gates,
     )

@@ -1172,11 +1172,13 @@ class Orch(AppPlugin[OrchSettings]):
                 "list_tests",
                 title="Found tests",
                 hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "tests", "list")),
             ),
             cls.operation(
                 "stop_test",
                 title="Stop a found test",
                 hints=OperationHints(destructive=True, permission="orch.write"),
+                cli=CLISpec(path=("orch", "tests", "stop"), arguments=("test",)),
             ),
             cls.operation(
                 "merge_list",
