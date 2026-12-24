@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import {
+	API_KEY,
 	acceptPasswordInvite,
 	addVirtualAuthenticator,
 	hub,
@@ -187,6 +188,15 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 		expect(tasks.tasks.map((task) => task.title)).not.toContain("Beta work");
 		expect(listed.stdout).not.toContain("Beta work");
 
+		// 32.17: a guest may not connect MCP clients; the admin makes them a member for the OAuth
+		// part, after the guest project visibility the CLI step checked.
+		const promoted = await fetch(`${url}/hub/members/${handle}`, {
+			method: "PUT",
+			headers: { "Content-Type": "application/json", "X-API-Key": API_KEY },
+			body: JSON.stringify({ workspace: "default", role: "member" }),
+		});
+		expect(promoted.status, await promoted.text()).toBe(200);
+
 		// 5. A program connects to /w/default/mcp: 401 -> resource metadata -> registration ->
 		// the consent page in the browser as that person -> code with PKCE -> token -> one tool
 		// call.
@@ -286,7 +296,7 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 					jsonrpc: "2.0",
 					id: 2,
 					method: "tools/call",
-					params: { name: "orch_list_tasks", arguments: {} },
+					params: { name: "orch_list_tasks", arguments: { project: "alpha" } },
 				},
 			});
 			const calledText = await called.text();

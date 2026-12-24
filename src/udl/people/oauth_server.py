@@ -29,6 +29,7 @@ from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, Unauthorized
 from udl.hub.config import OAuthRegistration
 from udl.hub.records import Workspace, WorkspaceName, WorkspaceStatus
+from udl.people.permissions import connect_refusal_message, connect_refused, may_connect
 from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import (
     OAUTH_ACCESS_PREFIX,
@@ -871,11 +872,26 @@ class OAuthServer:
     def _success_redirect(self, redirect_uri: str, code: str, state: str | None) -> str:
         return _query(redirect_uri, {"code": code, "state": state, "iss": self.issuer})
 
-    async def _active_workspaces(self, user: User) -> list[str]:
-        memberships = await self._hub.list_records(
+    async def _memberships(self, user: User) -> list[Membership]:
+        return await self._hub.list_records(
             Membership, RecordQuery(where={"user": str(user.handle)})
         )
-        return sorted({str(one.workspace) for one in memberships})
+
+    async def _active_workspaces(self, user: User) -> list[str]:
+        return sorted({str(one.workspace) for one in await self._memberships(user)})
+
+    async def _connect_workspaces(
+        self, user: User, memberships: Sequence[Membership] | None = None
+    ) -> list[str]:
+        """The person's workspaces where they may connect MCP clients."""
+        rows = await self._memberships(user) if memberships is None else memberships
+        return sorted(
+            {
+                str(one.workspace)
+                for one in rows
+                if may_connect(one.role.value, hub_admin=user.hub_admin)
+            }
+        )
 
     async def _membership(self, user: User, workspace: str) -> Membership | None:
         found = await self._hub.list_records(
@@ -901,10 +917,26 @@ class OAuthServer:
         request.user_id = user.id
         request.user_handle = str(user.handle)
         client = await self._client(request.client_id, address=address, persist=True)
-        workspaces = await self._active_workspaces(user)
+        memberships = await self._memberships(user)
+        workspaces = await self._connect_workspaces(user, memberships)
         named = self.workspace_of_resource(request.resource)
+        refusal: str | None = None
         if named is not None:
-            workspaces = [named] if named in workspaces else []
+            if named in workspaces:
+                workspaces = [named]
+            else:
+                workspaces = []
+                if any(str(one.workspace) == named for one in memberships):
+                    refusal = connect_refusal_message(named)
+                else:
+                    refusal = f"You are not a member of workspace {named!r}."
+        elif not workspaces:
+            if not memberships:
+                refusal = (
+                    "You are not a member of any workspace. Ask a hub admin to invite you to one."
+                )
+            else:
+                refusal = connect_refusal_message()
         host = _host_of(request.redirect_uri)
         return {
             "client_name": request.client_name,
@@ -914,6 +946,7 @@ class OAuthServer:
             "scopes": list(request.scopes),
             "approved": client.approved,
             "workspace": named,
+            "refusal": refusal,
         }
 
     async def _client(
@@ -959,11 +992,14 @@ class OAuthServer:
                 "This program asked for another workspace",
                 hint=f"It can only be allowed for {named!r}.",
             )
-        if workspace not in await self._active_workspaces(user):
+        membership = await self._membership(user, workspace)
+        if membership is None:
             raise NotAllowed(
                 f"You are not a member of workspace {workspace!r}",
                 hint="Ask a hub admin to add you to it.",
             )
+        if not may_connect(membership.role.value, hub_admin=user.hub_admin):
+            raise connect_refused(workspace)
         chosen = self._choose_scopes(scopes, request.scopes)
         if chosen is None:
             raise NotAllowed(
@@ -1122,6 +1158,8 @@ class OAuthServer:
         membership = await self._membership(user, str(found.workspace))
         if membership is None:
             raise OAuthError("invalid_grant", "The person is no longer a member of that workspace")
+        if not may_connect(membership.role.value, hub_admin=user.hub_admin):
+            raise OAuthError("invalid_grant", connect_refusal_message(str(found.workspace)))
         grant, response = await self._new_grant(
             user=user,
             client_id=client_id,
@@ -1219,6 +1257,9 @@ class OAuthServer:
         if membership is None:
             await self._hub.delete_record(OAuthGrant, grant.id)
             raise OAuthError("invalid_grant", "The person is no longer a member of that workspace")
+        if not may_connect(membership.role.value, hub_admin=user.hub_admin):
+            await self._hub.delete_record(OAuthGrant, grant.id)
+            raise OAuthError("invalid_grant", connect_refusal_message(str(grant.workspace)))
         now = self._now()
         access = f"{OAUTH_ACCESS_PREFIX}{secrets.token_urlsafe(32)}"
         secret = secrets.token_urlsafe(32)
@@ -1328,6 +1369,8 @@ class OAuthServer:
         membership = await self._membership(user, str(grant.workspace))
         if membership is None:
             raise NotAllowed(f"You are not a member of workspace {grant.workspace!r}")
+        if not may_connect(membership.role.value, hub_admin=user.hub_admin):
+            raise connect_refused(str(grant.workspace))
         await self._note_grant_used(grant)
         return Principal(
             kind=PrincipalKind.USER,

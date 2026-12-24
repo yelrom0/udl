@@ -68,8 +68,10 @@ asks for a personal access token instead (hidden, or one line from stdin), for s
 The hub's remote MCP authorization server is on by default (`[hub.oauth] enabled = true`) and
 needs `[hub] public_url`. A program asking to connect is sent to `/ui/authorize`, where a signed-in
 person chooses the workspace and permissions and allows or denies it; `/ui/device` is the device
-code page. A person can see and disconnect connected programs under **Account → Connected
-programs**. Set `[hub.oauth] enabled = false` to turn the server off.
+code page. A person may connect MCP clients in a workspace only with the `mcp.connect` permission:
+owners, admins and members have it, guests do not, and the consent page offers only workspaces
+where the person has it. A person can see and disconnect connected programs under **Account →
+Connected programs**. Set `[hub.oauth] enabled = false` to turn the server off.
 
 ## The image
 

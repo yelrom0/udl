@@ -71,7 +71,8 @@ from udl.interfaces.web.sessions import (
     renew_session_cookie,
 )
 from udl.people.oauth_server import OAuthServer
-from udl.people.principals import Principal, current_principal
+from udl.people.permissions import connect_refused, may_connect
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import OAUTH_ACCESS_PREFIX
 from udl.people.sessions import PersonSessions
 
@@ -457,6 +458,10 @@ class KeyRequired:
                 via=Caller.MCP,
                 people=self.people,
             )
+            if principal.kind is PrincipalKind.USER and not may_connect(
+                principal.role, hub_admin=principal.hub_admin
+            ):
+                raise connect_refused(current_workspace.get() or "default")
         except Unauthorized as e:
             sent = api_key_of(Request(scope).headers) or ""
             refused = JSONResponse(
