@@ -2,11 +2,11 @@
 
 # System Imports
 import hashlib
-import json
 from typing import TYPE_CHECKING
 
 # Local Imports
 from udl.audit.chain import AuditCheckpoint, AuditGenesis, verify_chain, verify_entries
+from udl.audit.jcs import jcs
 from udl.audit.models import AuditContent, AuditEntry
 from udl.db.records import RecordQuery
 from udl.errors import Conflict, DuplicateKey
@@ -21,7 +21,7 @@ def canonical(entry: AuditEntry) -> bytes:
     """The bytes an entry's hash covers: every field of its own except the hash itself."""
     fields = set(AuditEntry.own_fields()) - {"hash"}
     data = entry.model_dump(mode="json", include=fields)
-    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return jcs(data)
 
 
 def entry_hash(entry: AuditEntry) -> str:
