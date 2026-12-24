@@ -459,9 +459,7 @@ class Passkeys:
             user_id=found.id,
             what=AccessNoticeKind.PASSKEY_ADDED,
         )
-        stored = await self._hub.upsert_records(
-            [record, *([notice] if notice is not None else [])]
-        )
+        stored = await self._hub.upsert_records([record, *([notice] if notice is not None else [])])
         created = stored[0]
         if not isinstance(created, PasskeyCredential):
             raise RuntimeError("the created record is not a passkey")

@@ -829,7 +829,7 @@ async def test_a_notice_that_cannot_be_written_does_not_undo_a_passkey_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     passkeys, hub, _ = await make_passkeys(tmp_path)
-    bob = await add_user(hub, "bob")
+    await add_user(hub, "bob")
     first = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
     second = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
     stored = await register(passkeys, first, user="bob")
