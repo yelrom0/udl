@@ -1231,7 +1231,7 @@ async def test_argon2_checking_does_not_block_another_request(
     max_active = 0
     original = verify_password
 
-    def blocking(password: str, hashed: str):
+    def blocking(password: str, hashed: str) -> PasswordCheck:
         nonlocal active, max_active
         with lock:
             active += 1
@@ -1494,7 +1494,7 @@ async def test_at_most_the_limit_of_password_checks_run_at_once(
     reached = 0
     original = verify_password
 
-    def blocking(password: str, hashed: str):
+    def blocking(password: str, hashed: str) -> PasswordCheck:
         nonlocal reached
         with lock:
             reached += 1
@@ -1531,8 +1531,6 @@ async def test_at_most_the_limit_of_password_checks_run_at_once(
 async def test_at_most_the_limit_of_code_checks_run_at_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from udl.people.credentials import consume_totp as real_consume
-
     entered = threading.Event()
     release = threading.Event()
     lock = threading.Lock()
@@ -1552,7 +1550,7 @@ async def test_at_most_the_limit_of_code_checks_run_at_once(
             if reached >= 2:
                 entered.set()
         await asyncio.to_thread(release.wait, 3)
-        return await real_consume(db, credential, secret, code, at=at)
+        return await real_consume_totp(db, credential, secret, code, at=at)
 
     monkeypatch.setattr("udl.interfaces.web.people.consume_totp", blocking)
     async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, _clock, _app):

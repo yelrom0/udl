@@ -301,5 +301,47 @@ async def test_the_cap_never_drops_an_accounts_failures_or_lock(
     assert lockout.is_locked("alice", "198.51.100.1")
     assert ("user", "alice") in state["_locked"]
     assert ("user", "bob") in state["_failures"]
-    assert ("user", "alice") not in state["_names"]
-    assert ("user", "bob") not in state["_names"]
+    assert "alice" not in state["_names"]
+    assert "bob" not in state["_names"]
+
+
+async def test_a_name_first_seen_unknown_is_removed_from_the_cap_when_it_has_an_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 2}}).auth, clock)
+    monkeypatch.setattr(lockout_module, "MAX_NAMES", 2)
+
+    await failed(lockout, "carol", "203.0.113.1", known=False)
+    await failed(lockout, "carol", "203.0.113.2", known=True)
+    assert lockout.is_locked("carol", "203.0.113.3")
+    for index in range(3):
+        await failed(lockout, f"ghost{index}", f"203.0.113.{index + 10}", known=False)
+
+    state = vars(lockout)
+    assert "carol" not in state["_names"]
+    assert lockout.is_locked("carol", "203.0.113.3")
+    assert ("user", "carol") in state["_locked"]
+
+
+async def test_an_expired_name_pushed_out_of_the_cap_takes_nothing_else_with_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 2}}).auth, clock)
+    monkeypatch.setattr(lockout_module, "MAX_NAMES", 2)
+
+    await failed(lockout, "old", "203.0.113.1", known=False)
+    await clock.advance(timedelta(minutes=16))
+    await failed(lockout, "alice", "203.0.113.2")
+    await failed(lockout, "alice", "203.0.113.3")
+    assert lockout.is_locked("alice", "203.0.113.4")
+
+    await failed(lockout, "middle", "203.0.113.5", known=False)
+    await failed(lockout, "new", "203.0.113.6", known=False)
+
+    state = vars(lockout)
+    assert "old" not in state["_names"]
+    assert ("user", "old") not in state["_failures"]
+    assert lockout.is_locked("alice", "203.0.113.4")
+    assert ("user", "alice") in state["_locked"]

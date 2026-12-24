@@ -111,14 +111,6 @@ class Lockout:
         for key in list(self._locked):
             if self._locked[key] <= now:
                 del self._locked[key]
-        for name in list(self._names):
-            key = ("user", name)
-            if (
-                key not in self._failures
-                and key not in self._locked
-                and key not in self._in_progress
-            ):
-                del self._names[name]
 
     def _recent(self, key: Key, now: datetime) -> list[datetime]:
         since = now - self.settings.lockout
@@ -143,6 +135,7 @@ class Lockout:
 
     def _touch_name(self, user: str, *, known: bool) -> None:
         if known:
+            self._names.pop(user, None)
             return
         self._names[user] = None
         self._names.move_to_end(user)
@@ -164,7 +157,9 @@ class Lockout:
         return self.account_limit() if key[0] == "user" else self.address_limit()
 
     def start(self, user: str, keys: tuple[Key, Key], *, known: bool) -> None:
-        """Check the counts and take the attempt's place, with no await in between."""
+        """Check the counts and take the attempt's place, with no await in between. `keys` is
+        the user key and the client key from `_keys`; `known` says whether `user` has an account
+        (an unknown name enters the capped list, a known one leaves it)."""
         now = self._clock.now()
         self._prune(now)
         if self._active_lock(keys, now) is not None:
@@ -184,6 +179,7 @@ class Lockout:
             self._in_progress[key] = self._in_progress.get(key, 0) + 1
 
     def release(self, keys: tuple[Key, Key]) -> None:
+        """Give back an attempt's place in both counts."""
         for key in keys:
             count = self._in_progress.get(key, 0)
             if count <= 1:
@@ -192,6 +188,7 @@ class Lockout:
                 self._in_progress[key] = count - 1
 
     def record_failure(self, user: str, keys: tuple[Key, Key], *, known: bool) -> datetime | None:
+        """Count a failure for both keys and return the lock's end when one starts."""
         now = self._clock.now()
         self._prune(now)
         if self._active_lock(keys, now) is not None:
