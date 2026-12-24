@@ -23,6 +23,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
+from starlette.requests import Request
 
 # Local Imports
 from support.api import BASE_URL
@@ -942,10 +943,12 @@ async def test_passkey_registration_checks_the_session_once_per_request(
         original = require_confirmed
         calls = 0
 
-        async def counting(*args: object, **kwargs: object):
+        async def counting(
+            settings: Settings, request: Request, *, allow_key: bool = False
+        ) -> tuple[User | None, PersonSession | None]:
             nonlocal calls
             calls += 1
-            return await original(*args, **kwargs)
+            return await original(settings, request, allow_key=allow_key)
 
         monkeypatch.setattr("udl.interfaces.web.passkeys.require_confirmed", counting)
         options = await client.post(
