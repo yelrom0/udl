@@ -1205,11 +1205,18 @@ class Dispatcher:
                 news_at = await self._news_at(task, session)
                 held = waiting in ("tests", "limit", "ci", "bot")
                 if waiting in ("ci", "bot") and session is not None:
-                    what, _, _, worth = await self._what_changed(task, session, Telling())
+                    what, _, fresh, worth = await self._what_changed(task, session, Telling())
                     if what is not None and worth:
                         held = False
                         now = self._clock.now()
                         news_at = now if news_at is None else min(news_at, now)
+                    elif fresh in ("ci", "bot") and fresh != waiting:
+                        # (the pull changed what it waits on — its checks started after it was
+                        # pushed, or the bot answered and only the checks are still running.)
+                        await stored.WaitRecords(self._records).opening(
+                            task.id, fresh, at=self._clock.now()
+                        )
+                        waiting = fresh
                 entries.append(
                     choosing.OpenTask(
                         project=task.project,

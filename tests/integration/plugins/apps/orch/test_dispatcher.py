@@ -1876,6 +1876,47 @@ async def test_a_pull_only_waiting_on_the_bot_asks_once_how_long_to_wait(
     assert asked_of[0].to == "humans"
 
 
+async def test_a_wait_on_the_bot_turns_into_a_wait_on_the_checks_when_they_start(
+    service: UDLService,
+) -> None:
+    """(63.5: a pull pushed before its checks are reported waits on the bot; once GitHub says its
+    checks are running, the wait is the checks' — the agent's open task says so, and 27.10's
+    Wait is one record of `ci`, not a `bot` wait that never ends.)"""
+    await one_task_at_a_time(service)
+    github = await service.apps.get("github")
+    assert isinstance(github, FakeGitHub)
+    github.pull = FakePull(checks=[], comments=[])
+
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    task = (await tasks_of(service))["F-1.1"]
+    waits = WaitRecords(AppRecords(service.db))
+    try:
+        for _ in range(20):
+            if await waits.open_for(task.id):
+                break
+            await clock.advance(timedelta(seconds=31))
+        assert [one.wait_kind for one in await waits.open_for(task.id)] == ["bot"]
+        github.pull = FakePull(
+            checks=[{"name": "check", "status": "in_progress", "conclusion": None}],
+            comments=[],
+        )
+        for _ in range(20):
+            await clock.advance(timedelta(seconds=31))
+            if [one.wait_kind for one in await waits.open_for(task.id)] == ["ci"]:
+                break
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+    assert [one.wait_kind for one in await waits.open_for(task.id)] == ["ci"]
+    agent = await service.call("orch_get_agent", {"name": AGENT})
+    open_tasks = getattr(agent, "open", [])
+    assert [one.waits_for for one in open_tasks if one.key == "F-1.1"] == ["ci"]
+
+
 async def test_a_turn_s_live_events_publish(service: UDLService) -> None:
     """(The card's 3: the session started, each thing the runner said, and its end, as they
     happen — the types' own data, so a person watching gets them.)"""
