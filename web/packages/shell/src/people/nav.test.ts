@@ -288,13 +288,30 @@ describe("the menu and its hidden entries (45.8)", () => {
 	});
 
 	it("can hide every entry and opens More while the page is one of them", () => {
-		const all = MENU.map((page) => page.to);
+		const all = MENU.map((page) => (page.settingsEntry === true ? "settings" : page.to));
 		const view = menuOf(MENU, all, "/chains");
 		expect(view.shown).toEqual([]);
 		expect(view.more).toEqual(MENU);
 		expect(view.open).toBe(true);
 		expect(menuOf(MENU, all, "/chains/one").open).toBe(true);
 		expect(menuOf(MENU, all, "/nowhere").open).toBe(false);
+	});
+
+	it("keeps a hidden Settings entry by its own name, wherever the first settings page is, and opens More on any settings page", () => {
+		const hidden = ["settings"];
+		const view = menuOf(MENU, hidden, "/downloads", false);
+		expect(view.shown.map((page) => page.title)).toEqual(["Dashboard", "Chains", "Events"]);
+		expect(view.more.map((page) => page.title)).toEqual(["Settings"]);
+		expect(view.open).toBe(false);
+		const onSettings = menuOf(MENU, hidden, "/plugins", true);
+		expect(onSettings.more.map((page) => page.title)).toEqual(["Settings"]);
+		expect(onSettings.open).toBe(true);
+		const moved = MENU.map((page) =>
+			page.settingsEntry === true ? { ...page, to: "/plugins" } : page,
+		);
+		const changed = menuOf(moved, hidden, "/plugins", true);
+		expect(changed.more.map((page) => page.title)).toEqual(["Settings"]);
+		expect(changed.open).toBe(true);
 	});
 
 	it("ignores an unknown hidden address and shows a new page", () => {

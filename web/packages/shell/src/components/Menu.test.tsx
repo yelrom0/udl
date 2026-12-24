@@ -16,13 +16,14 @@ function draw(
 	path = "/ui/downloads",
 	onNavigate = () => {},
 	pages: readonly NavEntry[] = ownNav(),
+	settingsActive = false,
 ): void {
 	const rootRoute = createRootRoute({
 		component: () => (
 			<Menu
 				pages={pages}
 				path={path.replace(/^\/ui/, "") || "/"}
-				settingsActive={false}
+				settingsActive={settingsActive}
 				onNavigate={onNavigate}
 			/>
 		),
@@ -77,12 +78,29 @@ describe("the main menu", () => {
 		expect(screen.getByRole("link", { name: /^Events/ })).toBeTruthy();
 	});
 
-	it("opens More by itself while the page shown is one of its entries", async () => {
+	it("opens More by itself while the page shown is one of its entries, and a click closes and opens it", async () => {
 		preferences.setState({ values: { nav: { hidden: ["/chains"] } } });
 		draw("/ui/chains");
 		const more = await screen.findByRole("button", { name: /More/ });
 		expect(more.getAttribute("aria-expanded")).toBe("true");
 		expect(screen.getByRole("link", { name: "Chains" })).toBeTruthy();
+		fireEvent.click(more);
+		expect(more.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByRole("link", { name: "Chains" })).toBeNull();
+		fireEvent.click(more);
+		expect(more.getAttribute("aria-expanded")).toBe("true");
+	});
+
+	it("keeps a hidden Settings entry under More and opens More on any settings page", async () => {
+		preferences.setState({ values: { nav: { hidden: ["settings"] } } });
+		draw("/ui/plugins", () => {}, ownNav(), true);
+		expect(await screen.findByRole("link", { name: "Dashboard" })).toBeTruthy();
+		const more = screen.getByRole("button", { name: /More/ });
+		expect(more.getAttribute("aria-expanded")).toBe("true");
+		expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
+		fireEvent.click(more);
+		expect(more.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
 	});
 
 	it("stars entries by keyboard, saves the hidden addresses, and never opens a page while editing", async () => {
@@ -99,9 +117,13 @@ describe("the main menu", () => {
 		);
 		draw();
 		const edit = await screen.findByRole("button", { name: "Edit menu" });
+		edit.focus();
 		fireEvent.click(edit);
+		expect(document.activeElement).toBe(
+			screen.getByRole("button", { name: "Dashboard in the menu" }),
+		);
 
-		const chains = screen.getByRole("button", { name: "Chains star" });
+		const chains = screen.getByRole("button", { name: "Chains in the menu" });
 		expect(chains.getAttribute("aria-pressed")).toBe("true");
 		expect(screen.queryByRole("link", { name: "Chains" })).toBeNull();
 		chains.focus();
@@ -110,14 +132,14 @@ describe("the main menu", () => {
 		await waitFor(() =>
 			expect(calls.at(-1)).toEqual({ method: "PUT", body: { value: { hidden: ["/chains"] } } }),
 		);
-		expect(screen.getByRole("button", { name: "Chains star" }).getAttribute("aria-pressed")).toBe(
-			"false",
-		);
+		expect(
+			screen.getByRole("button", { name: "Chains in the menu" }).getAttribute("aria-pressed"),
+		).toBe("false");
 		// (The entry's label is not a link while editing.)
 		expect(screen.queryByRole("link", { name: /Chains/ })).toBeNull();
 	});
 
-	it("ends editing with Escape and Done, and Show all turns every star on", async () => {
+	it("ends editing with Escape and Done, returning focus to Edit menu, and Show all turns every star on", async () => {
 		const bodies: unknown[] = [];
 		vi.stubGlobal(
 			"fetch",
@@ -131,21 +153,24 @@ describe("the main menu", () => {
 		preferences.setState({ values: { nav: { hidden: ["/chains", "/events"] } } });
 		draw();
 		fireEvent.click(await screen.findByRole("button", { name: "Edit menu" }));
-		expect(screen.getByRole("button", { name: "Chains star" }).getAttribute("aria-pressed")).toBe(
-			"false",
-		);
+		expect(
+			screen.getByRole("button", { name: "Chains in the menu" }).getAttribute("aria-pressed"),
+		).toBe("false");
 		fireEvent.keyDown(window, { key: "Escape" });
-		expect(screen.queryByRole("button", { name: "Chains star" })).toBeNull();
-		expect(screen.getByRole("button", { name: "Edit menu" })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Chains in the menu" })).toBeNull();
+		expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit menu" }));
 
 		fireEvent.click(screen.getByRole("button", { name: "Edit menu" }));
+		expect(document.activeElement).toBe(
+			screen.getByRole("button", { name: "Dashboard in the menu" }),
+		);
 		fireEvent.click(screen.getByRole("button", { name: "Show all" }));
 		await waitFor(() => expect(bodies.at(-1)).toEqual({ value: { hidden: [] } }));
-		for (const button of screen.getAllByRole("button", { name: / star$/ })) {
+		for (const button of screen.getAllByRole("button", { name: / in the menu$/ })) {
 			expect(button.getAttribute("aria-pressed")).toBe("true");
 		}
 		fireEvent.click(screen.getByRole("button", { name: "Done" }));
-		expect(screen.getByRole("button", { name: "Edit menu" })).toBeTruthy();
+		expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit menu" }));
 	});
 
 	it("calls onNavigate when a link is chosen", async () => {

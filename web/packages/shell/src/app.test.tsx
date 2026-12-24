@@ -297,16 +297,16 @@ describe("the shell", () => {
 		await screen.findByRole("heading", { name: "Downloads" });
 
 		fireEvent.click(screen.getByRole("button", { name: "Edit menu" }));
-		fireEvent.click(screen.getByRole("button", { name: "Chains star" }));
-		expect(screen.getByRole("button", { name: "Chains star" }).getAttribute("aria-pressed")).toBe(
-			"false",
-		);
+		fireEvent.click(screen.getByRole("button", { name: "Chains in the menu" }));
+		expect(
+			screen.getByRole("button", { name: "Chains in the menu" }).getAttribute("aria-pressed"),
+		).toBe("false");
 		const alert = await screen.findByRole("alert");
 		expect(alert.textContent).toContain("Preferences are away");
 		await waitFor(() =>
-			expect(screen.getByRole("button", { name: "Chains star" }).getAttribute("aria-pressed")).toBe(
-				"true",
-			),
+			expect(
+				screen.getByRole("button", { name: "Chains in the menu" }).getAttribute("aria-pressed"),
+			).toBe("true"),
 		);
 	});
 

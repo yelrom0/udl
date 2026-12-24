@@ -6,7 +6,7 @@
  */
 
 import { Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cleanPath, hiddenOf, type MenuEntry, menuEntries, menuOf } from "../people/nav";
 import type { NavEntry } from "../plugins/registry";
 import { preferences, usePreferences } from "../stores/preferences";
@@ -63,10 +63,24 @@ export function Menu({
 }) {
 	const hidden = hiddenOf(usePreferences((state) => state.values.nav));
 	const entries = menuEntries(pages);
-	const view = menuOf(entries, hidden, path);
+	const view = menuOf(entries, hidden, path, settingsActive);
+	const keyOf = (page: MenuEntry): string =>
+		page.settingsEntry === true ? "settings" : cleanPath(page.to);
 	const hiddenSet = new Set(hidden.map(cleanPath));
 	const [editing, setEditing] = useState(false);
-	const [morePath, setMorePath] = useState<string | null>(null);
+	const [moreOverride, setMoreOverride] = useState<{ path: string; open: boolean } | null>(null);
+	const firstStar = useRef<HTMLButtonElement | null>(null);
+	const editButton = useRef<HTMLButtonElement | null>(null);
+	const wasEditing = useRef(false);
+
+	useEffect(() => {
+		if (editing) {
+			firstStar.current?.focus();
+		} else if (wasEditing.current) {
+			editButton.current?.focus();
+		}
+		wasEditing.current = editing;
+	}, [editing]);
 
 	useEffect(() => {
 		if (!editing) {
@@ -89,34 +103,36 @@ export function Menu({
 	};
 
 	const toggle = (page: MenuEntry) => {
-		const address = cleanPath(page.to);
-		const next = hiddenSet.has(address)
-			? hidden.filter((one) => cleanPath(one) !== address)
-			: [...hidden, address];
+		const key = keyOf(page);
+		const next = hiddenSet.has(key)
+			? hidden.filter((one) => cleanPath(one) !== key)
+			: [...hidden, key];
 		save(next);
 	};
 
 	const showAll = () => {
-		const known = new Set(entries.map((page) => cleanPath(page.to)));
+		const known = new Set(entries.map(keyOf));
 		save(hidden.filter((one) => !known.has(cleanPath(one))));
 	};
 
-	const expanded = view.open || morePath === path;
+	const expanded =
+		moreOverride !== null && moreOverride.path === path ? moreOverride.open : view.open;
 
 	return (
 		<ul className="menu min-h-full w-56 bg-base-200 p-2">
 			{editing ? (
 				<>
-					{entries.map((page) => {
-						const address = cleanPath(page.to);
-						const on = !hiddenSet.has(address);
+					{entries.map((page, index) => {
+						const key = keyOf(page);
+						const on = !hiddenSet.has(key);
 						return (
 							<li key={`${page.plugin.name}:${page.to}`} className="flex items-center gap-2">
 								<button
+									ref={index === 0 ? firstStar : undefined}
 									type="button"
 									className="btn btn-ghost btn-square btn-sm"
 									aria-pressed={on}
-									aria-label={`${page.title} star`}
+									aria-label={`${page.title} in the menu`}
 									onClick={() => toggle(page)}
 								>
 									<span aria-hidden="true">{on ? "★" : "☆"}</span>
@@ -151,7 +167,7 @@ export function Menu({
 							<button
 								type="button"
 								aria-expanded={expanded}
-								onClick={() => setMorePath(expanded ? null : path)}
+								onClick={() => setMoreOverride({ path, open: !expanded })}
 							>
 								More
 								<Count count={view.count} />
@@ -169,6 +185,7 @@ export function Menu({
 						))}
 					<li>
 						<button
+							ref={editButton}
 							type="button"
 							className="btn btn-ghost btn-sm"
 							aria-label="Edit menu"

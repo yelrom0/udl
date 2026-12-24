@@ -12,6 +12,23 @@ test.use({ storageState: SIGNED_OUT });
 
 const HIDDEN = ["Sites", "Chains", "Events"];
 
+async function tabTo(page: Page, name: string): Promise<void> {
+	for (let i = 0; i < 160; i += 1) {
+		await page.keyboard.press("Tab");
+		const active = await page.evaluate(() => {
+			const element = document.activeElement;
+			if (element === null) {
+				return "";
+			}
+			return (element.getAttribute("aria-label") ?? element.textContent ?? "").trim();
+		});
+		if (active === name) {
+			return;
+		}
+	}
+	throw new Error(`could not reach ${name} with Tab`);
+}
+
 async function openMenu(page: Page, phone: boolean): Promise<void> {
 	if (phone) {
 		await page.getByRole("button", { name: "Menu" }).click();
@@ -59,18 +76,31 @@ async function expectMenuUntouched(page: Page, phone: boolean): Promise<void> {
 }
 
 async function hideThree(page: Page, phone: boolean): Promise<void> {
-	await openMenu(page, phone);
-	await page.locator(".drawer-side ul.menu").getByRole("button", { name: "Edit menu" }).click();
+	if (phone) {
+		await tabTo(page, "Menu");
+		await page.keyboard.press("Enter");
+	}
+	await expect(page.locator(".drawer-side ul.menu")).toBeVisible();
+	await tabTo(page, "Edit menu");
+	await page.keyboard.press("Enter");
+	await expect(page.getByRole("button", { name: "Dashboard in the menu" })).toBeFocused();
 	for (const title of HIDDEN) {
+		await tabTo(page, `${title} in the menu`);
 		const saved = page.waitForResponse(
 			(response) =>
 				response.url().includes("/session/preferences/nav") &&
 				response.request().method() === "PUT",
 		);
-		await page.getByRole("button", { name: `${title} star` }).click();
+		await page.keyboard.press("Space");
 		expect((await saved).ok()).toBe(true);
 	}
-	await page.getByRole("button", { name: "Done" }).click();
+	if (phone) {
+		await page.keyboard.press("Escape");
+	} else {
+		await tabTo(page, "Done");
+		await page.keyboard.press("Enter");
+	}
+	await expect(page.getByRole("button", { name: "Edit menu" })).toBeFocused();
 }
 
 async function scenario(

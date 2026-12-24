@@ -226,19 +226,27 @@ export interface MenuView {
 	readonly open: boolean;
 }
 
-export function menuOf(pages: readonly NavEntry[], hidden: readonly string[], path = ""): MenuView {
+export function menuOf(
+	pages: readonly MenuEntry[],
+	hidden: readonly string[],
+	path = "",
+	settingsActive = false,
+): MenuView {
 	const hiddenSet = new Set(hidden.map(cleanPath));
-	const shown: NavEntry[] = [];
-	const more: NavEntry[] = [];
+	const shown: MenuEntry[] = [];
+	const more: MenuEntry[] = [];
 	for (const page of pages) {
-		(hiddenSet.has(cleanPath(page.to)) ? more : shown).push(page);
+		const key = page.settingsEntry === true ? "settings" : cleanPath(page.to);
+		(hiddenSet.has(key) ? more : shown).push(page);
 	}
 	const clean = cleanPath(path);
 	return {
 		shown,
 		more,
 		count: more.reduce((sum, page) => sum + (page.count ?? 0), 0),
-		open: more.some((page) => under(clean, page.to)),
+		open: more.some((page) =>
+			page.settingsEntry === true ? settingsActive : under(clean, page.to),
+		),
 	};
 }
 
