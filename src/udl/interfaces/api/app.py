@@ -497,6 +497,9 @@ class KeyRequired:
             refused = JSONResponse(not_a_hub(name).to_info().model_dump(mode="json"), 404)
             await refused(scope, receive, send)
             return
+        state = scope.setdefault("state", {})
+        if isinstance(state, dict):
+            state["workspace"] = name
         called = current_principal.set(principal)
         try:
             await self.app(scope, receive, send)

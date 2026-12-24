@@ -26,9 +26,13 @@ from pydantic import AnyUrl, SecretStr
 # Local Imports
 from support.api import BASE_URL
 from support.clock import FakeClock
+from support.engine import connection
 from support.interfaces import Harness
-from udl.config import APISettings, WebSettings
+from udl.config import APISettings, DBSettings, Settings, WebSettings
+from udl.core.jobs import InstanceLock
+from udl.core.service import UDLService
 from udl.db.manager import DBManager
+from udl.db.models import Site
 from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace, WorkspaceStatus
@@ -92,6 +96,51 @@ async def hub_client(
     )
     harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
+    ):
+        hub = app.state.workspace_services.hub
+        await hub.upsert_record(Workspace(name="default"))
+        yield client, clock, app
+
+
+@asynccontextmanager
+async def real_hub_client(
+    tmp_path: Path,
+) -> AsyncGenerator[tuple[httpx.AsyncClient, FakeClock, FastAPI]]:
+    clock = FakeClock()
+    harness = Harness(
+        tmp_path,
+        clock=clock,
+        api=APISettings(api_key=SecretStr(KEY)),
+        hub=hub_settings(tmp_path),
+        web=WebSettings(enabled=True),
+    )
+    harness.registry.register(DATABASES, SQLitePlugin)
+    calls = 0
+
+    def make_service(config: Settings) -> UDLService:
+        nonlocal calls
+        calls += 1
+        db = DBManager(
+            DBSettings(connections=[connection(primary=True)]),
+            harness.registry,
+            clock=clock,
+        )
+        return UDLService(
+            config,
+            registry=harness.registry,
+            databases=db,
+            clock=clock,
+            secrets=harness.secrets,
+            cookies=harness.cookies,
+            lock=InstanceLock(tmp_path / f"lock-{calls}"),
+            progress_interval=0,
+        )
+
+    app = create_app(harness.settings, make_service=make_service)
     transport = httpx.ASGITransport(app=app)
     async with (
         app.router.lifespan_context(app),
@@ -507,6 +556,170 @@ async def test_an_oauth_access_token_is_limited_to_its_grant_workspace(tmp_path:
         own_account = await call("list_my_sessions", {})
         assert '"iserror":true' in own_account.lower(), own_account
         assert "is about your whole account" in own_account, own_account
+
+
+@pytest.mark.parametrize("also_default", [False, True])
+async def test_a_root_mcp_grant_for_a_workspace_reads_and_writes_that_workspace(
+    tmp_path: Path, also_default: bool
+) -> None:
+    async with real_hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        await hub.upsert_record(Workspace(name="beta"))
+        user = await _add_user(hub, "alice", workspace="beta")
+        if also_default:
+            await hub.upsert_record(Membership(user="alice", workspace="default", role=Role.OWNER))
+        workspaces = app.state.workspace_services
+        beta_service = await workspaces.get("beta")
+        default_service = await workspaces.get("default")
+        await beta_service.db.upsert_site(Site(key="beta.example", name="Beta"))
+        await default_service.db.upsert_site(Site(key="default.example", name="Default"))
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client,
+            app,
+            user,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+            workspace="beta",
+        )
+        exchanged = await _exchange(
+            client,
+            code=code,
+            client_id=client_id,
+            verifier=verifier,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        init = await client.post("/mcp", json=INITIALIZE, headers=headers)
+        assert init.status_code == 200, init.text
+        session = {**headers, "mcp-session-id": init.headers["mcp-session-id"]}
+
+        async def call(name: str, arguments: dict[str, str]) -> str:
+            answer = await client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                },
+                headers=session,
+            )
+            assert answer.status_code == 200, answer.text
+            return answer.text
+
+        listed = await call("list_sites", {})
+        assert "beta.example" in listed, listed
+        assert "default.example" not in listed, listed
+        deleted = await call("delete_site", {"site": "beta.example"})
+        assert '"iserror":true' not in deleted.lower(), deleted
+        assert await beta_service.db.get_site("beta.example") is None
+        assert await default_service.db.get_site("default.example") is not None
+
+
+async def test_an_mcp_session_runs_each_message_as_its_own_token_and_workspace(
+    tmp_path: Path,
+) -> None:
+    async with real_hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        await hub.upsert_record(Workspace(name="beta"))
+        alice = await _add_user(hub, "alice", workspace="beta")
+        bob = await _add_user(hub, "bob", workspace="default", role=Role.MEMBER, hub_admin=False)
+        workspaces = app.state.workspace_services
+        beta_service = await workspaces.get("beta")
+        default_service = await workspaces.get("default")
+        await beta_service.db.upsert_site(Site(key="beta.example", name="Beta"))
+        await default_service.db.upsert_site(Site(key="default.example", name="Default"))
+        client_id = await _register(client)
+        tokens: dict[str, str] = {}
+        for handle, user, workspace in (
+            ("alice", alice, "beta"),
+            ("bob", bob, "default"),
+        ):
+            verifier, challenge = _pkce()
+            code, _ = await _issue_code(
+                client,
+                app,
+                user,
+                client_id=client_id,
+                verifier=verifier,
+                challenge=challenge,
+                resource=f"{ORIGIN}/mcp",
+                workspace=workspace,
+            )
+            exchanged = await _exchange(
+                client,
+                code=code,
+                client_id=client_id,
+                verifier=verifier,
+                resource=f"{ORIGIN}/mcp",
+            )
+            assert exchanged.status_code == 200, exchanged.text
+            tokens[handle] = exchanged.json()["access_token"]
+        alice_headers = {**MCP_HEADERS, "Authorization": f"Bearer {tokens['alice']}"}
+        bob_headers = {**MCP_HEADERS, "Authorization": f"Bearer {tokens['bob']}"}
+        init = await client.post("/mcp", json=INITIALIZE, headers=alice_headers)
+        assert init.status_code == 200, init.text
+        session_id = init.headers["mcp-session-id"]
+
+        async def call(headers: dict[str, str], name: str, arguments: dict[str, str]) -> str:
+            answer = await client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                },
+                headers={**headers, "mcp-session-id": session_id},
+            )
+            assert answer.status_code == 200, answer.text
+            return answer.text
+
+        me = await call(bob_headers, "get_me", {})
+        assert '"iserror":true' not in me.lower(), me
+        assert "bob" in me, me
+        assert "default" in me, me
+        listed = await call(bob_headers, "list_sites", {})
+        assert "default.example" in listed, listed
+        assert "beta.example" not in listed, listed
+
+
+async def test_a_grant_for_beta_works_at_its_workspace_path(tmp_path: Path) -> None:
+    async with real_hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        await hub.upsert_record(Workspace(name="beta"))
+        user = await _add_user(hub, "alice", workspace="beta")
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        code, _ = await _issue_code(
+            client,
+            app,
+            user,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/w/beta/mcp",
+            workspace="beta",
+        )
+        exchanged = await _exchange(
+            client,
+            code=code,
+            client_id=client_id,
+            verifier=verifier,
+            resource=f"{ORIGIN}/w/beta/mcp",
+        )
+        assert exchanged.status_code == 200, exchanged.text
+        access = exchanged.json()["access_token"]
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {access}"}
+        init = await client.post("/w/beta/mcp", json=INITIALIZE, headers=headers)
+        assert init.status_code == 200, init.text
+        assert (await client.post("/mcp", json=INITIALIZE, headers=headers)).status_code == 403
 
 
 async def test_disabling_a_user_deletes_their_oauth_grants(tmp_path: Path) -> None:

@@ -33,6 +33,18 @@ describe("<SearchPage>", () => {
 		expect(chip.getAttribute("href")).toBe("/ui/p/orch/search?q=tag%3Adocs");
 	});
 
+	it("asks orch_search for a numeric task key as written", async () => {
+		const fake = fakeCtx((name, request) => ({
+			project: "udl",
+			query: name === "orch_search" ? (request.query ?? "") : "",
+			tasks: [],
+		}));
+		render(<SearchPage ctx={fake.ctx} path="search" params={{}} search={{ q: "42.8" }} />);
+
+		await screen.findByText("Nothing says 42.8.");
+		expect(fake.calls).toContainEqual({ name: "orch_search", request: { query: "42.8" } });
+	});
+
 	it("says when nothing says the query", async () => {
 		const fake = fakeCtx(() => ({ project: "udl", query: "nothing", tasks: [] }));
 		const ctx = fake.ctx;
