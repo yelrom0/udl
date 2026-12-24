@@ -1866,19 +1866,20 @@ def _fake_proc(
     root: Path,
     worktree: Path,
     *,
-    cgroup: str = "0::/user.slice/udl-session-deepseek-b-abc.scope\n",
+    pid: int = 1234,
+    cgroup: str = "0::/user.slice/udl-session-deepseek-b-0a1b2c3d.scope\n",
     cwd: Path | None = None,
     argv: bytes = b"sleep\x0060\x00",
     start: int = 0,
 ) -> Path:
     proc = root / "proc"
-    pid_dir = proc / "1234"
-    pid_dir.mkdir(parents=True)
+    pid_dir = proc / str(pid)
+    pid_dir.mkdir(parents=True, exist_ok=True)
     (pid_dir / "cmdline").write_bytes(argv)
     (pid_dir / "cgroup").write_text(cgroup)
     fields = ["0"] * 20
     fields[18] = str(start)
-    stat = "1234 (sleep) S " + " ".join(fields) + "\n"
+    stat = f"{pid} (sleep) S " + " ".join(fields) + "\n"
     (pid_dir / "stat").write_text(stat)
     (pid_dir / "cwd").symlink_to(cwd or worktree)
     return proc
@@ -1914,7 +1915,7 @@ async def test_found_tests_need_all_four_conditions(
     cgroup = (
         "0::/other\n"
         if missing == "cgroup"
-        else "0::/user.slice/udl-session-deepseek-b-abc.scope\n"
+        else "0::/user.slice/udl-session-deepseek-b-0a1b2c3d.scope\n"
     )
     cwd = tmp_path / "elsewhere"
     cwd.mkdir()
@@ -1956,7 +1957,7 @@ async def test_found_tests_real_unit_ends_only_udl_started(
         pytest.skip("no user systemd here")
     await _managed_session(service)
     await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
-    unit = f"udl-session-{AGENT}-found-{uuid4().hex[:8]}"
+    unit = f"udl-session-{AGENT}-{uuid4().hex[:8]}"
     started = subprocess.run(  # noqa: S603, ASYNC221
         [  # noqa: S607
             "systemd-run",
@@ -2038,7 +2039,7 @@ async def test_found_tests_real_unit_leaves_other_programs_harness_and_outside_a
     )
     await tasks.save_task(other_task)
     await tasks.move(other_task, IN_PROGRESS, by=Who(kind="system", role="start"))
-    unit = f"udl-session-{AGENT}-found-{uuid4().hex[:8]}"
+    unit = f"udl-session-{AGENT}-{uuid4().hex[:8]}"
     child_file = worktree / "child.pid"
     other_file = worktree / "other.pid"
     harness_file = worktree / "harness.pid"
@@ -2164,6 +2165,63 @@ async def test_found_tests_treat_the_same_pids_with_other_starts_as_a_new_run(
     stored = await FoundTestRecords(AppRecords(service.db)).all()
     assert [one.id for one in stored] == [second[0].id]
 
+
+
+async def test_found_tests_match_the_agent_unit_by_its_whole_name(
+    service: UDLService, worktree: Path, tmp_path: Path
+) -> None:
+    from udl.plugins.apps.orch import reaper as reaper_module
+
+    await _managed_session(service)
+    await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    other = _fake_proc(
+        tmp_path / "other",
+        worktree,
+        cgroup="0::/user.slice/udl-session-deepseek-0a1b2c3d.scope\n",
+    )
+    assert (
+        await reaper_module.find_found(
+            service, AppRecords(service.db), datetime.now(UTC), proc=other
+        )
+        == []
+    )
+    agents = AgentRecords(AppRecords(service.db))
+    agent = await agents.agent(AGENT)
+    assert agent is not None
+    await agents.save_agent(
+        agent.model_copy(update={"runner_options": {"harness_unit": "opencode"}})
+    )
+    prefix = _fake_proc(
+        tmp_path / "prefix",
+        worktree,
+        cgroup="0::/user.slice/udl-session-deepseek-b-0a1b2c3d.scope\n",
+    )
+    assert (
+        await reaper_module.find_found(
+            service, AppRecords(service.db), datetime.now(UTC), proc=prefix
+        )
+        == []
+    )
+    wrong = _fake_proc(
+        tmp_path / "wrong",
+        worktree,
+        cgroup="0::/user.slice/opencode-2.service\n",
+    )
+    assert (
+        await reaper_module.find_found(
+            service, AppRecords(service.db), datetime.now(UTC), proc=wrong
+        )
+        == []
+    )
+    right = _fake_proc(
+        tmp_path / "right",
+        worktree,
+        cgroup="0::/user.slice/opencode.service\n",
+    )
+    found = await reaper_module.find_found(
+        service, AppRecords(service.db), datetime.now(UTC), proc=right
+    )
+    assert [one.task for one in found] == ["F-1.1"]
 
 
 async def test_found_tests_say_when_they_cannot_look(

@@ -598,6 +598,28 @@ def _same_argv(argv: list[str], command: list[str]) -> bool:
     return first == wanted and argv[1 : len(command)] == command[1:]
 
 
+def _session_unit(cgroup: str, agent: str, harness: object) -> str | None:
+    """The whole unit name in `cgroup` that is the agent's harness session, if any.
+
+    A runner with a server of its own names it in `harness_unit`; other runners name each turn
+    `unit_name("udl-session", agent)` plus eight hex digits. Never a prefix of another unit.
+    """
+    parts = cgroup.strip().split("/")
+    if isinstance(harness, str) and harness:
+        return next(
+            (part for part in parts if part == harness or part == f"{harness}.service"), None
+        )
+    base = unit_name("udl-session", agent)
+    for part in parts:
+        name = part.removesuffix(".service").removesuffix(".scope")
+        if not name.startswith(base + "-"):
+            continue
+        suffix = name[len(base) + 1 :]
+        if len(suffix) == 8 and all(ch in "0123456789abcdef" for ch in suffix):
+            return part
+    return None
+
+
 def _found_match(
     pid: int,
     argv: list[str],
@@ -686,11 +708,6 @@ def segment_in_unit(cgroup: str, unit: str) -> bool:
     if not unit:
         return False
     return any(part == unit or part == f"{unit}.service" for part in cgroup.strip().split("/"))
-
-
-def _prefix_in_cgroup(cgroup: str, prefix: str) -> bool:
-    """Whether a cgroup path has a segment starting with `prefix`."""
-    return any(part.startswith(prefix) for part in cgroup.strip().split("/"))
 
 
 def _ppid_of(pid: int, proc: Path = Path("/proc")) -> int | None:
@@ -832,24 +849,13 @@ def _scan_found(
                 continue
             spec = agents[agent]
             harness = spec.runner_options.get("harness_unit")
-            unit_prefix = f"udl-session-{agent}-"
-            if not _prefix_in_cgroup(cgroup, unit_prefix) and not (
-                isinstance(harness, str) and segment_in_unit(cgroup, harness)
-            ):
+            unit = _session_unit(cgroup, agent, harness)
+            if unit is None:
                 continue
             matched = _found_match(pid, argv, cwd, cgroup, uid, [(task, commands, worktree)], proc)
             if matched is None:
                 continue
             matched_task, name, command, _cgroup_text = matched
-            unit = next(
-                (
-                    part
-                    for part in cgroup.strip().split("/")
-                    if part.startswith(unit_prefix)
-                    or (isinstance(harness, str) and part.startswith(harness))
-                ),
-                cgroup.strip(),
-            )
             minutes = next((m for n, _c, m in commands if n == name), 10)
             matches[pid] = (matched_task, name, command, unit, agent, minutes)
             break
