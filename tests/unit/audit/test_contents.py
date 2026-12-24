@@ -16,6 +16,7 @@ from udl.audit.contents import (
     load_content,
     store_content,
 )
+from udl.audit.jcs import jcs
 from udl.audit.log import AuditLog
 from udl.audit.models import (
     AuditContent,
@@ -732,3 +733,51 @@ async def test_an_ai_reading_an_audit_entry_records_its_number_not_its_contents(
         assert "secret transcript" not in str(answered)
     finally:
         await service.close()
+
+
+async def test_reading_the_log_a_hundred_times_grows_by_a_hundred_small_entries(
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime
+
+    from udl.audit.models import AuditEntryView, AuditOrigin
+    from udl.audit.writer import AuditState, audit_call
+    from udl.hub.operations import hub_operations
+    from udl.people.principals import Principal, PrincipalKind
+
+    async with await _manager(tmp_path) as db:
+        op = hub_operations()["get_audit_entry"]
+        view = AuditEntryView(
+            log="hub",
+            seq=1,
+            at=datetime(2026, 1, 1, tzinfo=UTC),
+            actor="agent:a",
+            via=AuditVia.MCP,
+            origin=AuditOrigin(),
+            action="get_config",
+            outcome=AuditOutcome.OK,
+            by=DecidedBy.AI,
+        )
+        state = AuditState()
+        for seq in range(1, 101):
+            await audit_call(
+                state=state,
+                db=db,
+                log_name="hub",
+                audit=settings(tmp_path).audit,
+                enabled=True,
+                clock=FakeClock(),
+                op=op,
+                who=Principal(kind=PrincipalKind.AGENT, name="bot"),
+                request=GetAuditEntryRequest(seq=seq),
+                result=view.model_copy(update={"seq": seq}),
+                error=None,
+                workspace="default",
+            )
+        entries = list(await AuditLog(db, "hub").entries())
+        assert len(entries) == 100
+        assert all(entry.action == "get_audit_entry" for entry in entries)
+        for entry in entries:
+            answered = await load_content(db, "hub", entry.answered)
+            assert answered == {"entries": [entry.seq]}
+            assert len(jcs(answered)) < 50

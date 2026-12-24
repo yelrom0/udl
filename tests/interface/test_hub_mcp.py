@@ -358,3 +358,48 @@ async def test_an_api_and_an_mcp_call_carry_the_request_origin_and_id(tmp_path: 
         assert mcp_entry.origin.user_agent == "audit-mcp"
         assert mcp_entry.origin.address is not None
         assert mcp_entry.origin.interface is AuditVia.MCP
+
+
+async def test_an_mcp_client_connecting_listing_tools_and_calling_a_tool_is_recorded(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.contents import load_content
+
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        path = "/w/alpha/mcp"
+        session = await mcp_session(client, path, {"X-API-Key": KEY})
+        listed = await client.post(
+            path,
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers=session,
+        )
+        assert listed.status_code == 200, listed.text
+        answer = await call_tool(client, path, session, "fake_list_things", {"account": "work"})
+        assert answer.status_code == 200, answer.text
+        structured = rpc_answer(answer)["result"]["structuredContent"]
+        entries = list(await AuditLog(service.db, str(workspace.id)).entries())
+        connected = [one for one in entries if one.action == "mcp.connected"]
+        assert len(connected) == 1
+        assert connected[0].request == {"name": "test", "version": "1"}
+        assert connected[0].by is DecidedBy.AI
+        calls = [one for one in entries if one.action == "fake_list_things"]
+        assert len(calls) == 1, [one.action for one in entries]
+        call = calls[0]
+        assert call.via is AuditVia.MCP
+        assert call.by is DecidedBy.AI
+        assert call.log == str(workspace.id)
+        assert call.request == {
+            "account": "work",
+            "contains": "",
+            "page": None,
+            "limit": 50,
+        }
+        answered = await load_content(service.db, str(workspace.id), call.answered)
+        assert answered == structured
