@@ -93,6 +93,7 @@ async function write(path: string, method: "PUT" | "DELETE", body?: unknown): Pr
 let pendingLoad: Promise<void> | null = null;
 let generation = 0;
 let accepted: Record<string, PreferenceValue> = {};
+let activeLoad: { touched: Set<string>; taken: Set<string> } | null = null;
 const queues = new Map<string, KeyQueue>();
 
 async function perform(key: string, op: PendingOp, queue: KeyQueue): Promise<boolean> {
@@ -112,6 +113,9 @@ async function perform(key: string, op: PendingOp, queue: KeyQueue): Promise<boo
 			accepted[key] = op.value;
 		} else {
 			delete accepted[key];
+		}
+		if (activeLoad !== null) {
+			activeLoad.taken.add(key);
 		}
 		const newer = queue.next !== null && queue.next.gen === generation;
 		if (!newer) {
@@ -202,12 +206,31 @@ export const preferences = createStore<PreferencesState>((set, get) => ({
 			return pendingLoad;
 		}
 		const mine = generation;
+		const loadState = { touched: new Set<string>(), taken: new Set<string>() };
+		activeLoad = loadState;
 		const mineLoad = (async () => {
 			try {
 				const values = await read();
 				if (mine === generation) {
-					accepted = { ...values };
-					set({ values, loaded: true, error: null });
+					const current = get().values;
+					const merged: Record<string, PreferenceValue> = { ...values };
+					for (const key of loadState.touched) {
+						if (key in current) {
+							merged[key] = current[key];
+						} else {
+							delete merged[key];
+						}
+					}
+					const nextAccepted: Record<string, PreferenceValue> = { ...values };
+					for (const key of loadState.taken) {
+						if (key in accepted) {
+							nextAccepted[key] = accepted[key];
+						} else {
+							delete nextAccepted[key];
+						}
+					}
+					accepted = nextAccepted;
+					set({ values: merged, loaded: true, error: null });
 				}
 			} catch {
 				// (A list that cannot be read counts as empty: the menu still works. It stays
@@ -218,6 +241,9 @@ export const preferences = createStore<PreferencesState>((set, get) => ({
 			} finally {
 				if (mine === generation) {
 					pendingLoad = null;
+					if (activeLoad === loadState) {
+						activeLoad = null;
+					}
 				}
 			}
 		})();
@@ -228,6 +254,9 @@ export const preferences = createStore<PreferencesState>((set, get) => ({
 	set: async (key, value) => {
 		const mine = generation;
 		const before = get().values;
+		if (activeLoad !== null) {
+			activeLoad.touched.add(key);
+		}
 		set({ values: { ...before, [key]: value }, error: null });
 		return enqueue(key, mine, { kind: "set", value });
 	},
@@ -237,6 +266,9 @@ export const preferences = createStore<PreferencesState>((set, get) => ({
 		const before = get().values;
 		const next = { ...before };
 		delete next[key];
+		if (activeLoad !== null) {
+			activeLoad.touched.add(key);
+		}
 		set({ values: next, error: null });
 		return enqueue(key, mine, { kind: "forget" });
 	},
@@ -248,6 +280,7 @@ export const preferences = createStore<PreferencesState>((set, get) => ({
 	clear: () => {
 		generation += 1;
 		pendingLoad = null;
+		activeLoad = null;
 		accepted = {};
 		for (const queue of queues.values()) {
 			if (queue.next !== null) {
