@@ -35,7 +35,7 @@ class AuditSigningKeys(Record):
 
     @classmethod
     def example(cls) -> Self:
-        return cls(current="", keys=[])
+        return cls(current="example", keys=[])
 
 
 def public_key_text(key: Ed25519PublicKey) -> str:
