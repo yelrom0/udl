@@ -759,6 +759,72 @@ async def test_merge_finishes_on_a_second_try_after_the_move_batch_fails(
     assert len([one for one in links if one.url.endswith(two.task)]) == 1
 
 
+async def test_merge_publishes_the_source_cancellation_once(service: UDLService) -> None:
+    one = await report(service, {"title": "one", "fingerprint": "one"})
+    two = await report(service, {"title": "two", "fingerprint": "two"})
+    before = len((await events_of(service, {"type": "orch.task.changed", "limit": 100})).events)
+    await merge(service, {"source": one.task, "into": two.task})
+    after = len((await events_of(service, {"type": "orch.task.changed", "limit": 100})).events)
+    assert after - before == 1
+
+
+async def test_merge_of_an_already_cancelled_source_publishes_no_move(
+    service: UDLService,
+) -> None:
+    one = await report(service, {"title": "one", "fingerprint": "one"})
+    two = await report(service, {"title": "two", "fingerprint": "two"})
+    tasks = TaskRecords(AppRecords(service.db))
+    source = await tasks.task("udl", one.task)
+    assert source is not None
+    await tasks.move(source, "cancelled", by=Principal(kind="human", name="user:owner"))
+    before = len((await events_of(service, {"type": "orch.task.changed", "limit": 100})).events)
+    await merge(service, {"source": one.task, "into": two.task})
+    after = len((await events_of(service, {"type": "orch.task.changed", "limit": 100})).events)
+    assert after == before
+
+
+async def test_merge_moves_a_report_saved_during_the_cancel_swap(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch.models import BugSource
+    from udl.plugins.apps.orch.records import BugReport, Task
+
+    one = await report(service, {"title": "one", "fingerprint": "one"})
+    two = await report(service, {"title": "two", "fingerprint": "two"})
+    original_swap = AppRecords.swap
+    saved = False
+
+    async def swap(self: AppRecords, old: Record, new: Record) -> bool:
+        nonlocal saved
+        result = await original_swap(self, old, new)
+        if (
+            result
+            and not saved
+            and isinstance(new, Task)
+            and new.key == one.task
+            and new.state == "cancelled"
+        ):
+            saved = True
+            await self.save(
+                BugReport(
+                    project="udl",
+                    task=one.task,
+                    source=BugSource.EMAIL,
+                    external_id="late",
+                    fingerprint="late",
+                    summary="arrived during the swap",
+                )
+            )
+        return result
+
+    monkeypatch.setattr(AppRecords, "swap", swap)
+    merged = await merge(service, {"source": one.task, "into": two.task})
+    assert saved
+    assert merged.reports == 3
+    assert (await bug_reports(service, {"task": one.task})).reports == []
+    assert len((await bug_reports(service, {"task": two.task})).reports) == 3
+
+
 async def test_merge_checks_both_bugs_before_moving_anything(service: UDLService) -> None:
     from udl.plugins.apps.orch.records import BugRecords
 

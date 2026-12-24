@@ -30,7 +30,7 @@ sit over it, so nothing here knows about a database.
 import hashlib
 import json
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -1632,10 +1632,50 @@ class TaskRecords:
         await self._published(tasks, changes)
         return [one for one in saved[: len(tasks)] if isinstance(one, Task)]
 
-    async def followed(self, tasks: Sequence[Task]) -> list[Feature]:
-        """The features whose status `tasks` change, ready to be written in the same batch as a
-        move that was swapped in (46.1's merge): `save_all` follows its own tasks itself."""
-        return await self._follow_all(tasks)
+    async def cancel(
+        self,
+        task: Task,
+        *,
+        by: Principal,
+        also: Callable[[Task], Awaitable[Sequence[Record]]] | None = None,
+    ) -> Task:
+        """Move `task` to cancelled, reading it again and swapping until it lands (46.1's
+        merge): then write its `StateChange`, note, followed features and `also(cancelled)` in
+        one batch, and publish the move. A task already cancelled is left as it is, with no new
+        history or event; `also` is still written."""
+        from udl.plugins.apps.orch.transitions import move as move_task
+
+        for _ in range(20):
+            current = await self._records.get(Task, task.id)
+            if current is None:
+                raise DoesNotExist(f"There is no task {task.key!r} in {task.project!r}")
+            if current.state == CANCELLED:
+                extras = list(await also(current)) if also is not None else []
+                if extras:
+                    await self._records.save_all(extras)
+                return current
+            moved = move_task(current, CANCELLED, by=by)
+            if not await self._records.swap(current, moved):
+                continue
+            saved = await self._records.get(Task, task.id)
+            after = saved if saved is not None else moved
+            extras = list(await also(after)) if also is not None else []
+            change = StateChange(
+                task=after.id,
+                from_state=current.state,
+                to_state=after.state,
+                at=self._now(),
+                by=after.updated_by or "udl",
+            )
+            followed = await self._follow_all([after])
+            await self._records.save_all(
+                [change, move_note(current, after, by), *followed, *extras]
+            )
+            await self._published([after], [change])
+            return after
+        raise DatabaseError(
+            f"Could not cancel {task.project}'s task {task.key!r}: too many edits at once"
+        )
 
     async def _published(self, tasks: Sequence[Task], changes: Sequence[StateChange]) -> None:
         """Publish each change in `changes` as it happened (28.5): the task's move, and what only

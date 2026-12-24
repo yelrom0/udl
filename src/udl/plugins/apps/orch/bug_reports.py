@@ -55,12 +55,9 @@ from udl.plugins.apps.orch.records import (
     Note,
     Project,
     ProjectRecords,
-    StateChange,
     Task,
     TaskRecords,
-    move_note,
 )
-from udl.plugins.apps.orch.transitions import move as move_task
 
 _MAX_TRIES = 5
 
@@ -421,9 +418,13 @@ async def report(
             )
             return ReportedBug(task=key, new=True, reports=1)
         except DuplicateKey:
-            if new_task is not None and report is not None:
+            # (A database without transactions writes a batch in order: the task and report
+            # before the fingerprint that lost the race stay behind unless taken back.)
+            if new_task is not None:
                 with contextlib.suppress(Exception):
                     await records.delete(Task, new_task.id)
+            if report is not None:
+                with contextlib.suppress(Exception):
                     await records.delete(BugReport, report.id)
             continue
     raise DatabaseError(
@@ -542,70 +543,43 @@ async def merge(
     rules = found_project.bugs
     now = _now(clock)
     bug_records = BugRecords(records)
-    source_reports = await bug_records.reports(project, source.key)
     into_reports = await bug_records.reports(project, into.key)
-    moved_reports = [one.model_copy(update={"task": into.key}) for one in source_reports]
-    fingerprints = await records.list(
-        BugFingerprint,
-        RecordQuery(where={"project": project, "task": source.key}),
-    )
-    moved_fps = [one.model_copy(update={"task": into.key}) for one in fingerprints]
-    combined = [*into_reports, *source_reports]
-    cancelled_from: Task | None = None
-    cancelled_to: Task | None = None
-    if source.state != "cancelled":
-        for _ in range(20):
-            current = await records.get(Task, source.id)
-            if current is None:
-                raise DoesNotExist(f"There is no task {request.source!r} in {project!r}")
-            if current.state == "cancelled":
-                cancelled_to = current
-                break
-            moved = move_task(current, "cancelled", by=by)
-            if await records.swap(current, moved):
-                saved = await records.get(Task, source.id)
-                cancelled_from = current
-                cancelled_to = saved if saved is not None else moved
-                break
-        else:
-            raise DatabaseError(
-                f"Could not cancel {project}'s bug {source.key!r}: too many edits at once"
-            )
-    also: list[Record] = [*moved_reports, *moved_fps]
-    if cancelled_from is not None and cancelled_to is not None:
-        also.append(
-            StateChange(
-                task=cancelled_to.id,
-                from_state=cancelled_from.state,
-                to_state=cancelled_to.state,
-                at=now,
-                by=cancelled_to.updated_by or "udl",
-            )
+    moved_count = 0
+
+    async def also_for(_cancelled: Task) -> list[Record]:
+        nonlocal moved_count
+        source_reports = await bug_records.reports(project, source.key)
+        moved_count = len(source_reports)
+        moved_reports = [one.model_copy(update={"task": into.key}) for one in source_reports]
+        fingerprints = await records.list(
+            BugFingerprint,
+            RecordQuery(where={"project": project, "task": source.key}),
         )
-        also.append(move_note(cancelled_from, cancelled_to, by))
-        also.extend(await tasks.followed([cancelled_to]))
-    url = f"udl:task/{project}/{into.key}"
-    links = await LinkRecords(records).for_owner(project, OwnerKind.TASK, source.key)
-    if not any(link.url == url for link in links):
-        also.append(
-            Link(
-                project=project,
-                owner_kind=OwnerKind.TASK,
-                owner=source.key,
-                link_kind="task",
-                url=url,
-                title=into.title,
-                added_by=by.who,
+        moved_fps = [one.model_copy(update={"task": into.key}) for one in fingerprints]
+        also: list[Record] = [*moved_reports, *moved_fps]
+        url = f"udl:task/{project}/{into.key}"
+        links = await LinkRecords(records).for_owner(project, OwnerKind.TASK, source.key)
+        if not any(link.url == url for link in links):
+            also.append(
+                Link(
+                    project=project,
+                    owner_kind=OwnerKind.TASK,
+                    owner=source.key,
+                    link_kind="task",
+                    url=url,
+                    title=into.title,
+                    added_by=by.who,
+                )
             )
-        )
-    if also:
-        await records.save_all(also)
+        return also
+
+    await tasks.cancel(source, by=by, also=also_for)
     await _raise_priority(records, project, into.id, rules, now=now, emit=True)
     return MergedBugs(
         project=project,
         source=source.key,
         into=into.key,
-        reports=len(combined),
+        reports=len(into_reports) + moved_count,
     )
 
 
