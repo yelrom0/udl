@@ -563,7 +563,8 @@ async def audit_call(
         return
     if op.name == "set_audit_enabled" and getattr(request, "enabled", None) is False:
         return
-    if op.hints.read_only and not audit.reads and not op.hints.sensitive:
+    by = decided_by(who, _audit_via(who, current_caller.get()))
+    if op.hints.read_only and not audit.reads and not op.hints.sensitive and by is not DecidedBy.AI:
         return
     recorded: dict[str, JsonValue]
     if isinstance(request, BaseModel):
@@ -576,7 +577,6 @@ async def audit_call(
         }
     else:
         recorded = {}
-    _ = result  # (kept for 33.10, which hashes what was answered)
     via = _audit_via(who, current_caller.get())
     at = clock.now()
     retention = audit.retention
@@ -606,6 +606,38 @@ async def audit_call(
     else:
         outcome = AuditOutcome.FAILED
         code = ErrorCode.UDL_ERROR
+    asked_digest = ""
+    answered_digest = ""
+    if by is DecidedBy.AI:
+        from udl.audit.contents import store_content
+
+        asked_digest = (await store_content(db, log_name, recorded)).digest
+        answered_value: JsonValue
+        if error is None and result is not None:
+            answered_value = redact(result, max_field=audit.max_field)
+        elif error is None:
+            answered_value = None
+        elif isinstance(error, UDLError):
+            answered_value = error.to_info().model_dump(mode="json")
+        else:
+            answered_value = {"error": str(error)}
+        answered_digest = (await store_content(db, log_name, answered_value)).digest
+    asked_digest = ""
+    answered_digest = ""
+    if by is DecidedBy.AI:
+        from udl.audit.contents import store_content
+
+        asked_digest = (await store_content(db, log_name, recorded)).digest
+        answered_value: JsonValue
+        if error is None and result is not None:
+            answered_value = redact(result, max_field=audit.max_field)
+        elif error is None:
+            answered_value = None
+        elif isinstance(error, UDLError):
+            answered_value = error.to_info().model_dump(mode="json")
+        else:
+            answered_value = {"error": str(error)}
+        answered_digest = (await store_content(db, log_name, answered_value)).digest
     entry = AuditEntry(
         log=log_name,
         at=at,
@@ -619,7 +651,9 @@ async def audit_call(
         target=await audit_target(op, request, service=service, workspace=workspace),
         outcome=outcome,
         error=code,
-        by=decided_by(who, via),
+        by=by,
+        asked=asked_digest,
+        answered=answered_digest,
         correlation=await _correlation(db, who),
         keep_until=None if retention is None else at + retention,
     )
@@ -631,7 +665,7 @@ async def audit_call(
             if not state.pending:
                 state.blocked = None
             return
-        except Exception as audit_error:  # noqa: BLE001 - (the call result stands)
+        except Exception as audit_error:
             if attempt == 0:
                 continue
             log.error(
@@ -643,4 +677,9 @@ async def audit_call(
                 audit_error,
             )
             state.blocked = str(audit_error)
+            if by is DecidedBy.AI and op.hints.read_only:
+                raise DatabaseError(
+                    f"The audit log cannot be written, so the answer is withheld: {audit_error}",
+                    hint="Fix the audit log's database and try again.",
+                ) from audit_error
             state.pending.append(entry)

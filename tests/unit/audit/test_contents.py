@@ -82,3 +82,95 @@ async def test_check_contents_names_the_entry_with_a_changed_missing_or_swapped_
         await db.upsert_record(changed)
         with pytest.raises(DatabaseError, match="entry 2"):
             await check_contents(db, "hub", entries)
+
+
+async def test_an_ai_read_is_recorded_with_what_it_asked_and_got(tmp_path: Path) -> None:
+    from support.interfaces import Harness
+    from udl.audit.log import AuditLog
+    from udl.audit.writer import audit_call
+    from udl.core.models import GetConfigRequest
+    from udl.core.operations import Caller, current_caller
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    try:
+        op = next(one for one in service.operations if one.name == "get_config")
+        agent = Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+        request = GetConfigRequest()
+        result = await service.call("get_config", request)
+        token = current_caller.set(Caller.MCP)
+        try:
+            await audit_call(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                op=op,
+                who=agent,
+                request=request,
+                result=result,
+                error=None,
+            )
+        finally:
+            current_caller.reset(token)
+        entries = await AuditLog(service.db, "hub").entries()
+        entry = entries[-1]
+        assert entry.action == "get_config"
+        assert entry.by is DecidedBy.AI
+        assert entry.asked
+        assert entry.answered
+        from udl.audit.redact import redact
+
+        assert await load_content(service.db, "hub", entry.answered) == redact(
+            result, max_field=service.settings.audit.max_field
+        )
+    finally:
+        await service.close()
+
+
+async def test_an_ai_read_gets_no_answer_when_its_entry_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.interfaces import Harness
+    from udl.audit.log import AuditLog
+    from udl.audit.writer import audit_call
+    from udl.core.models import GetConfigRequest
+    from udl.core.operations import Caller, current_caller
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    try:
+        op = next(one for one in service.operations if one.name == "get_config")
+
+        async def fail(self: AuditLog, entry: object) -> object:
+            raise DatabaseError("audit storage is down")
+
+        monkeypatch.setattr(AuditLog, "append", fail)
+        agent = Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+        request = GetConfigRequest()
+        token = current_caller.set(Caller.MCP)
+        try:
+            with pytest.raises(DatabaseError, match="answer is withheld"):
+                await audit_call(
+                    state=service.audit_state,
+                    db=service.db,
+                    log_name="hub",
+                    audit=service.settings.audit,
+                    enabled=True,
+                    clock=service.clock,
+                    op=op,
+                    who=agent,
+                    request=request,
+                    result=None,
+                    error=None,
+                )
+        finally:
+            current_caller.reset(token)
+    finally:
+        await service.close()
