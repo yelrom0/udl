@@ -926,8 +926,10 @@ def _is_mcp_path(request: Request) -> bool:
 
 
 def _token_route_allowed(request: Request) -> bool:
-    """Whether the matched route is an operation, its stream or MCP: the only things a token
-    calls. (No route context is a direct Python call; nothing is refused there.)"""
+    """Whether the matched route may be called with one of udl's tokens: only operations, their
+    streams and MCP. Every plain route refuses tokens unless it declares `allows_tokens`, and a
+    matched endpoint nobody declared is refused too; a direct Python call (neither a route nor a
+    matched endpoint in the scope) is not refused."""
     route = request.scope.get("route")
     if route is None:
         # (Starlette's own routes set `endpoint` and no `route`; a direct Python call sets
