@@ -6,9 +6,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+	type ConfirmOptions,
 	confirmWithPasskey,
 	confirmWithPassword,
-	type ConfirmOptions,
 	getConfirmOptions,
 	said,
 } from "../people/api";
@@ -186,11 +186,7 @@ function ConfirmItDialog({ question }: { question: ConfirmationQuestion }) {
 						<p className="py-4 opacity-70">Loading ways to confirm…</p>
 					) : (
 						<div className="py-4">
-							<button
-								type="button"
-								className="btn btn-outline"
-								onClick={() => loadOptions()}
-							>
+							<button type="button" className="btn btn-outline" onClick={() => loadOptions()}>
 								Try again
 							</button>
 						</div>
