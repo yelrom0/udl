@@ -12647,7 +12647,7 @@ export interface components {
             max_nudges?: number | null;
             /**
              * Max Open Tasks
-             * @description How many tasks it may have in progress at once (63.3).
+             * @description How many tasks it may have in progress at once (63.3), 1 to 10.
              */
             max_open_tasks?: number | null;
             /**
