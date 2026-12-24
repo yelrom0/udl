@@ -611,6 +611,8 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_gates": False,
         "orch_get_gate": False,
         "orch_stop_gate": False,
+        "orch_list_tests": False,
+        "orch_stop_test": False,
         "orch_get_queue": False,
         "orch_my_task": False,
         "orch_suggest": False,

@@ -2598,6 +2598,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/list_tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests an agent of udl started in its own terminal that udl found (63.8).
+         * @description Tests an agent of udl started in its own terminal that udl found (63.8).
+         */
+        post: operations["orch_list_tests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/merge": {
         parameters: {
             query?: never;
@@ -3422,6 +3442,26 @@ export interface paths {
          *     dispatched to it and its agent's next turn starts a new one.
          */
         post: operations["orch_stop_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/stop_test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End a found test, through its pidfds, after checking it is still the same run.
+         * @description End a found test, through its pidfds, after checking it is still the same run.
+         */
+        post: operations["orch_stop_test"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7417,6 +7457,84 @@ export interface components {
              * @description The tasks it found, the one changed last first.
              */
             tasks?: components["schemas"]["Found"][];
+        };
+        /**
+         * FoundTestSummary
+         * @description A test an agent of udl started that udl found (63.8).
+         */
+        FoundTestSummary: {
+            /** @description The agent whose session started it. */
+            agent: components["schemas"]["Name"];
+            /**
+             * Command
+             * @description The command it runs.
+             */
+            command: string;
+            /**
+             * Ended
+             * @description Whether stopping it ended the run (False: it was already gone).
+             * @default false
+             */
+            ended: boolean;
+            /**
+             * First Seen
+             * Format: date-time
+             * @description When udl first saw it.
+             */
+            first_seen: string;
+            /**
+             * Host
+             * @description The host it runs on.
+             */
+            host: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description udl's own id for it.
+             */
+            id: string;
+            /**
+             * Name
+             * @description The repo test's name.
+             */
+            name: string;
+            /** @description The project the task is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Task
+             * @description The task whose worktree it runs in.
+             */
+            task: string;
+        };
+        /**
+         * FoundTests
+         * @description Found tests, newest first (63.8).
+         */
+        FoundTests: {
+            /**
+             * Items
+             * @description The found tests.
+             */
+            items?: components["schemas"]["FoundTestSummary"][];
+        };
+        /**
+         * FoundTestsRequest
+         * @description The found tests to list (63.8).
+         */
+        FoundTestsRequest: {
+            /**
+             * Limit
+             * @description How many to list at most.
+             * @default 50
+             */
+            limit: number;
+            /** @description The project whose found tests are listed. */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Task
+             * @description Only this task's found tests.
+             */
+            task?: string | null;
         };
         /**
          * FreeUsage
@@ -13778,6 +13896,24 @@ export interface components {
              * @description The session's id.
              */
             session: string;
+        };
+        /**
+         * StopTestRequest
+         * @description Stop a found test (63.8).
+         */
+        StopTestRequest: {
+            /**
+             * Reason
+             * @description Why it was stopped.
+             * @default
+             */
+            reason: string;
+            /**
+             * Test
+             * Format: uuid
+             * @description udl's id for it.
+             */
+            test: string;
         };
         /**
          * Strategy
@@ -24992,6 +25128,84 @@ export interface operations {
             };
         };
     };
+    orch_list_tests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FoundTestsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundTests"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_merge: {
         parameters: {
             query?: never;
@@ -27820,6 +28034,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_stop_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopTestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundTestSummary"];
                 };
             };
             /** @description Bad Request */

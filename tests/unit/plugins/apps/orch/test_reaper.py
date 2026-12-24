@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 
+from udl.core.service import UDLService
 from udl.errors import NotAllowed
 from udl.hosts.shell import Host, Interaction, LocalShell, Probe, ResourceLimits
 from udl.plugins.apps.orch import reaper
@@ -190,6 +191,59 @@ async def test_end_run_answers_true_when_the_unit_is_gone() -> None:
     assert all("stop" not in command for command in shell.commands)
 
 
+async def test_end_run_answers_false_when_the_query_failed() -> None:
+    class Failing(_Shell):
+        async def run(
+            self,
+            argv: Sequence[str],
+            *,
+            cwd: str | None = None,
+            env: Mapping[str, str] | None = None,
+            secret_env: Mapping[str, str] | None = None,
+            stdin: bytes | None = None,
+            within: timedelta | None = None,
+            cancel: CancelToken | None = None,
+            check: bool = True,
+            tail: bool = False,
+            limits: ResourceLimits | None = None,
+            unit: str | None = None,
+        ) -> ProcessResult:
+            self.commands.append(list(argv))
+            return ProcessResult(returncode=1, stdout="", stderr="no bus")
+
+    shell = Failing()
+    found = job()
+    assert not await reaper.end_run(shell, found)
+    assert all("stop" not in command for command in shell.commands)
+
+
+async def test_watch_invocation_backs_off_and_gives_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from udl.plugins.apps.orch import workspace
+
+    shell = _Shell(shown="")
+    delays: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    seen: list[str] = []
+
+    async def remember(value: str) -> None:
+        seen.append(value)
+
+    unit = "udl-test-udl-1.1-aaaaaaaa"
+    await workspace.watch_invocation(shell, unit, remember)
+    assert seen == []
+    assert len(shell.commands) == workspace.INVOCATION_WATCH_ATTEMPTS
+    assert shell.commands[0][-1] == f"{unit}.scope"
+    assert delays[0] == 0.1
+    assert delays[1] == 0.2
+    assert max(delays) == workspace.INVOCATION_WATCH_MAX_DELAY
+
+
 async def test_watch_invocation_keeps_asking_until_it_answers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -277,6 +331,60 @@ class NoSystemd(LocalShell):
     def __init__(self, host: Host) -> None:
         super().__init__(host)
         self.probe = _Never(self)
+
+
+async def test_end_run_without_a_process_group_handle_signals_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    shell = NoSystemd(Host.local(str(tmp_path)))
+    found = job(unit=f"udl-test-udl-63.7-{uuid4().hex[:8]}")
+    found = found.model_copy(update={"unit": f"udl-test-udl-63.7-{found.id.hex[:8]}"})
+    with caplog.at_level("WARNING", logger=reaper.__name__):
+        assert not await reaper.end_run(shell, found)
+    assert "no longer holds its process group" in caplog.text
+
+
+async def test_hosts_shares_process_groups_between_shells(
+    service: UDLService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never_there(self: Probe) -> bool:
+        return False
+
+    monkeypatch.setattr(Probe, "there", never_there)
+    first = await service.hosts.shell("local")
+    second = await service.hosts.shell("local")
+    assert first is not second
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import subprocess, sys, time; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid)); time.sleep(60)"
+    )
+    base = job()
+    unit = f"udl-test-udl-63.7-{base.id.hex[:8]}"
+    task = asyncio.ensure_future(
+        first.run(
+            [sys.executable, "-c", script],
+            limits=ResourceLimits(memory=None, runtime_max=60),
+            unit=unit,
+            within=timedelta(seconds=60),
+            check=False,
+        )
+    )
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        await asyncio.sleep(0.05)
+    try:
+        assert await reaper.end_run(second, base.model_copy(update={"unit": unit}))
+        await asyncio.wait_for(task, timeout=15)
+        child = int(pid_file.read_text())
+        await asyncio.sleep(0.2)
+        with pytest.raises(ProcessLookupError):
+            os.kill(child, 0)
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 async def test_without_systemd_ending_a_run_signals_its_process_group_only(tmp_path: Path) -> None:

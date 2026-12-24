@@ -12,6 +12,7 @@ import contextlib
 import logging
 import os
 import re
+import shutil
 import signal
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -20,8 +21,8 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol
 from uuid import UUID
 
 # Package Imports
-from udl.errors import NotAllowed
-from udl.hosts.shell import LOCAL, HostShell, LocalShell, scope_of, unit_name
+from udl.errors import NotAllowed, PluginFailed, ToolUnavailable
+from udl.hosts.shell import LOCAL, HostShell, LocalShell, enforces, scope_of, unit_name
 from udl.plugins.apps.orch.models import GatePurpose, GateState
 
 log = logging.getLogger(__name__)
@@ -189,8 +190,9 @@ def unit_for(job: JobLike) -> str:
 async def end_run(shell: HostShell, job: JobLike) -> bool:
     """End `job`'s own unit, only when it is still the invocation udl started.
 
-    Answers whether the unit was stopped. Refuses (without running anything) a unit name that is
-    not this job's, or an invocation that is empty or no longer the unit's."""
+    Answers whether the unit was stopped; a unit that is already gone counts as stopped. Refuses
+    (without running anything) a unit name that is not this job's, an invocation that is empty or
+    no longer the unit's, or a query that failed (so a missing systemctl is not read as gone)."""
     unit = unit_for(job)
     if isinstance(shell, LocalShell) and not await shell.probe.there():
         stopped = await shell.stop_group(unit)
@@ -212,6 +214,8 @@ async def end_run(shell: HostShell, job: JobLike) -> bool:
         within=timedelta(seconds=30),
         check=False,
     )
+    if shown.returncode != 0:
+        return False
     current = (shown.stdout or "").strip()
     if not current:
         return True
@@ -246,6 +250,8 @@ class Reaper:
         self._service = service
         self._gates = gates
         self._samples: dict[UUID, list[tuple[datetime, int]]] = {}
+        self._found_samples: dict[UUID, list[tuple[datetime, int]]] = {}
+        self._warned_hosts: set[str] = set()
         self._left_seen: dict[UUID, datetime] = {}
         """When each found test was first seen without a session (in memory: a restart starts
         `left` again from its first tick that sees the session gone)."""
@@ -283,7 +289,12 @@ class Reaper:
 
         now = self._clock.now()
         quiet = self._settings.test_quiet_minutes
-        for one in await self.found():
+        found = await self.found()
+        alive = {one.id for one in found}
+        self._found_samples = {
+            key: value for key, value in self._found_samples.items() if key in alive
+        }
+        for one in found:
             try:
                 tasks = stored.TaskRecords(self._records)
                 task = await tasks.task(one.project, one.task)
@@ -293,7 +304,7 @@ class Reaper:
                 if not waited:
                     self._left_seen.pop(one.id, None)
                 used = sum(cpu_ns(pid) for pid in one.pids)
-                samples = self._samples.setdefault(one.id, [])
+                samples = self._found_samples.setdefault(one.id, [])
                 samples.append((now, used))
                 keep_after = now - timedelta(minutes=quiet + 1)
                 samples[:] = [(at, value) for at, value in samples if at >= keep_after]
@@ -319,7 +330,7 @@ class Reaper:
                 if reason is None:
                     continue
                 ended = await end_found(one)
-                self._samples.pop(one.id, None)
+                self._found_samples.pop(one.id, None)
                 self._left_seen.pop(one.id, None)
                 if ended:
                     await stored.FoundTestRecords(self._records).delete(one.id)
@@ -373,6 +384,42 @@ class Reaper:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=60.0)
 
+    async def _read_cpu(self, shell: HostShell, unit: str, host: str) -> int | None:
+        """The unit's CPU time in nanoseconds, or None when this host cannot say."""
+        if not await enforces(shell):
+            if host not in self._warned_hosts:
+                self._warned_hosts.add(host)
+                log.warning(
+                    "host %s has no user systemd: judging runs by time, left and task only",
+                    host,
+                )
+            return None
+        try:
+            shown = await shell.run(
+                [
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "--property=CPUUsageNSec",
+                    "--value",
+                    scope_of(unit),
+                ],
+                within=timedelta(seconds=30),
+                check=False,
+            )
+        except (ToolUnavailable, PluginFailed, TimeoutError) as failed:
+            if host not in self._warned_hosts:
+                self._warned_hosts.add(host)
+                log.warning("cannot read CPU usage on host %s: %s", host, failed)
+            return None
+        raw = (shown.stdout or "").strip()
+        if not raw or raw == "[not set]":
+            return None
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+
     async def tick(self) -> None:
         """Check every running job once and end those that are due."""
         from udl.plugins.apps.orch import records as stored
@@ -391,24 +438,7 @@ class Reaper:
             try:
                 unit = unit_for(job)
                 shell = await self._service.hosts.shell(job.host)
-                shown = await shell.run(
-                    [
-                        "systemctl",
-                        "--user",
-                        "show",
-                        "--property=CPUUsageNSec",
-                        "--value",
-                        scope_of(unit),
-                    ],
-                    within=timedelta(seconds=30),
-                    check=False,
-                )
-                raw = (shown.stdout or "").strip()
-                cpu_ns: int | None
-                try:
-                    cpu_ns = int(raw) if raw and raw != "[not set]" else None
-                except ValueError:
-                    cpu_ns = None
+                cpu_ns = await self._read_cpu(shell, unit, job.host)
                 window_seconds: float | None = None
                 if cpu_ns is not None:
                     samples = self._samples.setdefault(job.id, [])
@@ -469,13 +499,26 @@ def _uid_of(pid: int, proc: Path) -> int | None:
         return None
 
 
+def _same_program(given: str, declared: str) -> bool:
+    """Whether `given` is `declared`, or its absolute path on this machine when declared bare.
+
+    A bare program name (`sleep`) may show up as the absolute path of the same executable
+    (`/usr/bin/sleep` from systemd); a path to some other executable is never the same program."""
+    if given == declared:
+        return True
+    if Path(given).is_absolute() and "/" not in declared:
+        resolved = shutil.which(declared)
+        return resolved is not None and os.path.realpath(given) == os.path.realpath(resolved)
+    return False
+
+
 def _same_argv(argv: list[str], command: list[str]) -> bool:
-    """Whether `argv` runs `command`, allowing an absolute path to the same program."""
-    if len(argv) < len(command) or not command:
+    """Whether `argv` starts with the exact command argv (the program and its arguments)."""
+    if not command or len(argv) < len(command):
         return False
-    first = Path(argv[0]).name
-    wanted = Path(command[0]).name
-    return first == wanted and argv[1 : len(command)] == command[1:]
+    if not _same_program(argv[0], command[0]):
+        return False
+    return argv[1 : len(command)] == command[1:]
 
 
 def _session_unit(cgroup: str, agent: str, harness: object) -> str | None:

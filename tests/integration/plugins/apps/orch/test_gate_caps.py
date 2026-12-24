@@ -132,6 +132,8 @@ class GateShell:
         """The cap each gate run was given."""
         self.stops: list[list[str]] = []
         """Every argv that was not the gate (the stop, the cleanup), in order."""
+        self.shows: list[list[str]] = []
+        """Every `systemctl --user show` argv (the InvocationID watcher)."""
         self.cleanups: list[list[str]] = []
         """Every cleanup argv, in order."""
 
@@ -154,6 +156,7 @@ class GateShell:
             # (The probe the gate makes before stopping a unit it is not sure exists.)
             return ProcessResult(returncode=0 if self._enforces else 127, stdout="", stderr="")
         if list(argv)[:3] == ["systemctl", "--user", "show"]:
+            self.shows.append(list(argv))
             return ProcessResult(returncode=0, stdout="inv-1", stderr="")
         if limits is not None:
             self.units.append(unit)
@@ -393,6 +396,20 @@ async def test_a_gate_that_runs_past_its_time_is_stopped_and_says_so(
         git("for-each-ref", "--format=%(refname:short)", "refs/heads", cwd=home / "origin.git")
         == "main"
     )
+
+
+async def test_a_gate_without_systemd_does_not_watch_invocation(
+    service: UDLService, home: Path
+) -> None:
+    shell = a_gate(
+        await service.hosts.shell("local"),
+        gate=ProcessResult(returncode=0, stdout="", stderr="", limits="enforced"),
+        enforces=False,
+    )
+
+    await pushed(service, shell, job=_job())
+
+    assert shell.shows == []
 
 
 async def test_a_timeout_where_the_host_caps_nothing_stops_nothing(
