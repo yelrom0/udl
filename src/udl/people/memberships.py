@@ -17,7 +17,7 @@ from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
 from udl.hub.records import WorkspaceName
-from udl.people.records import Membership, Role, UserHandle
+from udl.people.records import Membership, Role, User, UserHandle, UserStatus
 
 LAST_OWNER = "A workspace must keep at least one owner"
 """What removing or demoting a workspace's only owner says."""
@@ -29,6 +29,20 @@ LAST_OWNER_HINT = "Make another member an owner before removing or demoting this
 _LOCKS: WeakValueDictionary[tuple[tuple[tuple[str, str, str], ...], str], asyncio.Lock] = (
     WeakValueDictionary()
 )
+
+
+async def active_owners(hub: DBManager, workspace: WorkspaceName) -> list[Membership]:
+    """The workspace's owners whose account is active (the ones that keep it from locking
+    itself out)."""
+    owners = await hub.list_records(
+        Membership, RecordQuery(where={"workspace": workspace, "role": Role.OWNER})
+    )
+    active: list[Membership] = []
+    for owner in owners:
+        found = await hub.list_records(User, RecordQuery(where={"handle": owner.user}, limit=1))
+        if found and found[0].status is UserStatus.ACTIVE:
+            active.append(owner)
+    return active
 
 
 class Memberships:
@@ -113,9 +127,7 @@ class Memberships:
             return removed
 
     async def _owners(self, workspace: WorkspaceName) -> list[Membership]:
-        return await self._hub.list_records(
-            Membership, RecordQuery(where={"workspace": workspace, "role": Role.OWNER})
-        )
+        return await active_owners(self._hub, workspace)
 
     async def _keep_owner(self, workspace: WorkspaceName) -> None:
         """Refuse when `workspace` has no other owner to keep it."""

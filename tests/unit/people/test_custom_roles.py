@@ -25,10 +25,11 @@ from support.orch import orch_registry
 from udl.core.operations import OperationRegistry
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery, RecordScope
-from udl.errors import ConfigError
+from udl.errors import ConfigError, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.grants import statements_for
+from udl.people.memberships import Memberships
 from udl.people.permissions import validate_role_statements
 from udl.people.policy import WORKSPACE, Statement, evaluate
 from udl.people.principals import Principal, PrincipalKind
@@ -40,6 +41,8 @@ from udl.people.records import (
     Membership,
     Role,
     RoleBinding,
+    User,
+    UserStatus,
 )
 from udl.plugins.apps.base import AppRecords
 
@@ -109,6 +112,10 @@ def test_a_deny_rule_needs_a_reason_and_subjects_are_named() -> None:
         RoleBinding(workspace="acme", subject="alice", role="reviewer")
     with pytest.raises(ValidationError, match="pattern"):
         AccessRule(workspace="acme", subject="alice", statement=deny("orch.write"), reason="no")
+
+
+async def noop_removed(user: str, workspace: str) -> None:
+    """A no-op hook for the membership tests."""
 
 
 def test_workspace_records_refuse_the_hub_as_a_resource() -> None:
@@ -576,6 +583,9 @@ async def test_the_last_owner_cannot_be_denied_by_a_rule(tmp_path: Path) -> None
         hub_manager(hub_settings(), registry) as hub,
         DBManager(settings(tmp_path).db, registry) as db,
     ):
+        await hub.upsert_record(
+            User(handle="owner", email="owner@example.com", status=UserStatus.ACTIVE)
+        )
         await seed_member(hub, "owner", Role.OWNER)
         await hub.upsert_record(
             AccessRule(
@@ -593,3 +603,41 @@ async def test_the_last_owner_cannot_be_denied_by_a_rule(tmp_path: Path) -> None
             registry=registry,
         )
         assert evaluate(statements, "downloads.read", WORKSPACE).allowed
+
+
+async def test_a_disabled_owner_does_not_count_as_another_owner(tmp_path: Path) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        DBManager(settings(tmp_path).db, registry) as db,
+    ):
+        await hub.upsert_record(
+            User(handle="alice", email="alice@example.com", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(
+            User(handle="bob", email="bob@example.com", status=UserStatus.DISABLED)
+        )
+        await seed_member(hub, "alice", Role.OWNER)
+        await seed_member(hub, "bob", Role.OWNER)
+        await hub.upsert_record(
+            AccessRule(
+                workspace="acme",
+                subject="user:alice",
+                statement=deny("downloads.read"),
+                reason="Would lock the active owner out",
+            )
+        )
+        alice = await statements_for(
+            Principal(kind=PrincipalKind.USER, name="alice"),
+            "acme",
+            hub=hub,
+            db=db,
+            registry=registry,
+        )
+        assert evaluate(alice, "downloads.read", WORKSPACE).allowed
+
+        memberships = Memberships(hub, on_removed=noop_removed)
+        with pytest.raises(NotAllowed, match="owner"):
+            await memberships.remove("alice", "acme")
+        with pytest.raises(NotAllowed, match="owner"):
+            await memberships.set("alice", "acme", Role.ADMIN)

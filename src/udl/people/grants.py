@@ -22,6 +22,7 @@ from udl.db.manager import DBManager
 from udl.db.models import utcnow
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
+from udl.people.memberships import active_owners
 from udl.people.permissions import (
     AREAS,
     BUILT_IN_ROLES,
@@ -249,10 +250,8 @@ async def statements_for(
     subjects = await _subjects_for(hub, workspace, f"user:{principal.name}")
     statements.extend(await _custom_statements_for_subjects(hub, workspace, subjects, current))
     if membership.role is Role.OWNER:
-        owners = await AppRecords(hub).list(
-            Membership, RecordQuery(where={"workspace": workspace, "role": Role.OWNER})
-        )
-        if len(owners) == 1:
+        owners = await active_owners(hub, workspace)
+        if len(owners) == 1 and owners[0].user == principal.name:
             statements = [statement for statement in statements if statement.effect != "deny"]
     return tuple(statements)
 
