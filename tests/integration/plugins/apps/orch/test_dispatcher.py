@@ -4679,8 +4679,9 @@ async def test_a_merger_still_takes_its_own_work_through_the_dispatcher(
 async def test_working_time_of_two_overlapping_tasks_is_not_counted_twice(
     service: UDLService,
 ) -> None:
-    """Two tasks in progress at once: the task set aside waits (`other`), so the stretches they
-    were worked add up to the time the agent was there, not twice it."""
+    """Two tasks in progress at once: while the agent is on the second, the first waits for
+    `tests`; while it is on the first, the second waits as `other`. Together their working time
+    is the time the agent was there, not twice it."""
     records = AppRecords(service.db)
     tasks = TaskRecords(records)
     now = datetime.now(UTC)
@@ -4704,8 +4705,16 @@ async def test_working_time_of_two_overlapping_tasks_is_not_counted_twice(
         Wait(
             task=two.id,
             wait_kind="other",
-            start=now + timedelta(seconds=10),
-            end=now + timedelta(seconds=50),
+            start=now,
+            end=now + timedelta(seconds=10),
+        )
+    )
+    await records.save(
+        Wait(
+            task=two.id,
+            wait_kind="other",
+            start=now + timedelta(seconds=50),
+            end=now + timedelta(seconds=60),
         )
     )
     end = now + timedelta(seconds=60)
@@ -4716,8 +4725,8 @@ async def test_working_time_of_two_overlapping_tasks_is_not_counted_twice(
     worked_one = working_time(changes_one, waits_one, now=end)
     worked_two = working_time(changes_two, waits_two, now=end)
     assert worked_one == timedelta(seconds=20)
-    assert worked_two == timedelta(seconds=20)
-    assert worked_one + worked_two == timedelta(seconds=40)
+    assert worked_two == timedelta(seconds=40)
+    assert worked_one + worked_two == timedelta(seconds=60)
 
 
 async def test_a_restart_with_one_running_and_two_waiting_starts_the_running_one(
