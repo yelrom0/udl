@@ -60,6 +60,7 @@ from udl.hosts.models import HostRequest
 from udl.hosts.shell import unit_name
 from udl.interfaces.security import credentialless_is_owner
 from udl.plugins.apps.base import AppContext, AppEvent, AppEvents, AppRecords
+from udl.plugins.apps.orch import bugs as bug_rules
 from udl.plugins.apps.orch import fallback as models
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers
@@ -1081,6 +1082,8 @@ class Dispatcher:
                 # (A manager's standing task is not work to pick: its turn is `_managing`'s, and
                 # picking it would move it to `in_progress` and leave it there, 27.8.)
                 if one.task_kind in ("review", "merge"):
+                    continue
+                if one.hold == bug_rules.TRIAGE_HOLD:
                     continue
                 if await self._allowed(tasks, one):
                     return one

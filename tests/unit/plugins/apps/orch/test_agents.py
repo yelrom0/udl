@@ -54,6 +54,12 @@ from udl.plugins.apps.orch.records import (
     AgentSession as AgentSessionRecord,
 )
 from udl.plugins.apps.orch.records import (
+    BugFingerprint as BugFingerprintRecord,
+)
+from udl.plugins.apps.orch.records import (
+    BugReport as BugReportRecord,
+)
+from udl.plugins.apps.orch.records import (
     Counter as CounterRecord,
 )
 from udl.plugins.apps.orch.records import (
@@ -500,6 +506,8 @@ def test_orch_brings_its_kinds() -> None:
         HostIssueRecord,
         NameRewriteRecord,
         ModelOutageRecord,
+        BugReportRecord,
+        BugFingerprintRecord,
     }
 
 

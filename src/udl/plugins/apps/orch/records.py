@@ -28,8 +28,9 @@ sit over it, so nothing here knows about a database.
 
 # System Imports
 import hashlib
+import json
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -48,6 +49,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from sqlmodel import SQLModel
 
 from udl.clock import Clock
 from udl.config import Duration
@@ -90,6 +92,9 @@ from udl.plugins.apps.orch.models import (
     ActionState,
     ActionWhen,
     BranchName,
+    BugRules,
+    BugSource,
+    BugSummary,
     ChatPermissionState,
     CheckedBranchPattern,
     FeatureStatus,
@@ -104,6 +109,8 @@ from udl.plugins.apps.orch.models import (
     NoteKind,
     OwnerKind,
     Principal,
+    Priority,
+    PriorityBy,
     Promotion,
     PullReader,
     PullState,
@@ -161,6 +168,8 @@ class Project(Record):
     """Whether a merger merges this project's ready pulls by itself (28.7)."""
     merger: str | None = None
     """The agent that merges them (28.7)."""
+    bugs: BugRules = Field(default_factory=BugRules)
+    """Where bugs go and when their reports make one high or urgent (46.1)."""
     decisions: dict[DecisionKind, list[ProjectRole]] = Field(default_factory=_default_decisions)
     """Which project roles may make each decision (32.7): default maintainers."""
 
@@ -277,7 +286,7 @@ class Task(Record):
     Its `state` is set only by `orch.transitions.move()`: no code path writes it directly."""
 
     kind = "orch_task"
-    indexed = ("project", "feature", "key", "assignee", "position")
+    indexed = ("project", "feature", "key", "assignee", "position", "priority")
     unique = (("project", "key"),)
 
     project: Name
@@ -315,6 +324,11 @@ class Task(Record):
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
     """How big it is (None: not sized yet, which is how a task written before 26.8 reads)."""
+    priority: Priority | None = None
+    """How urgent it is (None reads as normal; 46.1)."""
+    priority_by: PriorityBy = "reports"
+    """Who set its priority: by hand (a person, or an agent with the `plan` power; never
+    overwritten by reports), or its reports (46.1)."""
     tags: list[Tag] = Field(default_factory=list[Tag])
     """What it is, for finding it again (29.15): lowercase slugs, sorted, without repeats (a set
     in meaning, a list in storage: every database plugin keeps a record as JSON)."""
@@ -334,6 +348,108 @@ class Task(Record):
             branch="feat/26.2-projects",
             updated_by="ernie-c",
         )
+
+
+BUG_FIELDS_MAX: Final = 16 * 1024
+"""What a bug report's `fields`, as JSON in UTF-8, may be (16 KiB)."""
+
+BUG_EXCERPT_MAX: Final = 4 * 1024
+"""What a bug report's `excerpt`, as UTF-8, may be (4 KiB)."""
+
+
+class BugReport(Record):
+    """One report of a bug (46.1): where it came from, who reported it, what they saw, and the
+    fingerprint that groups reports of the same fault.
+
+    The report's personal fields (`reporter`, `summary`, `excerpt` and `fields`) are never
+    shown in its `repr()`; nothing outside the record itself should show them either."""
+
+    kind = "orch_bug_report"
+    indexed = ("project", "task", "source", "external_id", "fingerprint", "received_at")
+    unique = (("project", "source", "external_id"),)
+    model_config = SQLModel.model_config | {"hide_input_in_errors": True}
+
+    project: Name
+    """The project the bug is in."""
+    task: Key
+    """The bug (the task it is reported against)."""
+    source: BugSource
+    """Where it came from: a person, an agent, or an email."""
+    external_id: str | None = None
+    """The source's own id for it (a mail's Message-ID): one report per project and source
+    (None never counts as the same, so a hand-made report need not give one)."""
+    reporter: str = Field(default="", repr=False)
+    """Who reported it (free text; personal data: never in an event, log, error, note or repr)."""
+    received_at: AwareDatetime = Field(default_factory=utcnow)
+    """When it was received."""
+    summary: BugSummary = Field(default="", repr=False)
+    """What happened, in at most 200 characters (personal data: never in an event or repr)."""
+    fields: JsonObject = Field(default_factory=dict, repr=False)
+    """The fields read from it, at most 16 KiB of JSON (personal data: never in an event or
+    repr)."""
+    excerpt: str = Field(default="", repr=False)
+    """A short excerpt, at most 4 KiB (personal data: never in an event or repr)."""
+    fingerprint: str = ""
+    """The fault's fingerprint, grouping reports of the same bug."""
+
+    @field_validator("external_id")
+    @classmethod
+    def _external_id_not_empty(cls, value: str | None) -> str | None:
+        if value == "":
+            raise ValueError("external_id cannot be empty")
+        return value
+
+    @field_validator("excerpt")
+    @classmethod
+    def _excerpt_size(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > BUG_EXCERPT_MAX:
+            raise ValueError(f"is over {BUG_EXCERPT_MAX // 1024} KiB")
+        return value
+
+    @field_validator("fields")
+    @classmethod
+    def _fields_size(cls, value: JsonObject) -> JsonObject:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > BUG_FIELDS_MAX:
+            raise ValueError(f"is over {BUG_FIELDS_MAX // 1024} KiB")
+        return value
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            project="udl",
+            task="46.1",
+            source=BugSource.EMAIL,
+            external_id="<mail-1@example.com>",
+            reporter="A Customer <customer@example.com>",
+            received_at=datetime(2026, 12, 24, 8, 30, tzinfo=UTC),
+            summary="Saving a note fails on a slow connection",
+            fields={"version": "1.2.3", "steps": ["add a note", "save"]},
+            excerpt="Traceback: TimeoutError while saving the note",
+            fingerprint="saving-a-note-times-out",
+        )
+
+
+class BugFingerprint(Record):
+    """Where a fault's fingerprint points (46.1): the highest round per project and fingerprint
+    is the bug it points at, so two reports of the same fault arriving at once make one bug."""
+
+    kind = "orch_bug_fingerprint"
+    indexed = ("project", "fingerprint", "task", "round")
+    unique = (("project", "fingerprint", "round"),)
+
+    project: Name
+    """The project the fingerprint is of."""
+    fingerprint: str
+    """The fault's fingerprint."""
+    task: Key
+    """The bug the fingerprint points at."""
+    round: PositiveInt = 1
+    """Which pointer this is: the highest round counts, so a moved or re-made bug takes the next."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(project="udl", fingerprint="saving-a-note-times-out", task="bugs.1")
 
 
 class Note(Record):
@@ -1161,7 +1277,7 @@ class ProjectRecords:
             return False
         await _delete_actions(self._records, name)
         await _delete_questions(self._records, name)
-        for kind in (Repo, Feature, Task, Counter):
+        for kind in (Repo, Feature, Task, Counter, BugReport, BugFingerprint):
             for record in await self._records.list(kind, RecordQuery(where={"project": name})):
                 if isinstance(record, Task):
                     await _delete_notes(self._records, "task", record.id)
@@ -1403,6 +1519,7 @@ class FeatureRecords:
             await _delete_notes(self._records, "task", task.id)
             await _delete_links(self._records, task.project, "task", task.key)
             await _delete_actions(self._records, task.project, task.key)
+            await _delete_bug_records(self._records, task.project, task.key)
             await self._records.delete(Task, task.id)
         await _delete_notes(self._records, "feature", feature.id)
         await _delete_links(self._records, feature.project, "feature", feature.key)
@@ -1514,6 +1631,51 @@ class TaskRecords:
         saved = await self._records.save_all(batch)
         await self._published(tasks, changes)
         return [one for one in saved[: len(tasks)] if isinstance(one, Task)]
+
+    async def cancel(
+        self,
+        task: Task,
+        *,
+        by: Principal,
+        also: Callable[[Task], Awaitable[Sequence[Record]]] | None = None,
+    ) -> Task:
+        """Move `task` to cancelled, reading it again and swapping until it lands (46.1's
+        merge): then write its `StateChange`, note, followed features and `also(cancelled)` in
+        one batch, and publish the move. A task already cancelled is left as it is, with no new
+        history or event; `also` is still written."""
+        from udl.plugins.apps.orch.transitions import move as move_task
+
+        for _ in range(20):
+            current = await self._records.get(Task, task.id)
+            if current is None:
+                raise DoesNotExist(f"There is no task {task.key!r} in {task.project!r}")
+            if current.state == CANCELLED:
+                extras = list(await also(current)) if also is not None else []
+                if extras:
+                    await self._records.save_all(extras)
+                return current
+            moved = move_task(current, CANCELLED, by=by)
+            if not await self._records.swap(current, moved):
+                continue
+            saved = await self._records.get(Task, task.id)
+            after = saved if saved is not None else moved
+            extras = list(await also(after)) if also is not None else []
+            change = StateChange(
+                task=after.id,
+                from_state=current.state,
+                to_state=after.state,
+                at=self._now(),
+                by=after.updated_by or "udl",
+            )
+            followed = await self._follow_all([after])
+            await self._records.save_all(
+                [change, move_note(current, after, by), *followed, *extras]
+            )
+            await self._published([after], [change])
+            return after
+        raise DatabaseError(
+            f"Could not cancel {task.project}'s task {task.key!r}: too many edits at once"
+        )
 
     async def _published(self, tasks: Sequence[Task], changes: Sequence[StateChange]) -> None:
         """Publish each change in `changes` as it happened (28.5): the task's move, and what only
@@ -1739,7 +1901,17 @@ class TaskRecords:
         await _delete_notes(self._records, "task", task.id)
         await _delete_links(self._records, task.project, "task", task.key)
         await _delete_actions(self._records, task.project, task.key)
+        await _delete_bug_records(self._records, task.project, task.key)
         return await self._records.delete(Task, task.id)
+
+
+async def _delete_bug_records(records: AppRecords, project: str, task: str) -> None:
+    """Delete the reports and fingerprints of a task that is going away."""
+    for kind in (BugReport, BugFingerprint):
+        for record in await records.list(
+            kind, RecordQuery(where={"project": project, "task": task})
+        ):
+            await records.delete(kind, record.id)
 
 
 def _status_of(states: set[str]) -> FeatureStatus | None:
@@ -2473,3 +2645,50 @@ class UsageAlertRecords:
         return await self._records.save(
             alert if found is None else alert.model_copy(update={"id": found.id})
         )
+
+
+class BugRecords:
+    """Where orch keeps bugs' reports (46.1): over an app's records, looked up by bug, by
+    fingerprint and by a source's own id."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def report(
+        self, project: str, source: BugSource, external_id: str | None
+    ) -> BugReport | None:
+        """The report with this project, source and external id, or None (None never matches)."""
+        if external_id is None:
+            return None
+        found = await self._records.list(
+            BugReport,
+            RecordQuery(
+                where={"project": project, "source": source.value, "external_id": external_id}
+            ),
+        )
+        return found[0] if found else None
+
+    async def fingerprint(self, project: str, fingerprint: str) -> BugFingerprint | None:
+        """The highest-round fingerprint record of `project` for this fingerprint, or None."""
+        found = await self._records.list(
+            BugFingerprint,
+            RecordQuery(where={"project": project, "fingerprint": fingerprint}),
+        )
+        return max(found, key=lambda one: one.round) if found else None
+
+    async def by_id(self, project: str, report_id: UUID) -> BugReport | None:
+        """The report of `project` with this id, or None."""
+        found = await self._records.get(BugReport, report_id)
+        return found if found is not None and found.project == project else None
+
+    async def reports(self, project: str, task: str) -> list[BugReport]:
+        """Every report of one bug, oldest first (then by when it was stored)."""
+        found = await self._records.list(
+            BugReport, RecordQuery(where={"project": project, "task": task})
+        )
+        return sorted(found, key=lambda one: (one.received_at, one.created_at))
+
+    async def all(self, project: str) -> list[BugReport]:
+        """Every report of a project, oldest first."""
+        found = await self._records.list(BugReport, RecordQuery(where={"project": project}))
+        return sorted(found, key=lambda one: (one.received_at, one.created_at))

@@ -12,7 +12,8 @@ from collections.abc import Iterable, Sequence
 from typing import Final
 
 from udl.errors import DoesNotExist
-from udl.plugins.apps.orch.models import Suggestion
+from udl.plugins.apps.orch.bugs import TRIAGE_HOLD, effective_priority
+from udl.plugins.apps.orch.models import Priority, Suggestion
 from udl.plugins.apps.orch.records import Agent, Feature, Task
 
 __all__ = ["suggest"]
@@ -111,6 +112,8 @@ def _candidate(task: Task, by_key: dict[str, Task]) -> bool:
     """`task` may be started now: it is an open build task whose needs are in."""
     if task.state != "open" or task.task_kind != "build":
         return False
+    if task.hold == TRIAGE_HOLD:
+        return False
     if sum(1 for need in task.needs if need in by_key and by_key[need].state in STARTS) > 1:
         # (It would have to stack on two branches at once, which one suggestion cannot say:
         # it waits until one of them is merged.)
@@ -169,6 +172,13 @@ def _rank(
         elif task.repo is not None and last.repo == task.repo:
             score += 1
             reasons.append("your last task was in this repo")
+    priority = effective_priority(task.priority)
+    if priority is Priority.URGENT:
+        score += 2
+        reasons.append("its priority is urgent")
+    elif priority is Priority.HIGH:
+        score += 1
+        reasons.append("its priority is high")
     counted = unblocks[task.key]
     if counted:
         score += min(counted, UNBLOCKS)

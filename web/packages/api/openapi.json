@@ -2123,6 +2123,475 @@
         "title": "BrowserSettings",
         "type": "object"
       },
+      "Bug": {
+        "additionalProperties": false,
+        "description": "A bug, as `orch_bugs` answers with it (46.1): a task tagged `bug`, with its reports.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An agent's name, or `user:<handle>`; None while it is nobody's.",
+            "title": "Assignee"
+          },
+          "blocked_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The question's key or free text it waits on, while it is blocked.",
+            "title": "Blocked On"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch it is done on (its repo's branch pattern), once it has one.",
+            "title": "Branch"
+          },
+          "feature": {
+            "description": "The feature it is part of (its key: a task always links back).",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Feature",
+            "type": "string"
+          },
+          "first_seen": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When its first report was received.",
+            "title": "First Seen"
+          },
+          "hold": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it is held (built now, merged later), or None.",
+            "title": "Hold"
+          },
+          "key": {
+            "description": "Its key within the project (`<feature key>.<n>`, or the key it was given).",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "last_seen": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When its latest report was received.",
+            "title": "Last Seen"
+          },
+          "needs": {
+            "description": "The tasks that must be done first, by key.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Needs",
+            "type": "array"
+          },
+          "points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its size is worth (None while it has no size).",
+            "readOnly": true,
+            "title": "Points"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its place in its assignee's queue.",
+            "title": "Position"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How urgent it is (None reads as normal, 46.1)."
+          },
+          "priority_by": {
+            "$ref": "#/components/schemas/PriorityBy",
+            "default": "reports",
+            "description": "Who set its priority: by hand (a person, or an agent with the `plan` power; never\noverwritten by reports), or its reports (46.1)."
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project it belongs to."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo it is done in (a repo of its project), or None.",
+            "title": "Repo"
+          },
+          "reports": {
+            "default": 0,
+            "description": "How many reports it has.",
+            "minimum": 0.0,
+            "title": "Reports",
+            "type": "integer"
+          },
+          "reports_in_window": {
+            "default": 0,
+            "description": "How many of them were received in the project's window.",
+            "minimum": 0.0,
+            "title": "Reports In Window",
+            "type": "integer"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "enum": [
+                  "S",
+                  "M",
+                  "L",
+                  "XL"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How big it is (None: not sized yet).",
+            "title": "Size"
+          },
+          "spec": {
+            "default": "",
+            "description": "Its spec, as markdown (its card, when it was imported).",
+            "maxLength": 100000,
+            "title": "Spec",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State",
+            "default": "open",
+            "description": "Where it is (the Concepts table); set only by move() (orch.transitions)."
+          },
+          "tags": {
+            "description": "What it is, for finding it again (29.15): lowercase slugs, sorted and without repeats, so\ntwo tasks with the same tags read the same. A set in meaning; a list in storage, as `needs`\nis, because every database plugin keeps a record as JSON.",
+            "items": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "task_kind": {
+            "$ref": "#/components/schemas/TaskKind",
+            "default": "build",
+            "description": "What kind of work it is: a build, a person's, or a review's. (Not `kind`: a record's\n`kind` is the name of its kind, and a field may not shadow it.)"
+          },
+          "title": {
+            "description": "What it is, in a line.",
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_by": {
+            "default": "",
+            "description": "Who last moved it (a role, or an agent's name).",
+            "title": "Updated By",
+            "type": "string"
+          },
+          "worktree": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The worktree it is done in, once the dispatcher has made one.",
+            "title": "Worktree"
+          }
+        },
+        "required": [
+          "project",
+          "feature",
+          "key",
+          "title",
+          "points"
+        ],
+        "title": "Bug",
+        "type": "object"
+      },
+      "BugOrder": {
+        "enum": [
+          "reports",
+          "last_seen",
+          "priority"
+        ],
+        "type": "string"
+      },
+      "BugReportInfo": {
+        "additionalProperties": false,
+        "description": "One report of a bug, as `orch_bug_reports` answers with it (46.1).",
+        "properties": {
+          "excerpt": {
+            "default": "",
+            "description": "A short excerpt (personal data).",
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The source's own id for it.",
+            "title": "External Id"
+          },
+          "fields": {
+            "$ref": "#/components/schemas/JsonObject",
+            "description": "The fields read from it (personal data)."
+          },
+          "fingerprint": {
+            "default": "",
+            "description": "The fault's fingerprint.",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "id": {
+            "description": "The report's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "received_at": {
+            "description": "When it was received.",
+            "format": "date-time",
+            "title": "Received At",
+            "type": "string"
+          },
+          "reporter": {
+            "default": "",
+            "description": "Who reported it (personal data: never in an event or a log).",
+            "title": "Reporter",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/BugSource",
+            "description": "Where it came from."
+          },
+          "summary": {
+            "default": "",
+            "description": "What happened, in at most 200 characters (personal data).",
+            "maxLength": 200,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "received_at"
+        ],
+        "title": "BugReportInfo",
+        "type": "object"
+      },
+      "BugReports": {
+        "additionalProperties": false,
+        "description": "One bug's reports, oldest first (46.1).",
+        "properties": {
+          "project": {
+            "description": "The project it is of.",
+            "title": "Project",
+            "type": "string"
+          },
+          "reports": {
+            "description": "Its reports.",
+            "items": {
+              "$ref": "#/components/schemas/BugReportInfo"
+            },
+            "title": "Reports",
+            "type": "array"
+          },
+          "task": {
+            "description": "The bug's key.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "task"
+        ],
+        "title": "BugReports",
+        "type": "object"
+      },
+      "BugReportsRequest": {
+        "additionalProperties": false,
+        "description": "Asking for one bug's reports (46.1).",
+        "properties": {
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project (None: the only one, while udl has one)."
+          },
+          "task": {
+            "description": "The bug's key.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "title": "BugReportsRequest",
+        "type": "object"
+      },
+      "BugRules": {
+        "additionalProperties": false,
+        "description": "Where a project's bugs go and when reports make one high or urgent (46.1).",
+        "properties": {
+          "feature": {
+            "default": "bugs",
+            "description": "The feature bugs go in (made when the first bug arrives).",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Feature",
+            "type": "string"
+          },
+          "high_at": {
+            "default": 3,
+            "description": "How many reports in the window make a bug high.",
+            "exclusiveMinimum": 0.0,
+            "title": "High At",
+            "type": "integer"
+          },
+          "urgent_at": {
+            "default": 10,
+            "description": "How many reports in the window make a bug urgent.",
+            "exclusiveMinimum": 0.0,
+            "title": "Urgent At",
+            "type": "integer"
+          },
+          "window_days": {
+            "default": 30,
+            "description": "How many days of reports count.",
+            "exclusiveMinimum": 0.0,
+            "title": "Window Days",
+            "type": "integer"
+          }
+        },
+        "title": "BugRules",
+        "type": "object"
+      },
+      "BugSource": {
+        "description": "Where a bug report came from (46.1): a person, an agent, or an email.",
+        "enum": [
+          "email",
+          "person",
+          "agent"
+        ],
+        "title": "BugSource",
+        "type": "string"
+      },
+      "BugStart": {
+        "enum": [
+          "open",
+          "held"
+        ],
+        "type": "string"
+      },
+      "Bugs": {
+        "additionalProperties": false,
+        "description": "A project's bugs, in the order asked for (46.1).",
+        "properties": {
+          "bugs": {
+            "description": "The bugs themselves.",
+            "items": {
+              "$ref": "#/components/schemas/Bug"
+            },
+            "title": "Bugs",
+            "type": "array"
+          },
+          "project": {
+            "description": "The project they are of.",
+            "title": "Project",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "title": "Bugs",
+        "type": "object"
+      },
       "ByteSize": {
         "anyOf": [
           {
@@ -8337,6 +8806,64 @@
         "title": "ListAgentsRequest",
         "type": "object"
       },
+      "ListBugsRequest": {
+        "additionalProperties": false,
+        "description": "Asking for a project's bugs (46.1), narrowed and ordered.",
+        "properties": {
+          "order": {
+            "$ref": "#/components/schemas/BugOrder",
+            "default": "reports",
+            "description": "How to order them: most reports, last seen, or priority first."
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only the bugs of this priority (None reads as normal)."
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project (None: the only one, while udl has one)."
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/State"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only the bugs in this state."
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only the bugs whose title or spec holds this text.",
+            "title": "Text"
+          }
+        },
+        "title": "ListBugsRequest",
+        "type": "object"
+      },
       "ListChatsRequest": {
         "additionalProperties": false,
         "description": "The caller's chats.",
@@ -8955,6 +9482,43 @@
         "title": "Membership",
         "type": "object"
       },
+      "MergeBugsRequest": {
+        "additionalProperties": false,
+        "description": "Merging one bug into another (46.1): its reports move, and it is cancelled.",
+        "properties": {
+          "into": {
+            "description": "The bug they move into.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Into",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project (None: the only one, while udl has one)."
+          },
+          "source": {
+            "description": "The bug whose reports move.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "into"
+        ],
+        "title": "MergeBugsRequest",
+        "type": "object"
+      },
       "MergeList": {
         "additionalProperties": false,
         "description": "What there is to merge (28.3), as a person reads it: the ready ones in merge order (grouped\nby repo), the ones still coming (with what they wait on), the held ones, and what merged\nlately.",
@@ -9308,6 +9872,45 @@
         "title": "Merged",
         "type": "object"
       },
+      "MergedBugs": {
+        "additionalProperties": false,
+        "description": "What merging two bugs answered (46.1).",
+        "properties": {
+          "into": {
+            "description": "The bug that took its reports.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Into",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project they are of.",
+            "title": "Project",
+            "type": "string"
+          },
+          "reports": {
+            "description": "How many reports `into` has now.",
+            "minimum": 0.0,
+            "title": "Reports",
+            "type": "integer"
+          },
+          "source": {
+            "description": "The bug that was cancelled.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "source",
+          "into",
+          "reports"
+        ],
+        "title": "MergedBugs",
+        "type": "object"
+      },
       "MergerState": {
         "description": "What a merger is doing with a row (28.7): the one it is reviewing, the ones next in its\nqueue, and one it asked changes of.",
         "enum": [
@@ -9431,6 +10034,88 @@
           "hours_per_point"
         ],
         "title": "ModelRow",
+        "type": "object"
+      },
+      "MoveReportRequest": {
+        "additionalProperties": false,
+        "description": "Moving one report to another bug, or to a new one (46.1).",
+        "properties": {
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The report's source id, when its id is not given.",
+            "title": "External Id"
+          },
+          "into": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The bug it moves to (None: a new bug).",
+            "title": "Into"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project (None: the only one, while udl has one)."
+          },
+          "report": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The report's id.",
+            "title": "Report"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BugSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The report's source, with `external_id`."
+          },
+          "title": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The new bug's title (None: the old bug's title).",
+            "title": "Title"
+          }
+        },
+        "title": "MoveReportRequest",
         "type": "object"
       },
       "MoveTaskRequest": {
@@ -10502,6 +11187,24 @@
         "title": "PrincipalKind",
         "type": "string"
       },
+      "Priority": {
+        "description": "How urgent a task is (46.1): a person's choice, or raised by its bug reports.",
+        "enum": [
+          "urgent",
+          "high",
+          "normal",
+          "low"
+        ],
+        "title": "Priority",
+        "type": "string"
+      },
+      "PriorityBy": {
+        "enum": [
+          "person",
+          "reports"
+        ],
+        "type": "string"
+      },
       "ProbeReport": {
         "additionalProperties": false,
         "properties": {
@@ -10747,6 +11450,10 @@
             "description": "Whether a merger merges this project's ready pulls by itself (28.7; set only by\n`orch_set_auto_merge`).",
             "title": "Auto Merge",
             "type": "boolean"
+          },
+          "bugs": {
+            "$ref": "#/components/schemas/BugRules",
+            "description": "Where bugs go and when their reports make one high or urgent (46.1)."
           },
           "description": {
             "default": "",
@@ -12138,6 +12845,143 @@
           "account"
         ],
         "title": "Repo",
+        "type": "object"
+      },
+      "ReportBugRequest": {
+        "additionalProperties": false,
+        "description": "Reporting a bug (46.1): one report of a fault, attached to a bug or making one.",
+        "properties": {
+          "excerpt": {
+            "default": "",
+            "description": "A short excerpt, at most 4 KiB.",
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The source's own id for it (one report per project and source).",
+            "title": "External Id"
+          },
+          "fields": {
+            "$ref": "#/components/schemas/JsonObject",
+            "description": "The fields read from the report, at most 16 KiB of JSON."
+          },
+          "fingerprint": {
+            "default": "",
+            "description": "The fault's fingerprint, grouping reports of the same bug.",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project (None: the only one, while udl has one)."
+          },
+          "received_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it was received (None: now).",
+            "title": "Received At"
+          },
+          "reporter": {
+            "default": "",
+            "description": "Who reported it (free text; personal data: never in an event, log, error, note or repr).",
+            "title": "Reporter",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/BugSource",
+            "default": "person",
+            "description": "Where the report came from."
+          },
+          "start": {
+            "$ref": "#/components/schemas/BugStart",
+            "default": "open",
+            "description": "Whether a new bug starts open or held for triage."
+          },
+          "summary": {
+            "default": "",
+            "description": "What happened, in at most 200 characters.",
+            "maxLength": 200,
+            "title": "Summary",
+            "type": "string"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The bug it is about, when it is known.",
+            "title": "Task"
+          },
+          "title": {
+            "description": "What the bug is, in a line (the new bug's title).",
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "ReportBugRequest",
+        "type": "object"
+      },
+      "ReportedBug": {
+        "additionalProperties": false,
+        "description": "What reporting a bug answered (46.1).",
+        "properties": {
+          "new": {
+            "description": "Whether this report made a new bug.",
+            "title": "New",
+            "type": "boolean"
+          },
+          "reports": {
+            "description": "How many reports the bug has now.",
+            "minimum": 0.0,
+            "title": "Reports",
+            "type": "integer"
+          },
+          "task": {
+            "description": "The bug's key.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "new",
+          "reports"
+        ],
+        "title": "ReportedBug",
         "type": "object"
       },
       "RequestURL": {
@@ -15232,6 +16076,17 @@
             "description": "Whether a merger merges this project's ready pulls (28.7): kept as it is, and a change is\nrefused \u2014 `orch_set_auto_merge` is its only writer.",
             "title": "Auto Merge"
           },
+          "bugs": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BugRules"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where bugs go and when their reports make one high or urgent (46.1).\n\nGiven as a whole: what is left out goes back to its default."
+          },
           "description": {
             "anyOf": [
               {
@@ -15716,6 +16571,17 @@
             ],
             "description": "The tasks that must be done first, by key.",
             "title": "Needs"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How urgent it is (46.1); setting it marks it set by hand (`priority_by = \"person\"`, an\nagent with the `plan` power included), and null hands it back to the reports."
           },
           "project": {
             "anyOf": [
@@ -17487,6 +18353,22 @@
             ],
             "description": "Its place in its assignee's queue.",
             "title": "Position"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How urgent it is (None reads as normal, 46.1)."
+          },
+          "priority_by": {
+            "$ref": "#/components/schemas/PriorityBy",
+            "default": "reports",
+            "description": "Who set its priority: by hand (a person, or an agent with the `plan` power; never\noverwritten by reports), or its reports (46.1)."
           },
           "project": {
             "$ref": "#/components/schemas/Name",
@@ -28114,6 +28996,200 @@
         ]
       }
     },
+    "/plugins/orch/bug_reports": {
+      "post": {
+        "description": "One bug's reports (46.1), oldest first.",
+        "operationId": "orch_bug_reports",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BugReportsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BugReports"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "One bug's reports (46.1), oldest first.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/bugs": {
+      "post": {
+        "description": "A project's bugs (46.1), each with its report counts and when it was first and last\nseen, narrowed and ordered.",
+        "operationId": "orch_bugs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListBugsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Bugs"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "A project's bugs (46.1), each with its report counts and when it was first and last",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/chat_ask_permission": {
       "post": {
         "description": "What a chat's harness asks udl before it acts (27.11's `--permission-prompt-tool`):\nthe person answers, and the harness is told \u2014 allowed, or denied with why.\n\nIt is the one chat operation a chat's own token may call, and the chat is its own: a\ntoken never says which chat it is asking for.",
@@ -31683,6 +32759,103 @@
         ]
       }
     },
+    "/plugins/orch/merge_bugs": {
+      "post": {
+        "description": "Merge one bug into another (46.1): its reports and fingerprints move, and it is\ncancelled with a link to the bug it went into.",
+        "operationId": "orch_merge_bugs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeBugsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergedBugs"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Merge one bug into another (46.1): its reports and fingerprints move, and it is",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/merge_list": {
       "post": {
         "description": "What there is to merge (28.3): the ready ones in merge order, grouped by repo; the ones\nstill coming, with what they wait on; the held ones; and what merged in the last 14 days,\nwith what followed each. It reads: nothing changes.",
@@ -31775,6 +32948,103 @@
           }
         ],
         "summary": "What there is to merge (28.3): the ready ones in merge order, grouped by repo; the ones",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/move_report": {
+      "post": {
+        "description": "Move one report to another bug, or to a new one (46.1).",
+        "operationId": "orch_move_report",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportedBug"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Move one report to another bug, or to a new one (46.1).",
         "tags": [
           "orch"
         ]
@@ -33036,6 +34306,103 @@
           }
         ],
         "summary": "Add a follow-up to a question's thread, from either side.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/report_bug": {
+      "post": {
+        "description": "Report a bug (46.1): attach one report to an open bug, or make one (with a link and a\nnote when the bug it was last seen on is finished), raising its priority by the reports\nin the project's window. The report's own text and reporter stay in the report record.",
+        "operationId": "orch_report_bug",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportBugRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportedBug"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Report a bug (46.1): attach one report to an open bug, or make one (with a link and a",
         "tags": [
           "orch"
         ]

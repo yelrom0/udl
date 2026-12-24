@@ -101,6 +101,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
     ),
     "list_hosts": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "list_scripts": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
+    "orch_bug_reports": (
+        {"NotAllowed", "DoesNotExist"},
+        "names one task's reports; the example task is not a bug, and workspace b has no tasks",
+    ),
     "orch_chat_get": (
         {"DoesNotExist"},
         "names one chat; other records' requests name none",
@@ -196,6 +200,10 @@ UNPROVEN: dict[str, str] = {
     "host": "listed only by list_hosts, a local operation refused in a file-only workspace",
     "lease": "the runtime's automations lease; no operation returns it",
     "orch_agent_token": "tokens are stored hashed and never listed or returned",
+    "orch_bug_fingerprint": "dedup pointers; internal to reporting, never returned by an operation",
+    "orch_bug_report": (
+        "personal reports; only orch_bug_reports returns them, and the example task is not a bug"
+    ),
     "orch_chat_token": "tokens are stored hashed and never listed or returned",
     "orch_counter": "internal key counters; no operation returns them",
     "orch_name_rewrite": "the names rewrite's mark; internal to the rewrite, never returned",

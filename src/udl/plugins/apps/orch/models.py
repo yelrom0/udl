@@ -13,11 +13,13 @@ it is given are the project's own text.
 """
 
 # System Imports
+import json
 import string
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Protocol, Self, get_args
+from uuid import UUID
 
 # Package Imports
 from pydantic import (
@@ -30,6 +32,8 @@ from pydantic import (
     PositiveInt,
     StringConstraints,
     computed_field,
+    field_validator,
+    model_validator,
 )
 
 # Local Imports
@@ -77,6 +81,16 @@ __all__ = [
     "BlockRequest",
     "BranchName",
     "BranchPattern",
+    "Bug",
+    "BugOrder",
+    "BugReportInfo",
+    "BugReports",
+    "BugReportsRequest",
+    "BugRules",
+    "BugSource",
+    "BugStart",
+    "BugSummary",
+    "Bugs",
     "ChatPermissionState",
     "CloseQuestionRequest",
     "DeleteProjectRequest",
@@ -118,16 +132,20 @@ __all__ = [
     "LinkKind",
     "Links",
     "ListActionsRequest",
+    "ListBugsRequest",
     "ListFeaturesRequest",
     "ListProjectsRequest",
     "ListQuestionsRequest",
     "ListTasksRequest",
     "ManagerVerdict",
+    "MergeBugsRequest",
     "MergePolicy",
+    "MergedBugs",
     "MergerState",
     "Message",
     "ModelOutageShape",
     "ModelRow",
+    "MoveReportRequest",
     "MoveTaskRequest",
     "MyTaskNote",
     "MyTaskRequest",
@@ -137,6 +155,8 @@ __all__ = [
     "OwnerKind",
     "PrStatusRequest",
     "Principal",
+    "Priority",
+    "PriorityBy",
     "Progress",
     "ProgressRequest",
     "Project",
@@ -157,6 +177,8 @@ __all__ = [
     "ReorderQueueRequest",
     "ReplyRequest",
     "Repo",
+    "ReportBugRequest",
+    "ReportedBug",
     "ReviewVerdict",
     "Role",
     "SeriesPoint",
@@ -327,6 +349,40 @@ quota (`limit`)."""
 
 type FeatureStatus = Literal["planned", "active", "done", "parked"]
 """Where a feature is: its own setting, or what its tasks make it (orch.records)."""
+
+
+class Priority(StrEnum):
+    """How urgent a task is (46.1): a person's choice, or raised by its bug reports."""
+
+    URGENT = "urgent"
+    HIGH = "high"
+    NORMAL = "normal"
+    LOW = "low"
+
+
+class BugSource(StrEnum):
+    """Where a bug report came from (46.1): a person, an agent, or an email."""
+
+    EMAIL = "email"
+    PERSON = "person"
+    AGENT = "agent"
+
+
+type PriorityBy = Literal["person", "reports"]
+"""Who set a task's priority: by hand (a person, or an agent with the `plan` power; never
+overwritten), or its bug reports."""
+
+BUG_SUMMARY_MAX: Final = 200
+"""What a bug report's summary may be (characters)."""
+
+BugSummary = Annotated[str, StringConstraints(max_length=BUG_SUMMARY_MAX)]
+"""A bug report's summary: at most 200 characters."""
+
+BUG_FIELDS_MAX: Final = 16 * 1024
+"""What a bug report's fields may be (bytes of JSON)."""
+
+BUG_EXCERPT_MAX: Final = 4 * 1024
+"""What a bug report's excerpt may be (bytes)."""
 
 type LinkKind = Literal[
     "pull",
@@ -511,6 +567,25 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
 
+class BugRules(_Model):
+    """Where a project's bugs go and when reports make one high or urgent (46.1)."""
+
+    feature: Key = "bugs"
+    """The feature bugs go in (made when the first bug arrives)."""
+    high_at: PositiveInt = 3
+    """How many reports in the window make a bug high."""
+    urgent_at: PositiveInt = 10
+    """How many reports in the window make a bug urgent."""
+    window_days: PositiveInt = 30
+    """How many days of reports count."""
+
+    @model_validator(mode="after")
+    def _high_at_at_or_below_urgent(self) -> Self:
+        if self.high_at > self.urgent_at:
+            raise ValueError("high_at must be at or below urgent_at")
+        return self
+
+
 class Project(_Model):
     """A body of work (udl, liively): its repos and its merge policy.
 
@@ -537,6 +612,8 @@ class Project(_Model):
     `orch_set_auto_merge`)."""
     merger: str | None = None
     """The agent that merges them: a reviewer or a manager of this project (28.7)."""
+    bugs: BugRules = Field(default_factory=BugRules)
+    """Where bugs go and when their reports make one high or urgent (46.1)."""
 
 
 class ProjectChanged(BaseModel):
@@ -745,6 +822,11 @@ class Task(_Model):
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
     """How big it is (None: not sized yet)."""
+    priority: Priority | None = None
+    """How urgent it is (None reads as normal, 46.1)."""
+    priority_by: PriorityBy = "reports"
+    """Who set its priority: by hand (a person, or an agent with the `plan` power; never
+    overwritten by reports), or its reports (46.1)."""
     tags: list[Tag] = Field(default_factory=list)
     """What it is, for finding it again (29.15): lowercase slugs, sorted and without repeats, so
     two tasks with the same tags read the same. A set in meaning; a list in storage, as `needs`
@@ -1892,6 +1974,10 @@ class SetProjectRequest(_Model):
     refused — `orch_set_auto_merge` is its only writer."""
     merger: str | None = None
     """The agent that merges them (28.7): kept as it is, and a change is refused."""
+    bugs: BugRules | None = None
+    """Where bugs go and when their reports make one high or urgent (46.1).
+
+    Given as a whole: what is left out goes back to its default."""
 
 
 class SetAutoMergeRequest(_Model):
@@ -2267,6 +2353,9 @@ class SetTaskRequest(_Model):
     """Why it is held (built now, merged later)."""
     size: Size | None = None
     """How big it is: S, M, L or XL (an agent sets it only with the `plan` power, 26.8)."""
+    priority: Priority | None = None
+    """How urgent it is (46.1); setting it marks it set by hand (`priority_by = "person"`, an
+    agent with the `plan` power included), and null hands it back to the reports."""
     tags: set[Tag] | None = None
     """What it is, for finding it again (29.15), as a set: what is given replaces what it had,
     and an empty set clears them (none given keeps them)."""
@@ -2417,3 +2506,199 @@ class AddNoteRequest(_Model):
     """What kind of note it is (not `system`: that is udl's own)."""
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
+
+
+# ---------------------------------------------------------------------------------------------
+# Bugs and their reports (46.1)
+# ---------------------------------------------------------------------------------------------
+
+type BugStart = Literal["open", "held"]
+"""How a new bug starts: open, or held for triage (46.1)."""
+
+type BugOrder = Literal["reports", "last_seen", "priority"]
+"""How `orch_bugs` orders its bugs (46.1)."""
+
+
+class ReportBugRequest(_Model):
+    """Reporting a bug (46.1): one report of a fault, attached to a bug or making one."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    title: Title
+    """What the bug is, in a line (the new bug's title)."""
+    summary: BugSummary = Field(default="", repr=False)
+    """What happened, in at most 200 characters."""
+    fields: JsonObject = Field(default_factory=dict, repr=False)
+    """The fields read from the report, at most 16 KiB of JSON."""
+    excerpt: str = Field(default="", repr=False)
+    """A short excerpt, at most 4 KiB."""
+    source: BugSource = BugSource.PERSON
+    """Where the report came from."""
+    reporter: str = Field(default="", repr=False)
+    """Who reported it (free text; personal data: never in an event, log, error, note or repr)."""
+    received_at: AwareDatetime | None = None
+    """When it was received (None: now)."""
+    external_id: str | None = None
+    """The source's own id for it (one report per project and source)."""
+    fingerprint: str = ""
+    """The fault's fingerprint, grouping reports of the same bug."""
+    task: Key | None = None
+    """The bug it is about, when it is known."""
+    start: BugStart = "open"
+    """Whether a new bug starts open or held for triage."""
+
+    @field_validator("external_id")
+    @classmethod
+    def _external_id_not_empty(cls, value: str | None) -> str | None:
+        if value == "":
+            raise ValueError("external_id cannot be empty")
+        return value
+
+    @field_validator("excerpt")
+    @classmethod
+    def _excerpt_size(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > BUG_EXCERPT_MAX:
+            raise ValueError(f"is over {BUG_EXCERPT_MAX // 1024} KiB")
+        return value
+
+    @field_validator("fields")
+    @classmethod
+    def _fields_size(cls, value: JsonObject) -> JsonObject:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > BUG_FIELDS_MAX:
+            raise ValueError(f"is over {BUG_FIELDS_MAX // 1024} KiB")
+        return value
+
+
+class ReportedBug(_Model):
+    """What reporting a bug answered (46.1)."""
+
+    task: Key
+    """The bug's key."""
+    new: bool
+    """Whether this report made a new bug."""
+    reports: NonNegativeInt
+    """How many reports the bug has now."""
+
+
+class Bug(Task):
+    """A bug, as `orch_bugs` answers with it (46.1): a task tagged `bug`, with its reports."""
+
+    reports: NonNegativeInt = 0
+    """How many reports it has."""
+    reports_in_window: NonNegativeInt = 0
+    """How many of them were received in the project's window."""
+    first_seen: AwareDatetime | None = None
+    """When its first report was received."""
+    last_seen: AwareDatetime | None = None
+    """When its latest report was received."""
+
+
+class ListBugsRequest(_Model):
+    """Asking for a project's bugs (46.1), narrowed and ordered."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    state: State | None = None
+    """Only the bugs in this state."""
+    priority: Priority | None = None
+    """Only the bugs of this priority (None reads as normal)."""
+    text: str | None = None
+    """Only the bugs whose title or spec holds this text."""
+    order: BugOrder = "reports"
+    """How to order them: most reports, last seen, or priority first."""
+
+
+class Bugs(_Model):
+    """A project's bugs, in the order asked for (46.1)."""
+
+    project: str
+    """The project they are of."""
+    bugs: list[Bug] = Field(default_factory=list[Bug])
+    """The bugs themselves."""
+
+
+class BugReportsRequest(_Model):
+    """Asking for one bug's reports (46.1)."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    task: Key
+    """The bug's key."""
+
+
+class BugReportInfo(_Model):
+    """One report of a bug, as `orch_bug_reports` answers with it (46.1)."""
+
+    id: UUID
+    """The report's id."""
+    source: BugSource
+    """Where it came from."""
+    external_id: str | None = None
+    """The source's own id for it."""
+    reporter: str = Field(default="", repr=False)
+    """Who reported it (personal data: never in an event or a log)."""
+    received_at: AwareDatetime
+    """When it was received."""
+    summary: BugSummary = Field(default="", repr=False)
+    """What happened, in at most 200 characters (personal data)."""
+    fields: JsonObject = Field(default_factory=dict, repr=False)
+    """The fields read from it (personal data)."""
+    excerpt: str = Field(default="", repr=False)
+    """A short excerpt (personal data)."""
+    fingerprint: str = ""
+    """The fault's fingerprint."""
+
+
+class BugReports(_Model):
+    """One bug's reports, oldest first (46.1)."""
+
+    project: str
+    """The project it is of."""
+    task: Key
+    """The bug's key."""
+    reports: list[BugReportInfo] = Field(default_factory=list[BugReportInfo])
+    """Its reports."""
+
+
+class MergeBugsRequest(_Model):
+    """Merging one bug into another (46.1): its reports move, and it is cancelled."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    source: Key
+    """The bug whose reports move."""
+    into: Key
+    """The bug they move into."""
+
+
+class MergedBugs(_Model):
+    """What merging two bugs answered (46.1)."""
+
+    project: str
+    """The project they are of."""
+    source: Key
+    """The bug that was cancelled."""
+    into: Key
+    """The bug that took its reports."""
+    reports: NonNegativeInt
+    """How many reports `into` has now."""
+
+
+class MoveReportRequest(_Model):
+    """Moving one report to another bug, or to a new one (46.1)."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+    report: UUID | None = None
+    """The report's id."""
+    external_id: str | None = None
+    """The report's source id, when its id is not given."""
+    source: BugSource | None = None
+    """The report's source, with `external_id`."""
+    into: Key | None = None
+    """The bug it moves to (None: a new bug)."""
+    title: Title | None = None
+    """The new bug's title (None: the old bug's title)."""

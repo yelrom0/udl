@@ -61,6 +61,8 @@ from udl.plugins.apps.base import (
 )
 from udl.plugins.apps.orch import actions as acted
 from udl.plugins.apps.orch import agents as agents_shape
+from udl.plugins.apps.orch import bug_reports as bug_ops
+from udl.plugins.apps.orch import bugs as bug_rules
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
 from udl.plugins.apps.orch import merge as merged
@@ -114,6 +116,8 @@ from udl.plugins.apps.orch.events import (
     ACTION_NEEDED,
     AGENT_CHANGED,
     AGENT_IDLE,
+    BUG_PRIORITY_CHANGED,
+    BUG_REPORTED,
     HOST_HEALTHY,
     HOST_UNHEALTHY,
     MODEL_SWITCHED,
@@ -163,6 +167,9 @@ from udl.plugins.apps.orch.models import (
     AskRequest,
     AssignTaskRequest,
     BlockRequest,
+    BugReports,
+    BugReportsRequest,
+    Bugs,
     CloseQuestionRequest,
     DeleteProjectRequest,
     DeleteRepoRequest,
@@ -192,12 +199,15 @@ from udl.plugins.apps.orch.models import (
     Link,
     Links,
     ListActionsRequest,
+    ListBugsRequest,
     ListFeaturesRequest,
     ListProjectsRequest,
     ListQuestionsRequest,
     ListTasksRequest,
     ManagerVerdict,
+    MergeBugsRequest,
     Merged,
+    MergedBugs,
     MergeList,
     MergeListRequest,
     MergePolicy,
@@ -206,6 +216,7 @@ from udl.plugins.apps.orch.models import (
     MergerState,
     Message,
     ModelOutageShape,
+    MoveReportRequest,
     MoveTaskRequest,
     MyTaskNote,
     MyTaskRequest,
@@ -240,6 +251,8 @@ from udl.plugins.apps.orch.models import (
     ReorderQueueRequest,
     ReplyRequest,
     Repo,
+    ReportBugRequest,
+    ReportedBug,
     Reviewed,
     ReviewRequest,
     SearchRequest,
@@ -498,6 +511,9 @@ _AGENTS: tuple[str, ...] = ("orch", "agents")
 
 _QUEUE: tuple[str, ...] = ("orch", "queue")
 """The CLI words the queue's operations live under: `udl orch queue [add|set|rm|show|mine]`."""
+
+_BUGS: tuple[str, ...] = ("orch", "bugs")
+"""The CLI words the bugs' operations live under: `udl orch bugs [report|reports|merge|move]`."""
 
 _CHATS: tuple[str, ...] = ("orch", "chats")
 """The CLI words a person's chats live under: `udl orch chats [start|send|show|stop|rm|allow]`."""
@@ -758,6 +774,11 @@ _PROJECT_OPERATIONS: Final = (
     "remove_link",
     "add_note",
     "import_plan",
+    "report_bug",
+    "bugs",
+    "bug_reports",
+    "merge_bugs",
+    "move_report",
 )
 """Operations with a project field: that project, else orch's only project, else workspace."""
 
@@ -913,6 +934,8 @@ class Orch(AppPlugin[OrchSettings]):
             stored.Message,
             stored.Review,
             stored.HostIssue,
+            stored.BugReport,
+            stored.BugFingerprint,
             stored.NameRewrite,
             stored.ModelOutage,
         )
@@ -938,6 +961,8 @@ class Orch(AppPlugin[OrchSettings]):
         return (
             LINK_CHANGED,
             PROJECT_CHANGED,
+            BUG_REPORTED,
+            BUG_PRIORITY_CHANGED,
             TASK_CHANGED,
             TASK_READY,
             TASK_BLOCKED,
@@ -1297,6 +1322,34 @@ class Orch(AppPlugin[OrchSettings]):
                 "split_task",
                 title="Split a task into several",
                 cli=CLISpec(path=(*_TASKS, "split"), arguments=("key",)),
+            ),
+            cls.operation(
+                "report_bug",
+                title="Report a bug",
+                cli=CLISpec(path=(*_BUGS, "report")),
+            ),
+            cls.operation(
+                "bugs",
+                title="List a project's bugs",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=_BUGS),
+            ),
+            cls.operation(
+                "bug_reports",
+                title="One bug's reports",
+                hints=OperationHints(read_only=True, permission="orch.write"),
+                cli=CLISpec(path=(*_BUGS, "reports"), arguments=("task",)),
+            ),
+            cls.operation(
+                "merge_bugs",
+                title="Merge one bug into another",
+                hints=OperationHints(destructive=True, idempotent=True),
+                cli=CLISpec(path=(*_BUGS, "merge"), arguments=("source", "into")),
+            ),
+            cls.operation(
+                "move_report",
+                title="Move a report to another bug",
+                cli=CLISpec(path=(*_BUGS, "move")),
             ),
             cls.operation(
                 "add_link",
@@ -2321,6 +2374,8 @@ class Orch(AppPlugin[OrchSettings]):
         projects = stored.ProjectRecords(self.records)
         found = await projects.project(request.name)
         given = request.model_dump(exclude={"name"}, exclude_none=True)
+        if request.bugs is not None:
+            given["bugs"] = request.bugs
         # (Auto merge and its merger have one writer, `orch_set_auto_merge`: otherwise a chat's
         # owner-level token could turn it on through here, 28.7.)
         for field, unset in (("auto_merge", False), ("merger", None)):
@@ -2578,6 +2633,15 @@ class Orch(AppPlugin[OrchSettings]):
         tasks = stored.TaskRecords(self.records)
         found = await tasks.task(project, request.key) if request.key is not None else None
         given = request.model_dump(exclude={"project", "key", "feature"}, exclude_none=True)
+        if "hold" in request.model_fields_set and request.hold is None:
+            given["hold"] = None
+        priority_given = "priority" in request.model_fields_set
+        if priority_given:
+            if request.priority is None:
+                given["priority"] = None
+                given["priority_by"] = "reports"
+            else:
+                given["priority_by"] = "person"
         if request.tags is not None:
             # (A set in meaning, a list in storage, and the same list for the same tags: sorted,
             # without repeats, so two tasks tagged alike read alike.)
@@ -2609,20 +2673,38 @@ class Orch(AppPlugin[OrchSettings]):
                 # (A task nobody is on is not anyone's: what holds it is where it is — a manager
                 # plans in its reports' features, 27.8.)
                 await self._plans_in(project, found.feature)
+            if (
+                found.hold == bug_rules.TRIAGE_HOLD
+                and "hold" in given
+                and given["hold"] != bug_rules.TRIAGE_HOLD
+            ):
+                who = _caller()
+                if who is not None and (who.is_agent or who.is_chat):
+                    raise NotAllowed(
+                        f"only a person clears {found.key!r}'s triage hold",
+                        hint="A held bug waits for a person to decide it is not one.",
+                    )
             found = found.model_copy(update=given)
-        if request.size is not None:
-            await self._may_size(found, sized=request.size)
+        if request.size is not None or priority_given:
+            await self._may_plan(
+                found,
+                sized=request.size,
+                prioritize=priority_given,
+            )
         return as_shape(Task, await tasks.save_task(found))
 
-    async def _may_size(self, task: stored.Task, *, sized: Size) -> None:
-        """Whether the caller may set a task's size (26.8): udl and a person may; an agent only
-        with the `plan` power, never on a task it is the assignee of, and only within its own
-        subtree — `plan` sizes its reports' work, as it assigns it (27.8).
+    async def _may_plan(
+        self, task: stored.Task, *, sized: Size | None = None, prioritize: bool = False
+    ) -> None:
+        """Whether the caller may set a task's size or priority (26.8, 46.1): udl and a person
+        may; an agent only with the `plan` power, never on a task it is the assignee of, and only
+        within its own subtree — `plan` sizes and prioritizes its reports' work, as it assigns it
+        (27.8).
 
         The edit that carries a size is held to the task already (`_in_subtree()` for a task
         someone is on, `_plans_in()` for one nobody is on); this repeats both here, so the power
         is the operation's own rule and not its caller's, and the second walk of the tree is what
-        that costs on a sized edit — a rare edit, and the backstop is `_may_size()`."""
+        that costs on a sized edit — a rare edit, and the backstop is `_may_plan()`."""
         from udl.core.service import principal  # (the caller's, as each interface set it)
 
         caller = principal()
@@ -2630,14 +2712,25 @@ class Orch(AppPlugin[OrchSettings]):
             return
         agent = await stored.AgentRecords(self.records).agent(caller.name)
         if agent is None or agent.role is not AgentRole.MANAGER or not agent.manages.plan:
+            if sized is not None:
+                raise NotAllowed(
+                    f"{caller.name!r} does not size {task.key!r}: it takes the `plan` power",
+                    hint="A manager's `plan` power is what sizes work; a person may size anything.",
+                )
             raise NotAllowed(
-                f"{caller.name!r} does not size {task.key!r}: it takes the `plan` power",
-                hint="A manager's `plan` power is what sizes work; a person may size anything.",
+                f"{caller.name!r} does not set the priority of {task.key!r}: "
+                "it takes the `plan` power",
+                hint="A manager's `plan` power plans work; a person may prioritize anything.",
             )
         if task.assignee == caller.name:
+            if sized is not None:
+                raise NotAllowed(
+                    f"{task.key!r} is {caller.name!r}'s own task, so it does not size it",
+                    hint="Who does the work does not say how big it is: its manager, or a person.",
+                )
             raise NotAllowed(
-                f"{task.key!r} is {caller.name!r}'s own task, so it does not size it",
-                hint="Who does the work does not say how big it is: its manager, or a person.",
+                f"{task.key!r} is {caller.name!r}'s own task, so it does not prioritize it",
+                hint="Who does the work does not say how urgent it is: its manager, or a person.",
             )
         if task.assignee:
             await self._in_subtree(task.assignee)
@@ -2715,6 +2808,61 @@ class Orch(AppPlugin[OrchSettings]):
         )
         saved = await tasks.save_all(pieces, also=[note])
         return Tasks(project=project, tasks=[as_shape(Task, one) for one in saved])
+
+    # -- bugs and their reports (46.1) ---------------------------------------------------------
+
+    async def report_bug(self, request: ReportBugRequest) -> ReportedBug:
+        """Report a bug (46.1): attach one report to an open bug, or make one (with a link and a
+        note when the bug it was last seen on is finished), raising its priority by the reports
+        in the project's window. The report's own text and reporter stay in the report record."""
+        project = await self._project(request.project)
+        return await bug_ops.report(
+            self.records, project=project, request=request, clock=self.clock
+        )
+
+    async def bugs(self, request: ListBugsRequest) -> Bugs:
+        """A project's bugs (46.1), each with its report counts and when it was first and last
+        seen, narrowed and ordered."""
+        project = await self._project(request.project)
+        return await bug_ops.bugs(self.records, project=project, request=request, clock=self.clock)
+
+    async def bug_reports(self, request: BugReportsRequest) -> BugReports:
+        """One bug's reports (46.1), oldest first."""
+        project = await self._project(request.project)
+        return await bug_ops.reports(self.records, project=project, request=request)
+
+    async def merge_bugs(self, request: MergeBugsRequest) -> MergedBugs:
+        """Merge one bug into another (46.1): its reports and fingerprints move, and it is
+        cancelled with a link to the bug it went into."""
+        self._require_person("merge bugs")
+        project = await self._project(request.project)
+        return await bug_ops.merge(
+            self.records,
+            project=project,
+            request=request,
+            by=_by(_caller()),
+            clock=self.clock,
+        )
+
+    async def move_report(self, request: MoveReportRequest) -> ReportedBug:
+        """Move one report to another bug, or to a new one (46.1)."""
+        self._require_person("move a report")
+        project = await self._project(request.project)
+        return await bug_ops.move_report(
+            self.records,
+            project=project,
+            request=request,
+            by=_by(_caller()),
+            clock=self.clock,
+        )
+
+    def _require_person(self, what: str) -> None:
+        who = _caller()
+        if who is not None and (who.is_agent or who.is_chat):
+            raise NotAllowed(
+                f"only a person may {what}",
+                hint="An agent reports and reads bugs; merging and moving reports are a person's.",
+            )
 
     async def add_link(self, request: AddLinkRequest) -> Link:
         """Link something to a feature or a task (one URL is one link: adding it
@@ -4568,6 +4716,11 @@ class Orch(AppPlugin[OrchSettings]):
                 await self._may_control_agent(found_agent)
         await self._in_subtree(agent)
         held = await tasks.task(project, request.key)
+        if held is not None and held.hold == bug_rules.TRIAGE_HOLD:
+            raise NotAllowed(
+                f"{held.key!r} is waiting for triage",
+                hint="A person clears its hold before it is assigned.",
+            )
         if held is not None and held.assignee:
             # (A task another manager's report or a person holds is not the caller's to move:
             # moving it would stop that report's session, 27.8.)

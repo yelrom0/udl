@@ -35,8 +35,8 @@ from sqlalchemy.engine import make_url
 from udl.config import DBConnectionConfig
 from udl.db.records import RECORD_KINDS, Record, RecordQuery, record_kinds
 from udl.errors import DatabaseError, DuplicateKey
-from udl.plugins.apps.orch.models import AgentRole
-from udl.plugins.apps.orch.records import Agent, NameRewrite
+from udl.plugins.apps.orch.models import AgentRole, Priority
+from udl.plugins.apps.orch.records import Agent, NameRewrite, Task
 from udl.plugins.databases.postgres import PostgresPlugin
 from udl.plugins.databases.sqlalchemy import SQLAlchemyDatabase, record_table
 from udl.plugins.databases.sqlite import SQLitePlugin
@@ -280,6 +280,30 @@ async def test_an_old_agent_table_gets_owner_and_its_agents_are_found(
         owned = agent.model_copy(update={"owner": "bob"})
         await db.upsert_record(owned)
         assert await db.list_records(Agent, RecordQuery(where={"owner": "bob"})) == [owned]
+
+
+# ---------------------------------------------------------------------------------------------
+# 46.1: a task table made before priorities gets `priority`
+# ---------------------------------------------------------------------------------------------
+
+
+async def test_an_old_task_table_gets_priority_and_its_tasks_are_found(
+    database: Database,
+) -> None:
+    task = Task.example().model_copy(update={"priority": None})
+    async with database.open() as db:
+        await db.upsert_record(task)
+        await make_old(db, Task, "priority", [task], forget=True)
+
+    async with database.open() as db:
+        assert await db.get_record(Task, task.id) == task
+        by_none = await db.list_records(Task, RecordQuery(where={"priority": None}))
+        assert [found.id for found in by_none] == [task.id]
+        urgent = task.model_copy(update={"priority": Priority.URGENT})
+        await db.upsert_record(urgent)
+        assert await db.list_records(Task, RecordQuery(where={"priority": Priority.URGENT})) == [
+            urgent
+        ]
 
 
 # ---------------------------------------------------------------------------------------------
