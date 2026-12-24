@@ -7470,7 +7470,7 @@ export interface components {
              * @default 50
              */
             limit: number;
-            /** @description Only this project's jobs (None: every project the caller may read). */
+            /** @description The project whose jobs are listed; name one when the caller may read several. */
             project?: components["schemas"]["Name"] | null;
             /**
              * Task
