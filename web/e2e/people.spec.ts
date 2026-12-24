@@ -298,6 +298,40 @@ test("a passkey account protects its only way in, adds another passkey and remov
 	await expect(passkeys.getByRole("button", { name: "Remove passkey" })).toHaveCount(1);
 });
 
+test("removing the passkey this browser signed in with signs out and the other passkey signs in", async ({
+	page,
+}) => {
+	const { url } = hub();
+	const handle = unique("henry");
+	const { token } = await makeInvite(`${handle}@example.com`);
+
+	await page.goto(`${url}/ui/invite#${token}`);
+	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
+	await addVirtualAuthenticator(page);
+	await page.getByLabel("Handle").fill(handle);
+	await page.getByLabel("Name").fill("Henry");
+	await page.getByRole("button", { name: "Use a passkey (recommended)" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+
+	const passkeys = section(page, "Passkeys");
+	await addVirtualAuthenticator(page, "usb");
+	await passkeys.getByLabel("Passkey name").fill("Phone");
+	await passkeys.getByRole("button", { name: "Add a passkey" }).click();
+	await expect(page.getByText("Passkey added.")).toBeVisible();
+	await expect(passkeys.getByRole("button", { name: "Remove passkey" })).toHaveCount(2);
+
+	await passkeys.getByRole("button", { name: "Remove passkey" }).last().click();
+	await page
+		.getByRole("dialog")
+		.getByRole("button", { name: "Remove passkey" })
+		.click();
+	await expect(page.getByText("Sign in to this hub.")).toBeVisible();
+
+	await page.getByLabel("Handle or email").fill(handle);
+	await page.getByRole("button", { name: "Use a passkey" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+});
+
 test("changes the password, ends other sessions, and ends all others after asking", async ({
 	page,
 	playwright,
