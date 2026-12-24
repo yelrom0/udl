@@ -379,6 +379,24 @@ class Reaper:
             except Exception:
                 log.warning("ending orphaned unit of job %s", job.id, exc_info=True)
 
+    async def found(self) -> list[FoundTestRecord]:
+        """The tests udl started that are still running, saved with udl's own ids."""
+        if self._service is None:
+            return []
+        return await find_found(self._service, self._records, self._clock.now())
+
+    async def _reap_found(self) -> None:
+        """End tests udl started that have been running past the quiet limit."""
+        from udl.plugins.apps.orch import records as stored
+
+        now = self._clock.now()
+        quiet = timedelta(minutes=self._settings.test_quiet_minutes)
+        for one in await self.found():
+            if now - one.first_seen < quiet:
+                continue
+            if await end_found(one):
+                await stored.FoundTestRecords(self._records).delete(one.id)
+
     async def report_unstarted(self) -> list[Unstarted]:
         """Report tests udl did not start, without ending any."""
         found = await unstarted(self._service, self._records, self._clock.now())
@@ -408,6 +426,10 @@ class Reaper:
         running = await job_records.running()
         alive = {job.id for job in running}
         self._samples = {key: value for key, value in self._samples.items() if key in alive}
+        try:
+            await self._reap_found()
+        except Exception:
+            log.warning("reaping found tests", exc_info=True)
         for job in running:
             try:
                 unit = unit_for(job)
