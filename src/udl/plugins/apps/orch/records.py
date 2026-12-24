@@ -926,6 +926,8 @@ class GateJob(Record):
     """How long it may run before the reaper ends it (63.7)."""
     waited: bool = True
     """Whether the call that waited for it is still there (63.7)."""
+    waited_at: AwareDatetime | None = None
+    """When its waiter last said it was still waiting (63.7)."""
 
     @classmethod
     def example(cls) -> Self:

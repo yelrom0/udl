@@ -269,6 +269,7 @@ class GateJobs:
         """Wait until `job_id` has ended, or `within` passes after it started; answer its
         newest record."""
         deadline: datetime | None = None
+        last_touch: datetime | None = None
         self._waiters[job_id] = self._waiters.get(job_id, 0) + 1
         try:
             while True:
@@ -277,6 +278,10 @@ class GateJobs:
                     return None
                 if found.state not in (GateState.WAITING, GateState.RUNNING):
                     return found
+                now = self._clock.now()
+                if last_touch is None or now - last_touch >= timedelta(seconds=20):
+                    await self._mark_waited(found, now)
+                    last_touch = now
                 if found.state is GateState.RUNNING:
                     if deadline is None:
                         deadline = (found.started_at or self._clock.now()) + within
@@ -293,6 +298,20 @@ class GateJobs:
                 self._events_by_job.pop(job_id, None)
             else:
                 self._waiters[job_id] = remaining
+
+    async def _mark_waited(self, job: GateJob, at: datetime) -> None:
+        """Write `waited_at` on a job another process may have changed, retrying the swap."""
+        current = job
+        for _ in range(5):
+            if current.state not in (GateState.WAITING, GateState.RUNNING):
+                return
+            candidate = current.model_copy(update={"waited_at": at})
+            if await self._records.swap(current, candidate):
+                return
+            fresh = await self._jobs.job(current.id)
+            if fresh is None:
+                return
+            current = fresh
 
     def _finished(self, job_id: UUID) -> None:
         event = self._events_by_job.get(job_id)

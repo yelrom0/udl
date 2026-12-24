@@ -82,6 +82,9 @@ class JobLike(Protocol):
     @property
     def waited(self) -> bool: ...
 
+    @property
+    def waited_at(self) -> datetime | None: ...
+
 
 @dataclass(frozen=True)
 class Measures:
@@ -97,8 +100,6 @@ class Measures:
     """When `cpu_ns` was read (None: `now`)."""
     quiet_minutes: int = 10
     """How long under 1 % of one core counts as quiet."""
-    waited: bool = True
-    """Whether the call that waited for the job is still there."""
     task_state: str | None = None
     """The task's state, when known."""
     task_assignee: str | None = None
@@ -124,7 +125,7 @@ def due(job: JobLike, measures: Measures, now: datetime) -> Reason | None:
         return "task"
     if measures.task_assignee is not None and measures.task_assignee != job.agent:
         return "task"
-    if job.waited and measures.waited is False and now - job.started_at >= timedelta(minutes=1):
+    if job.waited and job.waited_at is not None and now - job.waited_at > timedelta(minutes=1):
         return "left"
     minutes = (
         job.minutes
@@ -311,7 +312,6 @@ class Reaper:
                     cpu_ns=cpu_ns,
                     window_seconds=window_seconds,
                     quiet_minutes=self._settings.test_quiet_minutes,
-                    waited=self._gates.has_waiter(job.id),
                     task_state=None if task is None else str(task.state),
                     task_assignee=None if task is None else task.assignee,
                     gate_minutes=self._settings.gate_minutes,

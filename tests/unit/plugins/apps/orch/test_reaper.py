@@ -38,8 +38,14 @@ def job(**changes: object) -> GateJob:
         ({}, {"task_state": "cancelled"}, 60, "task"),
         ({}, {"task_state": "blocked"}, 60, "task"),
         ({}, {"task_assignee": "other"}, 60, "task"),
-        ({}, {"waited": False}, 60, "left"),
-        ({"waited": False}, {"waited": False}, 60, None),
+        ({"waited_at": datetime(2026, 12, 24, 11, 59, 59, tzinfo=UTC)}, {}, 60, "left"),
+        (
+            {"waited": False, "waited_at": datetime(2026, 12, 24, 11, 59, 59, tzinfo=UTC)},
+            {},
+            60,
+            None,
+        ),
+        ({"waited_at": datetime(2026, 12, 24, 12, 0, 30, tzinfo=UTC)}, {}, 60, None),
         ({}, {}, 601, "time"),
         ({}, {"cpu_seconds": 0.1}, 600, "quiet"),
         ({}, {"cpu_seconds": 60.0}, 600, None),
@@ -83,13 +89,13 @@ async def test_end_run_refuses_bad_units_without_a_command(unit: str) -> None:
     found = job(unit=unit)
     if unit.startswith("udl-test-udl-63.7-") and not unit.endswith(found.id.hex[:8]):
         with pytest.raises(NotAllowed):
-            await reaper.end_run(shell, found)  # type: ignore[arg-type]
+            await reaper.end_run(shell, found)  # pyright: ignore[reportArgumentType]
     elif unit.startswith("udl-test-udl-63.7-") and unit.endswith(found.id.hex[:8]):
-        assert await reaper.end_run(shell, found)  # type: ignore[arg-type]
+        assert await reaper.end_run(shell, found)  # pyright: ignore[reportArgumentType]
         return
     else:
         with pytest.raises(NotAllowed):
-            await reaper.end_run(shell, found)  # type: ignore[arg-type]
+            await reaper.end_run(shell, found)  # pyright: ignore[reportArgumentType]
     assert shell.commands == []
 
 
@@ -98,7 +104,7 @@ async def test_end_run_refuses_a_changed_invocation() -> None:
     found = job(unit=f"udl-test-udl-63.7-{uuid4().hex[:8]}")
     # (The unit must still end with the job's own id; make one that does.)
     found = found.model_copy(update={"unit": f"udl-test-udl-63.7-{found.id.hex[:8]}"})
-    assert not await reaper.end_run(shell, found)  # type: ignore[arg-type]
+    assert not await reaper.end_run(shell, found)  # pyright: ignore[reportArgumentType]
     assert all("stop" not in command for command in shell.commands)
 
 
@@ -120,5 +126,5 @@ def test_only_end_run_stops_a_unit() -> None:
 async def test_end_run_without_an_invocation_runs_nothing() -> None:
     shell = _Shell()
     found = job(invocation="")
-    assert not await reaper.end_run(shell, found)  # type: ignore[arg-type]
+    assert not await reaper.end_run(shell, found)  # pyright: ignore[reportArgumentType]
     assert shell.commands == []
