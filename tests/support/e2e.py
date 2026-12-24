@@ -97,6 +97,25 @@ GITHUB_REPO: Final = "acme/widgets"
 # A control call's answer.
 JSON = "application/json"
 
+
+class Stopping:
+    """A stop request a signal handler can set: a plain flag, with no lock for the handler to
+    wait on."""
+
+    def __init__(self) -> None:
+        self._set = False
+
+    def set(self) -> None:
+        self._set = True
+
+    def is_set(self) -> bool:
+        return self._set
+
+    def wait(self, timeout: float) -> bool:
+        time.sleep(timeout)
+        return self._set
+
+
 # A control call's body: an object (a mail, a Slack message) or a list of strings (the AI's).
 _MAIL: Final = TypeAdapter(dict[str, object])
 
@@ -402,6 +421,24 @@ class Control:
             for one in found
         ]
 
+    def unconfirm_sessions(self) -> None:
+        """Clear every session's `confirmed_at`, as the clock would after ten minutes (32.27)."""
+        if self.hub_root is None:
+            raise ValueError("this control has no hub")
+        connection = sqlite3.connect(self.hub_root / "hub.db")
+        try:
+            rows = connection.execute("select id, data from record_person_session").fetchall()
+            for row_id, data in rows:
+                record = json.loads(data)
+                record["confirmed_at"] = None
+                connection.execute(
+                    "update record_person_session set data = ? where id = ?",
+                    (json.dumps(record), row_id),
+                )
+            connection.commit()
+        finally:
+            connection.close()
+
     def restart_udl(self) -> None:
         """Start udl again (a test's stand-in for a person restarting the service)."""
         if self.restart is None:
@@ -482,6 +519,8 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
                     return
                 elif path == "/restart":
                     control.restart_udl()
+                elif path == "/unconfirm":
+                    control.unconfirm_sessions()
                 elif path == "/github":
                     pushed = Push.model_validate(body)
                     control.push(pushed.sha, repo=pushed.repo, number=pushed.number)
@@ -594,6 +633,25 @@ def repo(root: Path) -> Generator[tuple[Path, Path]]:
     yield checkout, bare
 
 
+def _run_within(what: str, action: Callable[[], object], within: float) -> bool:
+    """Run `action` in a daemon thread and wait at most `within` seconds for it. True when it
+    ended; otherwise says so and goes on, so a stuck server cannot keep the harness from
+    ending."""
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            action()
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    if done.wait(within):
+        return True
+    print(f"e2e: {what} did not end in {within:g}s", file=sys.stderr, flush=True)  # noqa: T201
+    return False
+
+
 @contextmanager
 def serving(control: Control, port: int = 0) -> Generator[int]:
     """The control API, answering on `port` (a free one when it is 0) while the block runs."""
@@ -603,8 +661,8 @@ def serving(control: Control, port: int = 0) -> Generator[int]:
     try:
         yield int(server.server_address[1])
     finally:
-        server.shutdown()
-        server.server_close()
+        _run_within("the control server", server.shutdown, JOIN_TIMEOUT)
+        _run_within("the control server's socket", server.server_close, JOIN_TIMEOUT)
         thread.join(timeout=JOIN_TIMEOUT)
 
 
@@ -716,7 +774,7 @@ def wait_until(
     process: subprocess.Popen[bytes],
     *,
     timeout: float = READY_TIMEOUT,
-    stopping: threading.Event | None = None,
+    stopping: threading.Event | Stopping | None = None,
 ) -> None:
     """Wait until udl answers `url`, or fail saying it did not in time. When `stopping` is set
     while waiting (the harness was told to stop), stop waiting at once."""
@@ -730,12 +788,12 @@ def wait_until(
     raise TimeoutError(f"udl serve did not answer {url} in {timeout:g}s")
 
 
-def wait_for_stop(stopping: threading.Event, timeout: float) -> bool:
+def wait_for_stop(stopping: threading.Event | Stopping, timeout: float) -> bool:
     """Wait until `stopping` is set or `timeout` seconds pass; True when it was set.
 
-    The wait is done in short pieces: a signal handler can set the event between `Event.wait`'s
-    check and its condition wait, and that notification is lost. A bounded wait re-checks the
-    flag soon after, so a SIGTERM is never slept through."""
+    The wait is done in short pieces: a signal handler can set the flag between a check and a
+    wait, and a notification is lost. A bounded wait re-checks the flag soon after, so a
+    SIGTERM is never slept through."""
     deadline = time.monotonic() + timeout
     while not stopping.is_set():
         remaining = deadline - time.monotonic()
@@ -803,9 +861,10 @@ def main(
     if (wrong := half_built()) is not None:
         print(f"e2e: {wrong}", file=sys.stderr, flush=True)  # noqa: T201
         return 1
-    stopping = threading.Event()
+    stopping = Stopping()
 
     def by_signal(signum: int, frame: FrameType | None) -> None:
+        # (A plain flag: an Event's lock could be held by this thread when the signal arrives.)
         stopping.set()
 
     # (Installed before `serving()` starts its thread, so a SIGTERM that arrives while the
@@ -976,9 +1035,20 @@ def main(
                             flush=True,
                         )
                 finally:
-                    with restarting:
-                        done.set()
-                        for one in running:
+                    done.set()
+                    if restarting.acquire(timeout=STOP_TIMEOUT + KILL_TIMEOUT + JOIN_TIMEOUT):
+                        try:
+                            for one in running:
+                                stop(one, within=HARNESS_STOP_TIMEOUT)
+                        finally:
+                            restarting.release()
+                    else:
+                        print(  # noqa: T201
+                            "e2e: a restart held the lock too long; stopping what is running",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        for one in list(running):
                             stop(one, within=HARNESS_STOP_TIMEOUT)
     return 0
 

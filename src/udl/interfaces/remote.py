@@ -607,6 +607,11 @@ class RemoteService:
                     error.message,
                     hint=(f"Run `udl login {self.url} --name {self.name}` to store a valid token."),
                 )
+            if isinstance(error, NotAllowed) and error.hint and "Open /ui/" in error.hint:
+                raise NotAllowed(
+                    error.message,
+                    hint=error.hint.replace("Open /ui/", f"Open {self.url}/ui/", 1),
+                )
             raise error
         try:
             return _validate_response(op.response, response.text)

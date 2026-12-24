@@ -13,6 +13,7 @@ script works out the tags and registry state against a temporary git repository 
 # System Imports
 import json
 import os
+import re
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
@@ -634,3 +635,58 @@ def test_a_rerun_after_a_partial_tag_push_makes_the_version_name(
             f"{IMAGE}:{commit}",
         ]
     ]
+
+
+IMAGE_CHECK = ROOT / "scripts" / "image-check.sh"
+
+
+def _has_functions() -> str:
+    text = IMAGE_CHECK.read_text()
+    start = text.index("fail() {")
+    end = text.index("\n}\n", text.index("has() {")) + 3
+    return text[start:end]
+
+
+@pytest.mark.parametrize("needle", ["-m", "-e", "--"])
+def test_has_finds_a_needle_that_begins_with_a_dash(needle: str) -> None:
+    found = subprocess.run(
+        ["bash", "-c", _has_functions() + 'has "$1" "$2"', "x", needle, f"before {needle} after"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert found.returncode == 0, found.stderr
+    missing = subprocess.run(
+        ["bash", "-c", _has_functions() + 'has "$1" "$2"', "x", needle, "nothing here"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert missing.returncode == 1, missing.stderr
+
+
+def test_has_fails_loudly_when_grep_fails(tmp_path: Path) -> None:
+    fake = tmp_path / "grep"
+    fake.write_text("#!/bin/sh\nexit 2\n")
+    fake.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{tmp_path}:{env['PATH']}"
+    result = subprocess.run(
+        ["bash", "-c", _has_functions() + 'has "$1" "$2"', "x", "secret", "logs"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "image-check: grep failed" in result.stderr
+
+
+def test_no_script_grep_takes_a_variable_pattern_without_a_separator() -> None:
+    pattern = re.compile(r"""\bgrep\s+(?:-[A-Za-z]+\s+)*"\$""")
+    offenders: list[str] = []
+    for script in sorted((ROOT / "scripts").glob("*.sh")):
+        for number, line in enumerate(script.read_text().splitlines(), 1):
+            if pattern.search(line) and " -- " not in line:
+                offenders.append(f"{script.name}:{number}: {line}")
+    assert offenders == [], "\n".join(offenders)

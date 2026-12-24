@@ -20,6 +20,7 @@ from sqlalchemy.exc import ArgumentError
 # Local Imports
 from udl.config import DBConnectionConfig
 from udl.db.records import Record, RecordScope
+from udl.errors import DoesNotExist
 
 WORKSPACE_NAME_PATTERN = r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$"
 """A workspace's name: 1 to 40 lowercase letters, digits and inner hyphens (it lands in database
@@ -75,3 +76,11 @@ class Workspace(Record):
     @classmethod
     def example(cls) -> Self:
         return cls(name="acme", title="Acme", created_by="admin")
+
+
+def workspace_not_found(name: str) -> DoesNotExist:
+    """The one answer for a workspace that does not exist (or that a person is not in)."""
+    return DoesNotExist(
+        f"No workspace called {name!r}",
+        hint="List the workspaces with `udl workspaces` (or GET /hub/workspaces).",
+    )
