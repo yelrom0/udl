@@ -2079,6 +2079,7 @@ describe("the account page", () => {
 			seen: false,
 		};
 		let current = [notice];
+		let noticeReads = 0;
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -2090,13 +2091,14 @@ describe("the account page", () => {
 				return answer(200, { grants: [] });
 			}
 			if (call.path === "/hub/notices" && call.method === "GET") {
+				noticeReads += 1;
 				return answer(200, {
 					notices: current,
 					unseen: current.filter((one) => !one.seen).length,
 				});
 			}
 			if (call.path === "/hub/notices/seen" && call.method === "POST") {
-				current = current.map((one) => ({ ...one, seen: true }));
+				current = current.map((one) => ({ ...one, seen: true, workspace: "from the server" }));
 				return answer(200, { marked: 1, unseen: 0 });
 			}
 			return answer(200, EMPTY);
@@ -2118,10 +2120,13 @@ describe("the account page", () => {
 		const mark = screen.getByRole("button", { name: "Mark as seen" });
 		mark.focus();
 		expect(document.activeElement).toBe(mark);
+		const readsBefore = noticeReads;
 		fireEvent.keyDown(mark, { key: "Enter" });
 		mark.click();
 		expect(await screen.findByText("1 change marked as seen.")).toBeTruthy();
 		expect(calls.find((call) => call.path === "/hub/notices/seen")?.method).toBe("POST");
+		expect(await screen.findByText("You were added to a workspace: from the server")).toBeTruthy();
+		expect(noticeReads).toBe(readsBefore + 1);
 		expect(usePeople.getState().unseenNotices).toBe(0);
 		expect(screen.queryByRole("button", { name: "Mark as seen" })).toBeNull();
 	});

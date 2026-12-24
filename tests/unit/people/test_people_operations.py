@@ -24,6 +24,7 @@ from pydantic import BaseModel
 
 # Local Imports
 from support.clock import FakeClock
+from support.databases import BatchRecordingSQLite
 from support.engine import settings
 from support.orch import orch_registry
 from support.people import BROWSER_ONLY_OPERATIONS
@@ -111,13 +112,12 @@ from udl.people.records import (
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
 from udl.plugins.apps.orch.records import Project, ProjectMember
-from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 
 
 def plugins() -> PluginRegistry:
     found = orch_registry()
-    found.register(DATABASES, SQLitePlugin)
+    found.register(DATABASES, BatchRecordingSQLite)
     return found
 
 
@@ -179,6 +179,12 @@ class Hub:
     def db(self) -> DBManager:
         assert self.services is not None
         return self.services.hub
+
+    @property
+    def plugin(self) -> BatchRecordingSQLite:
+        found = self.db.database(self.db.primary)
+        assert isinstance(found, BatchRecordingSQLite)
+        return found
 
     async def close(self) -> None:
         if self.services is not None:
@@ -1856,9 +1862,9 @@ async def test_listing_notices_keeps_old_ones_for_the_hubs_cleanup(hub: Hub) -> 
         what=AccessNoticeKind.MEMBER_ADDED,
         workspace="a",
         by=OWNER,
+        at=hub.clock.now(),
     )
     assert notice is not None
-    await hub.db.upsert_record(notice.model_copy(update={"at": hub.clock.now()}))
     await hub.clock.advance(timedelta(days=366))
     later = hub.clock.now()
     assert await list_access_notices(hub.db, bob.id, now=later) == []
@@ -1868,19 +1874,9 @@ async def test_listing_notices_keeps_old_ones_for_the_hubs_cleanup(hub: Hub) -> 
     assert await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id})) == []
 
 
-async def test_a_notice_is_in_the_same_write_as_the_change(
-    hub: Hub, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_notice_is_in_the_same_write_as_the_change(hub: Hub) -> None:
     await add_user(hub, "bob")
-    plugin = hub.db.database(hub.db.primary)
-    batches: list[list[Record]] = []
-    original = plugin.upsert_records
-
-    async def spy(records: list[Record]) -> list[Record]:
-        batches.append(list(records))
-        return await original(records)
-
-    monkeypatch.setattr(plugin, "upsert_records", spy)
+    hub.plugin.batches.clear()
     await call(
         hub,
         "set_membership",
@@ -1895,25 +1891,19 @@ async def test_a_notice_is_in_the_same_write_as_the_change(
     )
     await call(hub, "reset_sign_in", ResetSignInRequest(user="bob"), OWNER)
 
-    assert len(batches) == 3
-    for batch, kind in zip(batches, [Membership, Membership, SignInReset], strict=True):
+    assert len(hub.plugin.batches) == 3
+    for batch, kind in zip(hub.plugin.batches, [Membership, Membership, SignInReset], strict=True):
         assert any(isinstance(record, kind) for record in batch)
         assert sum(isinstance(record, AccessNotice) for record in batch) == 1
 
 
-async def test_a_failed_batch_write_leaves_neither_the_change_nor_a_notice(
-    hub: Hub, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_failed_batch_write_leaves_neither_the_change_nor_a_notice(hub: Hub) -> None:
     await add_user(hub, "bob")
-    plugin = hub.db.database(hub.db.primary)
-    original = plugin.upsert_records
-
-    async def failing(records: list[Record]) -> list[Record]:
-        if any(isinstance(record, AccessNotice) for record in records):
-            raise RuntimeError("disk full")
-        return await original(records)
-
-    monkeypatch.setattr(plugin, "upsert_records", failing)
+    hub.plugin.batch_error = lambda records: (
+        RuntimeError("disk full")
+        if any(isinstance(record, AccessNotice) for record in records)
+        else None
+    )
     with pytest.raises(DatabaseError, match="disk full"):
         await call(
             hub,
@@ -1982,6 +1972,53 @@ async def test_setting_hub_admin_keeps_another_field_changed_in_between(
     assert stored[0].email == "new@example.com"
     notices = await original_list(AccessNotice, RecordQuery(where={"user_id": bob.id}))
     assert [notice.what for notice in notices] == [AccessNoticeKind.HUB_ADMIN_GIVEN]
+
+
+async def test_two_hub_admins_at_once_leave_one_notice(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bob = await add_user(hub, "bob")
+    plugin = hub.db.database(hub.db.primary)
+    original = plugin.swap_record
+    arrived = 0
+    both = asyncio.Event()
+
+    async def swap(old: Record, new: Record) -> bool:
+        nonlocal arrived
+        arrived += 1
+        if arrived >= 2:
+            both.set()
+        await asyncio.wait_for(both.wait(), timeout=2)
+        return await original(old, new)
+
+    monkeypatch.setattr(plugin, "swap_record", swap)
+    results = await asyncio.gather(
+        call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER),
+        call(hub, "set_hub_admin", SetHubAdminRequest(user="bob", hub_admin=True), OWNER),
+    )
+    assert all(result.hub_admin is True for result in results)
+    notices = await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert [notice.what for notice in notices] == [AccessNoticeKind.HUB_ADMIN_GIVEN]
+
+
+async def test_removing_a_member_reads_the_user_before_removal(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bob = await add_user(hub, "bob", Role.MEMBER)
+    plugin = hub.db.database(hub.db.primary)
+    original = plugin.delete_record
+
+    async def delete_and_remove_user(kind: type[Record], record_id: UUID) -> bool:
+        removed = await original(kind, record_id)
+        if removed and kind is Membership:
+            await original(User, bob.id)
+        return removed
+
+    monkeypatch.setattr(plugin, "delete_record", delete_and_remove_user)
+    result = await call(hub, "remove_member", RemoveMemberRequest(workspace="a", user="bob"), OWNER)
+    assert result.removed is True
+    notices = await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert [notice.what for notice in notices] == [AccessNoticeKind.MEMBER_REMOVED]
 
 
 async def test_a_hub_admin_notice_that_cannot_be_written_is_logged_and_keeps_the_change(

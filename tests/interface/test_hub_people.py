@@ -806,6 +806,17 @@ def test_the_cli_lists_and_clears_sign_in_locks_through_a_running_hub(tmp_path: 
         assert json.loads(after.output)["accounts"] == []
 
 
+def test_the_cli_notices_commands_need_a_person_on_a_hub(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    asyncio.run(Hub(tmp_path).seed())
+    for args in (["notices"], ["notices", "seen"]):
+        result = runner.invoke(cli_app, ["--config", str(config), *args])
+        assert result.exit_code == 2, result.output
+        assert "--hub" in result.output, result.output
+        assert "sign-in" in result.output, result.output
+
+
 def test_the_cli_says_me_is_not_a_hub_on_standalone(tmp_path: Path) -> None:
     config = tmp_path / "standalone.toml"
     config.write_text("")

@@ -534,6 +534,62 @@ async def test_the_runtimes_clean_up_old_hub_records(tmp_path: Path, clock: Fake
         await services.hub.close()
 
 
+async def test_the_runtimes_clean_up_hub_records_at_most_once_an_hour(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a", status=WorkspaceStatus.SUSPENDED))
+    calls: list[datetime | None] = []
+    original = services.clean_up
+
+    async def counted(*, now: datetime | None = None) -> None:
+        calls.append(now)
+        await original(now=now)
+
+    monkeypatch.setattr(services, "clean_up", counted)
+    runtimes = WorkspaceRuntimes(services)
+    try:
+        await runtimes.reconcile()
+        assert len(calls) == 1
+        await clock.advance(timedelta(minutes=59))
+        await runtimes.reconcile()
+        assert len(calls) == 1
+        await clock.advance(timedelta(minutes=2))
+        await runtimes.reconcile()
+        assert len(calls) == 2
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_a_failing_clean_up_is_logged_and_does_not_stop_reconcile(
+    tmp_path: Path,
+    clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a", status=WorkspaceStatus.SUSPENDED))
+
+    async def failing(*, now: datetime | None = None) -> None:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(services, "clean_up", failing)
+    runtimes = WorkspaceRuntimes(services)
+    try:
+        with caplog.at_level(logging.ERROR):
+            await runtimes.reconcile()
+        assert "disk full" in caplog.text
+        assert await services.workspaces() != []
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
 async def test_a_hanging_workspace_times_out_and_a_later_suspension_still_applies(
     tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
