@@ -5168,13 +5168,20 @@ export interface components {
         };
         /**
          * AuditStatus
-         * @description Whether the audit log is on, and whether the config file decides it.
+         * @description Whether the audit log is on, whether the config file decides it, and whether its
+         *     checkpoints can be signed.
          */
         AuditStatus: {
             /** Configured */
             configured?: boolean | null;
             /** Enabled */
             enabled: boolean;
+            /**
+             * Signed
+             * @description Whether checkpoints can be signed: None while the log is off; False when the secret
+             *     store cannot be used, so no checkpoints are written.
+             */
+            signed?: boolean | null;
         };
         /**
          * AuditTarget

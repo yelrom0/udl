@@ -2244,7 +2244,7 @@
       },
       "AuditStatus": {
         "additionalProperties": false,
-        "description": "Whether the audit log is on, and whether the config file decides it.",
+        "description": "Whether the audit log is on, whether the config file decides it, and whether its\ncheckpoints can be signed.",
         "properties": {
           "configured": {
             "anyOf": [
@@ -2260,6 +2260,18 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
+          },
+          "signed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether checkpoints can be signed: None while the log is off; False when the secret\nstore cannot be used, so no checkpoints are written.",
+            "title": "Signed"
           }
         },
         "required": [

@@ -19,6 +19,7 @@ from udl.audit.contents import (
 from udl.audit.jcs import jcs
 from udl.audit.log import AuditLog
 from udl.audit.models import (
+    AuditEntryView,
     AuditContent,
     AuditEntry,
     AuditOutcome,
@@ -1347,6 +1348,7 @@ async def test_a_long_request_and_answer_are_kept_whole_in_contents_while_the_en
         assert entry.asked == content_digest({"note": masked_asked})
         assert entry.answered == content_digest({"text": masked_answered})
         view = await service.call("get_audit_entry", {"seq": entry.seq})
+        assert isinstance(view, AuditEntryView)
         assert view.asked_content == {"note": masked_asked}
         assert view.answered_content == {"text": masked_answered}
     finally:
