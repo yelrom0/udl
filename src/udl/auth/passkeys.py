@@ -679,43 +679,46 @@ class Passkeys:
             )
             return await self._hub.upsert_record(updated)
 
+    async def _owned(
+        self, user: UserHandle, credential_id: str
+    ) -> tuple[PasskeyCredential, User] | None:
+        """The passkey and its owner when `credential_id` is one of `user`'s."""
+        record = await self.get(credential_id)
+        found_user = await self._hub.list_records(
+            User, RecordQuery(where={"handle": user}, limit=1)
+        )
+        if (
+            record is None
+            or record.user != user
+            or not found_user
+            or record.user_id != found_user[0].id
+        ):
+            return None
+        return record, found_user[0]
+
     async def rename(self, user: UserHandle, credential_id: str, name: str) -> bool:
         """Rename one of a user's passkeys: False when it is not theirs or not there."""
         if not 1 <= len(name) <= 100:
             raise ValueError("A passkey's name must be 1 to 100 characters")
         async with self._lock_for(user):
-            record = await self.get(credential_id)
-            found_user = await self._hub.list_records(
-                User, RecordQuery(where={"handle": user}, limit=1)
-            )
-            if (
-                record is None
-                or record.user != user
-                or not found_user
-                or record.user_id != found_user[0].id
-            ):
+            owned = await self._owned(user, credential_id)
+            if owned is None:
                 return False
+            record, _owner = owned
             await self._hub.upsert_record(record.model_copy(update={"name": name}))
             return True
 
     async def remove(self, user: UserHandle, credential_id: str) -> bool:
         """Remove one of a user's passkeys, refusing to remove their last way to sign in."""
         async with self._lock_for(user):
-            record = await self.get(credential_id)
-            found_user = await self._hub.list_records(
-                User, RecordQuery(where={"handle": user}, limit=1)
-            )
-            if (
-                record is None
-                or record.user != user
-                or not found_user
-                or record.user_id != found_user[0].id
-            ):
+            owned = await self._owned(user, credential_id)
+            if owned is None:
                 return False
-            passkeys = await self._credentials(user, rp=self.rp_id, user_id=found_user[0].id)
+            record, owner = owned
+            passkeys = await self._credentials(user, rp=self.rp_id, user_id=owner.id)
             password = await self._hub.list_records(
                 PasswordCredential,
-                RecordQuery(where={"user": user, "user_id": found_user[0].id}, limit=1),
+                RecordQuery(where={"user": user, "user_id": owner.id}, limit=1),
             )
             if len(passkeys) <= 1 and not password:
                 raise NotAllowed(

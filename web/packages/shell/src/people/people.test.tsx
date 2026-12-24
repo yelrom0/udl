@@ -1929,7 +1929,10 @@ describe("the account page", () => {
 		fireEvent.click(await screen.findByRole("button", { name: "Rename Passkey" }));
 		const field = screen.getByLabelText("New name for Passkey");
 		fireEvent.change(field, { target: { value: "Too long" } });
-		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		const save = screen.getByRole("button", { name: "Save" });
+		save.focus();
+		expect(document.activeElement).toBe(save);
+		fireEvent.click(save);
 		expect(await screen.findByRole("alert")).toHaveProperty(
 			"textContent",
 			"A passkey's name must be 1 to 100 characters",
@@ -1937,10 +1940,51 @@ describe("the account page", () => {
 		expect((screen.getByLabelText("New name for Passkey") as HTMLInputElement).value).toBe(
 			"Too long",
 		);
+		expect(document.activeElement).toBe(screen.getByLabelText("New name for Passkey"));
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		await waitFor(() => {
 			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Passkey" }));
 		});
+	});
+
+	it("caps passkey names at 100 characters and refuses an empty rename", async () => {
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Passkey",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ passkeys: [passkey], has_password: true }));
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		const addField = await screen.findByLabelText("Passkey name");
+		expect((addField as HTMLInputElement).maxLength).toBe(100);
+		fireEvent.click(await screen.findByRole("button", { name: "Rename Passkey" }));
+		const field = screen.getByLabelText("New name for Passkey") as HTMLInputElement;
+		expect(field.maxLength).toBe(100);
+		fireEvent.change(field, { target: { value: "   " } });
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"Enter a name for the passkey.",
+		);
+		expect(calls.some((call) => call.method === "PATCH")).toBe(false);
+		expect(screen.getByLabelText("New name for Passkey")).toBeTruthy();
 	});
 
 	it("says in the passkey question that removing the one signed in with signs you out", async () => {

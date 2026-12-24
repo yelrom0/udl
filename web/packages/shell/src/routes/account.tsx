@@ -293,8 +293,10 @@ function PasskeysSection({
 		onProblem(null);
 		onNotice(null);
 		void (async () => {
+			let renamed = false;
 			try {
 				await renamePasskey(credentialId, given);
+				renamed = true;
 				setRenaming(null);
 				await reload();
 				onNotice("Passkey renamed.");
@@ -303,7 +305,11 @@ function PasskeysSection({
 			} finally {
 				setBusy(null);
 				requestAnimationFrame(() => {
-					renameButtons.current[credentialId]?.focus();
+					if (renamed) {
+						renameButtons.current[credentialId]?.focus();
+					} else {
+						renameInputs.current[credentialId]?.focus();
+					}
 				});
 			}
 		})();
@@ -393,6 +399,7 @@ function PasskeysSection({
 											}}
 											aria-label={`New name for ${passkey.name}`}
 											className="input input-sm w-full"
+											maxLength={100}
 											onChange={(event) =>
 												setRenaming({ id: passkey.credential_id, value: event.target.value })
 											}
@@ -490,6 +497,7 @@ function PasskeysSection({
 					<input
 						id="account-passkey-name"
 						className="input w-full"
+						maxLength={100}
 						value={name}
 						onChange={(event) => setName(event.target.value)}
 					/>

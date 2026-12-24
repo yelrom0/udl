@@ -296,12 +296,9 @@ test("a passkey account protects its only way in, adds another passkey and remov
 	await passkeys.getByRole("button", { name: "Add a passkey" }).click();
 	await expect(page.getByText("Passkey added.")).toBeVisible();
 	await expect(passkeys.getByRole("button", { name: /^Remove passkey / })).toHaveCount(2);
-	await expect(passkeys.getByRole("button", { name: /^Remove passkey / }).first()).toBeEnabled();
+	await expect(passkeys.getByRole("button", { name: "Remove passkey Phone" })).toBeEnabled();
 
-	await passkeys
-		.getByRole("button", { name: /^Remove passkey / })
-		.first()
-		.click();
+	await passkeys.getByRole("button", { name: "Remove passkey Phone" }).click();
 	const dialog = page.getByRole("dialog");
 	await expect(dialog).toContainText("Remove the passkey");
 	await dialog.getByRole("button", { name: "Remove passkey" }).click();
