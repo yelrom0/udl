@@ -20,8 +20,10 @@ from fastapi import Request
 from udl.core.contracts import PermissionService
 from udl.errors import UDLError
 from udl.interfaces.api.deps import ServiceDep
+from udl.people.access_changes import watch_access_changes
 from udl.people.grants import require_permission
 from udl.people.policy import WORKSPACE
+from udl.people.principals import current_principal
 
 STREAM_RECHECK_SECONDS = 60.0
 """How often an open stream asks for its permission again."""
@@ -78,6 +80,7 @@ async def guarded_stream[T](
 ) -> AsyncGenerator[T]:
     """Yield from `source`, re-asking the stream's permission at least once a minute."""
     iterator = source
+    watcher = watch_access_changes(current_principal.get())
 
     async def next_item() -> T:
         return await anext(iterator)
@@ -90,10 +93,20 @@ async def guarded_stream[T](
         while True:
             timeout = max(0.0, deadline - loop.time())
             wait_task = asyncio.create_task(asyncio.sleep(timeout))
+            access_task = asyncio.create_task(watcher.event.wait())
             done, _ = await asyncio.wait(
-                {next_task, wait_task}, return_when=asyncio.FIRST_COMPLETED
+                {next_task, wait_task, access_task}, return_when=asyncio.FIRST_COMPLETED
             )
-            if wait_task in done:
+            if access_task in done:
+                try:
+                    await _check_stream(
+                        request, service, permission, resource=resource, resource_for=resource_for
+                    )
+                except UDLError:
+                    return
+                watcher.reset()
+                deadline = loop.time() + STREAM_RECHECK_SECONDS
+            elif wait_task in done:
                 try:
                     await _check_stream(
                         request, service, permission, resource=resource, resource_for=resource_for
@@ -101,12 +114,13 @@ async def guarded_stream[T](
                 except UDLError:
                     return
                 deadline = loop.time() + STREAM_RECHECK_SECONDS
-                if next_task not in done:
-                    continue
-            else:
-                wait_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await wait_task
+            for task in (wait_task, access_task):
+                if not task.done():
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+            if next_task not in done:
+                continue
             try:
                 item = next_task.result()
             except StopAsyncIteration:
@@ -114,6 +128,7 @@ async def guarded_stream[T](
             yield item
             next_task = asyncio.create_task(next_item())
     finally:
+        watcher.close()
         if next_task is not None:
             next_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):

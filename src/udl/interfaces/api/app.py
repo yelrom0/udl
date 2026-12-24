@@ -23,7 +23,7 @@ import ipaddress
 import logging
 import math
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Annotated, Final
 from urllib.parse import quote, urlsplit
 
@@ -35,7 +35,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers
 from starlette.routing import Route
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Local Imports
 from udl.automations.runtime import AutomationRuntime
@@ -71,6 +71,7 @@ from udl.interfaces.web.sessions import (
     caller_known,
     renew_session_cookie,
 )
+from udl.people.access_changes import watch_access_changes
 from udl.people.oauth_server import OAuthServer
 from udl.people.permissions import connect_refused, may_connect
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -504,9 +505,52 @@ class KeyRequired:
         if isinstance(state, dict):
             state["workspace"] = name
         called = current_principal.set(principal)
+        watcher = watch_access_changes(principal)
+        started = False
+        finished = False
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal started, finished
+            if message["type"] == "http.response.start":
+                started = True
+            elif message["type"] == "http.response.body" and not message.get("more_body", False):
+                finished = True
+            await send(message)
+
+        async def run_app() -> None:
+            await self.app(scope, receive, tracked_send)
+
+        app_task = asyncio.create_task(run_app())
+        access_task = asyncio.create_task(watcher.event.wait())
         try:
-            await self.app(scope, receive, send)
+            done, _ = await asyncio.wait(
+                {app_task, access_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if app_task in done:
+                await app_task
+                return
+            app_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await app_task
+            if started and not finished:
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+            elif not started:
+                refused = JSONResponse(
+                    Unauthorized("This credential is no longer valid")
+                    .to_info()
+                    .model_dump(mode="json"),
+                    401,
+                )
+                await refused(scope, receive, send)
         finally:
+            access_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await access_task
+            if not app_task.done():
+                app_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await app_task
+            watcher.close()
             current_principal.reset(called)
 
 
