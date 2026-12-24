@@ -223,3 +223,46 @@ async def test_an_entry_changed_by_hand_in_sqlite_is_found_at_its_seq(tmp_path: 
         entries = await log.entries()
     with pytest.raises(DatabaseError, match="entry 2"):
         verify_entries(entries, "hub", genesis)
+
+
+async def test_verify_database_checks_the_chain_and_checkpoints(tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import AuditCheckpoint, sign_checkpoint, verify_database, write_checkpoint
+    from udl.audit.keys import ensure_keys, load_signing_key
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig, SecretsSettings
+    from udl.db.manager import DBManager
+    from udl.plugins.secrets.memory import MemorySecretStore
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    db = DBManager(settings(tmp_path, connections=[connection]).db, registry(), clock=FakeClock())
+    store = MemorySecretStore(SecretsSettings())
+    async with db:
+        key = await load_signing_key(store)
+        await ensure_keys(db, store, FakeClock())
+        log = AuditLog(db, "hub")
+        for _ in range(3):
+            await log.append(_entry(0))
+        checkpoint = await write_checkpoint(db, "hub", key, FakeClock())
+        assert checkpoint is not None
+        report = await verify_database(db, "hub")
+        assert report.entries == 3
+        assert report.checkpoints == 1
+        assert report.ok
+
+        other = Ed25519PrivateKey.generate()
+        bogus_hash = "0" * 64
+        await db.upsert_record(
+            AuditCheckpoint(
+                log="hub",
+                seq=2,
+                hash=bogus_hash,
+                at=checkpoint.at,
+                signature=sign_checkpoint(other, "hub", 2, bogus_hash),
+            )
+        )
+        with pytest.raises(DatabaseError, match="entry 2"):
+            await verify_database(db, "hub")

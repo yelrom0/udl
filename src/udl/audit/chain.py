@@ -216,3 +216,50 @@ async def checkpoint_due(
     if not found:
         return head.seq >= 1
     return (clock.now() - found[0].at) >= interval
+
+
+class AuditVerification(BaseModel):
+    """What `verify` found in one log."""
+
+    model_config = ConfigDict(frozen=True)
+
+    log: str
+    entries: int
+    checkpoints: int
+    ok: bool = True
+
+
+async def verify_database(db: DBManager, log: str) -> AuditVerification:
+    """Verify a log's chain and every checkpoint's signature in `db`, naming the first bad
+    entry. Raises DatabaseError when anything does not hold."""
+    from udl.audit.keys import AuditSigningKeys, public_key_from_text
+    from udl.audit.log import AuditLog
+
+    log_object = AuditLog(db, log)
+    entries = await log_object.entries()
+    genesis_found = await db.list_records(AuditGenesis, RecordQuery(where={"log": log}, limit=1))
+    genesis = genesis_found[0].digest() if genesis_found else None
+    verify_entries(entries, log, genesis)
+    checkpoints = sorted(
+        await db.list_records(AuditCheckpoint, RecordQuery(where={"log": log})),
+        key=lambda one: one.seq,
+    )
+    keys_found = await db.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    keys = keys_found[0].keys if keys_found else []
+    for checkpoint in checkpoints:
+        if checkpoint.seq < 1 or checkpoint.seq > len(entries):
+            raise DatabaseError(f"Audit checkpoint at entry {checkpoint.seq} is outside the log")
+        if entries[checkpoint.seq - 1].hash != checkpoint.hash:
+            raise DatabaseError(
+                f"Audit checkpoint at entry {checkpoint.seq} does not match the log"
+            )
+        valid = [
+            key
+            for key in keys
+            if key.since <= checkpoint.at and (key.until is None or checkpoint.at <= key.until)
+        ]
+        if not valid or not verify_checkpoint(public_key_from_text(valid[-1].key), checkpoint):
+            raise DatabaseError(
+                f"Audit checkpoint at entry {checkpoint.seq} has no valid signature"
+            )
+    return AuditVerification(log=log, entries=len(entries), checkpoints=len(checkpoints))

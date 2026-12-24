@@ -15,6 +15,7 @@ from typing import Annotated
 import typer
 
 from udl.core.service import UDLService
+from udl.errors import NotAllowed
 
 # Local Imports
 from udl.hub.operations import HubOperations, hub_operations
@@ -86,11 +87,13 @@ def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: boo
             request = parse(hub_operations()[name].request, **fields)
 
             async def local(service: UDLService) -> None:
-                if name == "get_audit_status":
-                    response = await service.audit_status()
+                from udl.people.operations import GetAuditStatusRequest, SetAuditEnabledRequest
+
+                if isinstance(request, SetAuditEnabledRequest):
+                    show(await service.set_audit_enabled(request), as_json, render.model)
                 else:
-                    response = await service.set_audit_enabled(request)
-                show(response, as_json, render.model)
+                    status = await service.audit_status(GetAuditStatusRequest())
+                    show(status, as_json, render.model)
 
             run(ctx, local, local=True)
             return
@@ -498,3 +501,20 @@ def audit_off(ctx: typer.Context, as_json: JsonOption = False) -> None:
 
 
 mark(audit_off, "set_audit_enabled")
+
+
+@audit.command("verify")
+def audit_verify(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Check the audit log's chain and checkpoints, naming the first bad entry."""
+    from udl.audit.chain import verify_database
+
+    async def work(service: UDLService) -> None:
+        from udl.people.operations import GetAuditStatusRequest
+
+        status = await service.audit_status(GetAuditStatusRequest())
+        if not status.enabled:
+            raise NotAllowed("The audit log is off", hint="Turn it on with `udl audit on`.")
+        report = await verify_database(service.db, service.audit_log)
+        show(report, as_json, render.model)
+
+    run(ctx, work, local=True)
