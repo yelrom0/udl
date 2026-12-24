@@ -89,6 +89,32 @@ async def test_signing_in_stores_only_the_hash_of_the_token(
         assert len(record.user_agent) == 80
 
 
+async def test_signing_in_records_the_way_and_time_it_was_confirmed(
+    registry: PluginRegistry, clock: FakeClock
+) -> None:
+    async with hub_manager(hub_settings(), registry) as hub:
+        alice = await save_user(hub)
+        sessions = PersonSessions(hub, clock=clock)
+        token = await sessions.sign_in(alice, signed_in_with="password")
+        stored = await sessions.check(token, slide=False)
+        assert stored is not None
+        assert stored.signed_in_with == "password"
+        assert stored.confirmed_at == clock.now()
+        await hub.upsert_record(
+            PersonSession(
+                user=alice.handle,
+                user_id=alice.id,
+                token_hash=hash_session_token("older-token"),
+                expires_at=clock.now() + PERSON_SESSION_IDLE,
+                last_seen_at=clock.now(),
+            )
+        )
+        older = await sessions.check("older-token", slide=False)
+        assert older is not None
+        assert older.signed_in_with is None
+        assert older.confirmed_at is None
+
+
 async def test_a_session_expires_and_is_dropped(registry: PluginRegistry, clock: FakeClock) -> None:
     async with hub_manager(hub_settings(), registry) as hub:
         alice = await save_user(hub)

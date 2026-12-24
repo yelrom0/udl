@@ -49,7 +49,14 @@ class PersonSessions:
     def _now(self) -> datetime:
         return self._clock.now()
 
-    async def sign_in(self, user: User, *, ip: str = "", user_agent: str = "") -> str:
+    async def sign_in(
+        self,
+        user: User,
+        *,
+        ip: str = "",
+        user_agent: str = "",
+        signed_in_with: str = "password",
+    ) -> str:
         """A new session token for `user` (who must be active)."""
         if user.status is not UserStatus.ACTIVE:
             raise NotAllowed(
@@ -68,6 +75,8 @@ class PersonSessions:
                 last_seen_at=now,
                 ip=ip[:64],
                 user_agent=user_agent[:80],
+                signed_in_with=signed_in_with,
+                confirmed_at=now,
             )
         )
         return token

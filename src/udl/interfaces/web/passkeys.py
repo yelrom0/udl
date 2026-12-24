@@ -159,6 +159,7 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
             found,
             ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
+            signed_in_with=f"passkey:{record.credential_id}",
         )
         answer = JSONResponse(_record_json(record), headers=_NO_STORE)
         set_person_session_cookie(answer, token, settings)

@@ -845,6 +845,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             user,
             ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
+            signed_in_with=f"passkey:{passkey.credential_id}",
         )
         response = JSONResponse(
             {"user": user.handle, "workspace": user.default_workspace},
@@ -986,6 +987,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             user,
             ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
+            signed_in_with=f"passkey:{passkey.credential_id}",
         )
         response = JSONResponse({"user": user.handle}, headers=_NO_STORE)
         set_person_session_cookie(response, token, settings)
