@@ -24,7 +24,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 # Package Imports
-from pydantic import BaseModel, JsonValue, SecretStr
+from pydantic import BaseModel, JsonValue, SecretStr, TypeAdapter
 
 # Local Imports
 from udl.automations.apps import AppSupervisor
@@ -268,6 +268,11 @@ _PREVIEWS: Final[int] = 5  # media of a tested chain whose type and size are ask
 # ---------------------------------------------------------------------------------------------
 
 
+_OBJECTS: Final = TypeAdapter(dict[str, object])
+_ITEMS: Final = TypeAdapter(list[object])
+_MEMBERS: Final = TypeAdapter(set[object])
+
+
 class UDLService:
     """udl's operations, on the configured databases and plugins.
 
@@ -473,10 +478,16 @@ class UDLService:
                 for field_name in type(value).model_fields:
                     collect(getattr(value, field_name))
             elif isinstance(value, dict):
-                for one in value.values():
+                mapping = _OBJECTS.validate_python(value)
+                for one in mapping.values():
                     collect(one)
-            elif isinstance(value, (list, tuple, set)):
-                for one in value:
+            elif isinstance(value, (list, tuple)):
+                items = _ITEMS.validate_python(value)
+                for one in items:
+                    collect(one)
+            elif isinstance(value, set):
+                members = _MEMBERS.validate_python(value)
+                for one in members:
                     collect(one)
 
         collect(self.settings)
