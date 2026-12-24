@@ -282,12 +282,12 @@ class GateJobs:
                     await self._mark_waited(found, now)
                     last_touch = now
                 if found.state is GateState.WAITING and now >= waiting_deadline:
-                    return found
+                    return await self._mark_unwaited(found)
                 if found.state is GateState.RUNNING:
                     if deadline is None:
                         deadline = (found.started_at or self._clock.now()) + within
                     if self._clock.now() >= deadline:
-                        return found
+                        return await self._mark_unwaited(found)
                 event = self._events_by_job.setdefault(job_id, asyncio.Event())
                 remaining = (
                     waiting_deadline - self._clock.now()
@@ -323,6 +323,23 @@ class GateJobs:
             if fresh is None:
                 return
             current = fresh
+
+    async def _mark_unwaited(self, job: GateJob) -> GateJob:
+        """Write `waited=False` when this call stops waiting because its own time is over."""
+        current = job
+        for _ in range(5):
+            if current.state not in (GateState.WAITING, GateState.RUNNING):
+                return current
+            if not current.waited:
+                return current
+            candidate = current.model_copy(update={"waited": False})
+            if await self._records.swap(current, candidate):
+                return candidate
+            fresh = await self._jobs.job(current.id)
+            if fresh is None:
+                return current
+            current = fresh
+        return current
 
     def _finished(self, job_id: UUID) -> None:
         event = self._events_by_job.get(job_id)

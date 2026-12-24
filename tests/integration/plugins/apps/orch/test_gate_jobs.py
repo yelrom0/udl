@@ -1678,6 +1678,25 @@ async def test_a_waiter_in_another_gate_jobs_keeps_the_run_alive(
     assert reaper.due(left, reaper.Measures(), clock.now() + timedelta(seconds=61)) == "left"
 
 
+async def test_a_wait_that_runs_out_stops_waiting(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gates_module, "POLL_SECONDS", 0.01)
+    clock = FakeClock()
+    records = GateJobRecords(AppRecords(service.db))
+    job = _job(service, state=GateState.WAITING, queued_at=clock.now())
+    await records.save(job)
+    gates = _gates(service, clock=clock)
+    waiter = asyncio.create_task(gates.wait(job.id, within=timedelta(seconds=1)))
+    await asyncio.sleep(0.03)
+    await clock.advance(timedelta(seconds=2))
+    ended = await asyncio.wait_for(waiter, 2)
+    assert ended is not None
+    assert ended.waited is False
+    started = ended.model_copy(update={"state": GateState.RUNNING, "started_at": clock.now()})
+    assert reaper.due(started, reaper.Measures(), clock.now() + timedelta(seconds=61)) is None
+
+
 async def test_a_waiter_that_goes_away_ends_the_run_after_a_minute(
     service: UDLService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
