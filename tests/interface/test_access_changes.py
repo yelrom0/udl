@@ -47,6 +47,7 @@ from udl.people.operations import (
     RevokeOAuthGrantRequest,
     SetMembershipRequest,
 )
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import AccessToken, Membership, ProjectRole, Role, User, UserStatus
 from udl.people.tokens import AccessTokens, hash_token
 from udl.plugins.apps.base import AppRecords
@@ -274,7 +275,7 @@ async def _end_personal_token(hub: DBManager, app: FastAPI, user: User, credenti
 
 
 async def _browser_session(hub: DBManager, app: FastAPI, user: User) -> tuple[str, str]:
-    token = await app.state.person_sessions.sign_in(user)
+    token = await app.state.person_sessions.sign_in(user, signed_in_with="password")
     return "cookie", token
 
 
@@ -591,13 +592,16 @@ async def _oauth_grant(hub: DBManager, app: FastAPI, user: User) -> tuple[str, s
 
 
 async def _end_oauth_grant(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
-    from udl.people.principals import Principal, PrincipalKind, current_principal
 
     ops = HubOperations(app.state.workspace_services)
     granted = app.state.oauth_test
-    token = current_principal.set(
-        Principal(kind=PrincipalKind.USER, name=user.handle, user_id=user.id)
+    who = Principal(
+        kind=PrincipalKind.USER,
+        name=str(user.handle),
+        user_id=user.id,
+        workspace="default",
     )
+    token = current_principal.set(who)
     try:
         await ops.revoke_oauth_grant(RevokeOAuthGrantRequest(grant_id=granted.grant.id))
     finally:

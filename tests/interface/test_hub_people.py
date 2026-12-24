@@ -9,11 +9,13 @@ users and invitations, memberships, sessions and personal tokens.
 
 # System Imports
 import asyncio
+import hashlib
 import json
 import logging
 import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, TypedDict
 from unittest.mock import patch
@@ -50,6 +52,7 @@ from udl.people.records import (
     Membership,
     OAuthClient,
     OAuthClientSource,
+    PersonSession,
     Role,
     User,
     UserStatus,
@@ -244,6 +247,83 @@ async def test_the_api_serves_me_users_invites_and_tokens(hub: Hub) -> None:
         token_id = created.json()["access_token"]["id"]
         removed = await client.delete(f"/hub/tokens/{token_id}")
         assert removed.status_code == 200, removed.text
+
+
+async def test_a_browser_only_operation_needs_a_recent_confirmation(hub: Hub) -> None:
+    services = await hub.services()
+    alice = (
+        await services.hub.list_records(User, RecordQuery(where={"handle": "alice"}, limit=1))
+    )[0]
+    token = await PersonSessions(services.hub, clock=hub.clock).sign_in(
+        alice, signed_in_with="password"
+    )
+    await hub.clock.advance(timedelta(minutes=11))
+    headers = {
+        "Cookie": f"{SESSION_COOKIE}={token}",
+        CSRF_HEADER: CSRF_VALUE,
+        "Origin": "https://hub.example",
+    }
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        refused = await client.post(
+            "/hub/tokens",
+            json={"name": "browser", "scopes": ["read"]},
+            headers=headers,
+        )
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["code"] == "confirmation_required", refused.text
+        stored = (
+            await services.hub.list_records(
+                PersonSession,
+                RecordQuery(
+                    where={"token_hash": hashlib.sha256(token.encode()).hexdigest()},
+                    limit=1,
+                ),
+            )
+        )[0]
+        stored.confirmed_at = hub.clock.now()
+        await services.hub.upsert_record(stored)
+        allowed = await client.post(
+            "/hub/tokens",
+            json={"name": "browser", "scopes": ["read"]},
+            headers=headers,
+        )
+        assert allowed.status_code == 201, allowed.text
+    await services.close_all()
+    await services.hub.close()
+
+
+async def test_a_browser_only_operation_checks_permission_before_confirmation(hub: Hub) -> None:
+    services = await hub.services()
+    bob = (await services.hub.list_records(User, RecordQuery(where={"handle": "bob"}, limit=1)))[0]
+    token = await PersonSessions(services.hub, clock=hub.clock).sign_in(
+        bob, signed_in_with="password"
+    )
+    stored = (
+        await services.hub.list_records(
+            PersonSession,
+            RecordQuery(where={"token_hash": hashlib.sha256(token.encode()).hexdigest()}, limit=1),
+        )
+    )[0]
+    stored.confirmed_at = None
+    await services.hub.upsert_record(stored)
+    headers = {
+        "Cookie": f"{SESSION_COOKIE}={token}",
+        CSRF_HEADER: CSRF_VALUE,
+        "Origin": "https://hub.example",
+    }
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        refused = await client.post(
+            "/hub/invites",
+            json={"workspace": "a", "email": "new@example.com", "role": "member"},
+            headers=headers,
+        )
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["code"] == "not_allowed"
+        assert refused.json()["code"] != "confirmation_required"
+    await services.close_all()
+    await services.hub.close()
 
 
 async def test_a_workspace_admin_token_reaches_their_workspace_but_not_another(
@@ -944,12 +1024,12 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
                 "X-UDL-Workspace": workspace,
             }
 
-        hank_session = session_headers(await sessions.sign_in(hank))
-        carol_session = session_headers(await sessions.sign_in(carol))
-        alice_session = session_headers(await sessions.sign_in(alice))
-        erin_session = session_headers(await sessions.sign_in(erin))
-        frank_session = session_headers(await sessions.sign_in(frank))
-        gina_session = session_headers(await sessions.sign_in(gina), "b")
+        hank_session = session_headers(await sessions.sign_in(hank, signed_in_with="password"))
+        carol_session = session_headers(await sessions.sign_in(carol, signed_in_with="password"))
+        alice_session = session_headers(await sessions.sign_in(alice, signed_in_with="password"))
+        erin_session = session_headers(await sessions.sign_in(erin, signed_in_with="password"))
+        frank_session = session_headers(await sessions.sign_in(frank, signed_in_with="password"))
+        gina_session = session_headers(await sessions.sign_in(gina, signed_in_with="password"), "b")
         alice_read = (
             await tokens.issue("alice", "matrix-read", scopes=["read"], workspaces=["a"])
         ).token
@@ -1135,7 +1215,9 @@ async def test_reset_sign_in_lock_logs_the_person_and_the_target(
         services = hub.app.state.workspace_services
         alice = (await services.hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
         alice = await services.hub.upsert_record(alice.model_copy(update={"hub_admin": True}))
-        session = await PersonSessions(services.hub, clock=hub.clock).sign_in(alice)
+        session = await PersonSessions(services.hub, clock=hub.clock).sign_in(
+            alice, signed_in_with="password"
+        )
         headers = {
             "Cookie": f"{SESSION_COOKIE}={session}",
             CSRF_HEADER: CSRF_VALUE,
@@ -1216,7 +1298,9 @@ async def test_an_ipv6_lock_is_listed_as_its_64_and_reset_by_its_listed_or_other
 async def hub_session(hub: Hub, handle: str) -> str:
     services = hub.app.state.workspace_services
     found = await services.hub.list_records(User, RecordQuery(where={"handle": handle}))
-    return await PersonSessions(services.hub, clock=hub.clock).sign_in(found[0])
+    return await PersonSessions(services.hub, clock=hub.clock).sign_in(
+        found[0], signed_in_with="password"
+    )
 
 
 async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:

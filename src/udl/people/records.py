@@ -234,6 +234,8 @@ class PersonSession(Record):
     last_seen_at: AwareDatetime
     ip: str = Field(default="", max_length=64)
     user_agent: str = Field(default="", max_length=80)
+    signed_in_with: str | None = None
+    confirmed_at: AwareDatetime | None = None
 
     @classmethod
     def example(cls) -> Self:

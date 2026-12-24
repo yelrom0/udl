@@ -50,6 +50,7 @@ from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
     ConfigError,
+    ConfirmationRequired,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
@@ -123,13 +124,14 @@ from udl.people.records import (
     Membership,
     OAuthClient,
     OAuthGrant,
+    PersonSession,
     Role,
     SignInReset,
     User,
     UserHandle,
     UserStatus,
 )
-from udl.people.sessions import PersonSessions
+from udl.people.sessions import PersonSessions, is_confirmed
 from udl.people.tokens import AccessTokens
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import DATABASES
@@ -401,6 +403,20 @@ class HubOperations:
                         f"{', '.join(sorted(who.workspaces))}",
                         hint="Use a session or a token that is not limited to a workspace.",
                     )
+        if op.hints.browser_only and who is not None and who.kind is PrincipalKind.USER:
+            session = None
+            if who.credential is not None:
+                try:
+                    session = await self.services.hub.get_record(
+                        PersonSession, UUID(who.credential)
+                    )
+                except ValueError:
+                    session = None
+            if session is None or not is_confirmed(session, self.services.clock.now()):
+                raise ConfirmationRequired(
+                    "Confirm it's you first",
+                    hint="Confirm with your password or a passkey.",
+                )
         if not isinstance(request, op.request):
             request = op.request.model_validate(request.model_dump())
         return await op.method(self, request)
