@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Literal, Protocol, runtime_checkable
 from uuid import uuid4
@@ -45,7 +46,16 @@ from udl.plugins.apps.orch.models import (
 from udl.plugins.apps.orch.records import LinkRecords, Task, TaskRecords
 from udl.process import ProcessResult
 
-__all__ = ["GateLane", "Worktree", "prepare", "push", "remove", "session_folder"]
+__all__ = [
+    "GateLane",
+    "Worktree",
+    "check_checks",
+    "check_push",
+    "prepare",
+    "push",
+    "remove",
+    "session_folder",
+]
 
 GATE_MARGIN: Final = timedelta(minutes=10)
 """How long a gate's lane lease outlasts the gate itself, so a lane never runs out while the
@@ -69,6 +79,7 @@ class RepoLike(Protocol):
     github: str
     base_branch: str
     gate: list[str]
+    checks: dict[str, list[str]]
     checkouts: dict[str, str]
     branch_pattern: str
 
@@ -325,40 +336,30 @@ class GateLane:
             await self.release()
 
 
-async def push(
+@dataclass(frozen=True)
+class PushCheck:
+    """What a push has checked before its gate: the worktree, branch and the commit it is on."""
+
+    path: str
+    branch: str
+    origin_sha: str
+    """Origin's tip of the branch when we looked ("" when the branch is not there yet)."""
+    sha: str
+    """The head after any rebase: what the gate must run on and what a push sends."""
+    base: str = ""
+    """The commit the branch is built on when we looked (63.2: a passed gate's base)."""
+
+
+async def check_push(
     task: Task,
     *,
     repo: RepoLike,
-    host: Host,
     shell: HostShell,
-    service: UDLService,
     records: AppRecords,
-    title: str | None,
-    body: str | None,
-    within: timedelta,
-    memory: int | None = None,
-    cleanup: Sequence[str] | None = None,
-    slots: int = 1,
-) -> PushResult:
-    """Push `task`'s work: its branch to origin, then its pull request (27.5).
-
-    Nothing uncommitted (else NotAllowed with `git status`'s summary), nothing on the branch this
-    task did not push and the worktree does not have (else NotAllowed: someone else's commits are
-    not overwritten — what the task pushed last is kept under `refs/udl/pushed/<branch>`), rebased
-    on what it is built on when that has
-    moved, the repo's gate run in its host's lane (one at a time, 27.5), and on a pass `git push
-    --force-with-lease=<branch>:<origin's tip when we looked>`, then `github_open_pull` and a
-    `pull` link on the task. A gate that fails, a rebase
-    that conflicts or a push git refuses is NotAllowed: nothing is pushed, and the agent is told
-    why.
-
-    `title` and `body` are the pull's, and None leaves them as they are on a second push: what a
-    person wrote in the description is not a push's to wipe.
-
-    `memory` caps the gate's memory and `slots` is how many gates the host runs at once (27.12):
-    a gate the kernel stops at the cap, or one udl stops at its time, pushes nothing and says
-    which it was; `cleanup` (the repo's own argv) runs in the worktree after either, and what it
-    says is added to the refusal."""
+) -> PushCheck:
+    """Check `task` is ready to push: no uncommitted work, no commits on the branch this task did
+    not push, and rebase on what it is built on when that has moved (27.5). This is the quick
+    part: it refuses with today's words before a gate is queued."""
     if not task.worktree or not task.branch:
         raise NotAllowed(
             f"{task.key!r} has no worktree yet",
@@ -390,49 +391,181 @@ async def push(
     onto = await _built_on(task, repo=repo, records=records)
     if not await _contains(shell, path, onto):
         await _rebase(shell, path, onto, key=task.key)
-    lane = GateLane(
+    sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
+    base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
+    return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha, base=base)
+
+
+async def check_checks(
+    task: Task,
+    *,
+    repo: RepoLike,
+    shell: HostShell,
+    records: AppRecords,
+) -> PushCheck:
+    """Check `task` is ready for a named check (63.2): its worktree, its branch, no uncommitted
+    work, and the head and base commit the check belongs to."""
+    if not task.worktree or not task.branch:
+        raise NotAllowed(
+            f"{task.key!r} has no worktree yet",
+            hint="The dispatcher makes one before an agent works on it (27.7).",
+        )
+    path, branch = task.worktree, task.branch
+    dirty = await _git(shell, ["-C", path, "status", "--porcelain"], within=GIT_QUIET)
+    if dirty:
+        raise NotAllowed(
+            f"{task.key!r} has uncommitted work",
+            hint=_summary(dirty),
+        )
+    await _git(shell, ["-C", path, "fetch", "origin"])
+    origin_sha = await _sha_of(shell, path, f"origin/{branch}")
+    onto = await _built_on(task, repo=repo, records=records)
+    base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
+    sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
+    return PushCheck(path=path, branch=branch, origin_sha=origin_sha, sha=sha, base=base)
+
+
+async def worktree_problem(
+    task: Task,
+    *,
+    shell: HostShell,
+    sha: str,
+) -> str:
+    """Why `task`'s worktree is not ready for a gate job on `sha` (empty: it is).
+
+    Before and after a gate, HEAD must be the job's commit and there must be no uncommitted
+    work: anything else makes the job void and pushes nothing (AW-C3)."""
+    if not task.worktree:
+        return "the task has no worktree"
+    path = task.worktree
+    head = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
+    if head != sha:
+        return f"the worktree is at {head[:7]}, not the job's commit {sha[:7]}"
+    dirty = await _git(shell, ["-C", path, "status", "--porcelain"], within=GIT_QUIET)
+    if dirty:
+        return "the worktree has uncommitted work"
+    return ""
+
+
+async def stop_gate_unit(
+    shell: HostShell,
+    *,
+    unit: str | None,
+    limits: ResourceLimits | None = None,
+    cleanup: Sequence[str] | None = None,
+    path: str = "",
+) -> None:
+    """Stop a gate's unit (when it is one) and run the repo's clean-up (27.12, 63.1)."""
+    await _stopped_gate(shell, unit, limits=limits, cleanup=cleanup, path=path)
+
+
+async def run_gate(
+    task: Task,
+    *,
+    repo: RepoLike,
+    host: Host,
+    shell: HostShell,
+    service: UDLService,
+    within: timedelta,
+    memory: int | None = None,
+    cleanup: Sequence[str] | None = None,
+    slots: int = 1,
+    unit: str | None = None,
+    holder: str | None = None,
+    lane: GateLane | None = None,
+    argv: Sequence[str] | None = None,
+) -> GateRun:
+    """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
+
+    A failing gate, a timeout or a memory cap is NotAllowed with today's words; a pass is the
+    GateRun to finish the push with. With `lane` already held by the caller, it runs in it."""
+    chosen = lane or GateLane(
         service.db,
         host=host.name,
-        holder=f"{task.assignee or 'owner'}:{task.key}:{uuid4().hex[:8]}",
+        holder=holder or f"{task.assignee or 'owner'}:{task.key}:{uuid4().hex[:8]}",
         clock=service.clock,
         ttl=within + GATE_MARGIN,
         slots=slots,
     )
-    unit = unit_name("udl-gate", task.project, task.key, uuid4().hex[:8])
+    unit = unit or unit_name("udl-gate", task.project, task.key, uuid4().hex[:8])
     limits = ResourceLimits(memory=memory) if memory else None
     started = service.clock.now()
-    async with lane.held():
-        gate = await _gate(
+
+    chosen_argv = list(argv) if argv is not None else repo.gate
+
+    async def run() -> ProcessResult:
+        return await _gate(
             shell,
-            repo.gate,
-            path,
+            chosen_argv,
+            task.worktree or "",
             within=within,
             key=task.key,
             limits=limits,
             unit=unit,
             cleanup=cleanup,
         )
+
+    if lane is not None:
+        gate = await run()
+    else:
+        async with chosen.held():
+            gate = await run()
     capped = _over_cap(gate, limits)
     output = _tails(gate.stdout, gate.stderr)
     if capped is not None and cleanup:
-        output = _said(output, await _cleanup(shell, cleanup, path))
+        output = _said(output, await _cleanup(shell, cleanup, task.worktree or ""))
     ran = GateRun(
         exit_code=gate.returncode,
         output=output,
         seconds=round((service.clock.now() - started).total_seconds(), 1),
+        ended_at=service.clock.now(),
     )
     if capped is not None:
         raise NotAllowed(
             f"the gate passed its memory cap of {capped.words}",
             hint=_stopped_hint("memory", ran.output),
+            exit_code=ran.exit_code,
         )
     if gate.returncode != 0:
         raise NotAllowed(
             f"the gate failed with exit code {gate.returncode}",
             hint=ran.output or None,
+            exit_code=gate.returncode,
         )
-    await _git(shell, ["-C", path, "push", *_lease(branch, moved), "origin", branch])
-    await _git(shell, ["-C", path, "update-ref", _pushed(branch), "HEAD"], within=GIT_QUIET)
+    return ran
+
+
+async def finish_push(
+    task: Task,
+    *,
+    check: PushCheck,
+    repo: RepoLike,
+    shell: HostShell,
+    service: UDLService,
+    records: AppRecords,
+    title: str | None,
+    body: str | None,
+    ran: GateRun,
+) -> PushResult:
+    """Finish a push after its gate passed: git push with the lease pinned to origin's tip,
+    `refs/udl/pushed`, the pull request and its link on the task (27.5)."""
+    path, branch = check.path, check.branch
+    await _git(
+        shell,
+        [
+            "-C",
+            path,
+            "push",
+            *_lease(branch, check.origin_sha),
+            "origin",
+            f"{check.sha}:refs/heads/{branch}",
+        ],
+    )
+    await _git(
+        shell,
+        ["-C", path, "update-ref", _pushed(branch), check.sha],
+        within=GIT_QUIET,
+    )
     first = not await _has_pull(task, records=records)
     pull = await _as_udl(
         service,
@@ -456,6 +589,63 @@ async def push(
             added_by=task.assignee or "",
         )
     return PushResult(project=task.project, key=task.key, branch=branch, gate=ran, pull=url)
+
+
+async def push(
+    task: Task,
+    *,
+    repo: RepoLike,
+    host: Host,
+    shell: HostShell,
+    service: UDLService,
+    records: AppRecords,
+    title: str | None,
+    body: str | None,
+    within: timedelta,
+    memory: int | None = None,
+    cleanup: Sequence[str] | None = None,
+    slots: int = 1,
+) -> PushResult:
+    """Push `task`'s work: its branch to origin, then its pull request (27.5).
+
+    Nothing uncommitted (else NotAllowed with `git status`'s summary), nothing on the branch this
+    task did not push and the worktree does not have (else NotAllowed: someone else's commits are
+    not overwritten — what the task pushed last is kept under `refs/udl/pushed/<branch>`), rebased
+    on what it is built on when that has moved, the repo's gate run in its host's lane (one at a
+    time, 27.5), and on a pass `git push --force-with-lease=<branch>:<origin's tip when we looked>`,
+    then `github_open_pull` and a `pull` link on the task. A gate that fails, a rebase that
+    conflicts or a push git refuses is NotAllowed: nothing is pushed, and the agent is told why.
+
+    `title` and `body` are the pull's, and None leaves them as they are on a second push: what a
+    person wrote in the description is not a push's to wipe.
+
+    `memory` caps the gate's memory and `slots` is how many gates the host runs at once (27.12):
+    a gate the kernel stops at the cap, or one udl stops at its time, pushes nothing and says
+    which it was; `cleanup` (the repo's own argv) runs in the worktree after either, and what it
+    says is added to the refusal."""
+    check = await check_push(task, repo=repo, shell=shell, records=records)
+    ran = await run_gate(
+        task,
+        repo=repo,
+        host=host,
+        shell=shell,
+        service=service,
+        within=within,
+        memory=memory,
+        cleanup=cleanup,
+        slots=slots,
+    )
+    return await finish_push(
+        task,
+        check=check,
+        repo=repo,
+        shell=shell,
+        service=service,
+        records=records,
+        title=title,
+        body=body,
+        ran=ran,
+    )
 
 
 def _pushed(branch: str) -> str:
@@ -593,6 +783,15 @@ async def _gate(
     A capped run (27.12) is a transient scope named `unit`, which is what udl stops when the
     gate runs past its time (so the suite's own children go with it, rather than being left
     running on a host nobody is watching); `cleanup` runs after either kind of stop."""
+    if gate:
+        present = await shell.run(
+            ["sh", "-c", 'command -v -- "$1"', "sh", gate[0]],
+            cwd=path,
+            within=timedelta(seconds=10),
+            check=False,
+        )
+        if present.returncode != 0:
+            raise ToolUnavailable(f"{gate[0]} is not installed")
     try:
         return await shell.run(
             gate, cwd=path, within=within, check=False, tail=True, limits=limits, unit=unit

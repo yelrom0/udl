@@ -24,7 +24,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 # Package Imports
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, SecretStr, TypeAdapter
 
 # Local Imports
 from udl.automations.apps import AppSupervisor
@@ -268,6 +268,11 @@ _PREVIEWS: Final[int] = 5  # media of a tested chain whose type and size are ask
 # ---------------------------------------------------------------------------------------------
 
 
+_OBJECTS: Final = TypeAdapter(dict[str, object])
+_ITEMS: Final = TypeAdapter(list[object])
+_MEMBERS: Final = TypeAdapter(set[object])
+
+
 class UDLService:
     """udl's operations, on the configured databases and plugins.
 
@@ -458,6 +463,40 @@ class UDLService:
         await close_default_pool()  # (the AI providers udl started)
         await self.db.close()
         self._lock.release()
+
+    def mask_secrets(self, text: str) -> str:
+        """`text` with every secret value udl knows replaced by `***` (63.1): its settings'
+        SecretStr values and the values in its secret store (when the store is open)."""
+        values: set[str] = set()
+
+        def collect(value: object) -> None:
+            if isinstance(value, SecretStr):
+                raw = value.get_secret_value()
+                if raw:
+                    values.add(raw)
+            elif isinstance(value, BaseModel):
+                for field_name in type(value).model_fields:
+                    collect(getattr(value, field_name))
+            elif isinstance(value, dict):
+                mapping = _OBJECTS.validate_python(value)
+                for one in mapping.values():
+                    collect(one)
+            elif isinstance(value, (list, tuple)):
+                items = _ITEMS.validate_python(value)
+                for one in items:
+                    collect(one)
+            elif isinstance(value, set):
+                members = _MEMBERS.validate_python(value)
+                for one in members:
+                    collect(one)
+
+        collect(self.settings)
+        if self._secrets is not None:
+            values.update(raw for raw in self._secrets.known_values() if raw)
+        masked = text
+        for raw in sorted((raw for raw in values if raw), key=len, reverse=True):
+            masked = masked.replace(raw, "***")
+        return masked
 
     def allows_local(self) -> bool:
         """Whether operations that run programs or touch files on this machine may run here: on

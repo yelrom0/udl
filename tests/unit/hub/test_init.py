@@ -237,7 +237,7 @@ def test_config_lines_round_trip_through_tomllib_and_hub_settings(tmp_path: Path
             "trusted_proxies": ["10.0.0.0/8", "127.0.0.1/32"],
             "max_active_runtimes": 7,
             "workspaces": {"default": {"local": True}, "acme": {}},
-            "auth": {"max_failures": 5, "lockout": "30m"},
+            "auth": {"max_failures": 5, "max_address_failures": 40, "lockout": "30m"},
             "oauth": {"registration": "admin_approval"},
         }
     )

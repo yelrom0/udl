@@ -27,7 +27,7 @@ from udl.auth.passkeys import CHALLENGE_LIFETIME, Passkeys, origin, rp_id
 from udl.config import SecretsSettings, Settings
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import (
     ConfigError,
     NotAllowed,
@@ -36,7 +36,15 @@ from udl.errors import (
 )
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
-from udl.people.records import PasskeyCredential, PasswordCredential, User, UserStatus
+from udl.people.principals import Principal, PrincipalKind, current_principal
+from udl.people.records import (
+    AccessNotice,
+    AccessNoticeKind,
+    PasskeyCredential,
+    PasswordCredential,
+    User,
+    UserStatus,
+)
 from udl.plugins.secrets.base import SecretRef, SecretStore
 from udl.plugins.secrets.memory import MemorySecretStore
 
@@ -179,6 +187,149 @@ async def test_a_passkey_registers_and_signs_in(tmp_path: Path, algorithm: Algor
     assert updated.sign_count == 1
     assert updated.last_used_at == clock.now()
     assert (await passkeys.get(record.credential_id)) == updated
+
+
+def _pause_first_get(
+    passkeys: Passkeys, monkeypatch: pytest.MonkeyPatch
+) -> tuple[asyncio.Event, asyncio.Event]:
+    original = passkeys.get
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def paused(credential_id: str) -> PasskeyCredential | None:
+        nonlocal calls
+        calls += 1
+        record = await original(credential_id)
+        if calls == 1:
+            entered.set()
+            await release.wait()
+        return record
+
+    monkeypatch.setattr(passkeys, "get", paused)
+    return entered, release
+
+
+async def test_a_rename_during_a_sign_in_keeps_the_new_name_and_counter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passkeys, hub, clock = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    record = await register(passkeys, authenticator, name="Laptop")
+    sign_in = await passkeys.authentication_options("alice")
+    credential = authenticator.authenticate(sign_in)
+    entered, release = _pause_first_get(passkeys, monkeypatch)
+
+    signing = asyncio.create_task(passkeys.verify_authentication(credential))
+    await entered.wait()
+    assert await passkeys.rename("alice", record.credential_id, "Phone") is True
+    release.set()
+    updated = await signing
+
+    stored = await passkeys.get(record.credential_id)
+    assert stored is not None
+    assert stored.name == "Phone"
+    assert stored.sign_count == 1
+    assert stored.last_used_at == clock.now()
+    assert updated.name == "Phone"
+
+
+async def test_rename_refuses_a_name_that_is_too_long_or_empty(tmp_path: Path) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    record = await register(passkeys, authenticator, name="Laptop")
+
+    with pytest.raises(ValueError, match="1 to 100"):
+        await passkeys.rename("alice", record.credential_id, "")
+    with pytest.raises(ValueError, match="1 to 100"):
+        await passkeys.rename("alice", record.credential_id, "x" * 101)
+    stored = await passkeys.get(record.credential_id)
+    assert stored is not None
+    assert stored.name == "Laptop"
+
+
+async def test_rename_refuses_a_passkey_of_a_removed_person_whose_handle_was_taken_again(
+    tmp_path: Path,
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    alice = await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    record = await register(passkeys, authenticator, name="Laptop")
+    await hub.delete_record(User, alice.id)
+    await add_user(hub, "alice")
+
+    assert await passkeys.rename("alice", record.credential_id, "Phone") is False
+    stored = await passkeys.get(record.credential_id)
+    assert stored is not None
+    assert stored.name == "Laptop"
+
+
+async def test_rename_refuses_a_passkey_of_a_removed_person_whose_account_is_gone(
+    tmp_path: Path,
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    alice = await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    record = await register(passkeys, authenticator, name="Laptop")
+    await hub.delete_record(User, alice.id)
+
+    assert await passkeys.rename("alice", record.credential_id, "Phone") is False
+    stored = await passkeys.get(record.credential_id)
+    assert stored is not None
+    assert stored.name == "Laptop"
+
+
+async def test_a_sign_in_of_a_removed_passkey_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    record = await register(passkeys, authenticator, name="Laptop")
+    alice = (await hub.list_records(User, RecordQuery(where={"handle": "alice"})))[0]
+    await hub.upsert_record(
+        PasswordCredential(user="alice", user_id=alice.id, hash="$argon2id$example")
+    )
+    sign_in = await passkeys.authentication_options("alice")
+    credential = authenticator.authenticate(sign_in)
+    entered, release = _pause_first_get(passkeys, monkeypatch)
+
+    signing = asyncio.create_task(passkeys.verify_authentication(credential))
+    await entered.wait()
+    assert await passkeys.remove("alice", record.credential_id) is True
+    release.set()
+
+    with pytest.raises(Unauthorized):
+        await signing
+    assert await passkeys.get(record.credential_id) is None
+
+
+async def test_a_sign_in_checked_after_another_refuses_an_older_counter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    record = await register(passkeys, authenticator, name="Laptop")
+    first = await passkeys.authentication_options("alice")
+    older = authenticator.authenticate(first)
+    second = await passkeys.authentication_options("alice")
+    newer = authenticator.authenticate(second)
+    entered, release = _pause_first_get(passkeys, monkeypatch)
+
+    signing = asyncio.create_task(passkeys.verify_authentication(older))
+    await entered.wait()
+    updated = await passkeys.verify_authentication(newer)
+    assert updated.sign_count == 2
+    release.set()
+
+    with pytest.raises(Unauthorized, match="sign count"):
+        await signing
+    stored = await passkeys.get(record.credential_id)
+    assert stored is not None
+    assert stored.sign_count == 2
 
 
 @pytest.mark.parametrize("algorithm", ["ES256", "Ed25519"])
@@ -687,3 +838,82 @@ async def test_a_passkey_name_and_sizes_are_bounded(tmp_path: Path) -> None:
             transports=[f"t{i}" for i in range(17)],
             rp_id="hub.example.com",
         )
+
+
+async def test_a_passkey_added_by_an_admin_is_written_with_its_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    bob = await add_user(hub, "bob")
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    batches: list[list[Record]] = []
+    original = hub.upsert_records
+
+    async def spy(records: list[Record]) -> list[Record]:
+        batches.append(list(records))
+        return await original(records)
+
+    monkeypatch.setattr(hub, "upsert_records", spy)
+    admin = Principal(kind=PrincipalKind.USER, name="admin", user_id=UUID(int=99))
+    token = current_principal.set(admin)
+    try:
+        options = await passkeys.registration_options("bob")
+        await passkeys.verify_registration("bob", authenticator.register(options), name="Laptop")
+    finally:
+        current_principal.reset(token)
+
+    assert len(batches) == 1
+    assert any(isinstance(record, PasskeyCredential) for record in batches[0])
+    notices = [record for record in batches[0] if isinstance(record, AccessNotice)]
+    assert len(notices) == 1
+    assert notices[0].user_id == bob.id
+    assert notices[0].what is AccessNoticeKind.PASSKEY_ADDED
+    assert notices[0].by == "admin"
+
+
+async def test_a_passkey_removed_by_an_admin_writes_its_notice(tmp_path: Path) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    bob = await add_user(hub, "bob")
+    first = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    second = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    stored = await register(passkeys, first, user="bob")
+    await register(passkeys, second, user="bob")
+    admin = Principal(kind=PrincipalKind.USER, name="admin", user_id=UUID(int=99))
+    token = current_principal.set(admin)
+    try:
+        assert await passkeys.remove("bob", stored.credential_id) is True
+    finally:
+        current_principal.reset(token)
+    notices = await hub.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    removed = [notice for notice in notices if notice.what is AccessNoticeKind.PASSKEY_REMOVED]
+    assert len(removed) == 1
+    assert removed[0].by == "admin"
+
+
+async def test_a_notice_that_cannot_be_written_does_not_undo_a_passkey_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub, "bob")
+    first = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    second = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    stored = await register(passkeys, first, user="bob")
+    await register(passkeys, second, user="bob")
+    original = hub.upsert_record
+
+    async def fail_notice(record: Record) -> Record:
+        if isinstance(record, AccessNotice):
+            raise RuntimeError("disk full")
+        return await original(record)
+
+    monkeypatch.setattr(hub, "upsert_record", fail_notice)
+    admin = Principal(kind=PrincipalKind.USER, name="admin", user_id=UUID(int=99))
+    token = current_principal.set(admin)
+    try:
+        with caplog.at_level(logging.ERROR):
+            removed = await passkeys.remove("bob", stored.credential_id)
+    finally:
+        current_principal.reset(token)
+    assert removed is True
+    assert await passkeys.get(stored.credential_id) is None
+    assert "notice" in caplog.text.lower()

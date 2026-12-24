@@ -492,6 +492,7 @@ export interface AgentDetail {
 	readonly projects: readonly string[];
 	readonly brief: string;
 	readonly max_nudges: number;
+	readonly max_open_tasks: number;
 	readonly enabled: boolean;
 	readonly paused: boolean;
 }
@@ -1052,6 +1053,7 @@ function agentDetailOf(value: JsonValue | undefined): AgentDetail {
 		projects: asArray(one.projects).map((name) => asText(name)),
 		brief: asText(one.brief),
 		max_nudges: asNumber(one.max_nudges),
+		max_open_tasks: asNumber(one.max_open_tasks),
 		enabled: one.enabled === undefined ? true : asFlag(one.enabled),
 		paused: asFlag(one.paused),
 	};
