@@ -578,7 +578,7 @@ async def test_reset_sign_in_makes_a_one_use_link_that_replaces_the_previous(
 
     # (A personal token or connected program cannot make one; a browser session can.)
     token_who = user_who("root", "a", hub_admin=True, scopes=frozenset({"read"}))
-    with pytest.raises(NotAllowed, match="token"):
+    with pytest.raises(NotAllowed, match="browser"):
         await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), token_who)
     session_who = user_who("root", "a", hub_admin=True)
     assert (
@@ -670,6 +670,103 @@ async def test_hub_admin_operations_need_hub_admin(hub: Hub) -> None:
     assert demoted.hub_admin is False
 
 
+async def test_browser_only_operations_allow_only_a_session_or_the_server_key(hub: Hub) -> None:
+    from udl.core.operations import Caller
+
+    alice = await add_user(hub, "alice", Role.ADMIN, hub_admin=True)
+    await add_user(hub, "bob", Role.MEMBER)
+    session = user_who("alice", "a", user_id=alice.id, hub_admin=True)
+    token_who = user_who(
+        "alice",
+        "a",
+        user_id=alice.id,
+        hub_admin=True,
+        scopes=frozenset({"admin"}),
+        credential="udl_pat_test",
+    )
+    callers: dict[str, tuple[Principal, bool]] = {
+        "session": (session, True),
+        "token_read": (
+            user_who("alice", "a", hub_admin=True, scopes=frozenset({"read"})),
+            False,
+        ),
+        "token_write": (
+            user_who("alice", "a", hub_admin=True, scopes=frozenset({"write"})),
+            False,
+        ),
+        "token_admin": (token_who, False),
+        "mcp_client": (
+            user_who(
+                "alice",
+                "a",
+                hub_admin=True,
+                scopes=frozenset({"read"}),
+                via=Caller.MCP,
+            ),
+            False,
+        ),
+        "agent": (Principal(kind=PrincipalKind.AGENT, name="bot", on_behalf_of=OWNER), False),
+        "chat": (Principal(kind=PrincipalKind.CHAT, name="bot", on_behalf_of=OWNER), False),
+        "device": (Principal(kind=PrincipalKind.DEVICE, name="device", on_behalf_of=OWNER), False),
+        "server_key": (OWNER, True),
+    }
+    names = (
+        "create_token",
+        "revoke_token",
+        "reset_sign_in",
+        "revoke_oauth_grant",
+        "invite_user",
+        "set_hub_admin",
+        "enable_user",
+    )
+    await hub.db.upsert_record(
+        OAuthClient(
+            client_id="https://app.example/client.json",
+            name="App",
+            redirect_uris=["http://localhost/callback"],
+            source=OAuthClientSource.REGISTERED,
+            approved=True,
+        )
+    )
+    for name in names:
+        for caller, (who, allowed) in callers.items():
+            if name == "create_token":
+                request: BaseModel = CreateTokenRequest(user="alice", name=f"{caller}-token")
+            elif name == "revoke_token":
+                issued = await AccessTokens(hub.db, clock=hub.clock).issue(
+                    "alice", f"victim-{caller}", scopes=["read"], workspaces=["a"]
+                )
+                request = RevokeTokenRequest(token_id=issued.access_token.id)
+            elif name == "reset_sign_in":
+                request = ResetSignInRequest(user="alice")
+            elif name == "revoke_oauth_grant":
+                grant = await hub.db.upsert_record(
+                    _oauth_grant(alice, "https://app.example/client.json")
+                )
+                request = RevokeOAuthGrantRequest(grant_id=grant.id)
+            elif name == "invite_user":
+                request = InviteUserRequest(
+                    workspace="a", email=f"{caller}-{name}@example.com", role=Role.MEMBER
+                )
+            elif name == "set_hub_admin":
+                request = SetHubAdminRequest(user="bob", hub_admin=False)
+            else:
+                request = EnableUserRequest(user="bob")
+            if allowed:
+                try:
+                    await call(hub, name, request, who)
+                except DoesNotExist:
+                    pass
+                except NotAllowed as e:
+                    assert "browser" not in (e.hint or "").lower(), (name, caller, e)
+                    raise
+            else:
+                with pytest.raises(NotAllowed) as caught:
+                    await call(hub, name, request, who)
+                assert "browser" in (caught.value.hint or "").lower(), (name, caller, caught.value)
+                assert "/ui/p/" in (caught.value.hint or ""), (name, caller, caught.value)
+
+
 async def test_an_agent_or_chat_is_refused_even_for_its_owner(hub: Hub) -> None:
     await add_user(hub, "alice", Role.OWNER)
     for kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
@@ -704,7 +801,7 @@ async def test_a_person_creates_lists_and_revokes_their_own_tokens(hub: Hub) -> 
     )
     with pytest.raises(NotAllowed):
         await call(hub, "create_token", CreateTokenRequest(name="other"), token_who)
-    with pytest.raises(NotAllowed):
+    with pytest.raises(NotAllowed, match="browser"):
         await call(
             hub,
             "revoke_token",
@@ -719,7 +816,7 @@ async def test_a_person_creates_lists_and_revokes_their_own_tokens(hub: Hub) -> 
         hub,
         "revoke_token",
         RevokeTokenRequest(token_id=issued.access_token.id),
-        user_who("alice", "a", user_id=alice.id, scopes=frozenset({"write"})),
+        who,
     )
     assert revoked.revoked is True
     assert hub.ops is not None
@@ -761,7 +858,7 @@ async def test_only_a_hub_admin_manages_another_users_tokens(hub: Hub) -> None:
             hub,
             "revoke_token",
             RevokeTokenRequest(token_id=issued.access_token.id),
-            user_who("alice", "a", user_id=alice.id, scopes=frozenset({"write"})),
+            user_who("alice", "a", user_id=alice.id),
         )
     revoked = await call(
         hub, "revoke_token", RevokeTokenRequest(token_id=issued.access_token.id), root
@@ -894,14 +991,9 @@ async def test_a_workspace_limited_token_cannot_leave_its_workspaces(hub: Hub) -
             limited,
         )
     assert await AccessTokens(hub.db, clock=hub.clock).verify(bob_token.token) is not None
-    # (Unlimited token can invite into b; limited token can still work in a.)
-    allowed = await call(
-        hub,
-        "invite_user",
-        InviteUserRequest(workspace="a", email="ok@example.com"),
-        limited,
-    )
-    assert allowed.workspace == "a"
+    # (A limited token can still work in a.)
+    allowed = await call(hub, "list_users", ListUsersRequest(workspace="a"), limited)
+    assert [one.handle for one in allowed.users] == ["alice", "bob", "root"]
 
 
 async def test_invite_replaces_an_earlier_invite_and_needs_a_public_url(
