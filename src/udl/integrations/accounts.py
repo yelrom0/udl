@@ -246,7 +246,9 @@ class AccountManager:
         self._locks: defaultdict[UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._flows: dict[str, _Flow] = {}  # (the authorizations waited for, by their state)
         self._listening: dict[UUID, _Listening] = {}  # (by account id)
-        self._gone: set[UUID] = set()  # (account ids removed: they are never stored again)
+        # (Account ids removed in this process: a hint that holds for this process only; the
+        # check in the database, not this set, is what counts.)
+        self._gone: set[UUID] = set()
         self.callback_url: str | None = None
         """Where OAuth authorizations send the browser back to, when this udl serves HTTP (`udl
         serve`): its /accounts/callback. None: a listener on 127.0.0.1, in this process."""
