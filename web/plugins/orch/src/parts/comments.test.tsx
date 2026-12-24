@@ -179,9 +179,7 @@ describe("<Comments>", () => {
 	it("keeps each item's draft with its mentions and reply, and stores nothing for an empty one", async () => {
 		localStorage.clear();
 		const add = vi.fn(async () => {});
-		const first = render(
-			<Comments notes={NOTES} onAdd={add} item="task:d1" source={sourceOf()} />,
-		);
+		const first = render(<Comments notes={NOTES} onAdd={add} item="task:d1" source={sourceOf()} />);
 		expect(localStorage.getItem("udl-comments-draft:task:d1")).toBeNull();
 		const box = screen.getByRole("textbox", { name: "Comment" });
 		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
@@ -198,10 +196,7 @@ describe("<Comments>", () => {
 		second.unmount();
 
 		render(<Comments notes={NOTES} onAdd={add} item="task:d1" source={sourceOf()} />);
-		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty(
-			"value",
-			"Ask  please",
-		);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "Ask  please");
 		expect(screen.getByText("@sonnet")).toBeTruthy();
 		expect(screen.getByText(/Replying to claude/)).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
@@ -230,6 +225,31 @@ describe("<Comments>", () => {
 		await waitFor(() => {
 			expect(localStorage.getItem("udl-comments-draft:task:empty")).toBeNull();
 		});
+	});
+
+	it("names each Reply button with at most the first 60 characters of a long note, cut at a word", () => {
+		const text =
+			"This note is long enough that reading all of it in the Reply button would take too long for a screen reader.";
+		const expected = text.slice(0, 60);
+		const cut = expected.slice(0, expected.lastIndexOf(" "));
+		render(
+			<Comments
+				notes={[
+					{
+						id: "long",
+						at: "2026-11-24T01:00:00Z",
+						author: "claude",
+						note_kind: "review",
+						text,
+					},
+				]}
+				onAdd={async () => {}}
+			/>,
+		);
+		const reply = screen.getByRole("button", { name: `Reply to claude: ${cut}` });
+		expect(reply.getAttribute("aria-label")).toBe(`Reply to claude: ${cut}`);
+		expect(cut.length).toBeLessThanOrEqual(60);
+		expect(text[cut.length]).toBe(" ");
 	});
 
 	it("names each Reply button after its note, says whom it answers and focuses the box", () => {

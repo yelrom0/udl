@@ -93,6 +93,13 @@ interface LoadedDraft {
 	readonly mentions: readonly Mentionable[];
 }
 
+function replyLabel(author: string, text: string): string {
+	if (text.length <= 60) return `Reply to ${author}: ${text}`;
+	const first = text.slice(0, 60);
+	const cut = first.lastIndexOf(" ");
+	return `Reply to ${author}: ${cut > 0 ? first.slice(0, cut) : first}`;
+}
+
 function loadDraft(item: string | undefined): LoadedDraft | null {
 	if (typeof localStorage === "undefined") return null;
 	const raw = localStorage.getItem(draftKey(item));
@@ -106,9 +113,7 @@ function loadDraft(item: string | undefined): LoadedDraft | null {
 			typeof record.kind === "string" && KINDS.includes(record.kind) ? record.kind : "progress";
 		const replyTo = typeof record.reply_to === "string" ? record.reply_to : null;
 		const mentions = Array.isArray(record.mentions)
-			? record.mentions
-					.filter((one): one is string => typeof one === "string")
-					.map(mentionFromName)
+			? record.mentions.filter((one): one is string => typeof one === "string").map(mentionFromName)
 			: [];
 		return { text, kind, replyTo, mentions };
 	} catch {
@@ -297,7 +302,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 			)}
 			{onAdd !== undefined && note.id != null && (
 				<button
-					aria-label={`Reply to ${note.author}: ${note.text}`}
+					aria-label={replyLabel(note.author, note.text)}
 					className="btn btn-ghost btn-xs"
 					onClick={() => {
 						setReplyTo(note.id ?? null);
