@@ -526,8 +526,17 @@ async def audit_mcp_connected(
     """Record an MCP client connecting (its `initialize`), with what it called itself."""
     if not enabled:
         return
-    secret_values = await _secret_values(secret_store) if secret_store is not None else []
-    recorded = redact_object(client, max_field=audit.max_field, secrets=secret_values)
+    secret_values: list[str] = []
+    readable = True
+    if secret_store is not None:
+        secret_values, readable = await _secret_values(secret_store)
+    recorded: JsonValue = (
+        redact_object(client, max_field=audit.max_field, secrets=secret_values)
+        if readable
+        else {
+            "left_out": "the secret store could not be read, so the client's words are not recorded"
+        }
+    )
     answered_raw: JsonValue = {"connected": True}
     via = _audit_via(who, current_caller.get())
     at = clock.now()
@@ -669,11 +678,13 @@ async def check_audit(
             ) from audit_error
 
 
-async def _secret_values(secret_store: SecretStore) -> list[str]:
+async def _secret_values(secret_store: SecretStore) -> tuple[list[str], bool]:
+    """The secret-store values to mask, and whether the store could be read at all. When it
+    cannot (no store here, a locked keyring), the caller leaves the entry's text out."""
     cached = secret_store.audit_secret_values
     now = time.monotonic()
     if cached is not None and now - cached[0] < SECRET_VALUES_TTL_SECONDS:
-        return cached[1]
+        return cached[1], True
     values: list[str] = []
     try:
         for ref in await secret_store.list():
@@ -682,10 +693,11 @@ async def _secret_values(secret_store: SecretStore) -> list[str]:
                 text = value.get_secret_value()
                 if len(text) >= 4:
                     values.append(text)
-    except Exception as store_error:  # noqa: BLE001 - redaction still applies without the store
+    except Exception as store_error:  # noqa: BLE001 - the entry is written without its text
         log.warning("Could not read the secret store for audit redaction: %s", store_error)
+        return [], False
     secret_store.audit_secret_values = (now, values)
-    return values
+    return values, True
 
 
 async def audit_call(
@@ -716,12 +728,17 @@ async def audit_call(
     if op.hints.read_only and not audit.reads and not op.hints.sensitive and by is not DecidedBy.AI:
         return
     secret_values: list[str] = []
+    secrets_readable = True
     if secret_store is not None:
-        secret_values = await _secret_values(secret_store)
+        secret_values, secrets_readable = await _secret_values(secret_store)
     recorded: dict[str, JsonValue]
     validation = error if isinstance(error, ValidationError) else None
     error_list: list[JsonValue] = []
-    if validation is not None:
+    if not secrets_readable:
+        recorded = {
+            "left_out": "the secret store could not be read, so the request is not recorded"
+        }
+    elif validation is not None:
         names: list[str] = (
             list(request.keys())
             if isinstance(request, Mapping)
@@ -799,7 +816,7 @@ async def audit_call(
         code = ErrorCode.UDL_ERROR
     asked_raw: JsonValue | None = None
     answered_raw: JsonValue | None = None
-    if by is DecidedBy.AI:
+    if by is DecidedBy.AI and secrets_readable:
         asked_raw = recorded
         answered_value: JsonValue
         if error is None and isinstance(result, AuditEntryView) and op.name == "get_audit_entry":

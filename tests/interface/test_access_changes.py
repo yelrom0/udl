@@ -124,14 +124,13 @@ async def hub_client(
     tmp_path: Path, *, audit: dict[str, object] | None = None
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, FastAPI]]:
     clock = FakeClock()
-    extra: dict[str, object] = {} if audit is None else {"audit": audit}
     harness = Harness(
         tmp_path,
         clock=clock,
         api=APISettings(api_key=SecretStr(KEY)),
         hub=hub_settings(tmp_path),
         web=WebSettings(enabled=True),
-        **extra,
+        audit=audit,
     )
     harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)

@@ -9,11 +9,25 @@ from udl.people.principals import Principal
 from udl.plugins.secrets.base import SecretStore
 
 
-async def audit_status(state: AuditState, settings: Settings) -> tuple[bool, bool | None]:
-    """Return (enabled, configured) for the current switch."""
+async def checkpoints_signed(key_store: SecretStore | None) -> bool:
+    """Whether the audit signing key can be kept: the secret store can be used."""
+    if key_store is None:
+        return True
+    try:
+        return key_store.unavailable() is None
+    except Exception:  # noqa: BLE001 - a store that cannot be opened cannot sign
+        return False
+
+
+async def audit_status(
+    state: AuditState, settings: Settings, *, key_store: SecretStore | None = None
+) -> tuple[bool, bool | None, bool | None]:
+    """Return (enabled, configured, signed) for the current switch. `signed` is None while the
+    log is off, and False when the secret store cannot be used, so checkpoints go unsigned."""
     configured = settings.audit.enabled
     enabled = configured if configured is not None else await audit_enabled(state, settings.audit)
-    return enabled, configured
+    signed = await checkpoints_signed(key_store) if enabled else None
+    return enabled, configured, signed
 
 
 async def switch_audit(

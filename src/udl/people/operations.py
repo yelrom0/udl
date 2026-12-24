@@ -583,10 +583,14 @@ class GetAuditStatusRequest(_Frozen):
 
 
 class AuditStatus(_Frozen):
-    """Whether the audit log is on, and whether the config file decides it."""
+    """Whether the audit log is on, whether the config file decides it, and whether its
+    checkpoints can be signed."""
 
     enabled: bool
     configured: bool | None = None
+    signed: bool | None = None
+    """Whether checkpoints can be signed: None while the log is off; False when the secret
+    store cannot be used, so checkpoints are written unsigned."""
 
 
 class SetAuditEnabledRequest(_Frozen):

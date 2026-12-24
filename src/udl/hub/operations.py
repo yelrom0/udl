@@ -345,6 +345,8 @@ class HubOperations:
 
         op = hub_operations()[name]
         enabled = await audit_enabled(self.services.audit_state, self.settings.audit)
+        if enabled:
+            await self.services.start_checkpoint_loop()
         await check_audit(
             self.services.audit_state,
             self.services.hub,
@@ -430,28 +432,33 @@ class HubOperations:
             outcome_error = error
             raise
         finally:
-            await audit_call(
-                state=self.services.audit_state,
-                db=self.services.hub,
-                log_name="hub",
-                audit=self.settings.audit,
-                enabled=enabled,
-                clock=self.services.clock,
-                op=op,
-                who=who,
-                request=request,
-                result=result,
-                error=outcome_error,
-                workspace=None,
-                key_store=self.services.base_store(),
-                secret_store=self.services.base_store(),
-            )
+            if enabled:
+                await audit_call(
+                    state=self.services.audit_state,
+                    db=self.services.hub,
+                    log_name="hub",
+                    audit=self.settings.audit,
+                    enabled=True,
+                    clock=self.services.clock,
+                    op=op,
+                    who=who,
+                    request=request,
+                    result=result,
+                    error=outcome_error,
+                    workspace=None,
+                    key_store=self.services.base_store(),
+                    secret_store=self.services.base_store(),
+                )
 
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status
 
-        enabled, configured = await audit_status(self.services.audit_state, self.settings)
-        return AuditStatus(enabled=enabled, configured=configured)
+        enabled, configured, signed = await audit_status(
+            self.services.audit_state,
+            self.settings,
+            key_store=self.services.base_store(),
+        )
+        return AuditStatus(enabled=enabled, configured=configured, signed=signed)
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
         from udl.audit.contents import entry_view, may_see_entry_contents
@@ -489,6 +496,8 @@ class HubOperations:
             key_store=self.services.base_store(),
             keys_db=self.services.hub,
         )
+        if request.enabled:
+            await self.services.start_checkpoint_loop()
         return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
 
     async def _require_hub(self, who: Principal, name: str) -> None:

@@ -1660,7 +1660,6 @@ async def test_a_workspace_call_writes_to_the_workspace_log(make: Make) -> None:
     await service.call("download", DownloadRequest(urls=[A]))
 
     assert [entry.action for entry in await AuditLog(service.db, "acme").entries()] == [
-        "audit.turned_on",
         "download",
     ]
     assert await AuditLog(service.db, "hub").entries() == []
@@ -1722,11 +1721,16 @@ async def test_a_read_is_recorded_only_when_asked(make: Make, tmp_path: Path) ->
 
     service = await make()
     await service.call("get_config", GetConfigRequest())
-    assert await AuditLog(service.db, "hub").entries() == []
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == [
+        "audit.turned_on"
+    ]
 
     reading = await make(settings(tmp_path, audit={"enabled": True, "reads": True}))
     await reading.call("get_config", GetConfigRequest())
-    assert [entry.action for entry in await AuditLog(reading.db, "hub").entries()] == ["get_config"]
+    assert [entry.action for entry in await AuditLog(reading.db, "hub").entries()] == [
+        "audit.turned_on",
+        "get_config",
+    ]
 
 
 async def test_two_failed_audit_writes_are_kept_in_order(

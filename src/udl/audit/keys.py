@@ -18,6 +18,7 @@ from udl.audit.chain import AuditKeys, AuditPublicKey
 from udl.clock import Clock
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery, RecordScope, SyncRule
+from udl.errors import SecretStoreError
 from udl.plugins.secrets.base import SecretRef, SecretStore
 
 SIGNING_KEY_REF = SecretRef("hub/audit/signing-key")
@@ -49,8 +50,20 @@ def public_key_from_text(text: str) -> Ed25519PublicKey:
     return Ed25519PublicKey.from_public_bytes(base64.b64decode(text))
 
 
+def _usable(store: SecretStore) -> None:
+    """Raise SecretStoreError when `store` says it cannot keep secrets here (without reading
+    it: a keyring that is not running must not be asked)."""
+    reason = store.unavailable()
+    if reason is not None:
+        raise SecretStoreError(
+            f"The audit signing key cannot be kept: the secret store cannot be used: {reason}",
+            hint="Fix [secrets] store so the audit checkpoints can be signed.",
+        )
+
+
 async def load_signing_key(store: SecretStore) -> Ed25519PrivateKey:
     """The hub's audit signing key from `store`, made and stored on first use."""
+    _usable(store)
     stored = await store.get(SIGNING_KEY_REF)
     if stored is not None:
         raw = base64.b64decode(stored.get_secret_value())

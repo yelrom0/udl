@@ -18,6 +18,7 @@ KeptSecret (`{"secret": "<ref>"}`) in its place, and load_secrets() brings them 
 # System Imports
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Self
 
 # Package Imports
@@ -119,6 +120,67 @@ class SecretStore(ABC):
 
 
 _AUTO: Final = "auto"
+
+
+class LazySecretStore(SecretStore):
+    """A secret store opened only when something really needs it: a key or a secret's value.
+    Starting udl, and calling an operation while the audit log is off, must not open the store
+    (it may need a keyring that is not there)."""
+
+    def __init__(self, factory: Callable[[], SecretStore], settings: SecretsSettings) -> None:
+        super().__init__(settings)
+        self._factory = factory
+        self._store: SecretStore | None = None
+        self._audit_values: tuple[float, list[str]] | None = None
+
+    def _get(self) -> SecretStore:
+        if self._store is None:
+            self._store = self._factory()
+        return self._store
+
+    @property
+    def name(self) -> str:  # pyright: ignore[reportIncompatibleVariableOverride] - (lazy)
+        return self._get().name
+
+    @property
+    def audit_secret_values(self) -> tuple[float, list[str]] | None:
+        if self._store is None:
+            return self._audit_values
+        return self._store.audit_secret_values
+
+    @audit_secret_values.setter
+    def audit_secret_values(  # pyright: ignore[reportIncompatibleVariableOverride] - (lazy)
+        self, value: tuple[float, list[str]] | None
+    ) -> None:
+        self._audit_values = value
+        if self._store is not None:
+            self._store.audit_secret_values = value
+
+    def forget_audit_values(self) -> None:
+        self._audit_values = None
+        if self._store is not None:
+            self._store.forget_audit_values()
+
+    def unavailable(self) -> str | None:
+        return self._get().unavailable()
+
+    async def resolved(self, value: SecretStr, *, fresh: bool = False) -> SecretStr:
+        return await self._get().resolved(value, fresh=fresh)
+
+    async def get(self, ref: SecretRef) -> SecretStr | None:
+        return await self._get().get(ref)
+
+    async def set(self, ref: SecretRef, value: SecretStr) -> None:
+        await self._get().set(ref, value)
+
+    async def delete(self, ref: SecretRef) -> bool:
+        return await self._get().delete(ref)
+
+    async def delete_prefix(self, prefix: SecretRef) -> int:
+        return await self._get().delete_prefix(prefix)
+
+    async def list(self) -> list[SecretRef]:
+        return await self._get().list()
 
 
 def open_secret_store(settings: SecretsSettings, plugins: PluginRegistry) -> SecretStore:

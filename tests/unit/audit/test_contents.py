@@ -478,7 +478,9 @@ async def test_an_ai_request_with_a_float_is_stored_as_a_string(tmp_path: Path) 
             if entry.action == "connect_account"
         ]
         assert len(entries) == 1
-        assert entries[0].request["options"]["value"] == "1.5"
+        options = entries[0].request["options"]
+        assert isinstance(options, dict)
+        assert options["value"] == "1.5"
         assert await load_content(service.db, "hub", entries[0].asked) is not None
     finally:
         await service.close()

@@ -325,7 +325,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
             path,
             McpWorkspace(
                 KeyRequired(
-                    McpConnect(mcp_endpoint, mcp_service),
+                    McpConnect(mcp_endpoint, mcp_service, hub_services=lambda: workspace_services),
                     settings,
                     tokens,
                     people=people,
@@ -479,9 +479,16 @@ class McpConnect:
     """Writes an audit entry `mcp.connected` when an MCP client initializes a session, with
     the name and version it calls itself."""
 
-    def __init__(self, app: ASGIApp, service_for: Callable[[], Awaitable[UDLService]]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        service_for: Callable[[], Awaitable[UDLService]],
+        *,
+        hub_services: Callable[[], WorkspaceServices | None] | None = None,
+    ) -> None:
         self.app = app
         self.service_for = service_for
+        self.hub_services = hub_services
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope.get("method") != "POST":
@@ -530,7 +537,27 @@ class McpConnect:
                     client[key] = value
         from udl.audit.writer import audit_enabled, audit_mcp_connected
 
-        service = await self.service_for()
+        path = scope.get("path", "")
+        hub = self.hub_services() if self.hub_services is not None else None
+        if hub is not None and not (isinstance(path, str) and path.startswith("/w/")):
+            # (`/mcp` on a hub is not a workspace's: a hub tool must never open the default one.)
+            enabled = await audit_enabled(hub.audit_state, hub.settings.audit)
+            await audit_mcp_connected(
+                state=hub.audit_state,
+                db=hub.hub,
+                log_name="hub",
+                audit=hub.settings.audit,
+                enabled=enabled,
+                clock=hub.clock,
+                who=current_principal.get(),
+                client=client,
+                secret_store=hub.base_store(),
+            )
+            return
+        try:
+            service = await self.service_for()
+        except UDLError:
+            return  # (an unknown or suspended workspace: the tool call itself says why)
         enabled = await audit_enabled(service.audit_state, service.settings.audit)
         await audit_mcp_connected(
             state=service.audit_state,
