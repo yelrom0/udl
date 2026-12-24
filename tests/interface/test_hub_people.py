@@ -969,7 +969,7 @@ async def test_an_admin_lists_and_resets_sign_in_locks(hub: Hub) -> None:
         # (One of each: neither, or both, is refused.)
         for body in ({}, {"user": "bob", "address": "198.51.100.7"}):
             bad = await client.post("/hub/sign-in-locks/reset", headers=admin, json=body)
-            assert bad.status_code == 422, bad.text
+            assert bad.status_code == 400, bad.text
         cleared_user = await client.post(
             "/hub/sign-in-locks/reset", headers=admin, json={"user": "bob"}
         )
