@@ -28,7 +28,7 @@ from udl.errors import DatabaseError, DuplicateKey, NotAllowed
 from udl.interfaces.web.records import UIPreference
 from udl.interfaces.web.sessions import authenticate, tokens_for_request
 from udl.people.principals import PrincipalKind, current_principal
-from udl.people.records import PersonPreference
+from udl.people.records import PREFERENCE_KEY_PATTERN, PersonPreference
 
 MAX_KEYS: Final = 100
 """How many preferences one person (or the owner) may keep."""
@@ -36,12 +36,11 @@ MAX_KEYS: Final = 100
 MAX_VALUE_BYTES: Final = 16 * 1024
 """The largest value one preference may have, as JSON, in bytes."""
 
-_KEY = re.compile(r"^[a-z0-9._-]{1,80}$")
 _TRIES: Final = 4
 
 
 def _check_key(key: str) -> None:
-    if _KEY.fullmatch(key) is None:
+    if re.fullmatch(PREFERENCE_KEY_PATTERN, key) is None:
         raise ValueError("A preference key is 1 to 80 lowercase letters, digits, '.', '_' or '-'")
 
 
@@ -77,18 +76,20 @@ class Preferences:
         self,
     ) -> tuple[type[PersonPreference] | type[UIPreference], DBManager, dict[str, object]]:
         principal = current_principal.get()
-        if (
-            principal is not None
-            and principal.kind is PrincipalKind.USER
-            and principal.user_id is not None
-        ):
+        if principal is None:
+            raise NotAllowed("Preferences need a signed-in browser")
+        if principal.kind is PrincipalKind.USER:
+            if principal.user_id is None:
+                raise NotAllowed("A person's preferences need their account")
             if self.hub is None:
                 raise NotAllowed(
                     "This udl has no people accounts",
                     hint="A person's preferences are kept in the hub's database.",
                 )
             return PersonPreference, self.hub, {"user_id": principal.user_id}
-        return UIPreference, self.db, {}
+        if principal.kind is PrincipalKind.OWNER:
+            return UIPreference, self.db, {}
+        raise NotAllowed("Preferences are only for a signed-in browser")
 
     async def all(self) -> dict[str, JsonObject]:
         """Every preference this browser has, as {key: value}."""

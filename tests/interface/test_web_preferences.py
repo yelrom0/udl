@@ -27,6 +27,7 @@ from support.interfaces import Harness
 from udl.config import APISettings, WebSettings
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
+from udl.errors import NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
@@ -276,6 +277,31 @@ async def test_the_preferences_class_picks_the_kind_and_validates(tmp_path: Path
             await prefs.set("Bad", {})
         with pytest.raises(ValueError, match="bytes of JSON"):
             await prefs.set("ok", {"text": "x" * MAX_VALUE_BYTES})
+        with pytest.raises(NotAllowed):
+            await prefs.all()
+        agent = current_principal.set(
+            Principal(kind=PrincipalKind.AGENT, name="a", role="implementer")
+        )
+        try:
+            with pytest.raises(NotAllowed):
+                await prefs.set("agent.key", {"one": 1})
+        finally:
+            current_principal.reset(agent)
+        nameless = current_principal.set(
+            Principal(kind=PrincipalKind.USER, name="alice", user_id=None)
+        )
+        try:
+            with pytest.raises(NotAllowed):
+                await prefs.set("nameless.key", {"one": 1})
+        finally:
+            current_principal.reset(nameless)
+        owner = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            await prefs.set("owner.key", {"one": 1})
+            assert await prefs.all() == {"owner.key": {"one": 1}}
+            assert await harness.db.list_records(UIPreference, RecordQuery()) != []
+        finally:
+            current_principal.reset(owner)
         person = current_principal.set(
             Principal(kind=PrincipalKind.USER, name="alice", user_id=user.id)
         )
@@ -283,7 +309,9 @@ async def test_the_preferences_class_picks_the_kind_and_validates(tmp_path: Path
             await prefs.set("person.key", {"one": 1})
             assert await prefs.all() == {"person.key": {"one": 1}}
             assert await hub.list_records(PersonPreference, RecordQuery()) != []
-            assert await harness.db.list_records(UIPreference, RecordQuery()) == []
+            assert {
+                record.key for record in await harness.db.list_records(UIPreference, RecordQuery())
+            } == {"owner.key"}
         finally:
             current_principal.reset(person)
 

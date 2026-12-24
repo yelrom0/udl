@@ -2,6 +2,10 @@
  * What the web UI remembers (45.6): preferences kept in udl per account (a person's in the
  * hub's database, the owner's beside the browser's session). Read once after signing in, before
  * the menu is drawn; a write shows at once and goes back when udl refuses it.
+ *
+ * Writes of one key run one at a time: while one is in flight, only the newest value waits and
+ * goes next. A failure goes back to the last value udl accepted. A clear (signing out) drops
+ * everything an older read or write still had to say.
  */
 
 import { useStore } from "zustand";
@@ -18,6 +22,19 @@ interface PreferencesState {
 	forget: (key: string) => Promise<boolean>;
 	clearError: () => void;
 	clear: () => void;
+}
+
+type Action = { kind: "set"; value: PreferenceValue } | { kind: "forget" };
+
+type PendingOp = Action & {
+	gen: number;
+	resolve: (ok: boolean) => void;
+};
+
+interface KeyQueue {
+	running: boolean;
+	current: PendingOp | null;
+	next: PendingOp | null;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -73,8 +90,103 @@ async function write(path: string, method: "PUT" | "DELETE", body?: unknown): Pr
 	});
 }
 
-let pending: Promise<void> | null = null;
+let pendingLoad: Promise<void> | null = null;
 let generation = 0;
+let accepted: Record<string, PreferenceValue> = {};
+const queues = new Map<string, KeyQueue>();
+
+async function perform(key: string, op: PendingOp, queue: KeyQueue): Promise<boolean> {
+	const path = `/session/preferences/${encodeURIComponent(key)}`;
+	try {
+		const answer =
+			op.kind === "set"
+				? await write(path, "PUT", { value: op.value })
+				: await write(path, "DELETE");
+		if (!answer.ok) {
+			throw new Error(await messageOf(answer));
+		}
+		if (op.gen !== generation) {
+			return false;
+		}
+		if (op.kind === "set") {
+			accepted[key] = op.value;
+		} else {
+			delete accepted[key];
+		}
+		const newer = queue.next !== null && queue.next.gen === generation;
+		if (!newer) {
+			const current = { ...preferences.getState().values };
+			if (op.kind === "set") {
+				current[key] = op.value;
+			} else {
+				delete current[key];
+			}
+			preferences.setState({ values: current, error: null });
+		} else if (preferences.getState().error !== null) {
+			preferences.setState({ error: null });
+		}
+		return true;
+	} catch (error) {
+		if (op.gen !== generation) {
+			return false;
+		}
+		const newer = queue.next !== null && queue.next.gen === generation;
+		const message = error instanceof Error ? error.message : String(error);
+		if (newer) {
+			// (The newest value is still waiting and on screen; its outcome decides what stays.)
+			preferences.setState({ error: message });
+		} else {
+			const current = { ...preferences.getState().values };
+			if (Object.hasOwn(accepted, key)) {
+				current[key] = accepted[key];
+			} else {
+				delete current[key];
+			}
+			preferences.setState({ values: current, error: message });
+		}
+		return false;
+	}
+}
+
+async function drain(key: string, queue: KeyQueue): Promise<void> {
+	while (queue.current !== null) {
+		const op = queue.current;
+		queue.current = null;
+		if (op.gen !== generation) {
+			op.resolve(false);
+		} else {
+			const ok = await perform(key, op, queue);
+			op.resolve(ok);
+		}
+		if (queue.current === null && queue.next !== null) {
+			queue.current = queue.next;
+			queue.next = null;
+		}
+	}
+	queue.running = false;
+	queues.delete(key);
+}
+
+function enqueue(key: string, gen: number, action: Action): Promise<boolean> {
+	return new Promise((resolve) => {
+		const op: PendingOp = { ...action, gen, resolve };
+		let queue = queues.get(key);
+		if (queue === undefined) {
+			queue = { running: false, current: null, next: null };
+			queues.set(key, queue);
+		}
+		if (queue.running) {
+			if (queue.next !== null) {
+				queue.next.resolve(false);
+			}
+			queue.next = op;
+			return;
+		}
+		queue.running = true;
+		queue.current = op;
+		void drain(key, queue);
+	});
+}
 
 export const preferences = createStore<PreferencesState>((set, get) => ({
 	values: {},
@@ -85,80 +197,47 @@ export const preferences = createStore<PreferencesState>((set, get) => ({
 		if (get().loaded) {
 			return;
 		}
-		if (pending !== null) {
-			return pending;
+		if (pendingLoad !== null) {
+			return pendingLoad;
 		}
 		const mine = generation;
-		pending = (async () => {
+		const mineLoad = (async () => {
 			try {
 				const values = await read();
 				if (mine === generation) {
+					accepted = { ...values };
 					set({ values, loaded: true, error: null });
 				}
 			} catch {
-				// (A list that cannot be read counts as empty: the menu still works.)
+				// (A list that cannot be read counts as empty: the menu still works. It stays
+				// unloaded so the next page tries again.)
 				if (mine === generation) {
-					set({ values: {}, loaded: true, error: null });
+					set({ loaded: false });
 				}
 			} finally {
-				pending = null;
+				if (mine === generation) {
+					pendingLoad = null;
+				}
 			}
 		})();
-		return pending;
+		pendingLoad = mineLoad;
+		return mineLoad;
 	},
 
 	set: async (key, value) => {
+		const mine = generation;
 		const before = get().values;
-		const had = Object.hasOwn(before, key);
-		const previous = before[key];
 		set({ values: { ...before, [key]: value }, error: null });
-		try {
-			const answer = await write(`/session/preferences/${encodeURIComponent(key)}`, "PUT", {
-				value,
-			});
-			if (!answer.ok) {
-				throw new Error(await messageOf(answer));
-			}
-			return true;
-		} catch (error) {
-			const current = { ...get().values };
-			if (had && previous !== undefined) {
-				current[key] = previous;
-			} else {
-				delete current[key];
-			}
-			set({
-				values: current,
-				error: error instanceof Error ? error.message : String(error),
-			});
-			return false;
-		}
+		return enqueue(key, mine, { kind: "set", value });
 	},
 
 	forget: async (key) => {
+		const mine = generation;
 		const before = get().values;
-		const had = Object.hasOwn(before, key);
-		const previous = before[key];
 		const next = { ...before };
 		delete next[key];
 		set({ values: next, error: null });
-		try {
-			const answer = await write(`/session/preferences/${encodeURIComponent(key)}`, "DELETE");
-			if (!answer.ok) {
-				throw new Error(await messageOf(answer));
-			}
-			return true;
-		} catch (error) {
-			const current = { ...get().values };
-			if (had && previous !== undefined) {
-				current[key] = previous;
-			}
-			set({
-				values: current,
-				error: error instanceof Error ? error.message : String(error),
-			});
-			return false;
-		}
+		return enqueue(key, mine, { kind: "forget" });
 	},
 
 	clearError: () => {
@@ -167,7 +246,14 @@ export const preferences = createStore<PreferencesState>((set, get) => ({
 
 	clear: () => {
 		generation += 1;
-		pending = null;
+		pendingLoad = null;
+		accepted = {};
+		for (const queue of queues.values()) {
+			if (queue.next !== null) {
+				queue.next.resolve(false);
+				queue.next = null;
+			}
+		}
 		set({ values: {}, error: null, loaded: false });
 	},
 }));
