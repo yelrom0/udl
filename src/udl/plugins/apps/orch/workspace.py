@@ -430,7 +430,8 @@ async def _rebase_stacked(
             f"{task.key!r} is blocked: the pull of {below.key} was closed",
             hint="A task stacked on a closed pull is not rebased by guess.",
         )
-    if below.state in (MERGED, DONE) or not below.branch:
+    merged = pull is not None and pull.state.state == "merged"
+    if below.state in (MERGED, DONE) or merged or not below.branch:
         onto = f"origin/{repo.base_branch}"
     else:
         onto = f"origin/{below.branch}"
@@ -732,12 +733,14 @@ async def _built_on(task: Task, *, repo: RepoLike, records: AppRecords) -> str:
     tasks = TaskRecords(records)
     for key in task.needs:
         needed = await tasks.task(task.project, key)
-        pulls = [
-            link.url
+        found = [
+            link
             for link in await links.for_owner(task.project, OwnerKind.TASK, key)
             if link.link_kind == "pull"
         ]
-        if needed is None or needed.state == MERGED or not pulls:
+        if needed is None or needed.state == MERGED or not found:
+            continue
+        if any(link.state.state == "merged" for link in found):
             continue
         if needed.branch:
             return f"origin/{needed.branch}"

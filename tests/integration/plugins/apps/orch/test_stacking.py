@@ -285,6 +285,33 @@ async def test_closing_the_below_pull_blocks_the_upper_task(
     assert saved.blocked_on is not None and "closed" in saved.blocked_on
 
 
+async def test_a_merged_pull_below_uses_the_base_branch_before_its_state_moves(
+    store: tuple[AppRecords, Repo], home: Path
+) -> None:
+    records, repo = store
+    below, _ = await _ready_worktree(records, repo, home, "F-1.1")
+    upper, path = await _stacked(records, repo, home, below, "F-1.2")
+    await LinkRecords(records).add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner=below.key,
+        kind="pull",
+        url="https://github.com/yelrom0/udl/pull/9",
+        state=PullState(state="merged"),
+    )
+    checkout = home / "checkout"
+    git("merge", "--squash", f"origin/{below.branch}", cwd=checkout)
+    git("commit", "-m", "squash F-1.1", cwd=checkout)
+    git("push", "origin", "main", cwd=checkout)
+    git("push", "origin", "--delete", below.branch, cwd=checkout)
+    saved = await TaskRecords(records).task("udl", upper.key)
+    assert saved is not None
+    check = await check_push(saved, repo=repo, shell=shell_for(_host(home)), records=records)
+    log = git("log", "--format=%s", "origin/main..HEAD", cwd=path)
+    assert log.splitlines() == ["feat: F-1.2"]
+    assert check.base == git("rev-parse", "origin/main", cwd=checkout)
+
+
 async def test_a_task_above_is_not_ready_to_merge_while_below_is_unmerged() -> None:
     from types import SimpleNamespace
 
@@ -332,3 +359,31 @@ def test_a_stack_holds_at_most_three_tasks() -> None:
     by_key = {one.key: one for one in (a, b, c, d)}
     assert stack_below(c, by_key, stack=True, stackable={"F-1.2"}) == b
     assert stack_below(d, by_key, stack=True, stackable={"F-1.3"}) is None
+
+
+async def test_a_merged_pull_needed_uses_the_base_branch_before_its_state_moves(
+    store: tuple[AppRecords, Repo], home: Path
+) -> None:
+    records, repo = store
+    below, _ = await _ready_worktree(records, repo, home, "F-1.1")
+    upper, _ = await _ready_worktree(records, repo, home, "F-1.2")
+    saved = await TaskRecords(records).task("udl", upper.key)
+    assert saved is not None
+    await TaskRecords(records).save_task(saved.model_copy(update={"needs": [below.key]}))
+    await LinkRecords(records).add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner=below.key,
+        kind="pull",
+        url="https://github.com/yelrom0/udl/pull/9",
+        state=PullState(state="merged"),
+    )
+    checkout = home / "checkout"
+    git("merge", "--squash", f"origin/{below.branch}", cwd=checkout)
+    git("commit", "-m", "squash F-1.1", cwd=checkout)
+    git("push", "origin", "main", cwd=checkout)
+    git("push", "origin", "--delete", below.branch, cwd=checkout)
+    saved = await TaskRecords(records).task("udl", upper.key)
+    assert saved is not None
+    check = await check_push(saved, repo=repo, shell=shell_for(_host(home)), records=records)
+    assert check.base == git("rev-parse", "origin/main", cwd=checkout)
