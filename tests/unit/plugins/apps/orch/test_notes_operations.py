@@ -305,6 +305,44 @@ async def test_a_runner_s_models_say_whether_they_are_free(
     ]
 
 
+async def test_mentionable_names_are_unique_when_two_runners_share_a_model_name(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.runners.base import RunnerHealth, RunnerModel
+    from udl.plugins.runners.manage import RunnerStatus, RunnerStatusList
+
+    async def offered(self: Orch, request: Any) -> RunnerStatusList:
+        return RunnerStatusList(
+            items=[
+                RunnerStatus(
+                    host="local",
+                    runner="claude-code",
+                    health=RunnerHealth(installed=True, signed_in=True),
+                    models=[RunnerModel(id="claude-sonnet", name="sonnet")],
+                ),
+                RunnerStatus(
+                    host="local",
+                    runner="opencode",
+                    health=RunnerHealth(installed=True, signed_in=True),
+                    models=[RunnerModel(id="opencode-sonnet", name="sonnet")],
+                ),
+            ]
+        )
+
+    monkeypatch.setattr(Orch, "list_runners", offered)
+    listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
+    names = [one.name for one in listed.models]
+    assert len(names) == len(set(names)) == 2
+    by_name = {one.name: one for one in listed.models}
+    for name, one in by_name.items():
+        made = await a_note(
+            service, owner_kind="task", owner="26.1", text=f"Ask @{name}.", mentions=[name]
+        )
+        assert len(made.mentions) == 1
+        assert made.mentions[0].runner == one.runner
+        assert made.mentions[0].model == one.model
+
+
 async def test_a_provider_s_models_say_whether_they_run_here(
     service: UDLService, monkeypatch: pytest.MonkeyPatch
 ) -> None:

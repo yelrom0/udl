@@ -3048,14 +3048,34 @@ class Orch(AppPlugin[OrchSettings]):
                     costs_money=None if local is None else not local,
                 )
             )
-        counts: dict[str, int] = {}
+
+        def host_name(one: Mentionable) -> str:
+            return f"{one.name}@{one.host or one.provider or ''}"
+
+        def full_name(one: Mentionable) -> str:
+            middle = one.runner or one.provider or ""
+            return f"{one.name}@{middle}@{one.host or one.provider or ''}"
+
+        base_counts: dict[str, int] = {}
+        host_counts: dict[str, int] = {}
         for one in found:
-            counts[one.name] = counts.get(one.name, 0) + 1
+            base_counts[one.name] = base_counts.get(one.name, 0) + 1
+            host_counts[host_name(one)] = host_counts.get(host_name(one), 0) + 1
+        used: set[str] = set()
         named: list[Mentionable] = []
         for one in found:
-            name = one.name
-            if counts[name] > 1:
-                name = f"{one.name}@{one.host or one.provider or ''}"
+            if base_counts[one.name] == 1:
+                name = one.name
+            elif host_counts[host_name(one)] == 1:
+                name = host_name(one)
+            else:
+                name = full_name(one)
+            if name in used:
+                suffix = 2
+                while f"{name}#{suffix}" in used:
+                    suffix += 1
+                name = f"{name}#{suffix}"
+            used.add(name)
             named.append(one.model_copy(update={"name": name}))
         return MentionableList(models=named)
 
