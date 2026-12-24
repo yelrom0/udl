@@ -5278,6 +5278,7 @@ class Orch(AppPlugin[OrchSettings]):
             name=found.name,
             command=found.command,
             first_seen=found.first_seen,
+            ended=ended,
         )
 
     async def _repo_of(self, task: stored.Task) -> stored.Repo:

@@ -15,7 +15,13 @@ from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import reaper
 from udl.plugins.apps.orch.gate_jobs import GateJobs
 from udl.plugins.apps.orch.models import GatePurpose, GateState
-from udl.plugins.apps.orch.records import FoundTest, GateJobRecords, Repo, Task
+from udl.plugins.apps.orch.records import (
+    FoundTest,
+    FoundTestRecords,
+    GateJobRecords,
+    Repo,
+    Task,
+)
 from udl.plugins.apps.orch.settings import OrchSettings
 
 
@@ -193,3 +199,12 @@ async def test_telling_the_agent_writes_an_ended_test_job_with_why_and_output(
     assert "unit" in latest.why
     assert "quiet" in latest.why
     assert "orch_run_test keeps the output" in latest.why
+
+
+async def test_stopping_a_found_test_that_is_already_gone_answers_not_ended(
+    service: UDLService, tmp_path: Path
+) -> None:
+    record = _record(999999, 1, tmp_path)
+    await FoundTestRecords(AppRecords(service.db)).save(record)
+    answer = await service.call("orch_stop_test", {"test": str(record.id)})
+    assert answer.ended is False

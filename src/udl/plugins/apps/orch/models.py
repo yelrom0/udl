@@ -1326,6 +1326,8 @@ class FoundTestSummary(_Model):
     """The command it runs."""
     first_seen: AwareDatetime
     """When udl first saw it."""
+    ended: bool = False
+    """Whether stopping it ended the run (False: it was already gone)."""
 
 
 class FoundTestsRequest(_Model):
