@@ -455,4 +455,6 @@ async def test_an_mcp_client_connecting_with_awkward_words_is_recorded_cleanly(
         assert request["secret"] == MASK
         assert isinstance(request["long"], dict)
         assert request["long"]["length"] == 5000
-        assert request["long"]["head"].startswith("x" * 10)
+        head = request["long"]["head"]
+        assert isinstance(head, str)
+        assert head.startswith("x" * 10)

@@ -11,6 +11,7 @@ workspace `b`, over every database plugin and every operation the service offers
 import re
 import uuid
 from collections.abc import Iterator
+from enum import Enum
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -211,6 +212,10 @@ UNPROVEN: dict[str, str] = {
     "plugin_state": "an integration watcher's state; no read-only operation returns it",
     "remote_hub": "the node's logged-in hubs; local to the node, never a workspace record",
     "web_pairing": "one-time pairing codes are never listed; only their hashes are kept",
+    "audit_entry": "read only by the audit log's own operations (list_audit, get_audit_entry)",
+    "audit_content": "stored for the audit log's verification; no read-only operation lists it",
+    "audit_checkpoint": "written by the audit log's checkpointing; never listed by an operation",
+    "audit_genesis": "the audit log's genesis hash; internal to the chain, never returned",
 }
 
 MARK_FIELDS = (
@@ -332,7 +337,7 @@ def _mark(record: Record) -> Record:
         if field not in type(record).model_fields:
             continue
         value = getattr(record, field)
-        if not isinstance(value, str):
+        if not isinstance(value, str) or isinstance(value, Enum):
             continue
         if kind == "Project" and field == "name":
             continue

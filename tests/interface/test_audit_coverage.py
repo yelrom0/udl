@@ -536,6 +536,7 @@ async def test_every_operation_an_ai_calls_records_what_was_asked_and_answered(
                 assert entry.action == op.name
                 if error is None:
                     assert entry.outcome is AuditOutcome.OK
+                    assert result is not None
                     answered = await load_content(service.db, "hub", entry.answered)
                     assert answered == redact(result)
                 else:
@@ -674,7 +675,7 @@ async def test_an_mcp_stream_whose_access_ends_writes_what_was_sent_until_then(
             return Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
         return Unauthorized("This credential is no longer valid")
 
-    async def refuse(_error: Unauthorized) -> None:
+    async def refuse(_error: Unauthorized | NotAllowed) -> None:
         return None
 
     async def receive() -> Message:
