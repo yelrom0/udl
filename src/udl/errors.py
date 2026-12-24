@@ -73,10 +73,13 @@ class UDLError(Exception):
     code: ClassVar[ErrorCode] = ErrorCode.UDL_ERROR
     retryable: ClassVar[bool] = False
 
-    def __init__(self, message: str, *, hint: str | None = None) -> None:
+    def __init__(
+        self, message: str, *, hint: str | None = None, exit_code: int | None = None
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.hint = hint
+        self.exit_code = exit_code
 
     def to_info(self) -> ErrorInfo:
         return ErrorInfo(code=self.code, message=self.message, hint=self.hint)

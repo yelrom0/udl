@@ -24,7 +24,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 # Package Imports
-from pydantic import BaseModel, JsonValue, SecretStr
+from pydantic import BaseModel, JsonValue, SecretStr, TypeAdapter
 
 # Local Imports
 from udl.automations.apps import AppSupervisor
@@ -268,6 +268,11 @@ _PREVIEWS: Final[int] = 5  # media of a tested chain whose type and size are ask
 # ---------------------------------------------------------------------------------------------
 
 
+_OBJECTS: Final = TypeAdapter(dict[str, object])
+_ITEMS: Final = TypeAdapter(list[object])
+_MEMBERS: Final = TypeAdapter(set[object])
+
+
 class UDLService:
     """udl's operations, on the configured databases and plugins.
 
@@ -472,6 +477,18 @@ class UDLService:
             elif isinstance(value, BaseModel):
                 for field_name in type(value).model_fields:
                     collect(getattr(value, field_name))
+            elif isinstance(value, dict):
+                mapping = _OBJECTS.validate_python(value)
+                for one in mapping.values():
+                    collect(one)
+            elif isinstance(value, (list, tuple)):
+                items = _ITEMS.validate_python(value)
+                for one in items:
+                    collect(one)
+            elif isinstance(value, set):
+                members = _MEMBERS.validate_python(value)
+                for one in members:
+                    collect(one)
 
         collect(self.settings)
         if self._secrets is not None:
@@ -505,12 +522,29 @@ class UDLService:
         if provider.local_for(options):
             self.require_local()
 
-    async def call(self, name: str, request: BaseModel | Mapping[str, Any]) -> BaseModel:
+    async def call(
+        self,
+        name: str,
+        request: BaseModel | Mapping[str, Any],
+        *,
+        on_event: Callable[[JobEvent], Awaitable[None]] | None = None,
+    ) -> BaseModel:
         """Run the operation called `name` (udl's own, or a plugin's) with `request`: its request
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
         who = principal()
+        if who is not None and self.workspace is not None:
+            if who.workspace is not None and who.workspace != self.workspace:
+                raise NotAllowed(
+                    f"This service is for workspace {self.workspace!r}, not {who.workspace!r}",
+                    hint="Use the service for the workspace you are working in.",
+                )
+            if who.workspaces is not None and self.workspace not in who.workspaces:
+                raise NotAllowed(
+                    f"This principal is not allowed for workspace {self.workspace!r}",
+                    hint="Use a token or session that includes this workspace.",
+                )
         await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
         statements = await _call_statements(self, who)
         if isinstance(request, Mapping):
@@ -522,6 +556,8 @@ class UDLService:
                 f"not a {type(request).__name__}"
             )
         await _check_permission(self, op, statements, request)
+        if on_event is not None:
+            return await op.method(self, request, on_event=on_event)
         return await op.method(self, request)
 
     async def _download_ended(self, job: JobInfo) -> None:

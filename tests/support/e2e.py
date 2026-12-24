@@ -36,7 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Generator
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import FrameType
@@ -72,6 +72,15 @@ ORCH_UI: Final[Path] = ROOT / "src" / "udl" / "plugins" / "apps" / "orch" / "ui"
 SHELL_DIST: Final[Path] = ROOT / "src" / "udl" / "interfaces" / "web" / "dist"
 # How long a test server gets to answer before it is called broken (a loaded machine is slow).
 READY_TIMEOUT: Final[float] = 30
+# How long udl gets to stop on SIGTERM before it is killed: a restart gives it 10 s, so its
+# leases are given back before the next one starts; the harness's own end gives it 5 s. How long
+# the kill is waited for is bounded too, so a udl that ignores SIGTERM cannot keep a test past
+# the time it gives it.
+STOP_TIMEOUT: Final[float] = 10
+HARNESS_STOP_TIMEOUT: Final[float] = 5
+KILL_TIMEOUT: Final[float] = 1
+# How long a server's own thread gets to end after it has been told to stop.
+JOIN_TIMEOUT: Final[float] = 1
 # How long the server runs on its own before it stops itself, so a test that leaves it behind
 # does not leave it forever (Playwright's webServer stops it with SIGTERM, which it also takes).
 # Above the e2e job's timeout-minutes in .github/workflows/ci.yml (30): the job is killed first,
@@ -545,7 +554,7 @@ def github() -> Generator[tuple[FakeGitHub, int]]:
         yield fake, port
     finally:
         server.should_exit = True
-        thread.join(timeout=10)
+        thread.join(timeout=JOIN_TIMEOUT)
 
 
 def head_of(control: Control, branch: str) -> str:
@@ -596,7 +605,7 @@ def serving(control: Control, port: int = 0) -> Generator[int]:
     finally:
         server.shutdown()
         server.server_close()
-        thread.join(timeout=5)
+        thread.join(timeout=JOIN_TIMEOUT)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -604,16 +613,17 @@ def serving(control: Control, port: int = 0) -> Generator[int]:
 # ---------------------------------------------------------------------------------------------
 
 
-def stop(process: subprocess.Popen[bytes]) -> None:
+def stop(process: subprocess.Popen[bytes], *, within: float = STOP_TIMEOUT) -> None:
     """Ask a server to stop (SIGTERM, as Playwright's webServer does), and wait for it."""
     if process.poll() is not None:
         return
     process.terminate()
     try:
-        process.wait(timeout=10)
+        process.wait(timeout=within)
     except subprocess.TimeoutExpired:  # pragma: no cover - a server that ignores SIGTERM
         process.kill()
-        process.wait(timeout=5)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=KILL_TIMEOUT)
 
 
 def _listening_inodes(port: int) -> set[str] | None:
@@ -969,7 +979,7 @@ def main(
                     with restarting:
                         done.set()
                         for one in running:
-                            stop(one)
+                            stop(one, within=HARNESS_STOP_TIMEOUT)
     return 0
 
 

@@ -14,7 +14,6 @@ import base64
 import contextlib
 import hashlib
 import hmac
-import ipaddress
 import logging
 import secrets
 from collections import deque
@@ -50,6 +49,7 @@ from webauthn.helpers.structs import (
 )
 
 # Local Imports
+from udl.auth.addresses import address_key
 from udl.clock import Clock, SystemClock
 from udl.config import Settings
 from udl.db.manager import DBManager
@@ -59,7 +59,6 @@ from udl.errors import (
     ConfigError,
     DuplicateKey,
     NotAllowed,
-    RateLimited,
     SecretStoreError,
     Unauthorized,
 )
@@ -133,18 +132,11 @@ class _Pending:
 
 
 def _client_key(client: str | None) -> str:
-    """The pool key for a client address: an IPv6 address counts as its /64."""
+    """The pool key for a client address, from `address_key`: IPv6 counts by its /64 and an
+    IPv4-mapped IPv6 address as its IPv4 address."""
     if not client:
         return "unknown"
-    try:
-        address = ipaddress.ip_address(client)
-    except ValueError:
-        return client
-    if isinstance(address, ipaddress.IPv6Address):
-        if address.ipv4_mapped is not None:
-            return str(address.ipv4_mapped)
-        return str(ipaddress.IPv6Network((address, 64), strict=False))
-    return str(address)
+    return address_key(client)
 
 
 class Passkeys:
@@ -224,13 +216,19 @@ class Passkeys:
         )
 
     def _remember_sign_in(self, challenge: bytes, user: str | None, client: str) -> None:
-        """Keep a sign-in challenge for `client`; at the pool's cap refuse, never evict others."""
+        """Keep a sign-in challenge for `client`; at the pool's cap drop the oldest challenge
+        of the client holding the most."""
         self._prune()
-        if len(self._sign_in) >= MAX_CHALLENGES:
-            raise RateLimited(
-                "Too many passkey sign-in requests right now",
-                hint="Wait a few minutes and try again.",
+        if len(self._sign_in) >= MAX_CHALLENGES and self._sign_in_by_client:
+            busiest = max(
+                self._sign_in_by_client,
+                key=lambda one: len(self._sign_in_by_client[one]),
             )
+            queue = self._sign_in_by_client[busiest]
+            oldest = queue.popleft()
+            self._sign_in.pop(oldest, None)
+            if not queue:
+                del self._sign_in_by_client[busiest]
         key = b64url(challenge)
         queue = self._sign_in_by_client.setdefault(client, deque())
         while len(queue) >= MAX_CLIENT_CHALLENGES:
@@ -576,11 +574,6 @@ class Passkeys:
         gets a stable made-up credential instead, so an anonymous caller cannot tell whether the
         handle exists."""
         self._prune()
-        if len(self._sign_in) >= MAX_CHALLENGES:
-            raise RateLimited(
-                "Too many passkey sign-in requests right now",
-                hint="Wait a few minutes and try again.",
-            )
         challenge = secrets.token_bytes(32)
         fake_key = await self._fake_key()
         allow: list[PublicKeyCredentialDescriptor] = []

@@ -1,0 +1,180 @@
+"""
+---------------
+- test_hub_mcp.py -
+---------------
+
+MCP calls on a real hub app: the API and MCP answer the same for a plugin's operations in every
+workspace, and a call is held to the person's role and the workspace they chose.
+"""
+
+# System Imports
+import json
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Final
+
+# Package Imports
+import httpx
+from fastapi import FastAPI
+from pydantic import SecretStr
+
+# Local Imports
+from support.accounts import connected, issued, with_fake_integration
+from support.api import BASE_URL
+from support.clock import FakeClock
+from support.interfaces import Harness
+from udl.config import APISettings, Settings, WebSettings
+from udl.core.jobs import InstanceLock
+from udl.core.service import UDLService
+from udl.hub.config import HubSettings
+from udl.hub.records import Workspace
+from udl.interfaces.api.app import create_app
+from udl.plugins.databases.sqlite import SQLitePlugin
+from udl.plugins.registry import DATABASES
+
+KEY = "s3cret"
+MCP_HEADERS: Final = {"Accept": "application/json, text/event-stream"}
+INITIALIZE: Final = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"},
+    },
+}
+
+
+def hub_settings(tmp_path: Path) -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+            "public_url": BASE_URL,
+        }
+    )
+
+
+@asynccontextmanager
+async def hub_app(
+    tmp_path: Path,
+) -> AsyncGenerator[tuple[httpx.AsyncClient, FastAPI, Harness, FakeClock]]:
+    clock = FakeClock()
+    harness = Harness(
+        tmp_path,
+        clock=clock,
+        api=APISettings(api_key=SecretStr(KEY)),
+        hub=hub_settings(tmp_path),
+        web=WebSettings(enabled=True),
+    )
+    harness.registry.register(DATABASES, SQLitePlugin)
+    fakes = with_fake_integration(harness)
+    calls = 0
+
+    def make_service(config: Settings) -> UDLService:
+        nonlocal calls
+        calls += 1
+        return UDLService(
+            config,
+            registry=harness.registry,
+            clock=clock,
+            secrets=harness.secrets,
+            cookies=harness.cookies,
+            http=harness.http,
+            lock=InstanceLock(tmp_path / f"lock-{calls}"),
+            progress_interval=0,
+        )
+
+    app = create_app(harness.settings, make_service=make_service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
+    ):
+        hub = app.state.workspace_services.hub
+        for name in ("alpha", "beta"):
+            await hub.upsert_record(Workspace(name=name))
+            service = await app.state.workspace_services.get(name)
+            await connected(
+                service,
+                "work",
+                credentials=issued(fakes.server, clock, scope="fake.read fake.write"),
+                access=["read", "write"],
+            )
+            fakes.plugin.feed("work").add("hello")
+        yield client, app, harness, clock
+
+
+def rpc_answer(response: httpx.Response) -> dict[str, Any]:
+    if response.headers.get("content-type", "").startswith("application/json"):
+        return response.json()
+    for line in response.text.splitlines():
+        if line.startswith("data: "):
+            return json.loads(line.removeprefix("data: "))
+    raise AssertionError(f"no JSON-RPC answer in {response.text!r}")
+
+
+async def mcp_session(
+    client: httpx.AsyncClient, path: str, headers: dict[str, str]
+) -> dict[str, str]:
+    init = await client.post(path, json=INITIALIZE, headers={**MCP_HEADERS, **headers})
+    assert init.status_code == 200, init.text
+    session_id = init.headers.get("mcp-session-id")
+    assert session_id is not None
+    return {**headers, **MCP_HEADERS, "mcp-session-id": session_id}
+
+
+async def call_tool(
+    client: httpx.AsyncClient,
+    path: str,
+    headers: dict[str, str],
+    name: str,
+    arguments: dict[str, Any],
+) -> httpx.Response:
+    return await client.post(
+        path,
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        },
+        headers=headers,
+    )
+
+
+async def test_an_integrations_operations_answer_the_same_over_the_api_and_mcp_in_every_workspace(
+    tmp_path: Path,
+) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        assert app is not None
+        for workspace in ("alpha", "beta"):
+            path = f"/w/{workspace}/mcp"
+            api_headers = {"X-API-Key": KEY, "X-UDL-Workspace": workspace}
+            headers = {"X-API-Key": KEY}
+            session = await mcp_session(client, path, headers)
+            for name, body in (
+                ("fake_version", {}),
+                ("fake_list_things", {"account": "work"}),
+                ("fake_do_thing", {"account": "work", "text": f"made in {workspace}"}),
+            ):
+                api = await client.post(
+                    f"/integrations/fake/{name.removeprefix('fake_')}",
+                    json=body,
+                    headers=api_headers,
+                )
+                assert api.status_code == 200, (workspace, name, api.status_code, api.text)
+                tool = await call_tool(client, path, session, name, body)
+                assert tool.status_code == 200, (workspace, name, tool.status_code, tool.text)
+                answer = rpc_answer(tool)["result"]
+                assert not answer.get("isError"), (workspace, name, answer)
+                structured = answer.get("structuredContent")
+                assert structured is not None, (workspace, name, answer)
+                if name == "fake_version" or name == "fake_list_things":
+                    assert structured == api.json(), (workspace, name)
+                else:
+                    assert structured["account"] == api.json()["account"]
+                    assert structured["thing"]["text"] == api.json()["thing"]["text"]

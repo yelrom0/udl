@@ -1250,7 +1250,7 @@ class GatesRequest(_Model):
     """The gate jobs to list (63.1), newest first."""
 
     project: Name | None = None
-    """Only this project's jobs (None: every project the caller may read)."""
+    """The project whose jobs are listed; name one when the caller may read several."""
     task: Key | None = None
     """Only this task's jobs."""
     host: HostName | None = None

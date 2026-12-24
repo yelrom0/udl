@@ -10,8 +10,8 @@ Matrix, and one made for each operation a plugin adds: udl.interfaces.adapters),
 
 udl's errors are answered as ErrorInfo, with a status that fits (404 for what does not exist,
 400 for a tool or options that cannot work...). When api.api_key is set, every route but the
-docs (/docs, /openapi.json) and OAuth's /accounts/callback (checked by its one-time state) needs
-it, in the X-API-Key header, /mcp too. Served on localhost (the
+docs (/docs, /redoc, /api-docs/*, /openapi.json) and OAuth's /accounts/callback (checked by its
+one-time state) needs it, in the X-API-Key header, /mcp too. Served on localhost (the
 default), it answers only requests for localhost: a web page that points its own name at
 127.0.0.1 (DNS rebinding) sends that name as the Host, and is refused.
 """
@@ -21,6 +21,7 @@ import asyncio
 import importlib.metadata
 import ipaddress
 import logging
+import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
@@ -48,6 +49,7 @@ from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_hub_routes, add_routes
+from udl.interfaces.api.docs import add_docs_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
 from udl.interfaces.body_limit import BodyLimit
 from udl.interfaces.mcp.server import create_server
@@ -189,7 +191,11 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     def hub_operations_for() -> HubOperations | None:
         if workspace_services is None:
             return None
-        return HubOperations(workspace_services, workspace_runtimes)
+        return HubOperations(
+            workspace_services,
+            workspace_runtimes,
+            lambda: app.state.oauth_server,
+        )
 
     mcp = create_server(
         mcp_service,
@@ -234,7 +240,10 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         description=_DESCRIPTION,
         lifespan=lifespan,
         dependencies=[Security(require_api_key)],
+        docs_url=None,
+        redoc_url=None,
     )
+    add_docs_routes(app)
     app.state.settings = settings
     app.state.service = service
     app.state.workspace_services = workspace_services
@@ -292,8 +301,13 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     @app.exception_handler(UDLError)
     async def udl_error(request: Request, error: UDLError) -> JSONResponse:
         status = _STATUS.get(error.code, 500)
-        headers = {"WWW-Authenticate": API_KEY_HEADER} if status == 401 else None
-        return JSONResponse(error.to_info().model_dump(mode="json"), status, headers)
+        info = error.to_info()
+        headers: dict[str, str] = {}
+        if status == 401:
+            headers["WWW-Authenticate"] = API_KEY_HEADER
+        if info.retry_after is not None:
+            headers["Retry-After"] = str(max(1, math.ceil(info.retry_after)))
+        return JSONResponse(info.model_dump(mode="json"), status, headers)
 
     @app.exception_handler(Exception)
     async def bug(request: Request, error: Exception) -> JSONResponse:
@@ -489,6 +503,9 @@ class KeyRequired:
             refused = JSONResponse(not_a_hub(name).to_info().model_dump(mode="json"), 404)
             await refused(scope, receive, send)
             return
+        state = scope.setdefault("state", {})
+        if isinstance(state, dict):
+            state["workspace"] = name
         called = current_principal.set(principal)
         try:
             await self.app(scope, receive, send)

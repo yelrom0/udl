@@ -95,3 +95,39 @@ test("a search finds a task by a word and by its tag, and a chip goes to it (29.
 	).toBeVisible();
 	await expect(results.getByText("Nothing wrong here")).toHaveCount(0);
 });
+
+test("a numeric task key is found as written, after reload, Back and Forward (29.18)", async ({
+	page,
+}, testInfo) => {
+	await seed(page, testInfo.project.name);
+	await call(page, "set_feature", { project: "udl", key: "1", title: "Numbers" });
+	await call(page, "set_task", { project: "udl", key: "1.1", feature: "1", title: "First" });
+	await call(page, "set_task", { project: "udl", key: "1.10", feature: "1", title: "Tenth" });
+
+	await page.goto("/ui/p/orch/board");
+	const box = named(page, "Find a task, or tag:bug");
+	await box.fill("1.1");
+	await box.press("Enter");
+	await expect(page).toHaveURL(/\/ui\/p\/orch\/search\?q=1\.1$/);
+	const results = named(page, "Results");
+	await expect(results.getByRole("link", { name: "1.1 First" })).toBeVisible();
+
+	await box.fill("1.10");
+	await box.press("Enter");
+	await expect(page).toHaveURL(/\/ui\/p\/orch\/search\?q=1\.10$/);
+	await expect(results.getByRole("link", { name: "1.10 Tenth" })).toBeVisible();
+	await expect(results.getByRole("link", { name: "1.1 First" })).toHaveCount(0);
+
+	await page.reload();
+	await expect(results.getByRole("link", { name: "1.10 Tenth" })).toBeVisible();
+	await expect(results.getByRole("link", { name: "1.1 First" })).toHaveCount(0);
+
+	await page.goBack();
+	await expect(page).toHaveURL(/\/ui\/p\/orch\/search\?q=1\.1$/);
+	await expect(results.getByRole("link", { name: "1.1 First" })).toBeVisible();
+
+	await page.goForward();
+	await expect(page).toHaveURL(/\/ui\/p\/orch\/search\?q=1\.10$/);
+	await expect(results.getByRole("link", { name: "1.10 Tenth" })).toBeVisible();
+	await expect(results.getByRole("link", { name: "1.1 First" })).toHaveCount(0);
+});
