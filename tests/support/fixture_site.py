@@ -12,6 +12,8 @@ tests/fixtures/site.
 
 # System Imports
 import mimetypes
+import sys
+import threading
 import time
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
@@ -32,6 +34,8 @@ COOKIE_VALUE: Final[str] = "signed-in"
 SLOW_SIZE: Final[int] = 8 * 1024 * 1024
 SLOW_CHUNK: Final[int] = 32 * 1024
 SLOW_DELAY: Final[float] = 0.05
+# How long the site's server gets to stop before the harness goes on: its thread is a daemon.
+STOP_TIMEOUT: Final[float] = 1.0
 
 
 class Page(StrEnum):
@@ -96,7 +100,15 @@ class FixtureSite:
         try:
             yield cls(server)
         finally:
-            server.stop()
+            stopper = threading.Thread(target=server.stop, daemon=True)
+            stopper.start()
+            stopper.join(timeout=STOP_TIMEOUT)
+            if stopper.is_alive():
+                print(  # noqa: T201
+                    f"fixture site did not stop in {STOP_TIMEOUT:g}s",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
     def url(self, path: str) -> str:
         """The absolute URL of a page (or of any path, e.g. one that is not found)."""
