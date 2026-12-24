@@ -263,6 +263,8 @@ def filled_path(path: str) -> str:
             return "default"
         if name == "user":
             return "xx"
+        if name == "seq":
+            return "1"
         if name in uuid_like:
             return "00000000-0000-0000-0000-000000000001"
         return "x"
@@ -287,6 +289,7 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("GET", "/hub/invites"): {"params": {"workspace": "default"}},
     ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
     ("POST", "/hub/sign-in-locks/reset"): {"json": {"user": "alice"}},
+    ("POST", "/hub/audit"): {"json": {"enabled": True}},
     ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
     ("POST", "/hub/workspaces"): {"json": {"name": "x"}},
     ("POST", "/hub/workspaces/import"): {"json": {"file": "/work/x.sqlite", "name": "x"}},
