@@ -1,5 +1,5 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { completed, completing, matching } from "../chat/keys";
 import { useKeys } from "../hooks";
 import { asArray, asFlag, asObject, asText, messageOf } from "../json";
@@ -103,6 +103,13 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 	const [picking, setPicking] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const box = useRef<HTMLTextAreaElement>(null);
+	const back = (at: number): void => {
+		requestAnimationFrame(() => {
+			box.current?.focus();
+			box.current?.setSelectionRange(at, at);
+		});
+	};
 
 	useEffect(() => {
 		if (typeof localStorage !== "undefined") {
@@ -155,6 +162,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 		setCaret(asking.at);
 		setPicking(false);
 		setRemoved(null);
+		back(asking.at);
 	};
 
 	const pickKey = (key: string): void => {
@@ -162,6 +170,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 		setText(done.text);
 		setCaret(done.caret);
 		setPicking(false);
+		back(done.caret);
 	};
 
 	const dropMention = (one: Mentionable): void => {
@@ -296,6 +305,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 						)}
 						<textarea
 							aria-label="Comment"
+							ref={box}
 							className="textarea textarea-ghost w-full"
 							onChange={(event) => {
 								change(

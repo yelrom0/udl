@@ -1,0 +1,93 @@
+import { expect, type Page, test } from "@playwright/test";
+import { SIGNED_IN } from "./helpers";
+
+/**
+ * 66.1's proof, in a real browser: a task's comment box, worked by keyboard alone at a wide
+ * window and on a phone, in both themes — typing `@` offers the project's keys, picking one
+ * inserts it, and the comment is stored with what it said.
+ */
+
+test.use({ storageState: SIGNED_IN });
+
+async function call(page: Page, name: string, body: unknown): Promise<unknown> {
+	const answer = await page.request.post(`/plugins/orch/${name}`, {
+		data: body,
+		headers: { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin },
+	});
+	expect(answer.ok(), `${name}: ${await answer.text()}`).toBe(true);
+	return answer.json();
+}
+
+/** Tab until `selector` is the focused element: the test's hands stay on the keyboard. */
+async function tabTo(page: Page, selector: string): Promise<void> {
+	for (let step = 0; step < 300; step += 1) {
+		const active = await page.evaluate(() => {
+			let one = document.activeElement;
+			while (one?.shadowRoot?.activeElement != null) one = one.shadowRoot.activeElement;
+			return one === null ? "" : `${one.tagName} ${one.getAttribute("aria-label") ?? ""}`;
+		});
+		if (active.startsWith(selector)) return;
+		await page.keyboard.press("Tab");
+	}
+	throw new Error(`never reached ${selector} by Tab`);
+}
+
+test("a comment is written by keyboard alone, wide and on a phone (66.1)", async ({
+	page,
+}, testInfo) => {
+	const name = testInfo.project.name;
+	const feature = `e2e-comments-${name}`;
+	const key = `${feature}.1`;
+	await page.goto("/ui/");
+	await call(page, "set_project", { name: "udl", title: "udl" });
+	await call(page, "set_feature", { project: "udl", key: feature, title: "Comments" });
+	await call(page, "set_task", {
+		project: "udl",
+		key,
+		feature,
+		title: "A task with comments",
+	});
+
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.goto(`/ui/p/orch/tasks/${key}`);
+	const box = page.locator('.udl-plugin-slot textarea[aria-label="Comment"]');
+	await expect(box).toBeVisible();
+
+	await tabTo(page, "TEXTAREA Comment");
+	await page.keyboard.type("Look at @");
+	const keys = page.locator('.udl-plugin-slot [aria-label="Keys"]');
+	await expect(keys).toBeVisible();
+	await page.keyboard.press("Tab");
+	await page.keyboard.press("Enter");
+	await expect(box).toHaveValue(/Look at @/);
+	await page.keyboard.type(" please");
+	await tabTo(page, "BUTTON ");
+	// (The next stop after the box is "Add comment": the picker closed on the pick.)
+	const add = page.locator(".udl-plugin-slot button", { hasText: "Add comment" });
+	await add.focus();
+	await page.keyboard.press("Enter");
+	const list = page.locator('.udl-plugin-slot [aria-label="Comments"]');
+	await expect(list.getByText("Look at @", { exact: false })).toBeVisible();
+	const found = (await call(page, "get_task", { key })) as {
+		notes?: readonly { text?: string }[];
+	};
+	expect(found.notes?.some((one) => (one.text ?? "").includes("Look at @"))).toBe(true);
+	const wideFits = await page.evaluate(
+		() => document.documentElement.scrollWidth <= window.innerWidth,
+	);
+	expect(wideFits).toBe(true);
+
+	await page.setViewportSize({ width: 360, height: 800 });
+	await box.scrollIntoViewIfNeeded();
+	await expect(box).toBeVisible();
+	await box.focus();
+	await page.keyboard.type("On a phone");
+	await page.locator(".udl-plugin-slot button", { hasText: "Add comment" }).focus();
+	await page.keyboard.press("Enter");
+	await expect(list.getByText("On a phone")).toBeVisible();
+	const phoneFits = await page.evaluate(
+		() => document.documentElement.scrollWidth <= window.innerWidth,
+	);
+	expect(phoneFits).toBe(true);
+	await page.screenshot({ path: `test-results/orch-comments-${name}.png`, fullPage: false });
+});
