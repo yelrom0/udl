@@ -129,6 +129,12 @@ class AgentTokens(Protocol):
         ...
 
 
+def credentialless_is_owner(settings: Settings) -> bool:
+    """Whether a request with no credential would be the owner: only on a standalone udl with no
+    `api.api_key` (a hub always needs a credential)."""
+    return settings.api.api_key is None and not settings.hub.enabled
+
+
 async def authenticate(
     settings: Settings,
     given: str | None,
@@ -162,7 +168,7 @@ async def authenticate(
         return found
     expected = settings.api.api_key
     if expected is None:
-        if settings.hub.enabled:
+        if not credentialless_is_owner(settings):
             raise Unauthorized(
                 "This hub needs a credential: sign in, or send a token or API key",
                 hint="Sign in at /ui/login, send a personal token or agent token, or the API key.",
