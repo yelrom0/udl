@@ -274,3 +274,13 @@ async def test_move_log_moves_contents_and_checkpoints_too(plugin: str, tmp_path
             for one in await target.list_records(AuditCheckpoint, RecordQuery(where={"log": "hub"}))
         ] == [checkpoint.id]
         assert len(await target.list_records(AuditContent, RecordQuery(where={"log": "hub"}))) == 1
+
+
+async def test_canonical_orders_keys_as_rfc_8785_jcs() -> None:
+    from udl.audit.jcs import jcs
+    from udl.audit.log import canonical
+
+    entry = an_entry(request={"\uffff": 1, "\U00010000": 2})
+    fields = set(AuditEntry.own_fields()) - {"hash"}
+    assert canonical(entry) == jcs(entry.model_dump(mode="json", include=fields))
+    assert canonical(entry).index(b'"\xf0\x90\x80\x80"') < canonical(entry).index(b'"\xef\xbf\xbf"')
