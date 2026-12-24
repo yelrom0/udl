@@ -208,7 +208,7 @@ async def test_watch_invocation_keeps_asking_until_it_answers(
     async def no_wait(_delay: float) -> None:
         return None
 
-    monkeypatch.setattr(workspace.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
     seen: list[str] = []
 
     async def remember(value: str) -> None:

@@ -2024,7 +2024,9 @@ async def test_a_task_with_no_worktree_is_prepared_on_its_agent_s_host(
     )
     asked: list[tuple[str, str, str]] = []
 
-    async def counted(task: Task, *, repo: Repo, host: Host, shell: HostShell) -> space.Worktree:
+    async def counted(
+        task: Task, *, repo: Repo, host: Host, shell: HostShell, stacked_on: str | None
+    ) -> space.Worktree:
         asked.append((task.key, repo.name, host.name))
         return space.Worktree(
             host=host.name, path=f"/work/{task.key}", branch=f"feat/{task.key}", base="main"
@@ -4797,9 +4799,9 @@ async def test_an_answer_on_a_set_aside_task_brings_it_back(service: UDLService)
         task = await tasks.task("udl", key)
         assert task is not None
         await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
-    waiting = await tasks.task("udl", "F-1.1")
-    assert waiting is not None
-    await WaitRecords(records).opening(waiting.id, "tests", at=datetime.now(UTC))
+    first = await tasks.task("udl", "F-1.1")
+    assert first is not None
+    await WaitRecords(records).opening(first.id, "tests", at=datetime.now(UTC))
     await SessionRecords(records).save_session(
         AgentSession(
             agent=AGENT,

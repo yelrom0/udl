@@ -4971,6 +4971,7 @@ class Orch(AppPlugin[OrchSettings]):
                 clock=self.clock,
                 settings=self.settings,
                 repo_of=self._repo_of,
+                events=AppEvents(service.bus, self.name, self.event_types()),
             )
         checked = await space.check_push(task, repo=repo, shell=shell, records=self.records)
         passed = await gates.passed_gate(
@@ -5337,6 +5338,7 @@ class Orch(AppPlugin[OrchSettings]):
                 clock=self.clock,
                 settings=self.settings,
                 repo_of=self._repo_of,
+                events=AppEvents(self.service.bus, self.name, self.event_types()),
             )
         if gates is None:
             raise NotAllowed("The orch app is not running on a service")

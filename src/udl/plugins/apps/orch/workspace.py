@@ -554,7 +554,11 @@ async def run_gate(
         ttl=within + GATE_MARGIN,
         slots=slots,
     )
-    unit = unit or unit_name("udl-gate", task.project, task.key, uuid4().hex[:8])
+    unit = unit or (
+        job.unit
+        if job is not None and job.unit
+        else unit_name("udl-gate", task.project, task.key, uuid4().hex[:8])
+    )
     limits = ResourceLimits(memory=memory, runtime_max=int(within.total_seconds()))
     started = service.clock.now()
 
@@ -675,6 +679,7 @@ async def push(
     memory: int | None = None,
     cleanup: Sequence[str] | None = None,
     slots: int = 1,
+    job: JobLike | None = None,
 ) -> PushResult:
     """Push `task`'s work: its branch to origin, then its pull request (27.5).
 
@@ -704,6 +709,7 @@ async def push(
         memory=memory,
         cleanup=cleanup,
         slots=slots,
+        job=job,
     )
     return await finish_push(
         task,

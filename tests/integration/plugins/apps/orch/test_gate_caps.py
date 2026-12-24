@@ -14,7 +14,7 @@ push (the git it runs, the pull it opens) is the real thing, on a real repositor
 # System Imports
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,7 @@ from udl.plugins.apps.orch.records import (
     AgentRecords,
     Feature,
     FeatureRecords,
+    GateJob,
     Project,
     ProjectRecords,
     Repo,
@@ -152,6 +153,8 @@ class GateShell:
         if list(argv) == ["systemd-run", "--user", "--scope", "-q", "true"]:
             # (The probe the gate makes before stopping a unit it is not sure exists.)
             return ProcessResult(returncode=0 if self._enforces else 127, stdout="", stderr="")
+        if list(argv)[:3] == ["systemctl", "--user", "show"]:
+            return ProcessResult(returncode=0, stdout="inv-1", stderr="")
         if limits is not None:
             self.units.append(unit)
             self.limits.append(limits)
@@ -301,6 +304,7 @@ async def pushed(
     shell: GateShell,
     *,
     memory: int | None = 4 * 1024**3,
+    job: GateJob | None = None,
 ) -> Any:
     """`push()`, with the gate's ending scripted."""
     records = AppRecords(service.db)
@@ -320,11 +324,24 @@ async def pushed(
         within=timedelta(minutes=30),
         memory=memory,
         cleanup=repo.gate_cleanup,
+        job=job,
     )
 
 
 def a_gate(shell: HostShell, **kwargs: Any) -> GateShell:
     return GateShell(shell, **kwargs)
+
+
+def _job() -> GateJob:
+    job = GateJob(
+        project="udl",
+        task="F-1.1",
+        agent=AGENT,
+        host="local",
+        queued_at=datetime.now(UTC),
+        invocation="inv-1",
+    )
+    return job.model_copy(update={"unit": f"udl-gate-udl-F-1.1-{job.id.hex[:8]}"})
 
 
 # ---------------------------------------------------------------------------------------------
@@ -347,7 +364,7 @@ async def test_a_gate_stopped_at_its_memory_cap_pushes_nothing_and_says_so(
     hint = refused.value.hint or ""
     assert hint.startswith("stopped: memory")
     assert "containers removed" in hint
-    assert shell.limits[0] == ResourceLimits(memory=4 * 1024**3)
+    assert shell.limits[0] == ResourceLimits(memory=4 * 1024**3, runtime_max=1800)
     assert (
         git("for-each-ref", "--format=%(refname:short)", "refs/heads", cwd=home / "origin.git")
         == "main"
@@ -364,7 +381,7 @@ async def test_a_gate_that_runs_past_its_time_is_stopped_and_says_so(
     shell = a_gate(await service.hosts.shell("local"), slow=True)
 
     with pytest.raises(NotAllowed, match="ran past the 0:30:00 it gets") as refused:
-        await pushed(service, shell)
+        await pushed(service, shell, job=_job())
 
     assert (refused.value.hint or "").startswith("stopped: timeout")
 
@@ -401,7 +418,7 @@ async def test_a_stop_that_fails_is_said_and_the_cleanup_still_runs(
     shell = a_gate(await service.hosts.shell("local"), slow=True, stop_fails=True)
 
     with pytest.raises(NotAllowed, match="ran past the 0:30:00 it gets") as refused:
-        await pushed(service, shell)
+        await pushed(service, shell, job=_job())
 
     hint = refused.value.hint or ""
     assert hint.startswith("stopped: timeout")
@@ -458,7 +475,7 @@ async def test_no_cap_is_a_plain_run(service: UDLService) -> None:
 
     await pushed(service, shell, memory=None)
 
-    assert shell.limits == []
+    assert shell.limits == [ResourceLimits(memory=None, runtime_max=1800)]
 
 
 # ---------------------------------------------------------------------------------------------

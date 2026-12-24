@@ -1131,15 +1131,19 @@ class Dispatcher:
         jobs = stored.GateJobRecords(self._records)
         if await jobs.active(task.project, task.key) is not None:
             return "tests"
+        if session is not None:
+            if session.state is SessionState.LIMITED:
+                return "limit"
+            if session.state in (SessionState.IDLE, SessionState.RUNNING):
+                # (a wait left open while the session was idle — an outage a person cleared —
+                # is stale: the task is not waiting, it can go on now.)
+                return None
         waits = await stored.WaitRecords(self._records).open_for(task.id)
         if waits:
             latest = max(waits, key=lambda one: (one.start, one.created_at))
             return latest.wait_kind
-        if session is not None:
-            if session.state is SessionState.LIMITED:
-                return "limit"
-            if session.state in (SessionState.WAITING, SessionState.FAILED):
-                return "other"
+        if session is not None and session.state in (SessionState.WAITING, SessionState.FAILED):
+            return "other"
         return None
 
     @staticmethod
