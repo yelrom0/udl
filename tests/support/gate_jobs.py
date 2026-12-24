@@ -68,7 +68,7 @@ def forget(gates: GateJobs, job_id: UUID, task: asyncio.Task[None]) -> None:
 
 async def what_changed(
     dispatcher: Dispatcher, task: Task, session: AgentSession, telling: Telling
-) -> tuple[str | None, AgentSession, WaitKind | None]:
+) -> tuple[str | None, AgentSession, WaitKind | None, bool]:
     return await dispatcher._what_changed(  # pyright: ignore[reportPrivateUsage]
         task, session, telling
     )

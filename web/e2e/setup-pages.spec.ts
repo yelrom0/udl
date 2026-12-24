@@ -58,4 +58,5 @@ test("a plugin's setup operations read in groups, with fields that say what goes
 	const repos = page.locator("section").filter({ hasText: "Create or edit a repo" });
 	const addRepo = repos.locator("article", { hasText: "Create or edit a repo" });
 	await expect(addRepo.getByLabel(/On GitHub/)).toHaveAttribute("placeholder", "yelrom0/udl");
+	await expect(addRepo.getByLabel(/Checks/)).toBeVisible();
 });

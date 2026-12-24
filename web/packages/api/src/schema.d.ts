@@ -2985,6 +2985,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/run_checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a repo check (63.2): the gate, or a named check, in the task's worktree.
+         * @description Run a repo check (63.2): the gate, or a named check, in the task's worktree.
+         *
+         *     Only the task's own agent (or someone with `orch.write`) may; the check is a GateJob of
+         *     purpose `checks` on the agent's host, with the same caps and lane as a push's gate.
+         */
+        post: operations["orch_run_checks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/runner_install": {
         parameters: {
             query?: never;
@@ -4628,6 +4651,12 @@ export interface components {
              * @default 3
              */
             max_nudges: number;
+            /**
+             * Max Open Tasks
+             * @description How many tasks it may have in progress at once (63.3): more wait on its queue.
+             * @default 3
+             */
+            max_open_tasks: number;
             /**
              * Model
              * @description The model it runs (empty: its runner's default).
@@ -7497,6 +7526,11 @@ export interface components {
          * @description The gate a push ran: how it ended, and the end of what it printed.
          */
         GateRun: {
+            /**
+             * Ended At
+             * @description When it ended (None: not recorded); a push reusing a passed gate says from when.
+             */
+            ended_at?: string | null;
             /**
              * Exit Code
              * @description Its exit code (0: it passed, which is the only way a push goes on).
@@ -11208,6 +11242,14 @@ export interface components {
                 [key: string]: string;
             };
             /**
+             * Checks
+             * @description Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
+             *     `gate` is refused: it is the repo's own gate.
+             */
+            checks?: {
+                [key: string]: string[];
+            };
+            /**
              * Gate
              * @description The argv that is its gate (e.g. ["make", "check"]), run before a push.
              */
@@ -11491,6 +11533,30 @@ export interface components {
             options: components["schemas"]["JsonObject"] | null;
             /** @description The run, as it ended (none for a dry run). */
             run: components["schemas"]["RunDetail"] | null;
+        };
+        /**
+         * RunChecksRequest
+         * @description Run a repo check (63.2): the repo's gate, or a named check, in the task's worktree.
+         */
+        RunChecksRequest: {
+            /**
+             * @description The check to run: `gate` (the repo's gate), or a name from the repo's `checks`.
+             * @default gate
+             */
+            check: components["schemas"]["Name"];
+            /**
+             * Key
+             * @description The task whose worktree it runs in.
+             */
+            key: string;
+            /** @description The project it is in (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Wait
+             * @description Hold until the check's gate job has ended (else answer at once with the queued job).
+             * @default false
+             */
+            wait: boolean;
         };
         /**
          * RunDetail
@@ -12549,7 +12615,7 @@ export interface components {
          * @description Where a session is: what its dispatcher last saw of it.
          * @enum {string}
          */
-        SessionState: "starting" | "running" | "idle" | "limited" | "failed" | "ended";
+        SessionState: "starting" | "running" | "idle" | "waiting" | "limited" | "failed" | "ended";
         /**
          * SessionSummary
          * @description One of a person's browser sessions (never its token).
@@ -12784,6 +12850,11 @@ export interface components {
              */
             max_nudges?: number | null;
             /**
+             * Max Open Tasks
+             * @description How many tasks it may have in progress at once (63.3), 1 to 10.
+             */
+            max_open_tasks?: number | null;
+            /**
              * Model
              * @description The model it runs (empty: its runner's default).
              */
@@ -12990,6 +13061,13 @@ export interface components {
              */
             checkouts?: {
                 [key: string]: string;
+            } | null;
+            /**
+             * Checks
+             * @description Named checks beside the gate (63.2): name → argv; `gate` is refused.
+             */
+            checks?: {
+                [key: string]: string[];
             } | null;
             /**
              * Gate
@@ -26080,6 +26158,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Reviewed"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_run_checks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunChecksRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushResult"];
                 };
             };
             /** @description Bad Request */

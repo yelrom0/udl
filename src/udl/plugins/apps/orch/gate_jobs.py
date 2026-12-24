@@ -102,6 +102,7 @@ class GateJobs:
         check: str,
         sha: str,
         origin_sha: str,
+        base: str = "",
         title: str,
         body: str,
     ) -> GateJob:
@@ -117,6 +118,7 @@ class GateJobs:
                     "title": title,
                     "body": body,
                     "origin_sha": origin_sha,
+                    "base": base,
                 }
             )
 
@@ -129,6 +131,25 @@ class GateJobs:
                 now = self._clock.now()
                 if existing is not None:
                     if existing.sha == sha:
+                        same = existing.purpose is purpose and existing.check == check
+                        promote = (
+                            existing.purpose is GatePurpose.CHECKS
+                            and existing.check == "gate"
+                            and purpose is GatePurpose.PUSH
+                        )
+                        answer = (
+                            existing.purpose is GatePurpose.PUSH
+                            and purpose is GatePurpose.CHECKS
+                            and check == "gate"
+                        )
+                        if not (same or promote or answer):
+                            raise NotAllowed(
+                                f"The task already has a {existing.purpose.value} job "
+                                f"{existing.id} ({existing.check})",
+                                hint="Wait for it to end, or stop it with `orch_stop_gate`.",
+                            )
+                        if answer:
+                            return existing
                         updated = updated_from(existing)
                         for _ in range(5):
                             if await self._records.swap(existing, updated):
@@ -157,6 +178,7 @@ class GateJobs:
                     check=check,
                     sha=sha,
                     origin_sha=origin_sha,
+                    base=base,
                     state=GateState.WAITING,
                     title=title,
                     body=body,
@@ -183,6 +205,30 @@ class GateJobs:
                 self._locks.pop(key, None)
             else:
                 self._lock_waiters[key] = remaining
+
+    async def passed_gate(
+        self, *, project: str, task: str, host: str, sha: str, base: str
+    ) -> GateJob | None:
+        """A passed `gate` job for the same commit, host and base (63.2), newest first."""
+        found = await self._jobs.jobs(
+            project=project,
+            task=task,
+            host=host,
+            state=GateState.PASSED,
+        )
+        for one in found:
+            if one.check == "gate" and one.sha == sha and one.base == base:
+                return one
+        return None
+
+    async def run_now(self, job_id: UUID) -> GateJob | None:
+        """Run a queued job in this process now (a udl that does not serve, 63.2)."""
+        job = await self._jobs.job(job_id)
+        if job is None:
+            return None
+        if job.state is GateState.WAITING:
+            await self._execute(job)
+        return await self._jobs.job(job_id)
 
     async def ahead(self, job: GateJob) -> int:
         """How many active jobs are before `job` on its host."""
@@ -529,6 +575,19 @@ class GateJobs:
         if problem:
             await self._end(running, state=GateState.VOID, why=problem)
             return
+        argv: list[str] | None = None
+        if running.purpose is GatePurpose.CHECKS:
+            if running.check == "gate":
+                argv = repo.gate
+            else:
+                argv = repo.checks.get(running.check)
+                if argv is None:
+                    await self._end(
+                        running,
+                        state=GateState.VOID,
+                        why=f"the repo has no check {running.check!r}",
+                    )
+                    return
         ran = await workspace.run_gate(
             task,
             repo=repo,
@@ -542,6 +601,7 @@ class GateJobs:
             unit=unit_name("udl-gate", running.project, running.task, running.id.hex[:8]),
             holder=f"gate-job:{running.id}",
             lane=lane,
+            argv=argv,
         )
         problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
         if problem:
@@ -556,11 +616,20 @@ class GateJobs:
         fresh = await self._jobs.job(running.id)
         if fresh is None or fresh.state is not GateState.RUNNING:
             return
+        if fresh.purpose is GatePurpose.CHECKS:
+            await self._end(
+                fresh,
+                state=GateState.PASSED,
+                exit_code=ran.exit_code,
+                output=ran.output,
+            )
+            return
         check = workspace.PushCheck(
             path=task.worktree or "",
             branch=task.branch or "",
-            origin_sha=running.origin_sha,
-            sha=running.sha,
+            origin_sha=fresh.origin_sha,
+            sha=fresh.sha,
+            base=fresh.base,
         )
         result = await workspace.finish_push(
             task,
@@ -569,12 +638,12 @@ class GateJobs:
             shell=shell,
             service=self._service,
             records=self._records,
-            title=running.title or None,
-            body=running.body or None,
+            title=fresh.title or None,
+            body=fresh.body or None,
             ran=ran,
         )
         await self._end(
-            running,
+            fresh,
             state=GateState.PASSED,
             exit_code=ran.exit_code,
             output=ran.output,
@@ -699,15 +768,21 @@ class GateJobs:
         return GateInfo(**GateJobs.summary(job).model_dump(), output=job.output)
 
     @staticmethod
+    def gate_run(job: GateJob) -> GateRun | None:
+        """The GateRun a job's record describes, or None when it never started/ended."""
+        if job.started_at is None or job.ended_at is None:
+            return None
+        return GateRun(
+            exit_code=job.exit_code if job.exit_code is not None else 1,
+            output=job.output,
+            seconds=round((job.ended_at - job.started_at).total_seconds(), 1),
+            ended_at=job.ended_at,
+        )
+
+    @staticmethod
     def result(job: GateJob, *, task: Task, ahead: int | None = None) -> PushResult:
         """The push result a completed job answers with."""
-        gate = None
-        if job.started_at is not None and job.ended_at is not None:
-            gate = GateRun(
-                exit_code=job.exit_code if job.exit_code is not None else 1,
-                output=job.output,
-                seconds=round((job.ended_at - job.started_at).total_seconds(), 1),
-            )
+        gate = GateJobs.gate_run(job)
         return PushResult(
             project=job.project,
             key=job.task,
