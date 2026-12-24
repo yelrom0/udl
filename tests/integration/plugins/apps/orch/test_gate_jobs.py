@@ -24,10 +24,16 @@ from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppContext, AppEvents, AppPlugin, AppRecords, AppSettings
 from udl.plugins.apps.orch import gate_jobs as gates_module
 from udl.plugins.apps.orch import workspace
+from udl.plugins.apps.orch.agents import SessionState
+from udl.plugins.apps.orch.dispatcher import Dispatcher, Telling
 from udl.plugins.apps.orch.gate_jobs import GateJobs
 from udl.plugins.apps.orch.models import (
+    BLOCKED,
+    CANCELLED,
     IN_PROGRESS,
+    GateInfo,
     GatePurpose,
+    Gates,
     GateState,
 )
 from udl.plugins.apps.orch.models import Principal as Who
@@ -35,6 +41,7 @@ from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
     AgentRecords,
+    AgentSession,
     Feature,
     FeatureRecords,
     GateJob,
@@ -49,6 +56,8 @@ from udl.plugins.apps.orch.records import (
 from udl.plugins.apps.orch.settings import OrchSettings
 from udl.plugins.apps.orch.workspace import prepare
 from udl.plugins.registry import APPS, PluginRegistry
+from udl.plugins.runners.base import SessionRef
+from udl.process import ProcessResult
 
 AGENT = "deepseek-b"
 
@@ -1070,3 +1079,254 @@ async def test_run_running_voids_when_task_is_gone_and_stops_tasks_on_shutdown(
     stop.set()
     await asyncio.wait_for(running, timeout=5)
     assert sleeper.cancelled()
+
+
+async def test_two_jobs_on_one_slot_run_in_turn_and_on_two_together(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    records = GateJobRecords(AppRecords(service.db))
+    first = _job(service, queued_at=datetime.now(UTC) - timedelta(seconds=2))
+    second = _job(service, queued_at=datetime.now(UTC))
+    await records.save(first)
+    await records.save(second)
+    started: list[Any] = []
+    releases: dict[Any, asyncio.Event] = {}
+
+    async def hold(job: GateJob) -> None:
+        started.append(job.id)
+        releases[job.id] = asyncio.Event()
+        await releases[job.id].wait()
+
+    one = _gates(service, settings_=OrchSettings(gates_per_host=1))
+    one._execute = hold  # type: ignore[method-assign]
+    await one._schedule()
+    await asyncio.sleep(0)
+    assert started == [first.id]
+    releases[first.id].set()
+    await asyncio.gather(*list(one._tasks.values()))
+    stored = await records.job(first.id)
+    assert stored is not None
+    await records.save(stored.model_copy(update={"state": GateState.PASSED}))
+    one._tasks.clear()
+    one._task_hosts.clear()
+    await one._schedule()
+    await asyncio.sleep(0)
+    assert started == [first.id, second.id]
+    releases[second.id].set()
+    await asyncio.gather(*list(one._tasks.values()))
+    stored = await records.job(second.id)
+    assert stored is not None
+    await records.save(stored.model_copy(update={"state": GateState.PASSED}))
+
+    started.clear()
+    releases.clear()
+    third = _job(service, queued_at=datetime.now(UTC) - timedelta(seconds=2))
+    fourth = _job(service, queued_at=datetime.now(UTC))
+    await records.save(third)
+    await records.save(fourth)
+    two = _gates(service, settings_=OrchSettings(gates_per_host=2))
+    two._execute = hold  # type: ignore[method-assign]
+    await two._schedule()
+    await asyncio.sleep(0)
+    assert set(started) == {third.id, fourth.id}
+    for release in releases.values():
+        release.set()
+    await asyncio.gather(*list(two._tasks.values()))
+
+
+async def test_a_host_that_cannot_be_reached_fails_the_job(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    gates = _gates(service)
+    job = _job(service, host="nowhere", sha="a" * 40, origin_sha="b" * 40)
+    await GateJobRecords(AppRecords(service.db)).save(job)
+    await gates._execute(job)
+    ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
+    assert ended is not None
+    assert ended.state is GateState.FAILED
+    assert "No host called 'nowhere'" in ended.why
+
+
+class _CappedShell:
+    """The local shell, with the gate's ending scripted for a time or memory cap."""
+
+    def __init__(self, shell: Any, mode: str) -> None:
+        self._shell = shell
+        self.host = shell.host
+        self.mode = mode
+
+    async def run(self, argv: Any, **kwargs: Any) -> Any:
+        if list(argv) == ["systemd-run", "--user", "--scope", "-q", "true"]:
+            return ProcessResult(returncode=127, stdout="", stderr="")
+        if kwargs.get("limits") is not None:
+            if self.mode == "timeout":
+                raise TimeoutError
+            return ProcessResult(returncode=137, stdout="", stderr="", limits="enforced")
+        return await self._shell.run(argv, **kwargs)
+
+
+async def test_a_gate_that_is_not_installed_fails_the_job(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    await set_gate(service, ["udl-no-such-gate-program-xyz"])
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None
+    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
+    assert repo is not None
+    check = await workspace.check_push(
+        found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
+    )
+    gates = _gates(service)
+    job = _job(service, sha=check.sha, origin_sha=check.origin_sha)
+    await GateJobRecords(AppRecords(service.db)).save(job)
+    await gates._execute(job)
+    ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
+    assert ended is not None
+    assert ended.state is GateState.FAILED
+    assert "not installed" in ended.why
+
+
+async def test_time_and_memory_caps_fail_the_job_with_their_words(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
+) -> None:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None
+    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
+    assert repo is not None
+    real_shell = await service.hosts.shell("local")
+    check = await workspace.check_push(
+        found, repo=repo, shell=real_shell, records=AppRecords(service.db)
+    )
+
+    for mode, words in (("timeout", "stopped: timeout"), ("memory", "stopped: memory")):
+        gates = _gates(
+            service,
+            settings_=OrchSettings(gate_memory=1024, gate_minutes=1),
+        )
+        job = _job(service, sha=check.sha, origin_sha=check.origin_sha)
+        await GateJobRecords(AppRecords(service.db)).save(job)
+
+        def capped(name: str, m: str = mode) -> Any:
+            return _shell(real_shell, m)
+
+        monkeypatch.setattr(service.hosts, "shell", capped)
+        await gates._execute(job)
+        ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
+        assert ended is not None
+        assert ended.state is GateState.FAILED
+        assert words in ended.output
+
+
+async def _shell(real: Any, mode: str) -> Any:
+    return _CappedShell(real, mode)
+
+
+@pytest.mark.parametrize(("state", "role"), [(CANCELLED, "cancel"), (BLOCKED, "block")])
+async def test_a_cancelled_or_blocked_task_stops_its_job(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, state: Any, role: Any
+) -> None:
+    tasks = TaskRecords(AppRecords(service.db))
+    task = await tasks.task("udl", "F-1.1")
+    assert task is not None
+    await tasks.move(task, state, by=Who(kind="system", role=role))
+    job = _job(service)
+    await GateJobRecords(AppRecords(service.db)).save(job)
+    gates = _gates(service)
+    await gates._reap_changed()
+    ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
+    assert ended is not None
+    assert ended.state is GateState.STOPPED
+    assert f"the task is {state}" in ended.why
+
+
+async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    task = await tasks.task("udl", "F-1.1")
+    assert task is not None
+    session = AgentSession(
+        agent=AGENT,
+        project="udl",
+        task="F-1.1",
+        ref=SessionRef(runner="fake", id="ses_1", cwd="/work", host="local"),
+        state=SessionState.RUNNING,
+    )
+
+    class FakeDispatcher:
+        _records = records
+        _service = service
+
+        async def _answers(self, task: Task, session: AgentSession, telling: Telling) -> str:
+            return await Dispatcher._answers(self, task, session, telling)
+
+        async def _what_changed(
+            self, task: Task, session: AgentSession, telling: Telling
+        ) -> tuple[str | None, AgentSession, Any]:
+            return await Dispatcher._what_changed(self, task, session, telling)
+
+    fake: Any = FakeDispatcher()
+    active = _job(service, state=GateState.RUNNING, started_at=datetime.now(UTC))
+    active = await GateJobRecords(records).save(active)
+    said, _session, waiting = await Dispatcher._what_changed(fake, task, session, Telling())
+    assert said is None
+    assert waiting == "tests"
+    prompt, _session, kind, waiting = await Dispatcher._next_prompt(fake, task, session, Telling())
+    assert prompt is None
+    assert kind == "waiting"
+    assert waiting == "tests"
+
+    async def answered(*args: Any) -> str:
+        return "Your question was answered: yes"
+
+    fake._answers = answered
+    prompt, _session, kind, waiting = await Dispatcher._next_prompt(fake, task, session, Telling())
+    assert prompt is not None
+    assert "Your question was answered: yes" in prompt
+    assert kind == "changed"
+    assert waiting is None
+
+    await AppRecords(service.db).swap(
+        active,
+        active.model_copy(
+            update={
+                "state": GateState.FAILED,
+                "ended_at": datetime.now(UTC),
+                "why": "the gate failed with exit code 2",
+                "output": "2 failed",
+            }
+        ),
+    )
+    telling = Telling()
+    said, _session, waiting = await Dispatcher._what_changed(fake, task, session, telling)
+    assert said is not None
+    assert "its gate job" in said
+    assert "failed" in said
+    assert "the gate failed with exit code 2" in said
+    assert "gate-output" in said
+    assert "2 failed" in said
+    assert waiting is None
+    assert [job.id for job in telling.jobs] == [active.id]
+
+
+async def test_orch_push_answers_before_the_gate_and_gates_show_gives_the_result_and_pull(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    script = home / "gate-slow.sh"
+    script.write_text("sleep 0.8\nexit 0\n")
+    await set_gate(service, ["sh", str(script)])
+    started = asyncio.get_running_loop().time()
+    result = await pushed(service, key="F-1.1", title="It")
+    assert asyncio.get_running_loop().time() - started < 0.5
+    assert result.job is not None
+    assert result.gate is None
+    job = await _ended(service, result.job, (GateState.PASSED,))
+    assert job.pull
+    listed = Gates.model_validate(
+        await service.call("orch_gates", {"project": "udl", "task": "F-1.1"})
+    )
+    assert any(one.id == job.id for one in listed.items)
+    shown = GateInfo.model_validate(await service.call("orch_get_gate", {"job": job.id}))
+    assert shown.state is GateState.PASSED
+    assert shown.pull == job.pull
