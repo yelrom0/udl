@@ -24,6 +24,7 @@ from support.engine import databases, registry, settings
 from support.interfaces import Harness
 from udl.config import APISettings
 from udl.errors import DoesNotExist, NotAllowed
+from udl.hub.config import HubSettings
 from udl.interfaces.security import AGENT_PREFIX
 from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.plugins.apps.base import AppRecords
@@ -205,6 +206,33 @@ async def test_issuing_one_through_a_service_is_kept_in_the_secret_store(
 
         with pytest.raises(DoesNotExist, match="fake-b"):
             await issue_token(service, "fake-b")
+
+
+def _hub_settings(tmp_path: Path) -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+
+
+@pytest.mark.parametrize("key", [None, SecretStr("s3cret")])
+async def test_a_token_is_issued_on_a_hub_whatever_its_api_key(
+    tmp_path: Path, key: SecretStr | None
+) -> None:
+    harness = Harness(tmp_path, api=APISettings(api_key=key), hub=_hub_settings(tmp_path))
+    async with harness.service() as service:
+        agents = AgentRecords(AppRecords(service.db))
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
+        )
+
+        token = await issue_token(service, "fake-a")
+
+        assert token.startswith(AGENT_PREFIX)
+        assert await agents.tokens.by_hash(hash_token(token)) is not None
 
 
 async def test_a_token_is_not_issued_on_a_server_without_an_api_key(tmp_path: Path) -> None:

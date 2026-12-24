@@ -48,6 +48,7 @@ from udl.errors import DoesNotExist, NotAllowed, RateLimited, Unauthorized
 from udl.interfaces.security import (
     API_KEY_HEADER,
     AgentTokens,
+    credentialless_is_owner,
     header_value,
     is_token_credential,
     refuse_token_headers,
@@ -716,7 +717,7 @@ async def caller_known(
     token that resolves, or a cookie of a live session (the server's or a person's). It changes
     nothing: no session is slid, no token use is noted and current_principal is left alone. A
     udl without a key and hub knows everybody."""
-    if settings.api.api_key is None and not settings.hub.enabled:
+    if credentialless_is_owner(settings):
         return True
     people_auth = _people_auth(request, people)
     workspace = current_workspace_name()
@@ -889,7 +890,7 @@ async def _header_principal(
         found = await oauth.access_principal(token, resource=canonical, workspace_header=header)
         return found.model_copy(update={"via": via})
     if token.startswith(TOKEN_PREFIX):
-        if not hub and settings.api.api_key is None:
+        if credentialless_is_owner(settings):
             return Principal(kind=PrincipalKind.OWNER, name="owner", via=via, workspace=None)
         if people is None:
             raise Unauthorized(

@@ -10,8 +10,8 @@ Matrix, and one made for each operation a plugin adds: udl.interfaces.adapters),
 
 udl's errors are answered as ErrorInfo, with a status that fits (404 for what does not exist,
 400 for a tool or options that cannot work...). When api.api_key is set, every route but the
-docs (/docs, /openapi.json) and OAuth's /accounts/callback (checked by its one-time state) needs
-it, in the X-API-Key header, /mcp too. Served on localhost (the
+docs (/docs, /redoc, /api-docs/*, /openapi.json) and OAuth's /accounts/callback (checked by its
+one-time state) needs it, in the X-API-Key header, /mcp too. Served on localhost (the
 default), it answers only requests for localhost: a web page that points its own name at
 127.0.0.1 (DNS rebinding) sends that name as the Host, and is refused.
 """
@@ -49,6 +49,7 @@ from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_hub_routes, add_routes
+from udl.interfaces.api.docs import add_docs_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
 from udl.interfaces.body_limit import BodyLimit
 from udl.interfaces.mcp.server import create_server
@@ -242,7 +243,10 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         description=_DESCRIPTION,
         lifespan=lifespan,
         dependencies=[Security(require_api_key)],
+        docs_url=None,
+        redoc_url=None,
     )
+    add_docs_routes(app)
     app.state.settings = settings
     app.state.service = service
     app.state.workspace_services = workspace_services
