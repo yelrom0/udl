@@ -274,8 +274,7 @@ class Lockout:
         self._failures.pop(key, None)
         self._locked.pop(key, None)
         self._in_progress.pop(key, None)
-        if key in self._generation:
-            self._generation[key] = object()
+        self._generation.pop(key, None)
 
     def reset_user(self, user: str) -> None:
         """Clear an account's failures, lock and attempts in progress."""

@@ -612,3 +612,32 @@ def test_many_resets_of_unknown_names_leave_nothing() -> None:
     state = vars(lockout)
     for name in ("_failures", "_locked", "_in_progress", "_generation"):
         assert state[name] == {}
+
+
+async def test_a_reset_leaves_nothing_behind_when_old_attempts_end() -> None:
+    for how in ("failed", "succeeded", "cancelled"):
+        lockout = Lockout(auth(max_failures=1), FakeClock())
+        attempt = lockout.attempt("alice", "203.0.113.1")
+        await attempt.__aenter__()
+        lockout.reset_user("alice")
+        if how == "failed":
+            attempt.failed()
+        elif how == "succeeded":
+            attempt.succeeded()
+        else:
+            await attempt.__aexit__(asyncio.CancelledError, asyncio.CancelledError(), None)
+        state = vars(lockout)
+        for name in ("_generation", "_in_progress", "_failures"):
+            assert ("user", "alice") not in state[name], (how, name)
+
+    lockout = Lockout(auth(max_failures=2), FakeClock())
+    old = lockout.attempt("alice", "203.0.113.1")
+    await old.__aenter__()
+    lockout.reset_user("alice")
+    fresh = lockout.attempt("alice", "203.0.113.1")
+    await fresh.__aenter__()
+    assert vars(lockout)["_in_progress"][("user", "alice")] == 1
+    fresh.succeeded()
+    assert ("user", "alice") not in vars(lockout)["_in_progress"]
+    old.failed()
+    assert ("user", "alice") not in vars(lockout)["_failures"]

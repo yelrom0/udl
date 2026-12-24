@@ -763,20 +763,18 @@ class HubOperations:
         )
 
     async def reset_sign_in_lock(self, request: ResetSignInLockRequest) -> SignInLockCleared:
-        if (request.user is None) == (request.address is None):
-            raise ConfigError("Name an account or an address, not both")
-        lockout = self._sign_in_lockout()
         who = current_principal.get() or OWNER
-        if request.address is not None:
-            lockout.reset_address(request.address)
-            log.info("%s cleared the sign-in lock for address %s", who.name, request.address)
-            return SignInLockCleared(address=request.address)
-        user = request.user
-        if user is None:
-            raise ConfigError("Name an account or an address")
-        lockout.reset_user(user)
-        log.info("%s cleared the sign-in lock for account %s", who.name, user)
-        return SignInLockCleared(user=user)
+        match (request.user, request.address):
+            case (None, str(address)):
+                self._sign_in_lockout().reset_address(address)
+                log.info("%s cleared the sign-in lock for address %s", who.name, address)
+                return SignInLockCleared(address=address)
+            case (str(user), None):
+                self._sign_in_lockout().reset_user(user)
+                log.info("%s cleared the sign-in lock for account %s", who.name, user)
+                return SignInLockCleared(user=user)
+            case _:
+                raise ConfigError("Name an account or an address, not both")
 
     async def list_invites(self, request: ListInvitesRequest) -> InviteList:
         await self._workspace(request.workspace)
