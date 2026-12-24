@@ -2,10 +2,12 @@
 
 # System Imports
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 # Package Imports
-from pydantic import BaseModel, Field, SecretStr
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from pydantic import BaseModel, Field, JsonValue, SecretStr
 
 # Local Imports
 from udl.audit.redact import MASK, redact
@@ -48,3 +50,51 @@ def test_a_password_widget_is_masked() -> None:
         code: str = Field(json_schema_extra={"ui": {"widget": "password"}})
 
     assert redact(WidgetForm(code="abc"))["code"] == MASK
+
+
+def _all_operations() -> list[Any]:
+    # Local Imports
+    from udl.core.operations import operations
+    from udl.hub.operations import hub_operations
+    from udl.plugins.apps.orch.plugin import Orch
+
+    return [*operations().values(), *hub_operations().values(), *Orch.operations()]
+
+
+def _secret_field(annotation: object, info: Any) -> bool:
+    extra: object = info.json_schema_extra
+    if not isinstance(extra, dict):
+        return False
+    hints: object = cast(dict[str, object], extra).get("ui")
+    if not isinstance(hints, dict):
+        return False
+    widget: object = cast(dict[str, object], hints).get("widget")
+    args = getattr(annotation, "__args__", ())
+    return (
+        annotation is SecretStr
+        or annotation is SecretRef
+        or SecretStr in args
+        or SecretRef in args
+        or widget == "password"
+    )
+
+
+@given(st.text(min_size=1, max_size=32))
+@settings(max_examples=10)
+def test_every_request_model_masks_its_secret_fields_and_bounds_long_text(text: str) -> None:
+    long = text * 300
+    for op in _all_operations():
+        for name, info in op.request.model_fields.items():
+            model = op.request.model_construct(**{name: long})
+            out = redact(model)
+            if _secret_field(info.annotation, info):
+                assert out[name] == MASK, (op.name, name)
+            elif info.annotation is str:
+                value = out[name]
+                if len(long) > 4096:
+                    assert isinstance(value, dict), (op.name, name)
+                    mapping = cast(dict[str, JsonValue], value)
+                    assert mapping["length"] == len(long), (op.name, name)
+                    assert mapping["head"] == long[:256], (op.name, name)
+                else:
+                    assert value == long, (op.name, name)

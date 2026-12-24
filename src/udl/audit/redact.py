@@ -16,10 +16,9 @@ HEAD: Final = 256
 
 
 def _is_secret(annotation: object) -> bool:
+    args = getattr(annotation, "__args__", ())
     return (
-        annotation is SecretStr
-        or annotation is SecretRef
-        or SecretRef in getattr(annotation, "__args__", ())
+        annotation is SecretStr or annotation is SecretRef or SecretStr in args or SecretRef in args
     )
 
 
