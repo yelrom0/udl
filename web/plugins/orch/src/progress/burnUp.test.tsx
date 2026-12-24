@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Forecast, SeriesPoint } from "../model";
-import { BurnUp, dayAt, niceStep, plot } from "./burnUp";
+import { BurnUp, dayAt, niceStep, numbersAt, plot } from "./burnUp";
 
 /** Three days of a fixed history: the scope grows once, and five points are merged. */
 const SERIES: readonly SeriesPoint[] = [
@@ -258,5 +258,40 @@ describe("the burn-up's days (45.5)", () => {
 		fireEvent.pointerMove(svg, { clientX: 100 });
 		fireEvent.click(svg, { clientX: 100 });
 		expect(opened).not.toHaveBeenCalled();
+	});
+});
+
+describe("numbersAt (45.5)", () => {
+	const report = {
+		project: "udl",
+		series: SERIES,
+		points: 20,
+		merged: 5,
+		pace: 0.7,
+		forecast: FORECAST,
+		features: [],
+		models: [],
+		recent: [],
+		estimate_ratio: 1,
+		day: null,
+	};
+
+	it("gives the first day, a day without merges, and today's own numbers", () => {
+		expect(numbersAt(report, 0, "2026-11-13")).toMatchObject({ total: 0, scope: 10, left: 10 });
+		expect(numbersAt(report, 0, "2026-11-14")).toMatchObject({ total: 3, scope: 10, left: 7 });
+		const today = numbersAt(report, 0, "2026-11-15");
+		expect(today.total).toBe(report.merged);
+		expect(today.scope).toBe(report.points);
+		expect(today.pace).toBe(report.pace);
+	});
+
+	it("adds the baseline, follows a scope that grew and shrank, and the forecast line", () => {
+		expect(numbersAt(report, 2, "2026-11-14").total).toBe(5);
+		const grew = { ...report, series: [...SERIES, { day: "2026-11-16", points: 15, merged: 1 }] };
+		expect(numbersAt(grew, 0, "2026-11-16").scope).toBe(15);
+		const inForecast = numbersAt(report, 0, "2026-11-18");
+		expect(inForecast.total).toBeGreaterThan(5);
+		expect(inForecast.total).toBeLessThan(20);
+		expect(numbersAt(report, 0, "2026-11-22").total).toBe(20);
 	});
 });

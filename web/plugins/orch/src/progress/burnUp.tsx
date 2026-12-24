@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { Forecast, SeriesPoint } from "../model";
+import type { Forecast, ProgressReport, SeriesPoint } from "../model";
 
 /** The chart's own size, in its viewBox's units (it is scaled to the card it sits in). */
 export const SIZE = { width: 720, height: 320 } as const;
@@ -231,6 +231,76 @@ export function plot(
 	};
 }
 
+/** The numbers the cards, the chart and the table show for one day (45.5). */
+export interface DayNumbers {
+	readonly total: number;
+	readonly scope: number;
+	readonly share: number;
+	readonly left: number;
+	readonly pace: number | null;
+	readonly expected: number;
+}
+
+/**
+ * What the progress page says for `day` (45.5): the points merged by it, the scope then, the
+ * share and what is left, the pace of the seven days ending then, and the forecast line's points.
+ * For today it is the report's own numbers. Past today it follows the forecast line to the scope.
+ */
+export function numbersAt(
+	report: ProgressReport,
+	baseline: number,
+	day: string | null,
+): DayNumbers {
+	const series = report.series;
+	const last = series.at(-1);
+	const todayDay = last?.day ?? "";
+	const chosen = day ?? todayDay;
+	const upTo = series.filter((one) => one.day <= chosen);
+	const mergedBy = baseline + upTo.reduce((sum, one) => sum + one.merged, 0);
+	const scopeThen = upTo.at(-1)?.points ?? series[0]?.points ?? report.points;
+	const todayScope = last?.points ?? report.points;
+	const forecast = report.forecast;
+	const likely = forecast.likely === "" ? "" : forecast.likely.slice(0, 10);
+	const pastToday = todayDay !== "" && chosen > todayDay;
+	let total = mergedBy;
+	if (pastToday) {
+		if (likely === "" || chosen >= likely) {
+			total = todayScope;
+		} else {
+			const start = dayOf(todayDay).getTime();
+			const end = dayOf(likely).getTime();
+			const at = dayOf(chosen).getTime();
+			const span = Math.max(end - start, DAY);
+			const fraction = Math.min(Math.max((at - start) / span, 0), 1);
+			total = report.merged + (todayScope - report.merged) * fraction;
+		}
+	}
+	const scope = pastToday ? todayScope : scopeThen;
+	const share = scope === 0 ? 0 : Math.round((total / scope) * 100);
+	const left = Math.max(0, scope - total);
+	let pace: number | null;
+	if (chosen === todayDay) {
+		pace = report.pace;
+	} else {
+		const first = series[0]?.day ?? "";
+		if (first === "" || dayOf(chosen).getTime() - dayOf(first).getTime() < 6 * DAY) {
+			pace = null;
+		} else {
+			const from = new Date(dayOf(chosen).getTime() - 6 * DAY).toISOString().slice(0, 10);
+			const week = series.filter((one) => one.day >= from && one.day <= chosen);
+			pace = week.reduce((sum, one) => sum + one.merged, 0) / 7;
+		}
+	}
+	return {
+		total,
+		scope,
+		share,
+		left,
+		pace,
+		expected: total,
+	};
+}
+
 /** A list of points as an SVG `points` attribute. */
 function drawn(points: readonly Point[]): string {
 	return points.map((one) => `${one.x.toFixed(1)},${one.y.toFixed(1)}`).join(" ");
@@ -250,6 +320,10 @@ export interface BurnUpProps {
 	readonly visible?: readonly BurnUpSeries[];
 	/** Opens the day under the crosshair (a click, or Enter on the keyboard). */
 	readonly onOpenDay?: (day: string) => void;
+	/** Reports the day under the crosshair, or null when the pointer leaves (45.5). */
+	readonly onDay?: (day: string | null) => void;
+	/** The numbers for the chosen day, from `numbersAt` (45.5). */
+	readonly numbers?: DayNumbers | undefined;
 }
 
 /**
@@ -264,6 +338,8 @@ export function BurnUp({
 	baseline = 0,
 	visible = ["merged", "scope", "forecast"],
 	onOpenDay,
+	onDay,
+	numbers,
 }: BurnUpProps) {
 	const svgRef = useRef<SVGSVGElement>(null);
 	const [activeDay, setActiveDay] = useState<string | null>(null);
@@ -296,6 +372,10 @@ export function BurnUp({
 		}
 		return dayAt(drawnUp, ((clientX - rect.left) / rect.width) * drawnUp.width);
 	};
+	const choose = (day: string | null): void => {
+		setActiveDay(day);
+		onDay?.(day);
+	};
 	const move = (by: number): void => {
 		if (days.length === 0) {
 			return;
@@ -303,7 +383,7 @@ export function BurnUp({
 		const next = Math.min(Math.max(activeIndex + by, 0), days.length - 1);
 		const found = days[next];
 		if (found !== undefined) {
-			setActiveDay(found.day);
+			choose(found.day);
 		}
 	};
 	const readout: string[] = [];
@@ -326,10 +406,11 @@ export function BurnUp({
 			<button
 				aria-label="The burn-up's chart"
 				className="w-full cursor-crosshair border-0 bg-transparent p-0 text-left"
+				onBlur={() => choose(null)}
 				onClick={(event) => {
 					const found = dayOfPointer(event.clientX);
 					if (found !== null) {
-						setActiveDay(found);
+						choose(found);
 						onOpenDay?.(found);
 					}
 				}}
@@ -346,15 +427,19 @@ export function BurnUp({
 					} else if (event.key === "End") {
 						event.preventDefault();
 						move(days.length);
+					} else if (event.key === "Escape") {
+						event.preventDefault();
+						choose(null);
 					} else if ((event.key === "Enter" || event.key === " ") && active !== null) {
 						event.preventDefault();
 						onOpenDay?.(active.day);
 					}
 				}}
+				onPointerLeave={() => choose(null)}
 				onPointerMove={(event) => {
 					const found = dayOfPointer(event.clientX);
 					if (found !== null) {
-						setActiveDay(found);
+						choose(found);
 					}
 				}}
 				type="button"
@@ -442,19 +527,27 @@ export function BurnUp({
 						className="fill-base-content"
 						fontWeight={600}
 						textAnchor="middle"
-						x={drawnUp.today.x}
+						x={
+							active === null
+								? drawnUp.today.x
+								: Math.min(Math.max(active.at, PAD.left + 20), drawnUp.width - PAD.right - 20)
+						}
 						y={drawnUp.today.y - 8}
 					>
-						{drawnUp.todayPoints}
+						{numbers === undefined ? drawnUp.todayPoints : Math.round(numbers.total)}
 					</text>
 					{shows.has("scope") && (
 						<text
 							className="fill-base-content/60"
 							textAnchor="end"
-							x={drawnUp.width - PAD.right}
+							x={
+								active === null
+									? drawnUp.width - PAD.right
+									: Math.min(Math.max(active.at, PAD.left + 50), drawnUp.width - PAD.right)
+							}
 							y={drawnUp.y(drawnUp.scopeAtEnd) - 6}
 						>
-							{`scope ${drawnUp.scopeAtEnd}`}
+							{`scope ${numbers === undefined ? drawnUp.scopeAtEnd : Math.round(numbers.scope)}`}
 						</text>
 					)}
 					{shows.has("forecast") && likelyDay !== null && (
