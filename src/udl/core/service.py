@@ -495,10 +495,16 @@ class UDLService:
             await _check_permission(self, op, statements, None)
             request = op.request.model_validate(request)
         elif not isinstance(request, op.request):
-            raise TypeError(
-                f"The {name} operation takes a {op.request.__name__}, "
-                f"not a {type(request).__name__}"
-            )
+            if (
+                type(request).__module__ == op.request.__module__
+                and type(request).__name__ == op.request.__name__
+            ):
+                request = op.request.model_validate(request.model_dump(exclude_unset=True))
+            else:
+                raise TypeError(
+                    f"The {name} operation takes a {op.request.__name__}, "
+                    f"not a {type(request).__name__}"
+                )
         await _check_permission(self, op, statements, request)
         return await op.method(self, request)
 
