@@ -78,6 +78,7 @@ from udl.plugins.apps.orch.records import (
     AgentSession,
     Feature,
     FeatureRecords,
+    FoundTestRecords,
     GateJob,
     GateJobRecords,
     Project,
@@ -2140,27 +2141,29 @@ async def test_found_tests_count_only_agents_whose_session_udl_runs(
     assert [one.task for one in found] == ["F-1.1"]
 
 
-async def test_found_tests_renews_starts_when_a_pid_is_used_again(
+async def test_found_tests_treat_the_same_pids_with_other_starts_as_a_new_run(
     service: UDLService, worktree: Path, tmp_path: Path
 ) -> None:
     from udl.plugins.apps.orch import reaper as reaper_module
 
     await _managed_session(service)
     await set_tests(service, {"sleep": RepoTest(argv=["sleep", "60"], minutes=1)})
+    now = datetime.now(UTC)
     proc = _fake_proc(tmp_path, worktree, start=100)
-    first = await reaper_module.find_found(
-        service, AppRecords(service.db), datetime.now(UTC), proc=proc
-    )
+    first = await reaper_module.find_found(service, AppRecords(service.db), now, proc=proc)
     assert first[0].starts == [100]
     stat = proc / "1234" / "stat"
     fields = ["0"] * 20
     fields[18] = "200"
     stat.write_text("1234 (sleep) S " + " ".join(fields) + "\n")
-    second = await reaper_module.find_found(
-        service, AppRecords(service.db), datetime.now(UTC), proc=proc
-    )
-    assert second[0].id == first[0].id
+    later = now + timedelta(seconds=30)
+    second = await reaper_module.find_found(service, AppRecords(service.db), later, proc=proc)
+    assert second[0].id != first[0].id
     assert second[0].starts == [200]
+    assert second[0].first_seen == later
+    stored = await FoundTestRecords(AppRecords(service.db)).all()
+    assert [one.id for one in stored] == [second[0].id]
+
 
 
 async def test_found_tests_say_when_they_cannot_look(
