@@ -2154,6 +2154,79 @@ class WaitRecords:
         )
 
 
+class FoundTest(Record):
+    """A test an agent of udl started in its own terminal and that udl found (63.8)."""
+
+    kind = "orch_found_test"
+    indexed = ("host", "agent", "project", "task")
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    host: HostName
+    """The host it runs on."""
+    agent: Name
+    """The agent whose session started it."""
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose worktree it runs in."""
+    name: str
+    """The name of the repo test it runs."""
+    command: str
+    """The command, as an argv joined for showing."""
+    argv: list[str] = Field(default_factory=list[str])
+    """The repo test's argv."""
+    first_seen: AwareDatetime
+    """When udl first saw it."""
+    pids: list[int] = Field(default_factory=list[int])
+    """The processes of the run (the topmost and its descendants)."""
+    starts: list[int] = Field(default_factory=list[int])
+    """The start ticks of those processes, to refuse a reused pid."""
+    worktree: str = ""
+    """The worktree it runs in."""
+    unit: str = ""
+    """The unit whose cgroup holds it."""
+    uid: int = 0
+    """The user it runs as."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            host="local",
+            agent="deepseek-b",
+            project="udl",
+            task="63.8",
+            name="unit",
+            command="pytest -q",
+            argv=["pytest", "-q"],
+            first_seen=datetime.now(UTC),
+            pids=[1234],
+            starts=[100],
+            worktree="/work/tree",
+            unit="udl-session-deepseek-b-1",
+            uid=1000,
+        )
+
+
+class FoundTestRecords:
+    """Where found tests are kept (runtime only)."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def save(self, found: FoundTest) -> FoundTest:
+        return await self._records.save(found)
+
+    async def all(self) -> list[FoundTest]:
+        return await self._records.list(FoundTest)
+
+    async def by_id(self, found_id: UUID) -> FoundTest | None:
+        return await self._records.get(FoundTest, found_id)
+
+    async def delete(self, found_id: UUID) -> bool:
+        return await self._records.delete(FoundTest, found_id)
+
+
 class GateJobRecords:
     """Where orch keeps its gate jobs (63.1): one job of a task that has not ended at a time,
     waiting jobs per host oldest first, and the history newest first."""

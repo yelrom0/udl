@@ -30,6 +30,8 @@ if TYPE_CHECKING:
     from udl.core.service import UDLService
     from udl.plugins.apps.base import AppRecords
     from udl.plugins.apps.orch.gate_jobs import GateJobs
+    from udl.plugins.apps.orch.records import Agent as AgentRecord
+    from udl.plugins.apps.orch.records import FoundTest as FoundTestRecord
     from udl.plugins.apps.orch.records import Task as TaskRecord
 
 
@@ -40,7 +42,17 @@ class SettingsLike(Protocol):
     test_quiet_minutes: int
 
 
-__all__ = ["JobLike", "Measures", "Reaper", "Reason", "due", "end_run", "unit_for"]
+__all__ = [
+    "JobLike",
+    "Measures",
+    "Reaper",
+    "Reason",
+    "due",
+    "end_found",
+    "end_run",
+    "find_found",
+    "unit_for",
+]
 
 type Reason = Literal["time", "quiet", "left", "task", "memory"]
 
@@ -453,3 +465,207 @@ class Reaper:
                 self._samples.pop(job.id, None)
             except Exception:
                 log.warning("reaping gate job %s", job.id, exc_info=True)
+
+
+def start_ticks(pid: int, proc: Path) -> int | None:
+    try:
+        stat = (proc / str(pid) / "stat").read_text()
+        rest = stat[stat.rfind(")") + 2 :].split()
+        return int(rest[19])
+    except OSError, ValueError, IndexError:
+        return None
+
+
+def _cgroup_of(pid: int, proc: Path) -> str:
+    try:
+        return (proc / str(pid) / "cgroup").read_text()
+    except OSError:
+        return ""
+
+
+def _uid_of(pid: int, proc: Path) -> int | None:
+    try:
+        return (proc / str(pid)).stat().st_uid
+    except OSError:
+        return None
+
+
+def _found_match(
+    pid: int,
+    argv: list[str],
+    cwd: str,
+    cgroup: str,
+    uid: int | None,
+    tasks: list[tuple[TaskRecord, list[tuple[str, list[str]]], str]],
+    proc: Path,
+) -> tuple[TaskRecord, str, list[str], str] | None:
+    """The task, test name, argv and unit for a process that meets the four conditions."""
+    if uid is None or uid != os.getuid():
+        return None
+    for task, commands, worktree in tasks:
+        if cwd != worktree and not cwd.startswith(worktree + os.sep):
+            continue
+        for name, command in commands:
+            if argv[: len(command)] != command:
+                continue
+            return task, name, command, cgroup
+    return None
+
+
+async def find_found(
+    service: UDLService, records: AppRecords, now: datetime, proc: Path = Path("/proc")
+) -> list[FoundTestRecord]:
+    """Find tests an agent of udl started in its own terminal (63.8), without ending any."""
+    from udl.plugins.apps.orch import records as stored
+
+    agents = {one.name: one for one in await stored.AgentRecords(records).agents()}
+    tasks = stored.TaskRecords(records)
+    repos = stored.RepoRecords(records)
+    known: list[tuple[TaskRecord, list[tuple[str, list[str]]], str]] = []
+    for project in await stored.ProjectRecords(records).projects():
+        repo = (await repos.repos(project.name) or [None])[0]
+        if repo is None or not repo.tests:
+            continue
+        commands = [(name, cmd.argv) for name, cmd in repo.tests.items() if cmd.argv]
+        for task in await tasks.tasks(project.name, state="in_progress"):
+            if task.worktree and task.assignee:
+                known.append((task, commands, task.worktree))
+    if not known:
+        return []
+    raw = await asyncio.to_thread(_scan_found, known, agents, proc)
+    existing = {one.id: one for one in await stored.FoundTestRecords(records).all()}
+    by_key = {(one.task, one.name, tuple(one.pids)): one for one in existing.values()}
+    found: list[FoundTestRecord] = []
+    seen: set[UUID] = set()
+    for task, name, command, unit, agent, pids, starts, worktree in raw:
+        key = (task.key, name, tuple(pids))
+        record = by_key.get(key)
+        if record is None:
+            record = stored.FoundTest(
+                host=agents[agent].host,
+                agent=agent,
+                project=task.project,
+                task=task.key,
+                name=name,
+                command=" ".join(command),
+                argv=command,
+                first_seen=now,
+                pids=pids,
+                starts=starts,
+                worktree=worktree,
+                unit=unit,
+                uid=os.getuid(),
+            )
+            record = await stored.FoundTestRecords(records).save(record)
+        seen.add(record.id)
+        found.append(record)
+    for found_id in set(existing) - seen:
+        await stored.FoundTestRecords(records).delete(found_id)
+    return found
+
+
+def _scan_found(
+    known: list[tuple[TaskRecord, list[tuple[str, list[str]]], str]],
+    agents: dict[str, AgentRecord],
+    proc: Path,
+) -> list[tuple[TaskRecord, str, list[str], str, str, list[int], list[int], str]]:
+    processes: dict[int, tuple[list[str], str, str, int | None, int | None]] = {}
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            argv = (entry / "cmdline").read_bytes().decode(errors="replace").split("\0")
+            argv = [part for part in argv if part]
+            cwd = str((entry / "cwd").readlink())
+        except OSError:
+            continue
+        if not argv:
+            continue
+        processes[pid] = (
+            argv,
+            cwd,
+            _cgroup_of(pid, proc),
+            _uid_of(pid, proc),
+            start_ticks(pid, proc),
+        )
+    matches: dict[int, tuple[TaskRecord, str, list[str], str, str]] = {}
+    for pid, (argv, cwd, cgroup, uid, _ticks) in processes.items():
+        for task, commands, worktree in known:
+            agent = task.assignee or ""
+            if agent not in agents:
+                continue
+            spec = agents[agent]
+            harness = spec.runner_options.get("harness_unit")
+            unit_prefix = f"udl-session-{agent}-"
+            if unit_prefix not in cgroup and not (isinstance(harness, str) and harness in cgroup):
+                continue
+            matched = _found_match(pid, argv, cwd, cgroup, uid, [(task, commands, worktree)], proc)
+            if matched is None:
+                continue
+            matched_task, name, command, unit = matched
+            matches[pid] = (matched_task, name, command, unit, agent)
+            break
+    groups: dict[tuple[str, str, str, str], list[int]] = {}
+    for pid, (task, name, _command, _unit, agent) in matches.items():
+        groups.setdefault((task.project, task.key, agent, name), []).append(pid)
+    found: list[tuple[TaskRecord, str, list[str], str, str, list[int], list[int], str]] = []
+    for (_project, _key, agent, name), pids in groups.items():
+        task, _n, command, unit, _a = matches[pids[0]]
+        pids.sort()
+        starts = [start_ticks(pid, proc) or 0 for pid in pids]
+        found.append((task, name, command, unit, agent, pids, starts, task.worktree or ""))
+    return found
+
+
+async def end_found(found: FoundTestRecord) -> bool:
+    """End a found test through pidfds, after checking it is still the same run."""
+
+    import signal as _signal
+
+    handles: list[int] = []
+    try:
+        for pid, start in zip(found.pids, found.starts, strict=False):
+            try:
+                fd = os.pidfd_open(pid)
+            except OSError:
+                continue
+            ok = (
+                start_ticks(pid, Path("/proc")) == start
+                and found.unit in _cgroup_of(pid, Path("/proc"))
+                and _uid_of(pid, Path("/proc")) == os.getuid()
+            )
+            if ok:
+                try:
+                    cwd = str((Path("/proc") / str(pid) / "cwd").readlink())
+                    argv = (
+                        (Path("/proc") / str(pid) / "cmdline")
+                        .read_bytes()
+                        .decode(errors="replace")
+                        .split("\0")
+                    )
+                    argv = [part for part in argv if part]
+                except OSError:
+                    ok = False
+                else:
+                    ok = (cwd == found.worktree or cwd.startswith(found.worktree + os.sep)) and (
+                        argv[: len(found.argv)] == found.argv
+                    )
+            if not ok:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+                continue
+            handles.append(fd)
+            with contextlib.suppress(OSError):
+                _signal.pidfd_send_signal(fd, _signal.SIGTERM)
+        if not handles:
+            return False
+        await asyncio.sleep(0.2)
+        for fd in handles:
+            with contextlib.suppress(OSError):
+                _signal.pidfd_send_signal(fd, _signal.SIGKILL)
+        return True
+    finally:
+        for fd in handles:
+            with contextlib.suppress(OSError):
+                os.close(fd)

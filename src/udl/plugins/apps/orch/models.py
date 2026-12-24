@@ -1307,6 +1307,54 @@ class StopGateRequest(_Model):
     """Why it was stopped (kept in the job's `why`)."""
 
 
+class FoundTestSummary(_Model):
+    """A test an agent of udl started that udl found (63.8)."""
+
+    id: UUID
+    """udl's own id for it."""
+    host: HostName
+    """The host it runs on."""
+    agent: Name
+    """The agent whose session started it."""
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose worktree it runs in."""
+    name: str
+    """The repo test's name."""
+    command: str
+    """The command it runs."""
+    first_seen: AwareDatetime
+    """When udl first saw it."""
+
+
+class FoundTestsRequest(_Model):
+    """The found tests to list (63.8)."""
+
+    project: Name | None = None
+    """The project whose found tests are listed."""
+    task: Key | None = None
+    """Only this task's found tests."""
+    limit: PositiveInt = 50
+    """How many to list at most."""
+
+
+class FoundTests(_Model):
+    """Found tests, newest first (63.8)."""
+
+    items: list[FoundTestSummary] = Field(default_factory=list[FoundTestSummary])
+    """The found tests."""
+
+
+class StopTestRequest(_Model):
+    """Stop a found test (63.8)."""
+
+    test: UUID
+    """udl's id for it."""
+    reason: str = ""
+    """Why it was stopped."""
+
+
 class PushResult(_Model):
     """What a push did: the branch it pushed, the gate it passed, and the pull it opened (or
     updated). Without waiting (63.1), the gate and pull may still be in the queued job."""

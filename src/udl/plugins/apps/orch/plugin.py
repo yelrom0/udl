@@ -182,6 +182,9 @@ from udl.plugins.apps.orch.models import (
     FinishActionRequest,
     Found,
     FoundTasks,
+    FoundTests,
+    FoundTestsRequest,
+    FoundTestSummary,
     GateInfo,
     GatePurpose,
     Gates,
@@ -265,6 +268,7 @@ from udl.plugins.apps.orch.models import (
     Size,
     SplitTaskRequest,
     StopGateRequest,
+    StopTestRequest,
     Suggestions,
     SuggestRequest,
     Task,
@@ -1151,6 +1155,16 @@ class Orch(AppPlugin[OrchSettings]):
                 title="Stop a gate job",
                 hints=OperationHints(destructive=True, permission="orch.write"),
                 cli=CLISpec(path=("orch", "gates", "stop"), arguments=("job",)),
+            ),
+            cls.operation(
+                "list_tests",
+                title="Found tests",
+                hints=OperationHints(read_only=True),
+            ),
+            cls.operation(
+                "stop_test",
+                title="Stop a found test",
+                hints=OperationHints(destructive=True, permission="orch.write"),
             ),
             cls.operation(
                 "merge_list",
@@ -5194,6 +5208,63 @@ class Orch(AppPlugin[OrchSettings]):
         if stopped is None:
             raise DoesNotExist(f"There is no gate job {request.job}")
         return gates_jobs.GateJobs.info(stopped)
+
+    async def list_tests(self, request: FoundTestsRequest) -> FoundTests:
+        """Tests an agent of udl started in its own terminal that udl found (63.8)."""
+        from udl.plugins.apps.orch import reaper as reaper_module
+
+        project = await self._project(request.project)
+        service = self.service
+        if service is None:
+            return FoundTests()
+        found = await reaper_module.find_found(service, self.records, self.clock.now())
+        items = [
+            FoundTestSummary(
+                id=one.id,
+                host=one.host,
+                agent=one.agent,
+                project=one.project,
+                task=one.task,
+                name=one.name,
+                command=one.command,
+                first_seen=one.first_seen,
+            )
+            for one in found
+            if one.project == project and (request.task is None or one.task == request.task)
+        ]
+        return FoundTests(items=items[: request.limit])
+
+    async def stop_test(self, request: StopTestRequest) -> FoundTestSummary:
+        """End a found test, through its pidfds, after checking it is still the same run."""
+        from udl.plugins.apps.orch import reaper as reaper_module
+
+        found = await stored.FoundTestRecords(self.records).by_id(request.test)
+        if found is None:
+            raise DoesNotExist(f"There is no found test {request.test}")
+        from udl.core.service import principal
+
+        who = principal()
+        if who is not None and who.is_agent:
+            task = await stored.TaskRecords(self.records).task(found.project, found.task)
+            if task is None or task.assignee != who.name:
+                owner = task.assignee if task is not None else "nobody"
+                raise NotAllowed(
+                    f"{found.task!r} is not yours to stop: it is {owner}'s",
+                    hint="An agent stops only a found test of its own task.",
+                )
+        ended = await reaper_module.end_found(found)
+        if ended:
+            await stored.FoundTestRecords(self.records).delete(found.id)
+        return FoundTestSummary(
+            id=found.id,
+            host=found.host,
+            agent=found.agent,
+            project=found.project,
+            task=found.task,
+            name=found.name,
+            command=found.command,
+            first_seen=found.first_seen,
+        )
 
     async def _repo_of(self, task: stored.Task) -> stored.Repo:
         """The repo a task's work is in: the one it names, or the project's only one."""
