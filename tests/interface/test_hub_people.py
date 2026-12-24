@@ -1681,6 +1681,36 @@ def test_the_cli_groups_commands_work_on_a_standalone_udl(tmp_path: Path) -> Non
     assert json.loads(deleted.output)["deleted"] is True
 
 
+def test_the_cli_group_with_a_person_and_agent_loses_the_agent_when_deleted(tmp_path: Path) -> None:
+    from support.cli import CLI
+    from support.interfaces import Harness
+
+    harness = Harness(tmp_path)
+    harness.registry.register(APPS, Orch)
+
+    async def seed(db: Any) -> None:
+        await db.upsert_record(
+            AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
+        )
+
+    harness.seed(seed)
+    cli = CLI(harness)
+    made = cli("groups", "set", "editors", "--json")
+    assert made.exit_code == 0, made.output
+    person = cli("groups", "add", "editors", "user:owner", "--json")
+    assert person.exit_code == 0, person.output
+    agent = cli("groups", "add", "editors", "agent:bot", "--json")
+    assert agent.exit_code == 0, agent.output
+    shown = cli("groups", "show", "editors", "--json")
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["members"] == ["agent:bot", "user:owner"]
+    deleted = cli("orch", "agents", "rm", "bot", "--json")
+    assert deleted.exit_code == 0, deleted.output
+    shown = cli("groups", "show", "editors", "--json")
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["members"] == ["user:owner"]
+
+
 async def test_groups_are_managed_through_the_api_on_a_standalone_udl(tmp_path: Path) -> None:
     from support.api import client_for
     from support.interfaces import Harness

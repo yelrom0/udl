@@ -165,6 +165,11 @@ async def test_agents_must_exist_to_join_a_group(registry: PluginRegistry) -> No
         await groups.add("editors", "agent:bot")
         with pytest.raises(NotAllowed):
             await groups.add("editors", "agent:missing")
+        agents.remove("bot")
+        assert await groups.remove_member_everywhere("agent:bot") == 1
+        assert await groups.members("editors") == []
+        with pytest.raises(NotAllowed):
+            await groups.add("editors", "agent:bot")
 
 
 async def test_a_provider_managed_group_is_read_only_by_hand(registry: PluginRegistry) -> None:
