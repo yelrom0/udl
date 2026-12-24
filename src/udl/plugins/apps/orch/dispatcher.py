@@ -51,13 +51,15 @@ from weakref import WeakValueDictionary
 # Package Imports
 from pydantic import JsonValue, SecretStr
 
-# Local Imports
 from udl.clock import Clock, pause
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.errors import DoesNotExist, PluginError, UDLError
 from udl.hosts.models import HostRequest
 from udl.hosts.shell import unit_name
+
+# Local Imports
+from udl.interfaces.security import credentialless_is_owner
 from udl.plugins.apps.base import AppContext, AppEvent, AppEvents, AppRecords
 from udl.plugins.apps.orch import fallback as models
 from udl.plugins.apps.orch import health as healths
@@ -461,10 +463,10 @@ class Dispatcher:
         """Dispatch to every enabled agent until `stop` is set. A loop that ends on its own ends
         that agent's dispatching; the others carry on.
 
-        On a server with no `api.api_key` nothing is dispatched at all: without one every request
-        is the owner's, so a session's token would limit nothing and an agent would have every
-        operation (27.2's rule, which this keeps)."""
-        if self._service.settings.api.api_key is None:
+        On a standalone udl with no `api.api_key` nothing is dispatched at all: without one every
+        request is the owner's, so a session's token would limit nothing and an agent would have
+        every operation (27.2's rule, which this keeps)."""
+        if credentialless_is_owner(self._service.settings):
             log.warning(
                 "no api.api_key: no agent session is started (its token would limit nothing)"
             )

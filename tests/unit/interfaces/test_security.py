@@ -22,7 +22,8 @@ from udl.config import APISettings, Settings
 from udl.core.operations import Caller, current_caller
 from udl.core.paths import check_output_dir
 from udl.errors import NotAllowed, Unauthorized
-from udl.interfaces.security import api_key_of, authenticate, header_value
+from udl.hub.config import HubSettings
+from udl.interfaces.security import api_key_of, authenticate, credentialless_is_owner, header_value
 from udl.people.principals import OWNER, Principal, PrincipalKind
 
 
@@ -206,3 +207,36 @@ def test_a_header_is_read_in_any_spelling() -> None:
     assert header_value({"x-api-key": "s3cret"}, "X-API-Key") == "s3cret"
     assert header_value({}, "X-API-Key") is None
     assert header_value({"X-API-Key": ""}, "X-API-Key") == ""
+
+
+def test_only_a_standalone_udl_without_a_key_is_the_owner_without_a_credential(
+    tmp_path: Path,
+) -> None:
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+    assert credentialless_is_owner(keyed(None)) is True
+    assert credentialless_is_owner(keyed("s3cret")) is False
+    assert credentialless_is_owner(Settings(api=APISettings(), hub=hub)) is False
+    assert (
+        credentialless_is_owner(Settings(api=APISettings(api_key=SecretStr("s3cret")), hub=hub))
+        is False
+    )
+
+
+async def test_a_hub_without_a_key_does_not_answer_a_request_without_a_credential(
+    tmp_path: Path,
+) -> None:
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+    with pytest.raises(Unauthorized, match="hub needs a credential"):
+        await authenticate(Settings(api=APISettings(), hub=hub), None)
