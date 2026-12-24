@@ -21,6 +21,7 @@ import asyncio
 import importlib.metadata
 import ipaddress
 import logging
+import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
@@ -300,8 +301,13 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     @app.exception_handler(UDLError)
     async def udl_error(request: Request, error: UDLError) -> JSONResponse:
         status = _STATUS.get(error.code, 500)
-        headers = {"WWW-Authenticate": API_KEY_HEADER} if status == 401 else None
-        return JSONResponse(error.to_info().model_dump(mode="json"), status, headers)
+        info = error.to_info()
+        headers: dict[str, str] = {}
+        if status == 401:
+            headers["WWW-Authenticate"] = API_KEY_HEADER
+        if info.retry_after is not None:
+            headers["Retry-After"] = str(max(1, math.ceil(info.retry_after)))
+        return JSONResponse(info.model_dump(mode="json"), status, headers)
 
     @app.exception_handler(Exception)
     async def bug(request: Request, error: Exception) -> JSONResponse:
