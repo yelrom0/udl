@@ -2,15 +2,17 @@
 
 import json
 import math
-from typing import Final, cast
+from typing import Final, TypeIs
 
-_ALLOWED: Final = (str, int, bool, type(None), list, dict)
+_NON_FINITE: Final = "JCS does not allow non-finite numbers"
 
 
-def _number(value: int) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
+def _is_list(value: object) -> TypeIs[list[object]]:
+    return isinstance(value, list)
+
+
+def _is_dict(value: object) -> TypeIs[dict[object, object]]:
+    return isinstance(value, dict)
 
 
 def _canonical(value: object) -> str:
@@ -19,25 +21,21 @@ def _canonical(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
-        return _number(value)
+        return str(value)
     if isinstance(value, float):
         if not math.isfinite(value):
-            raise TypeError("JCS does not allow non-finite numbers")
+            raise TypeError(_NON_FINITE)
         raise TypeError("JCS here only allows integers, not floats")
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
-    if isinstance(value, list):
-        items = cast(list[object], value)
-        return "[" + ",".join(_canonical(item) for item in items) + "]"
-    if isinstance(value, dict):
-        mapping = cast(dict[object, object], value)
+    if _is_list(value):
+        return "[" + ",".join(_canonical(item) for item in value) + "]"
+    if _is_dict(value):
         parts: list[str] = []
-        for raw_key in sorted(mapping, key=lambda item: _sort_key(str(item))):
+        for raw_key in sorted(value, key=lambda item: _sort_key(str(item))):
             if not isinstance(raw_key, str):
                 raise TypeError("JCS object keys must be strings")
-            parts.append(
-                json.dumps(raw_key, ensure_ascii=False) + ":" + _canonical(mapping[raw_key])
-            )
+            parts.append(json.dumps(raw_key, ensure_ascii=False) + ":" + _canonical(value[raw_key]))
         return "{" + ",".join(parts) + "}"
     raise TypeError(f"JCS cannot represent {type(value).__name__}")
 

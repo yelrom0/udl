@@ -3,10 +3,11 @@
 # System Imports
 import hashlib
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Final, TypeIs
 
 # Package Imports
 from pydantic import BaseModel, JsonValue, SecretStr
+from pydantic.fields import FieldInfo
 
 # Local Imports
 from udl.plugins.secrets.base import SecretRef
@@ -23,6 +24,18 @@ _ONE_TIME: Final = frozenset({"token", "link"})
 HEAD: Final = 256
 
 
+def _is_object_dict(value: object) -> TypeIs[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+def _is_list(value: object) -> TypeIs[list[object]]:
+    return isinstance(value, list)
+
+
+def _is_tuple(value: object) -> TypeIs[tuple[object, ...]]:
+    return isinstance(value, tuple)
+
+
 def _is_secret(annotation: object) -> bool:
     args = getattr(annotation, "__args__", ())
     return (
@@ -30,14 +43,14 @@ def _is_secret(annotation: object) -> bool:
     )
 
 
-def _is_password(info: Any) -> bool:
+def _is_password(info: FieldInfo) -> bool:
     extra: object = info.json_schema_extra
-    if not isinstance(extra, dict):
+    if not _is_object_dict(extra):
         return False
-    hints: object = cast(dict[str, object], extra).get("ui")
-    if not isinstance(hints, dict):
+    hints: object = extra.get("ui")
+    if not _is_object_dict(hints):
         return False
-    widget: object = cast(dict[str, object], hints).get("widget")
+    widget: object = hints.get("widget")
     return widget == "password"
 
 
@@ -49,7 +62,7 @@ def _file(path: Path) -> JsonValue:
     return {"path": str(path), "size": size}
 
 
-def _value(value: Any, *, max_field: int) -> JsonValue:
+def _value(value: object, *, max_field: int) -> JsonValue:
     if isinstance(value, (SecretStr, SecretRef)):
         return MASK
     if isinstance(value, BaseModel):
@@ -69,16 +82,13 @@ def _value(value: Any, *, max_field: int) -> JsonValue:
         return str(value)
     if isinstance(value, (bool, int)) or value is None:
         return value
-    if isinstance(value, list):
-        items = cast(list[object], value)
-        return [_value(one, max_field=max_field) for one in items]
-    if isinstance(value, tuple):
-        parts = cast(tuple[object, ...], value)
-        return [_value(one, max_field=max_field) for one in parts]
-    if isinstance(value, dict):
-        mapping = cast(dict[object, object], value)
+    if _is_list(value):
+        return [_value(one, max_field=max_field) for one in value]
+    if _is_tuple(value):
+        return [_value(one, max_field=max_field) for one in value]
+    if _is_object_dict(value):
         return {
-            clean_text(str(key)): _value(one, max_field=max_field) for key, one in mapping.items()
+            clean_text(str(key)): _value(one, max_field=max_field) for key, one in value.items()
         }
     return str(value)
 
@@ -86,7 +96,7 @@ def _value(value: Any, *, max_field: int) -> JsonValue:
 def _model(model: BaseModel, *, max_field: int) -> dict[str, JsonValue]:
     out: dict[str, JsonValue] = {}
     for name, info in type(model).model_fields.items():
-        value = getattr(model, name, None)
+        value: object = getattr(model, name, None)
         if (
             _is_secret(info.annotation)
             or _is_password(info)
