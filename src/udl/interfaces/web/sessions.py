@@ -69,7 +69,7 @@ from udl.people.records import (
     User,
     UserStatus,
 )
-from udl.people.sessions import PERSON_SESSION_IDLE, PersonSessions
+from udl.people.sessions import PERSON_SESSION_IDLE, PersonSessions, is_confirmed
 from udl.people.tokens import AccessTokens
 
 # The cookie the browser keeps, and the header a script must add to a write that uses it.
@@ -86,9 +86,6 @@ ATTEMPT_WINDOW: Final = timedelta(minutes=1)
 
 # How often a used session is written again (and its cookie sent again): at most once an hour.
 SLIDE_INTERVAL: Final = timedelta(hours=1)
-
-CONFIRMED_FOR: Final = timedelta(minutes=10)
-"""How long a confirmation lasts before a sensitive change asks again."""
 
 # The one message a spent, expired or unknown pairing code gets.
 BAD_PAIRING: Final = "This pairing code is not valid or has expired"
@@ -491,7 +488,7 @@ async def require_confirmed(
             hint="Sign in again.",
         )
     clock: Clock = request.app.state.service.clock
-    if session.confirmed_at is None or clock.now() - session.confirmed_at > CONFIRMED_FOR:
+    if not is_confirmed(session, clock.now()):
         raise ConfirmationRequired(
             "Confirm it's you before changing how you sign in",
             hint="Confirm with your password or a passkey.",

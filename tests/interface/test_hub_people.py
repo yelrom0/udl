@@ -52,6 +52,7 @@ from udl.people.records import (
     Membership,
     OAuthClient,
     OAuthClientSource,
+    PersonSession,
     Role,
     User,
     UserStatus,
@@ -249,8 +250,6 @@ async def test_the_api_serves_me_users_invites_and_tokens(hub: Hub) -> None:
 
 
 async def test_a_browser_only_operation_needs_a_recent_confirmation(hub: Hub) -> None:
-    from udl.people.records import PersonSession
-
     services = await hub.services()
     alice = (
         await services.hub.list_records(User, RecordQuery(where={"handle": "alice"}, limit=1))
@@ -290,6 +289,39 @@ async def test_a_browser_only_operation_needs_a_recent_confirmation(hub: Hub) ->
             headers=headers,
         )
         assert allowed.status_code == 201, allowed.text
+    await services.close_all()
+    await services.hub.close()
+
+
+async def test_a_browser_only_operation_checks_permission_before_confirmation(hub: Hub) -> None:
+    services = await hub.services()
+    bob = (await services.hub.list_records(User, RecordQuery(where={"handle": "bob"}, limit=1)))[0]
+    token = await PersonSessions(services.hub, clock=hub.clock).sign_in(
+        bob, signed_in_with="password"
+    )
+    stored = (
+        await services.hub.list_records(
+            PersonSession,
+            RecordQuery(where={"token_hash": hashlib.sha256(token.encode()).hexdigest()}, limit=1),
+        )
+    )[0]
+    stored.confirmed_at = None
+    await services.hub.upsert_record(stored)
+    headers = {
+        "Cookie": f"{SESSION_COOKIE}={token}",
+        CSRF_HEADER: CSRF_VALUE,
+        "Origin": "https://hub.example",
+    }
+    async with hub.client() as client:
+        client.headers.pop("X-API-Key", None)
+        refused = await client.post(
+            "/hub/invites",
+            json={"workspace": "a", "email": "new@example.com", "role": "member"},
+            headers=headers,
+        )
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["code"] == "not_allowed"
+        assert refused.json()["code"] != "confirmation_required"
     await services.close_all()
     await services.hub.close()
 

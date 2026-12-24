@@ -1731,6 +1731,28 @@ async def test_a_guarded_change_needs_a_recent_confirmation(tmp_path: Path) -> N
         ).status_code == 201
 
 
+async def test_a_wrong_confirmation_says_what_was_checked(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        cookie = session_cookie(await sign_in(client, clock))
+        headers = write_headers(cookie)
+        wrong_password = await client.post(
+            "/auth/account/confirm",
+            json={"password": "not the password", "code": totp(SECRET, at=clock.now())},
+            headers=headers,
+        )
+        assert wrong_password.status_code == 401
+        assert (
+            wrong_password.json()["message"] == "That password or second-factor code is not right"
+        )
+        wrong_code = await client.post(
+            "/auth/account/confirm",
+            json={"password": PASSWORD, "code": "000000"},
+            headers=headers,
+        )
+        assert wrong_code.status_code == 401
+        assert wrong_code.json()["message"] == "That password or second-factor code is not right"
+
+
 async def test_a_session_from_before_has_no_way_or_confirmation_and_still_works(
     tmp_path: Path,
 ) -> None:
@@ -1855,6 +1877,7 @@ async def test_a_passkey_challenge_counts_only_for_its_own_session(tmp_path: Pat
             headers=write_headers(first),
         )
         assert at_confirm.status_code == 401
+        assert at_confirm.json()["message"] == "That passkey could not be checked"
         other_options = await client.post(
             "/auth/account/confirm/options", headers=write_headers(second)
         )

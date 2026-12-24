@@ -20,7 +20,7 @@ function answer(status: number, body: unknown): Response {
 	});
 }
 
-function serve(handler: (path: string, body: unknown) => Response): Call[] {
+function serve(handler: (path: string, body: unknown) => Response | Promise<Response>): Call[] {
 	const calls: Call[] = [];
 	vi.stubGlobal(
 		"fetch",
@@ -28,7 +28,7 @@ function serve(handler: (path: string, body: unknown) => Response): Call[] {
 			const path = typeof input === "string" ? input : input.toString();
 			const body: unknown = init?.body ? JSON.parse(String(init.body)) : undefined;
 			calls.push({ path, body });
-			return handler(path, body);
+			return await handler(path, body);
 		}),
 	);
 	return calls;
@@ -245,12 +245,13 @@ describe("Confirm it's you", () => {
 		const password = await screen.findByLabelText("Password");
 		const confirm = screen.getByRole("button", { name: "Confirm" });
 		const cancel = screen.getByRole("button", { name: "Cancel" });
-		cancel.focus();
-		fireEvent.keyDown(cancel, { key: "Tab" });
+		confirm.focus();
+		fireEvent.keyDown(confirm, { key: "Tab" });
 		expect(document.activeElement).toBe(password);
 		password.focus();
 		fireEvent.keyDown(password, { key: "Tab", shiftKey: true });
-		expect(document.activeElement).toBe(cancel);
+		expect(document.activeElement).toBe(confirm);
+		cancel.focus();
 		fireEvent.keyDown(cancel, { key: "Escape" });
 		await expect(said).resolves.toBe(false);
 		expect(confirm).toBeTruthy();
@@ -350,12 +351,13 @@ describe("Confirm it's you", () => {
 		const password = await screen.findByLabelText("Password");
 		const confirm = screen.getByRole("button", { name: "Confirm" });
 		const cancel = screen.getByRole("button", { name: "Cancel" });
-		cancel.focus();
-		fireEvent.keyDown(cancel, { key: "Tab" });
+		confirm.focus();
+		fireEvent.keyDown(confirm, { key: "Tab" });
 		expect(document.activeElement).toBe(password);
 		password.focus();
 		fireEvent.keyDown(password, { key: "Tab", shiftKey: true });
-		expect(document.activeElement).toBe(cancel);
+		expect(document.activeElement).toBe(confirm);
+		cancel.focus();
 		fireEvent.keyDown(cancel, { key: "Escape" });
 		await expect(said).resolves.toBe(false);
 		expect(confirm).toBeTruthy();
@@ -411,9 +413,38 @@ describe("Confirm it's you", () => {
 		});
 		let optionTries = 0;
 		let confirmTries = 0;
+		const second = { release: null as (() => void) | null };
 		const calls = serve((path) => {
 			if (path === "/auth/account/confirm/options") {
 				optionTries += 1;
+				if (optionTries === 2) {
+					return new Promise<Response>((resolve) => {
+						second.release = () =>
+							resolve(
+								answer(200, {
+									password: false,
+									totp: false,
+									passkeys: [
+										{
+											id: "p1",
+											credential_id: "cred-1",
+											name: "Laptop",
+											transports: [],
+											rp_id: "localhost",
+											sign_count: 0,
+											created_at: "2026-01-01T00:00:00Z",
+											last_used_at: null,
+										},
+									],
+									passkey: {
+										challenge: "challenge-2",
+										rpId: "localhost",
+										allowCredentials: [],
+									},
+								}),
+							);
+					});
+				}
 				return answer(200, {
 					password: false,
 					totp: false,
@@ -451,7 +482,11 @@ describe("Confirm it's you", () => {
 			"That passkey was not accepted",
 		);
 		await waitFor(() => expect(optionTries).toBe(2));
-		fireEvent.click(screen.getByRole("button", { name: "Use a passkey" }));
+		const retry = screen.getByRole("button", { name: "Use a passkey" }) as HTMLButtonElement;
+		expect(retry.disabled).toBe(true);
+		second.release?.();
+		await waitFor(() => expect(retry.disabled).toBe(false));
+		fireEvent.click(retry);
 		await expect(said).resolves.toBe(true);
 		expect(get).toHaveBeenCalledTimes(2);
 		expect(calls.filter((call) => call.path === "/auth/account/confirm/options")).toHaveLength(2);

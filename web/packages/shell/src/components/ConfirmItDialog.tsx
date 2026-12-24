@@ -6,9 +6,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-	type ConfirmOptions,
 	confirmWithPasskey,
 	confirmWithPassword,
+	type ConfirmOptions,
 	getConfirmOptions,
 	said,
 } from "../people/api";
@@ -117,13 +117,17 @@ function ConfirmItDialog({ question }: { question: ConfirmationQuestion }) {
 				await confirmWithPasskey(result.credential);
 				finish();
 			})
-			.catch((error: unknown) => {
-				setBusy(false);
+			.catch(async (error: unknown) => {
 				setProblem(said(error));
-				// (A challenge counts once: the next try needs a new one from udl.)
-				void getConfirmOptions()
-					.then(setOptions)
-					.catch(() => undefined);
+				// (A challenge counts once: the next try needs a new one from udl, and the
+				// button stays disabled until it is there.)
+				try {
+					setOptions(await getConfirmOptions());
+				} catch (again: unknown) {
+					setProblem(said(again));
+				} finally {
+					setBusy(false);
+				}
 			});
 	};
 
@@ -182,48 +186,56 @@ function ConfirmItDialog({ question }: { question: ConfirmationQuestion }) {
 						<p className="py-4 opacity-70">Loading ways to confirm…</p>
 					) : (
 						<div className="py-4">
-							<button type="button" className="btn btn-outline" onClick={() => loadOptions()}>
+							<button
+								type="button"
+								className="btn btn-outline"
+								onClick={() => loadOptions()}
+							>
 								Try again
 							</button>
 						</div>
 					)
 				) : (
-					<div className="space-y-3 py-4">
+					<div className="py-4">
 						{options.password ? (
 							<form
-								className="space-y-2"
+								id="confirm-password-form"
+								className="space-y-3"
 								onSubmit={(event) => {
 									event.preventDefault();
 									submitPassword();
 								}}
 							>
-								<label className="form-control w-full">
-									<span className="label-text">Password</span>
+								<div>
+									<label className="label" htmlFor="confirm-password">
+										Password
+									</label>
 									<input
 										ref={firstField}
+										id="confirm-password"
 										type="password"
-										className="input input-bordered w-full"
+										className="input w-full"
 										value={password}
 										onChange={(event) => setPassword(event.target.value)}
 										autoComplete="current-password"
 									/>
-								</label>
+								</div>
 								{options.totp ? (
-									<label className="form-control w-full">
-										<span className="label-text">Second-factor code</span>
+									<div>
+										<label className="label" htmlFor="confirm-code">
+											Second-factor code
+										</label>
 										<input
+											id="confirm-code"
 											type="text"
 											inputMode="numeric"
-											className="input input-bordered w-full"
+											className="input w-full"
 											value={code}
 											onChange={(event) => setCode(event.target.value)}
 											autoComplete="one-time-code"
 										/>
-									</label>
+									</div>
 								) : null}
-								<button type="submit" className="btn btn-primary" disabled={busy}>
-									{busy ? "Confirming…" : "Confirm"}
-								</button>
 							</form>
 						) : null}
 						{options.passkeys.length > 0 ? (
@@ -243,6 +255,16 @@ function ConfirmItDialog({ question }: { question: ConfirmationQuestion }) {
 					<button type="button" className="btn" onClick={cancel}>
 						Cancel
 					</button>
+					{options?.password === true ? (
+						<button
+							type="submit"
+							form="confirm-password-form"
+							className="btn btn-primary"
+							disabled={busy}
+						>
+							{busy ? "Confirming…" : "Confirm"}
+						</button>
+					) : null}
 				</div>
 			</div>
 		</dialog>

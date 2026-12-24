@@ -98,6 +98,9 @@ _DUMMY_HASH: Final = hash_password("not-a-real-password")
 
 BAD_SIGN_IN: Final = "That handle or email, password, or second-factor code is not right"
 BAD_SIGN_IN_HINT: Final = "Check your details, or use a recovery code if you lost your device."
+BAD_CONFIRM_WITH_CODE: Final = "That password or second-factor code is not right"
+BAD_CONFIRM_PASSWORD: Final = "That password is not right"  # noqa: S105 - a message, not a secret
+BAD_CONFIRM_PASSKEY: Final = "That passkey could not be checked"
 BAD_INVITE: Final = "This invitation is not valid or has expired"
 BAD_INVITE_HINT: Final = "Ask a hub admin for a new invitation."
 BAD_RESET: Final = "This sign-in reset link is not valid or has expired"
@@ -1117,28 +1120,30 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                     )
                 except Unauthorized:
                     attempt.failed()
-                    raise
+                    raise Unauthorized(BAD_CONFIRM_PASSKEY) from None
                 if record.user != user.handle or record.user_id != user.id:
                     attempt.failed()
-                    raise Unauthorized("This passkey belongs to another account")
+                    raise Unauthorized(BAD_CONFIRM_PASSKEY)
                 signed_in_with = f"passkey:{record.credential_id}"
             else:
                 credential = await password_credential(user)
+                totp = await totp_credential(user)
+                has_code = totp is not None and totp.confirmed
+                wrong_password = BAD_CONFIRM_WITH_CODE if has_code else BAD_CONFIRM_PASSWORD
                 if credential is None or body.password is None:
                     attempt.failed()
-                    raise Unauthorized(BAD_SIGN_IN, hint=BAD_SIGN_IN_HINT)
+                    raise Unauthorized(wrong_password)
                 checked = await verify_password_off_loop(body.password, credential.hash)
                 if not checked.matches:
                     attempt.failed()
-                    raise Unauthorized(BAD_SIGN_IN, hint=BAD_SIGN_IN_HINT)
-                totp = await totp_credential(user)
+                    raise Unauthorized(wrong_password)
                 if (
                     totp is not None
                     and totp.confirmed
                     and not await check_totp_or_recovery(totp, body.code or "")
                 ):
                     attempt.failed()
-                    raise Unauthorized(BAD_SIGN_IN, hint=BAD_SIGN_IN_HINT)
+                    raise Unauthorized(BAD_CONFIRM_WITH_CODE)
                 signed_in_with = "password"
             attempt.succeeded()
             stored = False

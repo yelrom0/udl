@@ -130,7 +130,7 @@ from udl.people.records import (
     UserHandle,
     UserStatus,
 )
-from udl.people.sessions import PersonSessions
+from udl.people.sessions import PersonSessions, is_confirmed
 from udl.people.tokens import AccessTokens
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import DATABASES
@@ -344,26 +344,6 @@ class HubOperations:
                 f"{name} is done in a browser",
                 hint=_browser_hint(self.settings, name),
             )
-        if op.hints.browser_only and who is not None and who.kind is PrincipalKind.USER:
-            from udl.interfaces.web.sessions import CONFIRMED_FOR
-
-            session = None
-            if who.credential is not None:
-                try:
-                    session = await self.services.hub.get_record(
-                        PersonSession, UUID(who.credential)
-                    )
-                except ValueError:
-                    session = None
-            if (
-                session is None
-                or session.confirmed_at is None
-                or self.services.clock.now() - session.confirmed_at > CONFIRMED_FOR
-            ):
-                raise ConfirmationRequired(
-                    "Confirm it's you before changing how you sign in",
-                    hint="Confirm with your password or a passkey.",
-                )
         if who is not None:
             refuse_scopes(who, name, op.hints)
             if who.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
@@ -424,6 +404,20 @@ class HubOperations:
                         f"{', '.join(sorted(who.workspaces))}",
                         hint="Use a session or a token that is not limited to a workspace.",
                     )
+        if op.hints.browser_only and who is not None and who.kind is PrincipalKind.USER:
+            session = None
+            if who.credential is not None:
+                try:
+                    session = await self.services.hub.get_record(
+                        PersonSession, UUID(who.credential)
+                    )
+                except ValueError:
+                    session = None
+            if session is None or not is_confirmed(session, self.services.clock.now()):
+                raise ConfirmationRequired(
+                    "Confirm it's you first",
+                    hint="Confirm with your password or a passkey.",
+                )
         if not isinstance(request, op.request):
             request = op.request.model_validate(request.model_dump())
         return await op.method(self, request)

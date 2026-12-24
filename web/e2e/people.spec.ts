@@ -334,6 +334,9 @@ test("removing the passkey this browser signed in with signs out and the other p
 	await expect(removeDialog).toContainText("signs you out of this browser");
 	await removeDialog.getByRole("button", { name: "Remove passkey" }).click();
 	await expect(page.getByText("Sign in to this hub.")).toBeVisible();
+	await expect(
+		page.getByText("You removed the passkey you were signed in with. Sign in another way."),
+	).toBeVisible();
 
 	await page.getByLabel("Handle or email").fill(handle);
 	await page.getByRole("button", { name: "Use a passkey" }).click();

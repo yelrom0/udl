@@ -33,6 +33,14 @@ PERSON_SESSION_MAX: Final = timedelta(days=30)
 PERSON_SESSION_SLIDE_INTERVAL: Final = timedelta(hours=1)
 """How often a used session is written again and its cookie renewed."""
 
+CONFIRMED_FOR: Final = timedelta(minutes=10)
+"""How long a confirmation lasts before a sensitive change asks again."""
+
+
+def is_confirmed(session: PersonSession, now: datetime) -> bool:
+    """Whether `session` has a confirmation recent enough at `now`."""
+    return session.confirmed_at is not None and now - session.confirmed_at <= CONFIRMED_FOR
+
 
 def hash_session_token(token: str) -> str:
     """The SHA-256 (hex) of a person's session token: what is stored, never the token itself."""

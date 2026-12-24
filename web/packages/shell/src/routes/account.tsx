@@ -320,7 +320,7 @@ function PasskeysSection({
 				if (signedOut) {
 					usePeople.getState().resetViewer();
 					session.setState({ state: "signed-out" });
-					void navigate({ to: "/login" });
+					void navigate({ to: "/login", search: { notice: "passkey-removed" } });
 					return;
 				}
 				await reload();
