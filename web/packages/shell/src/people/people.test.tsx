@@ -2522,6 +2522,8 @@ describe("the hub's generated pages (32.10)", () => {
 					op("disable_user", "Disable a user"),
 					op("enable_user", "Enable a user"),
 					op("set_hub_admin", "Make a hub admin"),
+					op("list_sign_in_locks", "Sign-in locks", "list"),
+					op("reset_sign_in_lock", "Reset a sign-in lock"),
 					op("list_oauth_clients", "List OAuth programs", "list"),
 					op("set_oauth_client", "Approve or refuse a program"),
 					op("delete_oauth_client", "Delete a program"),
@@ -3049,6 +3051,195 @@ describe("the hub's generated pages (32.10)", () => {
 		const body = calls.find((call) => call.method === "POST")?.body as Record<string, unknown>;
 		expect(body).toEqual({ name: "laptop-cli" });
 		expect("workspaces" in body).toBe(false);
+	});
+
+	it("shows locked accounts and addresses with a button to unlock each", async () => {
+		const until = new Date(Date.now() + 12 * 60 * 1000).toISOString();
+		let accounts = [{ user: "alice", until }];
+		let addresses = [{ address: "203.0.113.1", until }];
+		const ui: GeneratedUI = {
+			plugins: [
+				page("hub-admin", "Hub", "hub", "admin", [
+					op("list_sign_in_locks", "Sign-in locks", "list", {
+						method: "GET",
+						path: "/hub/sign-in-locks",
+					}),
+					op("reset_sign_in_lock", "Reset a sign-in lock", "form", {
+						method: "POST",
+						path: "/hub/sign-in-locks/reset",
+						ui: {
+							group: null,
+							order: 0,
+							view: "form",
+							icon: null,
+							hidden: true,
+							confirm_field: null,
+						},
+					}),
+				]),
+			],
+		};
+		setGenerated(ui, null);
+		registerGenerated(ui);
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: ["hub"] }));
+			}
+			if (call.path === "/hub/sign-in-locks" && call.method === "GET") {
+				return answer(200, { accounts, addresses });
+			}
+			if (call.path === "/hub/sign-in-locks/reset" && call.method === "POST") {
+				const body = call.body as Record<string, unknown>;
+				if (typeof body.user === "string") {
+					accounts = [];
+					return answer(200, { user: body.user, address: null });
+				}
+				if (typeof body.address === "string") {
+					addresses = [];
+					return answer(200, { user: null, address: body.address });
+				}
+				return answer(200, { user: null, address: null });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-admin/");
+		expect(await screen.findByText("Locked accounts")).toBeTruthy();
+		expect(screen.getByText("Locked addresses")).toBeTruthy();
+		expect(await screen.findByRole("button", { name: "Unlock alice" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Unlock 203.0.113.1" })).toBeTruthy();
+		expect(screen.getAllByText("in 12 minutes")).toHaveLength(2);
+		expect(screen.queryByText("Reset a sign-in lock")).toBeNull();
+		const card = screen.getByText("Locked accounts").closest("article");
+		expect(card?.querySelectorAll("article")).toHaveLength(0);
+
+		fireEvent.click(screen.getByRole("button", { name: "Unlock alice" }));
+		await waitFor(() =>
+			expect(calls.some((call) => call.path === "/hub/sign-in-locks/reset")).toBe(true),
+		);
+		expect(calls.find((call) => call.path === "/hub/sign-in-locks/reset")?.body).toEqual({
+			user: "alice",
+		});
+		await waitFor(() => expect(screen.queryByRole("button", { name: "Unlock alice" })).toBeNull());
+		expect(screen.getByRole("button", { name: "Unlock 203.0.113.1" })).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "Unlock 203.0.113.1" }));
+		await waitFor(() =>
+			expect(screen.queryByRole("button", { name: "Unlock 203.0.113.1" })).toBeNull(),
+		);
+		expect(
+			calls.filter((call) => call.path === "/hub/sign-in-locks/reset").map((call) => call.body),
+		).toEqual([{ user: "alice" }, { address: "203.0.113.1" }]);
+	});
+
+	it("does not ask for sign-in locks for a person who is not a hub admin", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: [] }));
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		await waitFor(() => expect(calls.some((call) => call.path === "/auth/account")).toBe(true));
+		expect(calls.some((call) => call.path === "/hub/sign-in-locks")).toBe(false);
+	});
+
+	it("shows an alert when the list of sign-in locks cannot be read", async () => {
+		const ui: GeneratedUI = {
+			plugins: [
+				page("hub-admin", "Hub", "hub", "admin", [
+					op("list_sign_in_locks", "Sign-in locks", "list", {
+						method: "GET",
+						path: "/hub/sign-in-locks",
+					}),
+				]),
+			],
+		};
+		setGenerated(ui, null);
+		registerGenerated(ui);
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: ["hub"] }));
+			}
+			if (call.path === "/hub/sign-in-locks" && call.method === "GET") {
+				return answer(500, {
+					code: "error",
+					message: "The list is unavailable",
+					hint: "Try again",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-admin/");
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"The list is unavailableTry again",
+		);
+	});
+
+	it("keeps the row and its button when an unlock fails, and clears the alert on a later success", async () => {
+		const until = new Date(Date.now() + 12 * 60 * 1000).toISOString();
+		let fail = true;
+		const ui: GeneratedUI = {
+			plugins: [
+				page("hub-admin", "Hub", "hub", "admin", [
+					op("list_sign_in_locks", "Sign-in locks", "list", {
+						method: "GET",
+						path: "/hub/sign-in-locks",
+					}),
+					op("reset_sign_in_lock", "Reset a sign-in lock", "form", {
+						method: "POST",
+						path: "/hub/sign-in-locks/reset",
+						ui: {
+							group: null,
+							order: 0,
+							view: "form",
+							icon: null,
+							hidden: true,
+							confirm_field: null,
+						},
+					}),
+				]),
+			],
+		};
+		setGenerated(ui, null);
+		registerGenerated(ui);
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: ["hub"] }));
+			}
+			if (call.path === "/hub/sign-in-locks" && call.method === "GET") {
+				return answer(200, { accounts: [{ user: "alice", until }], addresses: [] });
+			}
+			if (call.path === "/hub/sign-in-locks/reset" && call.method === "POST") {
+				if (fail) {
+					return answer(500, { code: "error", message: "Could not unlock", hint: null });
+				}
+				return answer(200, { user: "alice", address: null });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-admin/");
+		const button = await screen.findByRole("button", { name: "Unlock alice" });
+		fireEvent.click(button);
+		expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Could not unlock");
+		expect(screen.getByRole("button", { name: "Unlock alice" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Unlock alice" })).toHaveProperty("disabled", false);
+		fail = false;
+		fireEvent.click(screen.getByRole("button", { name: "Unlock alice" }));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 	});
 });
 function fakeAssign() {

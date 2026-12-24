@@ -127,6 +127,7 @@ def config_lines(
             lines.append("")
             lines.append("[hub.auth]")
             lines.append(f"max_failures = {auth.max_failures}")
+            lines.append(f"max_address_failures = {auth.max_address_failures}")
             lines.append(f"lockout = {_toml(format_duration(auth.lockout))}")
             continue
         if value == _field_default(name):

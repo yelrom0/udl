@@ -58,6 +58,7 @@ from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.leaving import forget_workspace
+from udl.people.lockout import Lockout
 from udl.people.memberships import Memberships
 from udl.people.oauth_server import OAuthServer
 from udl.people.operations import (
@@ -76,8 +77,11 @@ from udl.people.operations import (
     ListMySessionsRequest,
     ListOAuthClientsRequest,
     ListOAuthGrantsRequest,
+    ListSignInLocksRequest,
     ListTokensRequest,
     ListUsersRequest,
+    LockedAccount,
+    LockedAddress,
     Me,
     MemberRemoved,
     OAuthClientDeleted,
@@ -87,6 +91,7 @@ from udl.people.operations import (
     OAuthGrantRevoked,
     OAuthGrantSummary,
     RemoveMemberRequest,
+    ResetSignInLockRequest,
     ResetSignInRequest,
     RevokeInviteRequest,
     RevokeOAuthGrantRequest,
@@ -98,6 +103,8 @@ from udl.people.operations import (
     SetHubAdminRequest,
     SetMembershipRequest,
     SetOAuthClientRequest,
+    SignInLockCleared,
+    SignInLocks,
     SignInResetLink,
     TokenIssued,
     TokenList,
@@ -106,7 +113,7 @@ from udl.people.operations import (
     UserList,
     UserSummary,
 )
-from udl.people.principals import OWNER, Principal, PrincipalKind
+from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import (
     INVITE_LIFETIME,
     RESET_LIFETIME,
@@ -257,10 +264,21 @@ class HubOperations:
         services: WorkspaceServices,
         runtimes: WorkspaceRuntimes | None = None,
         oauth_server: Callable[[], OAuthServer | None] | None = None,
+        lockout: Callable[[], Lockout | None] | None = None,
     ) -> None:
         self.services = services
         self.runtimes = runtimes
         self.oauth_server = oauth_server
+        self.lockout = lockout
+
+    def _sign_in_lockout(self) -> Lockout:
+        found = self.lockout() if self.lockout is not None else None
+        if found is None:
+            raise ConfigError(
+                "Sign-in locks are kept by a running hub",
+                hint="Use the running hub's API or a logged-in hub (`--hub <name>`).",
+            )
+        return found
 
     def _forget_oauth(self, workspace: str) -> None:
         if self.oauth_server is None:
@@ -734,6 +752,29 @@ class HubOperations:
             link=link,
             expires_at=stored.expires_at,
         )
+
+    async def list_sign_in_locks(self, request: ListSignInLocksRequest) -> SignInLocks:
+        locks = self._sign_in_lockout().locks()
+        return SignInLocks(
+            accounts=[LockedAccount(user=one.user, until=one.until) for one in locks.accounts],
+            addresses=[
+                LockedAddress(address=one.address, until=one.until) for one in locks.addresses
+            ],
+        )
+
+    async def reset_sign_in_lock(self, request: ResetSignInLockRequest) -> SignInLockCleared:
+        who = current_principal.get() or OWNER
+        match (request.user, request.address):
+            case (None, str(address)):
+                self._sign_in_lockout().reset_address(address)
+                log.info("%s cleared the sign-in lock for address %s", who.name, address)
+                return SignInLockCleared(address=address)
+            case (str(user), None):
+                self._sign_in_lockout().reset_user(user)
+                log.info("%s cleared the sign-in lock for account %s", who.name, user)
+                return SignInLockCleared(user=user)
+            case _:
+                raise ConfigError("Name an account or an address, not both")
 
     async def list_invites(self, request: ListInvitesRequest) -> InviteList:
         await self._workspace(request.workspace)
@@ -1916,6 +1957,33 @@ def _make_hub_operations() -> dict[str, Operation]:
             api=APISpec("POST", "/hub/users/{user}/reset-sign-in", status=201),
             hints=OperationHints(admin=True, mcp=False, permission="hub.admin"),
             hub_rule="hub",
+        ),
+        Operation(
+            name="list_sign_in_locks",
+            title="Show locked sign-ins",
+            request=ListSignInLocksRequest,
+            response=SignInLocks,
+            summary="Show locked sign-ins",
+            description="The accounts and client addresses whose sign-in is locked now.",
+            method=HubOperations.list_sign_in_locks,
+            api=APISpec("GET", "/hub/sign-in-locks", status=200),
+            hints=OperationHints(
+                read_only=True, idempotent=True, admin=True, permission="hub.admin"
+            ),
+            hub_rule="hub",
+        ),
+        Operation(
+            name="reset_sign_in_lock",
+            title="Reset a sign-in lock",
+            request=ResetSignInLockRequest,
+            response=SignInLockCleared,
+            summary="Reset a sign-in lock",
+            description="Clear one account's or one client address's sign-in failures and lock.",
+            method=HubOperations.reset_sign_in_lock,
+            api=APISpec("POST", "/hub/sign-in-locks/reset", status=200),
+            hints=OperationHints(admin=True, permission="hub.admin", mcp=False),
+            hub_rule="hub",
+            ui=UISpec(hidden=True),
         ),
         Operation(
             name="set_membership",
