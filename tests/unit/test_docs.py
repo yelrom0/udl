@@ -29,6 +29,7 @@ from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
 # Local Imports
 from udl.config import Settings
 from udl.core.service import UDLService
+from udl.people.permissions import BUILT_IN_ROLES
 from udl.plugins.registry import (
     APPS,
     DOWNLOADERS,
@@ -43,13 +44,14 @@ ROOT: Final = Path(__file__).resolve().parents[2]
 
 README: Final = ROOT / "README.md"
 ORCHESTRATOR: Final = ROOT / "docs" / "orchestrator.md"
+PEOPLE: Final = ROOT / "docs" / "people.md"
 
 PAGES: Final[tuple[Path, ...]] = (README, *sorted((ROOT / "docs").glob("*.md")))
 """Every page whose config examples are checked: the README and the docs."""
 
-COMMAND_PAGES: Final[tuple[Path, ...]] = (README, ORCHESTRATOR)
-"""The pages whose commands are checked: the README's, and the orchestrator's (which is written
-for this task, and says what every part of it runs)."""
+COMMAND_PAGES: Final[tuple[Path, ...]] = (README, ORCHESTRATOR, PEOPLE)
+"""The pages whose commands are checked: the README's, the orchestrator's (which is written
+for this task, and says what every part of it runs), and the people guide."""
 
 BLOCK: Final = re.compile(r"^```(?P<lang>[\w-]*)\n(?P<body>.*?)^```$", re.M | re.S)
 """A fenced code block: its language, and its body."""
@@ -295,6 +297,7 @@ def _named(
 
 def test_every_command_shown_is_one_udl_has() -> None:
     assert ORCHESTRATOR.exists(), "docs/orchestrator.md is the page this task writes"
+    assert PEOPLE.exists(), "docs/people.md is the people guide"
     commands = _commands()
     problems: list[str] = []
     for page in COMMAND_PAGES:
@@ -327,6 +330,57 @@ def test_every_command_shown_is_one_udl_has() -> None:
                 problems.append(
                     f"{where}:{line}: `udl {' '.join(tokens)}` is not a command udl has"
                 )
+    assert not problems, "\n".join(problems)
+
+
+ROLE_ROW: Final = re.compile(
+    r"^\|\s*`(?P<role>owner|admin|member|guest)`\s*\|\s*(?P<what>[^|]*?)\s*\|$", re.M
+)
+"""One row of the people guide's built-in role table: the role, and what it may do."""
+
+
+def _role_table(page: Path) -> dict[str, list[str]]:
+    """The role table in `page`, by role: the backticked permissions it says each role has."""
+    return {
+        match["role"]: re.findall(r"`([^`]+)`", match["what"])
+        for match in ROLE_ROW.finditer(page.read_text(encoding="utf-8"))
+    }
+
+
+def test_the_people_guide_role_table_equals_built_in_roles() -> None:
+    expected = {
+        role: [permission for statement in statements for permission in statement.permissions]
+        for role, statements in BUILT_IN_ROLES.items()
+    }
+    assert _role_table(PEOPLE) == expected
+
+
+LINK: Final = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+HEADING: Final = re.compile(r"^#{1,6}\s+(.+?)\s*$", re.M)
+
+
+def _anchor(text: str) -> str:
+    return re.sub(r"[^a-z0-9 -]", "", text.lower()).strip().replace(" ", "-")
+
+
+def test_every_link_in_the_people_guide_leads_somewhere() -> None:
+    text = PEOPLE.read_text(encoding="utf-8")
+    problems: list[str] = []
+    for target in LINK.findall(text):
+        if "://" in target:
+            problems.append(f"{target}: external links are not checked")
+            continue
+        file_part, _, anchor = target.partition("#")
+        path = (PEOPLE.parent / file_part).resolve() if file_part else PEOPLE
+        if not path.exists():
+            problems.append(f"{target}: no such file {path}")
+            continue
+        if anchor and path.suffix == ".md":
+            anchors = {
+                _anchor(found) for found in HEADING.findall(path.read_text(encoding="utf-8"))
+            }
+            if anchor not in anchors:
+                problems.append(f"{target}: no such heading in {path.name}")
     assert not problems, "\n".join(problems)
 
 
