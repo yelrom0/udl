@@ -115,19 +115,25 @@ def _intersect_resource(pattern: str, resource: str) -> str | None:
 
 
 def _restrict_statement(statement: Statement, resource: str) -> Statement | None:
-    """`statement` limited to where `resource` also matches; None when nowhere."""
+    """`statement` limited to where `resource` also matches; None when nowhere.
+
+    When the overlap of two globs cannot be named, an allow is dropped (safe) while a deny
+    keeps the binding's resource: rather too wide than gone."""
     if resource == WORKSPACE and all(pattern != _HUB for pattern in statement.resources):
         return statement
-    kept = tuple(
-        intersected
-        for pattern in statement.resources
-        if (intersected := _intersect_resource(pattern, resource)) is not None
-    )
+    kept: list[str] = []
+    for pattern in statement.resources:
+        intersected = _intersect_resource(pattern, resource)
+        if intersected is None and statement.effect == "deny":
+            intersected = resource
+        if intersected is not None and intersected not in kept:
+            kept.append(intersected)
     if not kept:
         return None
-    if kept == statement.resources:
+    limited = tuple(kept)
+    if limited == statement.resources:
         return statement
-    return statement.model_copy(update={"resources": kept})
+    return statement.model_copy(update={"resources": limited})
 
 
 async def _subjects_for(hub: DBManager, workspace: str, subject: str) -> tuple[str, ...]:

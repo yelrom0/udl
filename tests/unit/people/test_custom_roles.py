@@ -508,6 +508,68 @@ def test_whatever_is_bound_to_an_agent_never_allows_more_than_its_owner(
     asyncio.run(run())
 
 
+_PATTERNS = st.sampled_from(
+    [
+        "workspace",
+        "project:udl",
+        "project:other",
+        "project:secret",
+        "project:u*",
+        "project:ud*",
+        "project:*",
+        "*",
+    ]
+)
+_ASKED_RESOURCES = st.sampled_from(["workspace", "project:udl", "project:other", "project:secret"])
+
+
+def _pattern_matches(pattern: str, resource: str) -> bool:
+    probe = Statement(effect="allow", permissions=("*",), resources=(pattern,))
+    return evaluate([probe], "decide.merge", resource).allowed
+
+
+@given(statement_pattern=_PATTERNS, binding_pattern=_PATTERNS, resource=_ASKED_RESOURCES)
+def test_a_role_s_deny_bound_anywhere_still_denies_where_both_patterns_match(
+    statement_pattern: str, binding_pattern: str, resource: str
+) -> None:
+    if not (
+        _pattern_matches(statement_pattern, resource)
+        and _pattern_matches(binding_pattern, resource)
+    ):
+        return
+
+    async def run() -> None:
+        directory = Path(tempfile.mkdtemp(prefix="udl-deny-bind-"))
+        registry = orch_registry()
+        async with (
+            hub_manager(hub_settings(), registry) as hub,
+            DBManager(settings(directory).db, registry) as db,
+        ):
+            await seed_member(hub, "bob", Role.ADMIN)
+            await hub.upsert_record(
+                CustomRole(
+                    workspace="acme",
+                    name="nomerge",
+                    statements=[deny("decide.merge", resources=(statement_pattern,))],
+                )
+            )
+            await hub.upsert_record(
+                RoleBinding(
+                    workspace="acme", subject="user:bob", role="nomerge", resource=binding_pattern
+                )
+            )
+            statements = await statements_for(
+                Principal(kind=PrincipalKind.USER, name="bob"),
+                "acme",
+                hub=hub,
+                db=db,
+                registry=registry,
+            )
+            assert not evaluate(statements, "decide.merge", resource).allowed
+
+    asyncio.run(run())
+
+
 async def test_the_last_owner_cannot_be_denied_by_a_rule(tmp_path: Path) -> None:
     registry = orch_registry()
     async with (
