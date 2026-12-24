@@ -44,6 +44,7 @@ from pydantic import SecretStr
 from support import e2e
 from support.clock import FakeClock
 from support.git import git
+from support.ports import free_port
 from support.runners import Sessions
 from udl.hosts.shell import Host, LocalShell
 from udl.plugins.runners.base import (
@@ -98,7 +99,7 @@ def hub(home: Path) -> Generator[tuple[int, str]]:
     """A udl hub on a free port with an API key, started as `udl serve` (the way the e2e support
     starts it), and stopped again: what an agent's MCP server is pointed at. What it yields is
     the port it answers on and the key it asks for."""
-    port = e2e.free_port()
+    port = free_port()
     config = e2e.write_config(home, port)
     process = subprocess.Popen(
         [sys.executable, "-m", "udl", "serve"],
