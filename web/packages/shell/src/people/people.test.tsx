@@ -1150,6 +1150,324 @@ describe("accepting an invitation", () => {
 	});
 });
 
+describe("using a sign-in reset link", () => {
+	const reset = {
+		user: "alice",
+		display_name: "Alice",
+		expires_at: "2026-12-25T00:00:00Z",
+	};
+
+	it("reads the token once, takes it out of the address bar, and shows the server's words for a bad one", async () => {
+		window.history.replaceState({}, "", "/ui/reset#bad-token");
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/reset/lookup") {
+				return answer(404, {
+					detail: "This sign-in reset link is not valid or has expired",
+					hint: "Ask a hub admin for a new link.",
+				});
+			}
+			if (call.path === "/sites") {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/reset");
+
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This sign-in reset link is not valid or has expired (Ask a hub admin for a new link.)",
+		);
+		expect(window.location.hash).toBe("");
+		expect(calls.find((call) => call.path === "/auth/reset/lookup")?.body).toEqual({
+			token: "bad-token",
+		});
+		expect(screen.queryByLabelText("Password")).toBeNull();
+	});
+
+	it("says a link has no token and asks nothing", async () => {
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/sites") {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/reset");
+
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This reset link has no token.",
+		);
+		expect(calls.some((call) => call.path === "/auth/reset/lookup")).toBe(false);
+	});
+
+	it("says what a reset ends before the choice", async () => {
+		window.history.replaceState({}, "", "/ui/reset#good-token");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/reset/lookup") {
+				return answer(200, reset);
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/reset");
+
+		const warning = await screen.findByText(
+			"Your old passkeys, password, authenticator app and recovery codes stop working, you are signed out everywhere, and programs you connected must be connected again.",
+		);
+		const button = screen.getByRole("button", { name: "Use a passkey (recommended)" });
+		expect(warning.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it("resets with a new password and authenticator app, showing recovery codes only after accepting", async () => {
+		window.history.replaceState({}, "", "/ui/reset#good-token");
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/reset/lookup") {
+				return answer(200, reset);
+			}
+			if (call.path === "/auth/reset/password/options") {
+				return answer(200, { secret: "JBSWY3DPEHPK3PXP", expires_at: "2026-12-24T00:10:00Z" });
+			}
+			if (call.path === "/auth/reset/password/accept") {
+				return answer(200, {
+					user: "alice",
+					recovery_codes: ["AAAAA-BBBBB", "CCCCC-DDDDD"],
+				});
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/sites") {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/reset");
+
+		expect(await screen.findByText("Reset your sign-in")).toBeTruthy();
+		expect(screen.getByText(/Choose a new way in for alice \(Alice\)/)).toBeTruthy();
+		expect(window.location.hash).toBe("");
+		expect(screen.queryByText("AAAAA-BBBBB")).toBeNull();
+
+		fireEvent.click(screen.getByRole("button", { name: "Use a password and authenticator app" }));
+		expect(await screen.findByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
+		expect(screen.getByRole("img", { name: "QR code for alice's authenticator app" })).toBeTruthy();
+		expect(screen.queryByText("AAAAA-BBBBB")).toBeNull();
+
+		fireEvent.change(screen.getByLabelText("Password"), {
+			target: { value: "correct horse battery" },
+		});
+		fireEvent.change(screen.getByLabelText("Code from your authenticator app"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Set a new password" }));
+
+		expect(await screen.findByRole("heading", { name: "You're in" })).toBeTruthy();
+		const recovery = screen.getByRole("list", { name: "Recovery codes" });
+		expect(within(recovery).getByText("AAAAA-BBBBB")).toBeTruthy();
+		expect(within(recovery).getByText("CCCCC-DDDDD")).toBeTruthy();
+		expect(calls.find((call) => call.path === "/auth/reset/password/accept")?.body).toEqual({
+			token: "good-token",
+			password: "correct horse battery",
+			code: "123456",
+		});
+		expect(localStorage.length).toBe(0);
+
+		fireEvent.click(screen.getByRole("button", { name: "I've saved my recovery codes" }));
+		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();
+	});
+
+	it("keeps the secret and password after a failure and starts over when asked", async () => {
+		window.history.replaceState({}, "", "/ui/reset#good-token");
+		let options = 0;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/reset/lookup") {
+				return answer(200, reset);
+			}
+			if (call.path === "/auth/reset/password/options") {
+				options += 1;
+				return options === 1
+					? answer(500, { message: "The secret store is away" })
+					: answer(200, { secret: "JBSWY3DPEHPK3PXP", expires_at: "2026-12-24T00:10:00Z" });
+			}
+			if (call.path === "/auth/reset/password/accept") {
+				return answer(404, {
+					detail: "This reset's password setup has expired",
+					hint: "Start again from the reset link.",
+				});
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/reset");
+		await screen.findByText("Reset your sign-in");
+		fireEvent.click(screen.getByRole("button", { name: "Use a password and authenticator app" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"The secret store is away",
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Use a password and authenticator app" }));
+		await screen.findByText("JBSWY3DPEHPK3PXP");
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "longenough" } });
+		fireEvent.change(screen.getByLabelText("Code from your authenticator app"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Set a new password" }));
+
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This reset's password setup has expired (Start again from the reset link.)",
+		);
+		expect(screen.getByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
+		expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("longenough");
+		fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+		expect(screen.getByRole("button", { name: "Use a passkey (recommended)" })).toBeTruthy();
+	});
+
+	it("accepts a passkey reset", async () => {
+		window.history.replaceState({}, "", "/ui/reset#good-token");
+		const keys = fakePasskeys();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/reset/lookup") {
+				return answer(200, { ...reset, display_name: "alice" });
+			}
+			if (call.path === "/auth/reset/passkey/options") {
+				return answer(200, { user: "alice", options: { challenge: "x" } });
+			}
+			if (call.path === "/auth/reset/passkey/verify") {
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/sites") {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/reset");
+		await screen.findByText("Reset your sign-in");
+		expect(screen.getByText(/Choose a new way in for alice\./)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Use a passkey (recommended)" }));
+
+		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();
+		expect(keys.create).toHaveBeenCalled();
+		expect(calls.find((call) => call.path === "/auth/reset/passkey/verify")?.body).toEqual({
+			token: "good-token",
+			credential: { id: "cred-1", type: "public-key" },
+			name: "Passkey",
+		});
+	});
+
+	it("offers both ways again when a passkey prompt is cancelled or the server fails", async () => {
+		window.history.replaceState({}, "", "/ui/reset#good-token");
+		fakePasskeys();
+		let options = 0;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/reset/lookup") {
+				return answer(200, reset);
+			}
+			if (call.path === "/auth/reset/passkey/options") {
+				options += 1;
+				return options === 1
+					? answer(500, { message: "No passkeys now" })
+					: answer(200, { user: "alice", options: { challenge: "x" } });
+			}
+			if (call.path === "/auth/reset/passkey/verify") {
+				return answer(500, { message: "The passkey was refused" });
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/reset");
+		await screen.findByText("Reset your sign-in");
+		fireEvent.click(screen.getByRole("button", { name: "Use a passkey (recommended)" }));
+		expect(await screen.findByRole("alert")).toHaveProperty("textContent", "No passkeys now");
+		fireEvent.click(screen.getByRole("button", { name: "Use a passkey (recommended)" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"The passkey was refused",
+		);
+		expect(screen.getByRole("button", { name: "Use a passkey (recommended)" })).toBeTruthy();
+
+		Object.defineProperty(navigator, "credentials", {
+			value: {
+				create: vi.fn(async () => {
+					throw new DOMException("cancelled", "NotAllowedError");
+				}),
+				get: vi.fn(),
+			},
+			configurable: true,
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Use a passkey (recommended)" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("Passkey setup was cancelled"),
+		);
+	});
+
+	it("says plainly where the browser has no passkeys on a reset link", async () => {
+		window.history.replaceState({}, "", "/ui/reset#good-token");
+		noPasskeys();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/reset/lookup") {
+				return answer(200, reset);
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/reset");
+		await screen.findByText("Reset your sign-in");
+		fireEvent.click(screen.getByRole("button", { name: "Use a passkey (recommended)" }));
+
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("can't use passkeys"),
+		);
+	});
+
+	it("drops the reset token when the page is left, so a later visit with no fragment has none", async () => {
+		window.history.replaceState({}, "", "/ui/reset#good-token");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/reset/lookup") {
+				return answer(200, reset);
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/reset");
+		expect(await screen.findByText("Reset your sign-in")).toBeTruthy();
+		cleanup();
+		window.history.replaceState({}, "", "/ui/reset");
+		draw("/ui/reset");
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"This reset link has no token.",
+		);
+	});
+});
+
 describe("the account page", () => {
 	function hubAccount(overrides: Partial<Account> = {}) {
 		return serve((call) => {
@@ -2751,6 +3069,7 @@ describe("allowing a program to connect", () => {
 		scopes: ["read", "write"],
 		approved: true,
 		workspace: null,
+		refusal: null,
 		...overrides,
 	});
 
@@ -2936,7 +3255,7 @@ describe("allowing a program to connect", () => {
 		);
 	});
 
-	it("keeps Allow disabled when there is no workspace or no permission chosen", async () => {
+	it("keeps Allow disabled when the person belongs to no workspace", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-empty");
 		serve((call) => {
 			if (call.path === "/auth/methods") {
@@ -2946,18 +3265,57 @@ describe("allowing a program to connect", () => {
 				return answer(200, account());
 			}
 			if (call.path === "/auth/oauth/requests/req-empty") {
-				return answer(200, request({ workspaces: [], scopes: ["read"] }));
+				return answer(
+					200,
+					request({
+						workspaces: [],
+						scopes: ["read"],
+						refusal: "You are not a member of any workspace. Ask a hub admin to invite you to one.",
+					}),
+				);
 			}
 			return answer(200, EMPTY);
 		});
 		draw("/ui/authorize");
-		expect(await screen.findByText(/no workspace/)).toBeTruthy();
+		expect(await screen.findByText(/not a member of any workspace/)).toBeTruthy();
+		expect(screen.getByText(/ask a hub admin to invite you/i)).toBeTruthy();
+		expect(screen.queryByText(/mcp\.connect/)).toBeNull();
 		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
 			true,
 		);
 		expect(
 			(screen.getByRole("button", { name: "Don't allow" }) as HTMLButtonElement).disabled,
 		).toBe(false);
+	});
+
+	it("says in plain words when no workspace lets the person connect programs", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-no-connect");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-no-connect") {
+				return answer(
+					200,
+					request({
+						workspaces: [],
+						refusal:
+							"You do not have the mcp.connect permission in any workspace. Ask a workspace admin or owner to give it to you.",
+					}),
+				);
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/mcp\.connect/)).toBeTruthy();
+		expect(screen.getByText(/any workspace/)).toBeTruthy();
+		expect(screen.getByText(/workspace admin or owner/)).toBeTruthy();
+		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+			true,
+		);
 	});
 
 	it("shows the named workspace as fixed text instead of a chooser", async () => {
@@ -3107,12 +3465,52 @@ describe("allowing a program to connect", () => {
 				return answer(200, account());
 			}
 			if (call.path === "/auth/oauth/requests/req-other-ws") {
-				return answer(200, request({ workspace: "acme", workspaces: [] }));
+				return answer(
+					200,
+					request({
+						workspace: "acme",
+						workspaces: [],
+						refusal: "You are not a member of workspace 'acme'.",
+					}),
+				);
 			}
 			return answer(200, EMPTY);
 		});
 		draw("/ui/authorize");
 		expect(await screen.findByText(/not a member of workspace 'acme'/i)).toBeTruthy();
+		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
+			true,
+		);
+		expect(
+			(screen.getByRole("button", { name: "Don't allow" }) as HTMLButtonElement).disabled,
+		).toBe(false);
+	});
+
+	it("says which permission is missing when a guest asks for a named workspace", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-guest-ws");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-guest-ws") {
+				return answer(
+					200,
+					request({
+						workspace: "acme",
+						workspaces: [],
+						refusal:
+							"You do not have the mcp.connect permission in workspace 'acme'. Ask a workspace admin or owner to give it to you.",
+					}),
+				);
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		expect(await screen.findByText(/mcp\.connect/)).toBeTruthy();
+		expect(screen.getByText(/workspace admin or owner/)).toBeTruthy();
 		expect((screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(
 			true,
 		);

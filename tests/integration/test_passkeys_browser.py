@@ -10,7 +10,6 @@ cookie is set by the sign-in verify response.
 
 # System Imports
 import asyncio
-import socket
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -22,6 +21,7 @@ from pydantic import SecretStr
 
 # Local Imports
 from support.browser import needs_chromium
+from support.ports import free_port
 from udl.config import APISettings, Settings, WebSettings
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
@@ -47,12 +47,6 @@ const fromB64url = (text) => {
   return bytes.buffer;
 };
 """
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def settings_for(port: int) -> Settings:

@@ -131,6 +131,7 @@ export interface OAuthRequestInfo {
 	readonly scopes: readonly string[];
 	readonly approved: boolean;
 	readonly workspace: string | null;
+	readonly refusal: string | null;
 }
 
 export interface DevicePageInfo {
@@ -365,6 +366,69 @@ export async function finishPasskeyInvite(
 	});
 }
 
+export interface ResetInfo {
+	user: string;
+	display_name: string;
+	expires_at: string;
+}
+
+export async function lookupReset(token: string): Promise<ResetInfo> {
+	const body = object(
+		await request("/auth/reset/lookup", { method: "POST", body: { token } }),
+		"reset",
+	);
+	return {
+		user: text(body.user, "user"),
+		display_name: text(body.display_name, "display_name"),
+		expires_at: text(body.expires_at, "expires_at"),
+	};
+}
+
+export async function startPasswordReset(token: string): Promise<PasswordInviteStart> {
+	const body = object(
+		await request("/auth/reset/password/options", { method: "POST", body: { token } }),
+		"password setup",
+	);
+	return {
+		secret: text(body.secret, "secret"),
+		expires_at: text(body.expires_at, "expires_at"),
+	};
+}
+
+export async function acceptPasswordReset(input: {
+	token: string;
+	password: string;
+	code: string;
+}): Promise<{ user: string; recovery_codes: readonly string[] }> {
+	const body = object(
+		await request("/auth/reset/password/accept", { method: "POST", body: input }),
+		"reset",
+	);
+	return {
+		user: text(body.user, "user"),
+		recovery_codes: strings(body.recovery_codes, "recovery codes"),
+	};
+}
+
+export async function startPasskeyReset(token: string): Promise<PasskeyInviteStart> {
+	const body = object(
+		await request("/auth/reset/passkey/options", { method: "POST", body: { token } }),
+		"passkey setup",
+	);
+	return { user: text(body.user, "user"), options: body.options };
+}
+
+export async function finishPasskeyReset(
+	token: string,
+	credential: unknown,
+	name = "Passkey",
+): Promise<void> {
+	await request("/auth/reset/passkey/verify", {
+		method: "POST",
+		body: { token, credential, name },
+	});
+}
+
 function parseUser(value: unknown): AccountUser {
 	const user = object(value, "user");
 	return {
@@ -568,6 +632,7 @@ export async function getOAuthRequest(id: string): Promise<OAuthRequestInfo> {
 		scopes: strings(body.scopes, "scopes"),
 		approved: flag(body.approved, "approved"),
 		workspace: optionalText(body.workspace, "workspace"),
+		refusal: optionalText(body.refusal, "refusal"),
 	};
 }
 

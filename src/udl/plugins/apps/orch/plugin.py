@@ -15,6 +15,7 @@ module does.
 # System Imports
 import asyncio
 import contextlib
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, replace
@@ -37,7 +38,7 @@ from udl.core.models import Deleted
 from udl.core.operations import CLISpec, Operation, OperationHints, UISpec
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
-from udl.db.records import Record, RecordQuery
+from udl.db.records import Name, Record, RecordQuery
 from udl.errors import (
     ConfigError,
     DoesNotExist,
@@ -74,6 +75,7 @@ from udl.plugins.apps.orch.agents import (
     AgentInfo,
     AgentRole,
     Agents,
+    ClearOutageRequest,
     DeleteAgentRequest,
     GetAgentRequest,
     GetSessionRequest,
@@ -114,6 +116,7 @@ from udl.plugins.apps.orch.events import (
     AGENT_IDLE,
     HOST_HEALTHY,
     HOST_UNHEALTHY,
+    MODEL_SWITCHED,
     QUESTION_ANSWERED,
     QUESTION_ASKED,
     TASK_BLOCKED,
@@ -202,6 +205,7 @@ from udl.plugins.apps.orch.models import (
     MergeRow,
     MergerState,
     Message,
+    ModelOutageShape,
     MoveTaskRequest,
     MyTaskNote,
     MyTaskRequest,
@@ -260,7 +264,11 @@ from udl.plugins.apps.orch.models import (
 )
 from udl.plugins.apps.orch.readiness import TASK_READY, Pull, TaskReady
 from udl.plugins.apps.orch.readiness import readiness as assess
-from udl.plugins.apps.orch.records import UsageAlert, UsageAlertRecords, scan_links
+from udl.plugins.apps.orch.records import (
+    UsageAlert,
+    UsageAlertRecords,
+    scan_links,
+)
 from udl.plugins.apps.orch.reporting import Reporting
 from udl.plugins.apps.orch.sessions import (
     AGENT_LIMITED,
@@ -767,6 +775,7 @@ _WORKSPACE_OPERATIONS: Final = (
     "usage",
     "get_agent",
     "set_agent",
+    "clear_outage",
     "delete_agent",
     "pause_agent",
     "resume_agent",
@@ -905,6 +914,7 @@ class Orch(AppPlugin[OrchSettings]):
             stored.Review,
             stored.HostIssue,
             stored.NameRewrite,
+            stored.ModelOutage,
         )
 
     async def issue_token(
@@ -914,7 +924,7 @@ class Orch(AppPlugin[OrchSettings]):
         working at once). The token is given here, once, and kept in udl's secret store, so the
         dispatcher can hand it to the agent's runner.
 
-        Raises NotAllowed while the server has no `api.api_key`: without one every request is
+        Raises NotAllowed on a standalone udl with no `api.api_key`: without one every request is
         the owner's, so a token would limit nothing."""
         found = await self._require_agent(request.agent)
         await self._may_control_agent(found)
@@ -941,6 +951,7 @@ class Orch(AppPlugin[OrchSettings]):
             USAGE_OUT,
             AGENT_IDLE,
             AGENT_CHANGED,
+            MODEL_SWITCHED,
             HOST_UNHEALTHY,
             HOST_HEALTHY,
             SESSION_STARTED,
@@ -1338,7 +1349,17 @@ class Orch(AppPlugin[OrchSettings]):
                 "set_agent",
                 title="Create or edit an agent",
                 hints=OperationHints(admin=True, idempotent=True),
-                cli=CLISpec(path=(*_AGENTS, "set")),
+                cli=CLISpec(path=(*_AGENTS, "set"), options={"fallbacks": "--fallback"}),
+            ),
+            cls.operation(
+                "clear_outage",
+                title="Try a model again after an outage",
+                hints=OperationHints(idempotent=True, mcp=False),
+                cli=CLISpec(
+                    path=(*_AGENTS, "clear-outage"),
+                    arguments=("name",),
+                    options={"model": "--model"},
+                ),
             ),
             cls.operation(
                 "delete_agent",
@@ -1771,6 +1792,20 @@ class Orch(AppPlugin[OrchSettings]):
                 await self._check_owner(new_owner)
         maker = self._maker_handle()
         owner_changed = False
+        merged_model = (
+            (request.model or "")
+            if found is None
+            else (found.model if request.model is None else request.model)
+        )
+        merged_fallbacks = (
+            (request.fallbacks or [])
+            if found is None
+            else (found.fallbacks if request.fallbacks is None else request.fallbacks)
+        )
+        if merged_model and merged_model in merged_fallbacks:
+            raise ConfigError(
+                f"The model {merged_model!r} cannot also be one of {request.name!r}'s fallbacks"
+            )
         if found is None:
             if request.title is None or request.runner is None:
                 raise NotAllowed(
@@ -2095,11 +2130,14 @@ class Orch(AppPlugin[OrchSettings]):
             (one for one in assigned if one.state in (QUEUED, IN_PROGRESS)),
             key=lambda one: (one.position is None, one.position or 0, one.key),
         )
+        now = self.clock.now()
+        live = _live_outages(await stored.ModelOutageRecords(self.records).outages(agent.name), now)
         return AgentInfo(
             agent=as_shape(Agent, agent),
             status=as_shape(Agent, agent).status(
                 None if session is None else as_shape(AgentSessionShape, session),
                 offline=agent.offline,
+                now=now,
             ),
             session=None if session is None else as_shape(AgentSessionShape, session),
             queue=[_entry(one) for one in queue],
@@ -2107,7 +2145,49 @@ class Orch(AppPlugin[OrchSettings]):
                 one.name for one in await stored.AgentRecords(self.records).reports(agent.name)
             ],
             usage=line,
+            current_model=(session.model if session is not None and session.model else agent.model),
+            switched_from=session.switched_from if session is not None else "",
+            outages=[_outage_shape(one) for one in live],
         )
+
+    async def clear_outage(self, request: ClearOutageRequest) -> AgentInfo:
+        """Try a model again after an outage (44.2): clear its outage, so the next turn or tick
+        chooses it as usual. A session already working on a fallback stays on it until its task
+        ends (44.1's rule); clearing the outage only lets the next choice pick the model again.
+        A person's action only (an agent's or chat's token is refused)."""
+        who = _behind(_caller())
+        if who is not None and who.kind in (
+            principals.PrincipalKind.AGENT,
+            principals.PrincipalKind.CHAT,
+        ):
+            raise NotAllowed(
+                "only a person tries a model again",
+                hint="A model's outage is cleared by a person on the agent's page.",
+            )
+        found = await self._require_agent(request.name)
+        await self._may_control_agent(found)
+        model = request.model or found.model
+        if request.model and request.model not in [found.model, *found.fallbacks]:
+            raise ConfigError(
+                f"{request.model!r} is not one of {found.name}'s models",
+                hint="Clear a model the agent runs or one of its fallbacks.",
+            )
+        outages = stored.ModelOutageRecords(self.records)
+        cleared = await outages.clear(found.name, model)
+        if cleared:
+            sessions = stored.SessionRecords(self.records)
+            for session in await sessions.sessions(found.name):
+                if (
+                    session.state is SessionState.LIMITED
+                    and (session.model or found.model) == model
+                ):
+                    await sessions.save_session(
+                        session.model_copy(
+                            update={"state": SessionState.IDLE, "limited_until": None}
+                        )
+                    )
+        await self._agent_changed(found.name)
+        return await self._agent_info(found)
 
     async def _session_info(
         self, session: stored.AgentSession, *, offset: int = 0, limit: int = 50
@@ -2125,6 +2205,9 @@ class Orch(AppPlugin[OrchSettings]):
             turns=session.turns,
             nudges=session.nudges,
             limited_until=session.limited_until,
+            model=session.model,
+            switched_from=session.switched_from,
+            switched_at=session.switched_at,
             tokens_in=session.tokens_in,
             tokens_out=session.tokens_out,
             cost=session.cost,
@@ -3128,23 +3211,39 @@ class Orch(AppPlugin[OrchSettings]):
         """Finish something only a person could do: the result is written as a note on the task
         it is about, and that task, when it is a person's, is `merged`."""
         project = await self._project(request.project)
-        found = await acted.finish(
-            acted.ActionRecords(self.records),
-            project=project,
-            key=request.key,
-            result=request.result,
-        )
+        try:
+            found = await acted.finish(
+                acted.ActionRecords(self.records),
+                project=project,
+                key=request.key,
+                result=request.result,
+            )
+        except DoesNotExist:
+            if request.key.startswith("model-"):
+                raise DoesNotExist(
+                    "A model ask is not stored: it goes away when a model is back.",
+                    hint="Clear an outage or set another model on the agent's page.",
+                ) from None
+            raise
         return _action(found)
 
     async def drop_action(self, request: DropActionRequest) -> Action:
         """Drop something that is not going to be done, with the reason."""
         project = await self._project(request.project)
-        found = await acted.drop(
-            acted.ActionRecords(self.records),
-            project=project,
-            key=request.key,
-            reason=request.reason,
-        )
+        try:
+            found = await acted.drop(
+                acted.ActionRecords(self.records),
+                project=project,
+                key=request.key,
+                reason=request.reason,
+            )
+        except DoesNotExist:
+            if request.key.startswith("model-"):
+                raise DoesNotExist(
+                    "A model ask is not stored: it goes away when a model is back.",
+                    hint="Clear an outage or set another model on the agent's page.",
+                ) from None
+            raise
         return _action(found)
 
     # -- questions (28.1) ----------------------------------------------------------------------
@@ -3538,6 +3637,37 @@ class Orch(AppPlugin[OrchSettings]):
             )
         ]
         to_do = await self.list_actions(ListActionsRequest(project=project))
+        agents = await self._agent_lines(self.service, visibility)
+        now = self.clock.now()
+        actions = list(to_do.actions)
+        owners = {one.name: one.owner for one in await stored.AgentRecords(self.records).agents()}
+        member_projects: dict[str, set[str]] = {}
+
+        async def asks_here(line: AgentLine, owner: str | None) -> bool:
+            tasks = await self.records.list(stored.Task, RecordQuery(where={"assignee": line.name}))
+            worked = {task.project for task in tasks}
+            if worked:
+                return project in worked
+            if owner is None or owner == "owner":
+                return True
+            handle = names.handle(owner) or owner
+            if handle not in member_projects:
+                members = await self.records.list(
+                    stored.ProjectMember, RecordQuery(where={"user": handle})
+                )
+                member_projects[handle] = {member.project for member in members}
+            return project in member_projects[handle]
+
+        for line in agents:
+            if (
+                line.models_out_until is not None
+                and line.models_out_until - now > MODEL_OUT_ASK_AFTER
+                and await asks_here(line, owners.get(line.name))
+            ):
+                actions.append(
+                    _model_action(project, line, line.models_out_until, owners.get(line.name))
+                )
+        to_do = to_do.model_copy(update={"actions": actions})
         resource = f"project:{escape_glob(project)}"
 
         def allows(permission: str) -> bool:
@@ -3604,7 +3734,6 @@ class Orch(AppPlugin[OrchSettings]):
                     ):
                         kept.append(one)
                 to_do = to_do.model_copy(update={"actions": kept})
-        agents = await self._agent_lines(self.service, visibility)
         return Inbox(
             project=project,
             who=who,
@@ -3724,6 +3853,10 @@ class Orch(AppPlugin[OrchSettings]):
             task = current.task or None if current is not None else None
             if task is not None and current is not None and not visibility.reads(current.project):
                 task = None
+            now = self.clock.now()
+            live = _live_outages(
+                await stored.ModelOutageRecords(self.records).outages(stored_agent.name), now
+            )
             line = AgentLine(
                 name=agent.name,
                 title=agent.title,
@@ -3731,7 +3864,7 @@ class Orch(AppPlugin[OrchSettings]):
                 state=agent.status(
                     None if current is None else as_shape(agents_shape.AgentSession, current),
                     offline=stored_agent.offline,
-                    now=self.clock.now(),
+                    now=now,
                 ),
                 task=task,
                 since=current.updated_at if current is not None else None,
@@ -3740,6 +3873,12 @@ class Orch(AppPlugin[OrchSettings]):
                     if rows.get(agent.name) is None or rows[agent.name].line == "nothing to measure"
                     else rows[agent.name].line
                 ),
+                current_model=(
+                    current.model if current is not None and current.model else agent.model
+                ),
+                switched_from=current.switched_from if current is not None else "",
+                outages=[_outage_shape(one) for one in live],
+                models_out_until=_models_out_until(agent.model, agent.fallbacks, live),
             )
             lines.append(
                 line.model_copy(
@@ -4741,6 +4880,56 @@ def pick_connection(
         if wanted and one.plugin == wanted:
             return one
     return enabled[0] if enabled else None
+
+
+MODEL_OUT_ASK_AFTER: Final = timedelta(hours=6)
+"""When every model of an agent is out for longer than this, the inbox asks a person to pick
+another model (44.2)."""
+
+
+def _live_outages(outages: Sequence[stored.ModelOutage], now: datetime) -> list[stored.ModelOutage]:
+    """The outages still live at `now`, earliest back first (44.2)."""
+    return sorted(
+        (one for one in outages if one.until > now), key=lambda one: (one.until, one.model)
+    )
+
+
+def _outage_shape(one: stored.ModelOutage) -> ModelOutageShape:
+    """An outage as `AgentInfo` and `AgentLine` answer with it (44.2)."""
+    return ModelOutageShape(model=one.model, until=one.until, why=one.why, since=one.since)
+
+
+def _models_out_until(
+    model: str, fallbacks: Sequence[str], live: Sequence[stored.ModelOutage]
+) -> datetime | None:
+    """When every model the agent may use is out: the earliest time one is back; None when at
+    least one has no live outage (44.2)."""
+    candidates = list(dict.fromkeys([model, *fallbacks]))
+    if not candidates:
+        return None
+    by_model = {one.model: one for one in live}
+    if any(one not in by_model for one in candidates):
+        return None
+    return min(by_model[one].until for one in candidates)
+
+
+def _model_action(project: str, line: AgentLine, until: datetime, owner: Name | None) -> Action:
+    """The To action asking for another model when every model of `line` is out for a long
+    while (44.2). Its key is stable for the agent, so a page's refresh keeps the same row; its
+    assignee is the agent's owner (32.8), so it is in that person's inbox."""
+    digest = hashlib.sha256(line.name.encode()).hexdigest()[:12]
+    return Action(
+        key=f"model-{digest}",
+        project=project,
+        title=f"Choose another model for {line.name}",
+        text=(
+            f"Every model {line.name} can use is out until {until.isoformat()}. "
+            "Set another model or a fallback on its page."
+        ),
+        when=ActionWhen.NOW,
+        agent=line.name,
+        assignee=names.make(owner or "owner"),
+    )
 
 
 def _entry(task: stored.Task) -> QueueEntry:

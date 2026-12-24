@@ -14,7 +14,7 @@ import hashlib
 import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Package Imports
@@ -28,7 +28,7 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
 from support.webauthn import SoftAuthenticator
-from udl.auth.passwords import hash_password, verify_password
+from udl.auth.passwords import PasswordCheck, hash_password, verify_password
 from udl.auth.recovery import hash_recovery_code
 from udl.auth.totp import totp
 from udl.config import APISettings, WebSettings
@@ -39,6 +39,7 @@ from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
+from udl.people.credentials import consume_totp as real_consume_totp
 from udl.people.records import (
     Invite,
     Membership,
@@ -1230,7 +1231,7 @@ async def test_argon2_checking_does_not_block_another_request(
     max_active = 0
     original = verify_password
 
-    def blocking(password: str, hashed: str):
+    def blocking(password: str, hashed: str) -> PasswordCheck:
         nonlocal active, max_active
         with lock:
             active += 1
@@ -1298,3 +1299,404 @@ async def test_an_invited_person_cannot_take_the_handle_owner(tmp_path: Path) ->
         )
         assert accepted.status_code == 403, accepted.text
         assert await hub.list_records(User, RecordQuery(where={"handle": "owner"})) == []
+
+
+INVITE_ROUTES: tuple[tuple[str, str, dict[str, object]], ...] = (
+    ("lookup", "/auth/invite/lookup", {}),
+    ("password options", "/auth/invite/password/options", {}),
+    (
+        "password accept",
+        "/auth/invite/accept",
+        {
+            "handle": "newperson",
+            "display_name": "New Person",
+            "password": "new persons password",
+            "code": "000000",
+        },
+    ),
+    (
+        "passkey options",
+        "/auth/invite/passkey/options",
+        {"handle": "newperson", "display_name": "New Person"},
+    ),
+    (
+        "passkey verify",
+        "/auth/invite/passkey/verify",
+        {"credential": {}, "name": "Laptop"},
+    ),
+)
+
+
+def invite_with(
+    token: str, created_by: str, *, role: Role = Role.MEMBER, hub_admin: bool = False
+) -> Invite:
+    return Invite(
+        workspace="default",
+        role=role,
+        email="new@example.com",
+        token_hash=hashlib.sha256(token.encode()).hexdigest(),
+        created_by=created_by,
+        hub_admin=hub_admin,
+    )
+
+
+async def route_answer(
+    client: httpx.AsyncClient, route: tuple[str, str, dict[str, object]], token: str
+) -> httpx.Response:
+    _name, path, extra = route
+    return await client.post(path, json={"token": token, **extra})
+
+
+async def unknown_invite_answers(
+    client: httpx.AsyncClient,
+) -> list[tuple[int, str]]:
+    return [
+        (answer.status_code, answer.text)
+        for answer in [
+            await route_answer(client, route, "no-such-invite-token") for route in INVITE_ROUTES
+        ]
+    ]
+
+
+async def test_an_invitation_stands_only_while_its_sender_may_still_make_it(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, _clock, _app):
+        await add_user(hub, harness, handle="bob", hub_admin=False)
+        await hub.upsert_record(Membership(user="bob", workspace="default", role=Role.ADMIN))
+        await add_user(hub, harness, handle="dave", hub_admin=False, status=UserStatus.DISABLED)
+        await hub.upsert_record(Membership(user="dave", workspace="default", role=Role.ADMIN))
+        await add_user(hub, harness, handle="erin", hub_admin=False)
+        await hub.upsert_record(Membership(user="erin", workspace="default", role=Role.ADMIN))
+        await add_user(hub, harness, handle="frank", hub_admin=False)
+        await hub.upsert_record(Membership(user="frank", workspace="default", role=Role.ADMIN))
+        await add_user(hub, harness, handle="grace", hub_admin=False)
+        await hub.upsert_record(Membership(user="grace", workspace="default", role=Role.OWNER))
+        await add_user(hub, harness, handle="heidi", hub_admin=True)
+        await hub.upsert_record(Membership(user="heidi", workspace="default", role=Role.ADMIN))
+
+        # (The active admin is bob; alice is the hub_client's owner and hub admin.)
+        membership = (
+            await hub.list_records(
+                Membership, RecordQuery(where={"user": "erin", "workspace": "default"}, limit=1)
+            )
+        )[0]
+        await hub.delete_record(Membership, membership.id)
+        membership = (
+            await hub.list_records(
+                Membership, RecordQuery(where={"user": "frank", "workspace": "default"}, limit=1)
+            )
+        )[0]
+        await hub.upsert_record(membership.model_copy(update={"role": Role.MEMBER}))
+        membership = (
+            await hub.list_records(
+                Membership, RecordQuery(where={"user": "grace", "workspace": "default"}, limit=1)
+            )
+        )[0]
+        await hub.upsert_record(membership.model_copy(update={"role": Role.ADMIN}))
+        heidi = (await hub.list_records(User, RecordQuery(where={"handle": "heidi"}, limit=1)))[0]
+        await hub.upsert_record(heidi.model_copy(update={"hub_admin": False}))
+
+        baseline = await unknown_invite_answers(client)
+        cases = [
+            ("owner", "owner-token", invite_with("owner-token", "owner")),
+            ("active admin", "admin-token", invite_with("admin-token", "bob")),
+            ("disabled", "disabled-token", invite_with("disabled-token", "dave")),
+            ("removed", "removed-token", invite_with("removed-token", "erin")),
+            ("admin made member", "member-token", invite_with("member-token", "frank")),
+            (
+                "owner made admin for an owner's invitation",
+                "owner-role-token",
+                invite_with("owner-role-token", "grace", role=Role.OWNER),
+            ),
+            (
+                "hub admin no longer for a hub_admin invitation",
+                "hub-admin-token",
+                invite_with("hub-admin-token", "heidi", hub_admin=True),
+            ),
+            (
+                "admin for an owner's invitation",
+                "admin-owner-token",
+                invite_with("admin-owner-token", "bob", role=Role.OWNER),
+            ),
+        ]
+        for name, token, invite in cases:
+            await hub.upsert_record(invite)
+            if name in ("owner", "active admin"):
+                lookup = await route_answer(client, INVITE_ROUTES[0], token)
+                assert lookup.status_code == 200, (name, lookup.text)
+                options = await route_answer(client, INVITE_ROUTES[1], token)
+                assert options.status_code == 200, (name, options.text)
+            else:
+                answers = [await route_answer(client, route, token) for route in INVITE_ROUTES]
+                assert [(answer.status_code, answer.text) for answer in answers] == baseline, name
+
+
+async def test_an_invitation_refused_when_the_sender_loses_the_right_between_steps(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        bob = await add_user(hub, harness, handle="bob", hub_admin=False)
+        await hub.upsert_record(Membership(user="bob", workspace="default", role=Role.ADMIN))
+        token = "between-steps-token"  # noqa: S105
+        invite = await hub.upsert_record(invite_with(token, "bob"))
+        baseline = await unknown_invite_answers(client)
+        options = await client.post("/auth/invite/password/options", json={"token": token})
+        assert options.status_code == 200, options.text
+        secret = options.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+
+        await hub.upsert_record(bob.model_copy(update={"status": UserStatus.DISABLED}))
+        refused = await client.post(
+            "/auth/invite/accept",
+            json={
+                "token": token,
+                "handle": "newperson",
+                "display_name": "New Person",
+                "password": "new persons password",
+                "code": totp(secret, at=clock.now()),
+            },
+        )
+        assert (refused.status_code, refused.text) == baseline[2]
+        assert await hub.list_records(User, RecordQuery(where={"handle": "newperson"})) == []
+
+        # (Nothing was deleted: giving the sender the right back lets the same pending step go on.)
+        await hub.upsert_record(bob.model_copy(update={"status": UserStatus.ACTIVE}))
+        accepted = await client.post(
+            "/auth/invite/accept",
+            json={
+                "token": token,
+                "handle": "newperson",
+                "display_name": "New Person",
+                "password": "new persons password",
+                "code": totp(secret, at=clock.now()),
+            },
+        )
+        assert accepted.status_code == 200, accepted.text
+        used = await hub.get_record(Invite, invite.id)
+        assert used is not None
+        assert used.used_by == "newperson"
+
+
+def _client_at(app: FastAPI, host: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=(host, 12345)),
+        base_url=BASE_URL,
+    )
+
+
+async def test_at_most_the_limit_of_password_checks_run_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    lock = threading.Lock()
+    reached = 0
+    original = verify_password
+
+    def blocking(password: str, hashed: str) -> PasswordCheck:
+        nonlocal reached
+        with lock:
+            reached += 1
+            if reached >= 2:
+                entered.set()
+        release.wait(timeout=3)
+        return original(password, hashed)
+
+    monkeypatch.setattr("udl.interfaces.web.people.verify_password", blocking)
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, _clock, _app):
+        tasks = [
+            asyncio.create_task(
+                client.post(
+                    "/auth/sign-in",
+                    json={"user": "alice", "password": "wrong", "code": "000000"},
+                )
+            )
+            for _ in range(4)
+        ]
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        release.set()
+        answers = await asyncio.gather(*tasks)
+
+    assert reached == 2
+    assert sorted(answer.status_code for answer in answers) == [401, 401, 429, 429]
+    refused = [answer for answer in answers if answer.status_code == 429]
+    assert all(answer.headers.get("retry-after") == "1" for answer in refused)
+
+
+async def test_at_most_the_limit_of_code_checks_run_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    lock = threading.Lock()
+    reached = 0
+
+    async def blocking(
+        db: DBManager,
+        credential: TotpCredential,
+        secret: str,
+        code: str,
+        *,
+        at: datetime | None = None,
+    ) -> TotpCredential | None:
+        nonlocal reached
+        with lock:
+            reached += 1
+            if reached >= 2:
+                entered.set()
+        await asyncio.to_thread(release.wait, 3)
+        return await real_consume_totp(db, credential, secret, code, at=at)
+
+    monkeypatch.setattr("udl.interfaces.web.people.consume_totp", blocking)
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, _clock, _app):
+        tasks = [
+            asyncio.create_task(
+                client.post(
+                    "/auth/sign-in",
+                    json={"user": "alice", "password": PASSWORD, "code": "000000"},
+                )
+            )
+            for _ in range(4)
+        ]
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        release.set()
+        answers = await asyncio.gather(*tasks)
+
+    assert reached == 2
+    assert sorted(answer.status_code for answer in answers) == [401, 401, 429, 429]
+    refused = [answer for answer in answers if answer.status_code == 429]
+    assert all(answer.headers.get("retry-after") == "1" for answer in refused)
+
+
+async def test_known_and_unknown_names_answer_alike_before_and_after_a_lock(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, _clock, app):
+        before_known = await client.post(
+            "/auth/sign-in", json={"user": "alice", "password": "wrong", "code": "000000"}
+        )
+        before_unknown = await client.post(
+            "/auth/sign-in", json={"user": "ghost", "password": "wrong", "code": "000000"}
+        )
+        assert before_known.status_code == before_unknown.status_code == 401
+        assert before_known.json() == before_unknown.json()
+
+        async with _client_at(app, "203.0.113.1") as known_client:
+            for _ in range(2):
+                await known_client.post(
+                    "/auth/sign-in",
+                    json={"user": "alice", "password": "wrong", "code": "000000"},
+                )
+        async with _client_at(app, "203.0.113.2") as unknown_client:
+            for _ in range(2):
+                await unknown_client.post(
+                    "/auth/sign-in",
+                    json={"user": "ghost", "password": "wrong", "code": "000000"},
+                )
+
+        async with (
+            _client_at(app, "203.0.113.3") as known_after,
+            _client_at(app, "203.0.113.4") as unknown_after,
+        ):
+            after_known = await known_after.post(
+                "/auth/sign-in", json={"user": "alice", "password": "wrong", "code": "000000"}
+            )
+            after_unknown = await unknown_after.post(
+                "/auth/sign-in", json={"user": "ghost", "password": "wrong", "code": "000000"}
+            )
+        assert after_known.status_code == after_unknown.status_code == 429
+        assert after_known.json() == after_unknown.json()
+
+
+async def test_at_most_the_limit_of_account_page_checks_run_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run_place(
+        index: int,
+        place: str,
+        path: str,
+        payload: dict[str, str],
+    ) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        lock = threading.Lock()
+        reached = 0
+        with monkeypatch.context() as patch:
+            async with hub_client(tmp_path / str(index), max_failures=2) as (
+                client,
+                _hub,
+                _harness,
+                clock,
+                _app,
+            ):
+                answer = await sign_in(client, clock)
+                assert answer.status_code == 200, answer.text
+                headers = write_headers(session_cookie(answer))
+                if index == 0:
+                    original = verify_password
+
+                    def blocking_password(password: str, hashed: str) -> PasswordCheck:
+                        nonlocal reached
+                        with lock:
+                            reached += 1
+                            if reached >= 2:
+                                entered.set()
+                        release.wait(timeout=3)
+                        return original(password, hashed)
+
+                    patch.setattr("udl.interfaces.web.people.verify_password", blocking_password)
+                else:
+
+                    async def blocking_code(
+                        db: DBManager,
+                        credential: TotpCredential,
+                        secret: str,
+                        code: str,
+                        *,
+                        at: datetime | None = None,
+                    ) -> TotpCredential | None:
+                        nonlocal reached
+                        with lock:
+                            reached += 1
+                            if reached >= 2:
+                                entered.set()
+                        await asyncio.to_thread(release.wait, 3)
+                        return await real_consume_totp(db, credential, secret, code, at=at)
+
+                    patch.setattr("udl.interfaces.web.people.consume_totp", blocking_code)
+                tasks = [
+                    asyncio.create_task(client.post(path, json=payload, headers=headers))
+                    for _ in range(4)
+                ]
+                for _ in range(100):
+                    if entered.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                assert entered.is_set(), place
+                release.set()
+                answers = await asyncio.gather(*tasks)
+
+        assert reached == 2, place
+        assert sorted(answer.status_code for answer in answers) == [401, 401, 429, 429], place
+        refused = [answer for answer in answers if answer.status_code == 429]
+        assert all(answer.headers.get("retry-after") == "1" for answer in refused), place
+
+    await run_place(
+        0,
+        "password change",
+        "/auth/account/password",
+        {"current_password": "wrong password", "new_password": "a brand new password"},
+    )
+    await run_place(1, "second-factor setup", "/auth/account/totp/setup", {"code": "000000"})
+    await run_place(
+        2, "second-factor confirmation", "/auth/account/totp/confirm", {"code": "000000"}
+    )

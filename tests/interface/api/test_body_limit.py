@@ -33,8 +33,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Local Imports
 from support.clock import FakeClock
-from support.e2e import free_port
 from support.interfaces import Harness
+from support.ports import free_port
 from udl.config import APISettings, Settings, WebSettings
 from udl.db.manager import DBManager
 from udl.errors import ErrorCode, ErrorInfo

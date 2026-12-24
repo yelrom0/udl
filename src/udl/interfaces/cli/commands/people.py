@@ -247,6 +247,19 @@ def enable_user(
 mark(enable_user, "enable_user")
 
 
+@users.command("reset-sign-in")
+def reset_sign_in(
+    ctx: typer.Context,
+    user: str,
+    as_json: JsonOption = False,
+) -> None:
+    """Give a person a new way in: prints a one-use link to send them."""
+    _call(ctx, "reset_sign_in", {"user": user}, as_json)
+
+
+mark(reset_sign_in, "reset_sign_in")
+
+
 @users.command("hub-admin")
 def set_hub_admin(
     ctx: typer.Context,

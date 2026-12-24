@@ -60,6 +60,7 @@ from udl.people.operations import (
     OAuthGrantList,
     OAuthGrantRevoked,
     RemoveMemberRequest,
+    ResetSignInRequest,
     RevokeInviteRequest,
     RevokeOAuthGrantRequest,
     RevokeSessionRequest,
@@ -69,6 +70,7 @@ from udl.people.operations import (
     SetHubAdminRequest,
     SetMembershipRequest,
     SetOAuthClientRequest,
+    SignInResetLink,
     TokenIssued,
     TokenList,
     TokenRevoked,
@@ -77,6 +79,7 @@ from udl.people.operations import (
 )
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import (
+    RESET_LIFETIME,
     AccessToken,
     Invite,
     Membership,
@@ -86,6 +89,7 @@ from udl.people.records import (
     PersonSession,
     ProjectRole,
     Role,
+    SignInReset,
     User,
     UserStatus,
 )
@@ -253,6 +257,15 @@ async def call(
     request: RevokeInviteRequest,
     who: Principal | None = None,
 ) -> InviteRevoked: ...
+
+
+@overload
+async def call(
+    hub: Hub,
+    name: Literal["reset_sign_in"],
+    request: ResetSignInRequest,
+    who: Principal | None = None,
+) -> SignInResetLink: ...
 
 
 @overload
@@ -517,6 +530,117 @@ async def test_inviting_an_existing_email_is_refused(hub: Hub) -> None:
             InviteUserRequest(workspace="a", email="alice@example.com"),
             user_who("alice"),
         )
+
+
+async def test_reset_sign_in_makes_a_one_use_link_that_replaces_the_previous(
+    hub: Hub,
+) -> None:
+    await add_user(hub, "alice", Role.MEMBER)
+    root = user_who("root", "a", hub_admin=True)
+    first = await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), root)
+    assert first.user == "alice"
+    assert first.link.startswith("https://hub.example/ui/reset#")
+    token = first.link.split("#", 1)[1]
+    reset = (await hub.db.list_records(SignInReset, RecordQuery()))[0]
+    assert reset.token_hash == hashlib.sha256(token.encode()).hexdigest()
+    assert reset.created_by == "root"
+    assert reset.expires_at == hub.clock.now() + RESET_LIFETIME
+    assert reset.used is False
+
+    second = await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), root)
+    resets = await hub.db.list_records(SignInReset, RecordQuery())
+    assert [one.id for one in resets] == [second.id]
+    assert resets[0].token_hash != reset.token_hash
+
+    # (A new link replaces every earlier one, used or not.)
+    await hub.db.upsert_record(resets[0].model_copy(update={"used": True}))
+    third = await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), root)
+    assert [one.id for one in await hub.db.list_records(SignInReset, RecordQuery())] == [third.id]
+
+    with pytest.raises(NotAllowed):
+        await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), user_who("alice", "a"))
+
+    owner = await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"))
+    assert owner.user == "alice"
+
+    await add_user(hub, "bob", Role.MEMBER)
+    await call(hub, "disable_user", DisableUserRequest(user="bob"), root)
+    with pytest.raises(NotAllowed, match="active"):
+        await call(hub, "reset_sign_in", ResetSignInRequest(user="bob"), root)
+    with pytest.raises(DoesNotExist):
+        await call(hub, "reset_sign_in", ResetSignInRequest(user="nobody"), root)
+
+    # (No account that is not active can be given a reset link.)
+    for status in (UserStatus.INVITED, UserStatus.LOCKED):
+        await add_user(hub, f"user-{status}", Role.MEMBER, status=status)
+        with pytest.raises(NotAllowed, match="active"):
+            await call(hub, "reset_sign_in", ResetSignInRequest(user=f"user-{status}"), root)
+
+    # (A personal token or connected program cannot make one; a browser session can.)
+    token_who = user_who("root", "a", hub_admin=True, scopes=frozenset({"read"}))
+    with pytest.raises(NotAllowed, match="token"):
+        await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), token_who)
+    session_who = user_who("root", "a", hub_admin=True)
+    assert (
+        await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), session_who)
+    ).user == "alice"
+
+    # (The operation is not an MCP tool.)
+    from udl.hub.operations import hub_operations
+
+    assert hub_operations()["reset_sign_in"].hints.mcp is False
+
+
+async def test_disabling_a_user_deletes_their_open_reset_links(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.MEMBER)
+    await add_user(hub, "admin", Role.MEMBER, hub_admin=True)
+    root = user_who("admin", "a", hub_admin=True)
+    await call(hub, "reset_sign_in", ResetSignInRequest(user="alice"), root)
+    assert len(await hub.db.list_records(SignInReset, RecordQuery())) == 1
+    await call(hub, "disable_user", DisableUserRequest(user="alice"), root)
+    assert await hub.db.list_records(SignInReset, RecordQuery()) == []
+    await call(hub, "enable_user", EnableUserRequest(user="alice"), root)
+    assert await hub.db.list_records(SignInReset, RecordQuery()) == []
+
+
+async def test_reset_stands_follows_unused_expiry_and_sender(hub: Hub) -> None:
+    assert hub.ops is not None
+    alice = await add_user(hub, "alice", Role.MEMBER)
+    admin = await add_user(hub, "admin", Role.MEMBER, hub_admin=True)
+    reset = await hub.db.upsert_record(
+        SignInReset(
+            user="alice",
+            user_id=alice.id,
+            token_hash=hashlib.sha256(b"reset-token").hexdigest(),
+            expires_at=hub.clock.now() + RESET_LIFETIME,
+            created_by="admin",
+        )
+    )
+    assert await hub.ops.reset_stands(reset) is True
+    await hub.db.upsert_record(admin.model_copy(update={"hub_admin": False}))
+    assert await hub.ops.reset_stands(reset) is False
+    await hub.db.upsert_record(admin.model_copy(update={"hub_admin": True}))
+    assert await hub.ops.reset_stands(reset) is True
+    await hub.db.upsert_record(admin.model_copy(update={"status": UserStatus.DISABLED}))
+    assert await hub.ops.reset_stands(reset) is False
+    await hub.db.delete_record(SignInReset, reset.id)
+
+    owner_reset = await hub.db.upsert_record(
+        SignInReset(
+            user="alice",
+            user_id=alice.id,
+            token_hash=hashlib.sha256(b"owner-token").hexdigest(),
+            expires_at=hub.clock.now() + RESET_LIFETIME,
+            created_by="owner",
+        )
+    )
+    assert await hub.ops.reset_stands(owner_reset) is True
+    used = owner_reset.model_copy(update={"used": True})
+    assert await hub.ops.reset_stands(used) is False
+    expired = owner_reset.model_copy(update={"expires_at": hub.clock.now() - timedelta(seconds=1)})
+    assert await hub.ops.reset_stands(expired) is False
+    missing_sender = owner_reset.model_copy(update={"created_by": "nobody"})
+    assert await hub.ops.reset_stands(missing_sender) is False
 
 
 async def test_hub_admin_operations_need_hub_admin(hub: Hub) -> None:
@@ -1200,3 +1324,152 @@ async def test_set_oauth_client_gives_up_after_five_lost_swaps(
             root_who,
         )
     assert calls == 5
+
+
+async def test_invite_stands_follows_its_sender_rights_in_the_list(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    await add_user(hub, "bob", Role.OWNER)
+    await add_user(hub, "dave", Role.ADMIN, status=UserStatus.DISABLED)
+    await add_user(hub, "erin", Role.ADMIN)
+    await add_user(hub, "frank", Role.ADMIN)
+    await add_user(hub, "grace", Role.OWNER)
+    heidi = await add_user(hub, "heidi", Role.ADMIN, hub_admin=True)
+    assert hub.ops is not None
+
+    erin_membership = (
+        await hub.db.list_records(
+            Membership, RecordQuery(where={"user": "erin", "workspace": "a"}, limit=1)
+        )
+    )[0]
+    await hub.db.delete_record(Membership, erin_membership.id)
+    frank_membership = (
+        await hub.db.list_records(
+            Membership, RecordQuery(where={"user": "frank", "workspace": "a"}, limit=1)
+        )
+    )[0]
+    await hub.db.upsert_record(frank_membership.model_copy(update={"role": Role.MEMBER}))
+    grace_membership = (
+        await hub.db.list_records(
+            Membership, RecordQuery(where={"user": "grace", "workspace": "a"}, limit=1)
+        )
+    )[0]
+    await hub.db.upsert_record(grace_membership.model_copy(update={"role": Role.ADMIN}))
+    await hub.db.upsert_record(heidi.model_copy(update={"hub_admin": False}))
+    await add_user(hub, "ivan", Role.ADMIN, hub_admin=True)
+
+    def invite(
+        email: str,
+        created_by: str,
+        *,
+        role: Role = Role.MEMBER,
+        hub_admin: bool = False,
+        used_by: str | None = None,
+        expires_at: object = None,
+    ) -> Invite:
+        fields: dict[str, object] = {
+            "workspace": "a",
+            "role": role,
+            "email": email,
+            "token_hash": hashlib.sha256(email.encode()).hexdigest(),
+            "created_by": created_by,
+            "hub_admin": hub_admin,
+            "used_by": used_by,
+        }
+        if expires_at is not None:
+            fields["expires_at"] = expires_at
+        return Invite.model_validate(fields)
+
+    await hub.db.upsert_record(invite("owner@example.com", "owner"))
+    await hub.db.upsert_record(invite("alice@example.com", "alice"))
+    await hub.db.upsert_record(invite("bob@example.com", "bob"))
+    await hub.db.upsert_record(invite("dave@example.com", "dave"))
+    await hub.db.upsert_record(invite("erin@example.com", "erin"))
+    await hub.db.upsert_record(invite("frank@example.com", "frank"))
+    await hub.db.upsert_record(invite("grace@example.com", "grace", role=Role.OWNER))
+    await hub.db.upsert_record(invite("heidi@example.com", "heidi", hub_admin=True))
+    await hub.db.upsert_record(invite("ivan@example.com", "ivan", hub_admin=True))
+    await hub.db.upsert_record(invite("alice-owner@example.com", "alice", role=Role.OWNER))
+    await hub.db.upsert_record(invite("alice-admin@example.com", "alice", role=Role.ADMIN))
+    await hub.db.upsert_record(invite("dave-owner@example.com", "dave", role=Role.OWNER))
+    await hub.db.upsert_record(invite("used@example.com", "alice", used_by="bob"))
+    await hub.db.upsert_record(
+        invite("expired@example.com", "alice", expires_at=hub.clock.now() - timedelta(days=1))
+    )
+    await hub.db.upsert_record(invite("ghost@example.com", "ghost"))
+
+    listed = await call(
+        hub, "list_invites", ListInvitesRequest(workspace="a"), user_who("alice", "a")
+    )
+    stands = {one.email: one.stands for one in listed.invites}
+    assert stands == {
+        "owner@example.com": True,
+        "alice@example.com": True,
+        "bob@example.com": True,
+        "dave@example.com": False,
+        "erin@example.com": False,
+        "frank@example.com": False,
+        "grace@example.com": False,
+        "heidi@example.com": False,
+        "ivan@example.com": True,
+        "alice-owner@example.com": False,
+        "alice-admin@example.com": True,
+        "dave-owner@example.com": False,
+        "used@example.com": False,
+        "expired@example.com": False,
+        "ghost@example.com": False,
+    }
+
+    # (Nothing was deleted: giving the sender the right back makes the link stand again.)
+    await hub.db.upsert_record(frank_membership.model_copy(update={"role": Role.ADMIN}))
+    await hub.db.upsert_record(heidi.model_copy(update={"hub_admin": True}))
+    listed_again = await call(
+        hub, "list_invites", ListInvitesRequest(workspace="a"), user_who("alice", "a")
+    )
+    stands_again = {one.email: one.stands for one in listed_again.invites}
+    assert stands_again["frank@example.com"] is True
+    assert stands_again["heidi@example.com"] is True
+    assert stands_again["dave@example.com"] is False
+    assert stands_again["erin@example.com"] is False
+    assert stands_again["grace@example.com"] is False
+    assert stands_again["ivan@example.com"] is True
+
+
+async def test_invite_stands_is_false_when_its_workspace_is_gone(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    assert hub.ops is not None
+    invite = Invite(
+        workspace="gone",
+        role=Role.MEMBER,
+        email="gone@example.com",
+        token_hash=hashlib.sha256(b"gone").hexdigest(),
+        created_by="alice",
+    )
+    await hub.db.upsert_record(invite)
+    assert await hub.ops.invite_stands(invite) is False
+
+
+async def test_invite_stands_can_reuse_a_sender_check_within_one_list(hub: Hub) -> None:
+    await add_user(hub, "alice", Role.ADMIN)
+    assert hub.ops is not None
+    invites = [
+        Invite(
+            workspace="a",
+            role=Role.MEMBER,
+            email=f"one{number}@example.com",
+            token_hash=hashlib.sha256(f"one{number}".encode()).hexdigest(),
+            created_by="alice",
+        )
+        for number in range(2)
+    ]
+    for invite in invites:
+        await hub.db.upsert_record(invite)
+    cache: dict[tuple[str, str, Role, bool], bool] = {}
+    assert await hub.ops.invite_stands(invites[0], cache=cache) is True
+    membership = (
+        await hub.db.list_records(
+            Membership, RecordQuery(where={"user": "alice", "workspace": "a"}, limit=1)
+        )
+    )[0]
+    await hub.db.delete_record(Membership, membership.id)
+    assert await hub.ops.invite_stands(invites[0]) is False
+    assert await hub.ops.invite_stands(invites[1], cache=cache) is True

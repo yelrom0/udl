@@ -6,7 +6,7 @@ import { agentCrumbs } from "../crumbs";
 import { counted } from "../format";
 import { useAgent, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
-import type { AgentUsage } from "../model";
+import { type AgentUsage, switchedNote } from "../model";
 import { Page, Said } from "../page";
 import { Contents, entryOf, Section } from "../sections";
 import { AgentEditor } from "./editor";
@@ -63,6 +63,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 		name,
 	);
 	const agent = info?.agent ?? null;
+	const currentModel = info?.current_model || agent?.model || "";
 	// (A page opened from a task names the session it came from: a task's session is the one
 	// that ran it, which may not be the agent's current one.)
 	const current = info?.session ?? null;
@@ -118,8 +119,16 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						<span className="text-xs">{info.status === "" ? "idle" : info.status}</span>
 						<span className="badge badge-ghost badge-sm border-base-content/20">{agent.role}</span>
 						<span className="text-xs opacity-70">
-							{[agent.runner, agent.model, agent.host].filter((one) => one !== "").join(" · ")}
+							{[agent.runner, currentModel, agent.host].filter((one) => one !== "").join(" · ")}
 						</span>
+						{info.current_model !== agent.model && (
+							<span className="text-xs opacity-70">
+								{switchedNote(info.current_model, agent.model, info.outages)}
+							</span>
+						)}
+						{agent.fallbacks.length > 0 && (
+							<span className="text-xs opacity-70">{`Fallbacks: ${agent.fallbacks.join(", ")}`}</span>
+						)}
 						<span className="text-xs opacity-60">{`reports to ${whereOf(agents, agent.name)}`}</span>
 					</div>
 					<div className="flex flex-wrap gap-2">
@@ -185,13 +194,54 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 							<code className="font-mono break-all">{token}</code>
 						</div>
 					)}
+					{info.outages.length > 0 && (
+						<div className="flex flex-col gap-1 rounded-lg border border-warning/40 bg-warning/10 p-2 text-xs">
+							<p className="font-medium">Models out</p>
+							{info.outages.map((outage) => (
+								<div
+									className="flex flex-wrap items-center gap-2"
+									key={`${outage.model}-${outage.since}`}
+								>
+									<span className="font-mono">{outage.model}</span>
+									<span>{`back ${new Date(outage.until).toLocaleString()}`}</span>
+									{outage.why !== "" && <span className="opacity-70">{outage.why}</span>}
+									<button
+										className="btn btn-xs btn-ghost"
+										disabled={busy}
+										onClick={() => {
+											void write("orch_clear_outage", {
+												name: agent.name,
+												model: outage.model,
+											});
+										}}
+										type="button"
+									>
+										{outage.model === agent.model
+											? "Try the first choice again"
+											: `Try ${outage.model} again`}
+									</button>
+								</div>
+							))}
+							<p className="opacity-70">
+								A session already on a fallback stays on it until its task ends.
+							</p>
+						</div>
+					)}
 					{editing && (
 						<AgentEditor
 							agent={agent}
 							ctx={ctx}
-							onDone={() => {
+							onCancel={() => {
 								setEditing(false);
-								void refresh();
+							}}
+							onDone={async () => {
+								try {
+									await refresh();
+								} catch {
+									// (A read that fails is said on the page; the editor closes all the same.)
+								} finally {
+									setEditing(false);
+								}
 							}}
 						/>
 					)}

@@ -57,7 +57,9 @@ from udl.errors import (
 from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
+from udl.people.leaving import forget_workspace
 from udl.people.memberships import Memberships
+from udl.people.oauth_server import OAuthServer
 from udl.people.operations import (
     CreateTokenRequest,
     DeleteOAuthClientRequest,
@@ -85,6 +87,7 @@ from udl.people.operations import (
     OAuthGrantRevoked,
     OAuthGrantSummary,
     RemoveMemberRequest,
+    ResetSignInRequest,
     RevokeInviteRequest,
     RevokeOAuthGrantRequest,
     RevokeSessionRequest,
@@ -95,6 +98,7 @@ from udl.people.operations import (
     SetHubAdminRequest,
     SetMembershipRequest,
     SetOAuthClientRequest,
+    SignInResetLink,
     TokenIssued,
     TokenList,
     TokenRevoked,
@@ -105,12 +109,14 @@ from udl.people.operations import (
 from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.people.records import (
     INVITE_LIFETIME,
+    RESET_LIFETIME,
     AccessToken,
     Invite,
     Membership,
     OAuthClient,
     OAuthGrant,
     Role,
+    SignInReset,
     User,
     UserHandle,
     UserStatus,
@@ -247,10 +253,28 @@ class HubOperations:
     they are running)."""
 
     def __init__(
-        self, services: WorkspaceServices, runtimes: WorkspaceRuntimes | None = None
+        self,
+        services: WorkspaceServices,
+        runtimes: WorkspaceRuntimes | None = None,
+        oauth_server: Callable[[], OAuthServer | None] | None = None,
     ) -> None:
         self.services = services
         self.runtimes = runtimes
+        self.oauth_server = oauth_server
+
+    def _forget_oauth(self, workspace: str) -> None:
+        if self.oauth_server is None:
+            return
+        server = self.oauth_server()
+        if server is not None:
+            server.forget_workspace(workspace)
+
+    def _forget_oauth_client(self, client_id: str) -> None:
+        if self.oauth_server is None:
+            return
+        server = self.oauth_server()
+        if server is not None:
+            server.forget_client(client_id)
 
     @property
     def hub(self) -> DatabasePlugin:
@@ -525,15 +549,74 @@ class HubOperations:
         user = await self._user(request.user)
         return self._user_summary(user, admin=True)
 
+    async def _require_invite(
+        self, who: Principal, workspace: str, role: Role, hub_admin: bool
+    ) -> None:
+        """Refuse `who` unless they may make this invitation now."""
+        await self._require_on_workspace(who, workspace, "people.admin")
+        if role is Role.OWNER:
+            await self._require_on_workspace(who, workspace, "workspace.owners")
+        if hub_admin:
+            await self._require_hub(who, "invite_user")
+
+    async def _sender_principal(
+        self, handle: str, *, workspace: str | None = None
+    ) -> Principal | None:
+        """The sender named by a link, as a principal, or None when they are not active."""
+        if handle == "owner":
+            return OWNER
+        found = await self.hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
+        if not found:
+            return None
+        user = found[0]
+        if user.status is not UserStatus.ACTIVE:
+            return None
+        return Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            hub_admin=user.hub_admin,
+            workspace=workspace,
+        )
+
+    async def invite_stands(
+        self,
+        invite: Invite,
+        *,
+        cache: dict[tuple[str, str, Role, bool], bool] | None = None,
+    ) -> bool:
+        """Whether the link still works: unused, unexpired, and its sender may still make it."""
+        if invite.used_by is not None or invite.expires_at <= self.services.clock.now():
+            return False
+        if invite.created_by == "owner":
+            return True
+        key = (invite.workspace, invite.created_by, invite.role, invite.hub_admin)
+        if cache is not None and key in cache:
+            return cache[key]
+        stands = await self._sender_stands(invite)
+        if cache is not None:
+            cache[key] = stands
+        return stands
+
+    async def _sender_stands(self, invite: Invite) -> bool:
+        who = await self._sender_principal(invite.created_by, workspace=invite.workspace)
+        if who is None:
+            return False
+        if who.is_owner:
+            return True
+        try:
+            await self._require_invite(who, invite.workspace, invite.role, invite.hub_admin)
+        except NotAllowed, DoesNotExist:
+            return False
+        return True
+
     async def invite_user(self, request: InviteUserRequest) -> InviteLink:
         from udl.people.principals import current_principal
 
         who = current_principal.get()
         await self._workspace(request.workspace)
-        if request.role is Role.OWNER and who is not None:
-            await self._require_on_workspace(who, request.workspace, "workspace.owners")
-        if request.hub_admin and who is not None:
-            await self._require_hub(who, "invite_user")
+        if who is not None:
+            await self._require_invite(who, request.workspace, request.role, request.hub_admin)
         email = request.email.strip().lower()
         if not email:
             raise ConfigError(
@@ -585,14 +668,83 @@ class HubOperations:
             expires_at=stored.expires_at,
         )
 
+    async def reset_stands(self, reset: SignInReset) -> bool:
+        """Whether the reset link still works: unused, unexpired, and its sender may still
+        reset a person's sign-in."""
+        if reset.used or reset.expires_at <= self.services.clock.now():
+            return False
+        who = await self._sender_principal(reset.created_by)
+        if who is None:
+            return False
+        if who.is_owner:
+            return True
+        try:
+            await self._require_hub(who, "reset_sign_in")
+        except NotAllowed, DoesNotExist:
+            return False
+        return True
+
+    async def reset_sign_in(self, request: ResetSignInRequest) -> SignInResetLink:
+        from udl.people.principals import current_principal
+
+        who = current_principal.get()
+        if who is not None and not (
+            who.kind is PrincipalKind.OWNER
+            or (who.kind is PrincipalKind.USER and who.scopes is None)
+        ):
+            raise NotAllowed(
+                "A personal token cannot make a sign-in reset link",
+                hint="Create it from a browser session, or with the server's owner's key.",
+            )
+        user = await self._user(request.user)
+        if user.status is not UserStatus.ACTIVE:
+            raise NotAllowed(
+                "Only an active account can reset its sign-in",
+                hint="Enable the account first.",
+            )
+        public_url = self.settings.hub.public_url
+        if public_url is None:
+            raise ConfigError(
+                "A sign-in reset needs the hub's public URL",
+                hint="Set hub.public_url in the hub's config so the link is complete.",
+            )
+        base = str(public_url).rstrip("/")
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        created_by = who.name if who is not None and who.kind is PrincipalKind.USER else "owner"
+        # (A new reset link replaces every earlier one for the same person, used or not.)
+        previous = await self.hub.list_records(
+            SignInReset, RecordQuery(where={"user": user.handle})
+        )
+        for reset in previous:
+            await self.hub.delete_record(SignInReset, reset.id)
+        stored = await self.hub.upsert_record(
+            SignInReset(
+                user=user.handle,
+                user_id=user.id,
+                token_hash=digest,
+                expires_at=self.services.clock.now() + RESET_LIFETIME,
+                created_by=created_by,
+            )
+        )
+        link = f"{base}/ui/reset#{token}"
+        return SignInResetLink(
+            id=stored.id,
+            user=stored.user,
+            link=link,
+            expires_at=stored.expires_at,
+        )
+
     async def list_invites(self, request: ListInvitesRequest) -> InviteList:
         await self._workspace(request.workspace)
         found = await self.hub.list_records(
             Invite, RecordQuery(where={"workspace": request.workspace})
         )
         found.sort(key=lambda invite: (invite.created_at, invite.id), reverse=True)
-        return InviteList(
-            invites=[
+        summaries: list[InviteSummary] = []
+        cache: dict[tuple[str, str, Role, bool], bool] = {}
+        for invite in found:
+            summaries.append(
                 InviteSummary(
                     id=invite.id,
                     workspace=invite.workspace,
@@ -602,10 +754,10 @@ class HubOperations:
                     created_by=invite.created_by,
                     used_by=invite.used_by,
                     expires_at=invite.expires_at,
+                    stands=await self.invite_stands(invite, cache=cache),
                 )
-                for invite in found
-            ]
-        )
+            )
+        return InviteList(invites=summaries)
 
     async def revoke_invite(self, request: RevokeInviteRequest) -> InviteRevoked:
         await self._workspace(request.workspace)
@@ -658,6 +810,10 @@ class HubOperations:
         await PersonSessions(self.services.hub, clock=self.services.clock).sign_out_everywhere(
             user.id
         )
+        for reset in await self.hub.list_records(
+            SignInReset, RecordQuery(where={"user": user.handle})
+        ):
+            await self.hub.delete_record(SignInReset, reset.id)
         tokens = AccessTokens(self.services.hub, clock=self.services.clock)
         for token in await tokens.list(user.handle):
             if token.user_id == user.id:
@@ -902,7 +1058,9 @@ class HubOperations:
             OAuthGrant, RecordQuery(where={"client_id": request.client_id})
         ):
             await self.hub.delete_record(OAuthGrant, grant.id)
-        return OAuthClientDeleted(deleted=await self.hub.delete_record(OAuthClient, found[0].id))
+        deleted = await self.hub.delete_record(OAuthClient, found[0].id)
+        self._forget_oauth_client(request.client_id)
+        return OAuthClientDeleted(deleted=deleted)
 
     async def set_oauth_client(self, request: SetOAuthClientRequest) -> OAuthClientSummary:
         found = await self.hub.list_records(
@@ -951,14 +1109,36 @@ class HubOperations:
 
     async def create_workspace(self, request: CreateWorkspaceRequest) -> Workspace:
         _check_name(request.name)
+        existing = await self.hub.list_records(
+            Workspace, RecordQuery(where={"name": request.name}, limit=1)
+        )
+        if existing:
+            raise AlreadyExists(
+                f"There already is a workspace called {request.name!r}",
+                hint="Choose another name, or show it with `udl workspaces show`.",
+            )
         try:
-            await self.hub.upsert_record(Workspace(name=request.name, title=request.title))
+            workspace = await self.hub.upsert_record(
+                Workspace(
+                    name=request.name,
+                    title=request.title,
+                    status=WorkspaceStatus.SUSPENDED,
+                )
+            )
         except DuplicateKey as e:
             raise AlreadyExists(
                 f"There already is a workspace called {request.name!r}",
                 hint="Choose another name, or show it with `udl workspaces show`.",
             ) from e
-        return await self._workspace(request.name)
+        try:
+            await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+            await self.hub.upsert_record(
+                workspace.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+            )
+            return await self._workspace(request.name)
+        except Exception:
+            await self._abandon_new_workspace(workspace, drop_storage=False)
+            raise
 
     async def suspend_workspace(self, request: WorkspaceRequest) -> Workspace:
         workspace = await self._workspace(request.name)
@@ -1028,6 +1208,7 @@ class HubOperations:
         if self.runtimes is not None:
             await self.runtimes.stop(workspace.name)
         await self.services.close(workspace.name)
+        await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
         await self._drop_secrets(workspace.name)
         await self._drop_databases(workspace)
         await self.hub.delete_record(Workspace, workspace.id)
@@ -1156,10 +1337,11 @@ class HubOperations:
                 hint="Choose another workspace name, or remove that storage first.",
             )
         try:
-            await self.hub.upsert_record(
+            stored = await self.hub.upsert_record(
                 Workspace(
                     name=request.name,
                     title=manifest.title if manifest is not None else "",
+                    status=WorkspaceStatus.SUSPENDED,
                 )
             )
         except DuplicateKey as e:
@@ -1167,40 +1349,95 @@ class HubOperations:
                 f"There already is a workspace called {request.name!r}",
                 hint="Choose another name for the imported workspace.",
             ) from e
-        service: UDLService | None = None
-        # (Open a copy: connecting may migrate the export file, and the export must stay exactly
-        # as it was.)
-        with tempfile.TemporaryDirectory(prefix="udl-import-") as directory:
-            copy = Path(directory) / path.name
-            shutil.copyfile(path, copy)
-            source = _sqlite(self.services, "import", copy)
-            try:
-                service = await self.services.get(request.name)
-                target = service.db.database(service.db.primary)
+        try:
+            await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+            await self.hub.upsert_record(
+                stored.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+            )
+            # (Open a copy: connecting may migrate the export file, and the export must stay
+            # exactly as it was.)
+            with tempfile.TemporaryDirectory(prefix="udl-import-") as directory:
+                copy = Path(directory) / path.name
+                shutil.copyfile(path, copy)
+                source = _sqlite(self.services, "import", copy)
                 try:
+                    service = await self.services.get(request.name)
+                    target = service.db.database(service.db.primary)
                     await source.connect()
                     await _copy_workspace(source, target)
                 finally:
                     await source.close()
+            return await self._workspace(request.name)
+        except Exception:
+            await self._abandon_new_workspace(stored, drop_storage=True)
+            raise
+
+    async def _abandon_new_workspace(self, workspace: Workspace, *, drop_storage: bool) -> None:
+        """Clean up after a new workspace record was stored SUSPENDED and its operation failed.
+        Every step is tried even if an earlier one fails; when one failed, the record is left
+        DELETING so `udl workspaces delete` finishes it, otherwise it is deleted.
+
+        `drop_storage` is true for an import (which checked the storage was empty and owns it);
+        a create has written nothing but the record, so it never drops shared databases or
+        secrets."""
+        failed = False
+        try:
+            await self.services.close(workspace.name)
+        except Exception:
+            failed = True
+            log.warning(
+                "Could not close workspace %r after a failed operation",
+                workspace.name,
+                exc_info=True,
+            )
+        try:
+            await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
+        except Exception:
+            failed = True
+            log.warning(
+                "Could not forget workspace %r after a failed operation",
+                workspace.name,
+                exc_info=True,
+            )
+        if drop_storage:
+            try:
+                await self._drop_secrets(workspace.name)
             except Exception:
-                if service is not None:
-                    await self.services.close(request.name)
-                workspace = await self.hub.list_records(
-                    Workspace, RecordQuery(where={"name": request.name}, limit=1)
+                failed = True
+                log.warning(
+                    "Could not drop workspace %r's secrets after a failed operation",
+                    workspace.name,
+                    exc_info=True,
                 )
-                if workspace:
-                    try:
-                        await self._drop_secrets(request.name)
-                        await self._drop_databases(workspace[0])
-                    except Exception:
-                        log.warning("Could not clean up after a failed import", exc_info=True)
-                        await self.hub.upsert_record(
-                            workspace[0].model_copy(update={"status": WorkspaceStatus.DELETING})
-                        )
-                    else:
-                        await self.hub.delete_record(Workspace, workspace[0].id)
-                raise
-        return await self._workspace(request.name)
+            try:
+                await self._drop_databases(workspace)
+            except Exception:
+                failed = True
+                log.warning(
+                    "Could not drop workspace %r's databases after a failed operation",
+                    workspace.name,
+                    exc_info=True,
+                )
+        if not failed:
+            try:
+                await self.hub.delete_record(Workspace, workspace.id)
+                return
+            except Exception:
+                log.warning(
+                    "Could not delete workspace %r's record after a failed operation",
+                    workspace.name,
+                    exc_info=True,
+                )
+        try:
+            await self.hub.upsert_record(
+                workspace.model_copy(update={"status": WorkspaceStatus.DELETING})
+            )
+        except Exception:
+            log.warning(
+                "Could not mark workspace %r deleting after a failed operation",
+                workspace.name,
+                exc_info=True,
+            )
 
     def _ensure_droppable(self, workspace: Workspace) -> None:
         """Refuse before marking or removing anything when a plugin cannot drop its storage
@@ -1664,6 +1901,21 @@ def _make_hub_operations() -> dict[str, Operation]:
             api=APISpec("DELETE", "/hub/invites/{invite_id}", status=200),
             hints=OperationHints(destructive=True, admin=True),
             hub_rule="workspace",
+        ),
+        Operation(
+            name="reset_sign_in",
+            title="Give a person a new way in",
+            request=ResetSignInRequest,
+            response=SignInResetLink,
+            summary="Give a person a new way in",
+            description=(
+                "Make a one-use link that lets a person replace their sign-in methods and "
+                "sign in again."
+            ),
+            method=HubOperations.reset_sign_in,
+            api=APISpec("POST", "/hub/users/{user}/reset-sign-in", status=201),
+            hints=OperationHints(admin=True, mcp=False, permission="hub.admin"),
+            hub_rule="hub",
         ),
         Operation(
             name="set_membership",

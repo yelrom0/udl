@@ -9,13 +9,14 @@ when there is none to use)
 """
 
 # System Imports
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 # Package Imports
 import pytest
 
 # Local Imports
 from udl.config import DBConnectionConfig
+from udl.db.records import Record
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.databases.memory import MemoryDatabase
 from udl.plugins.databases.mongodb import MongoDBPlugin
@@ -30,6 +31,9 @@ CONNECTIONS: dict[str, Callable[[pytest.FixtureRequest], str]] = {
     "postgres": lambda request: request.getfixturevalue("postgres_url"),
     "mongodb": lambda request: request.getfixturevalue("mongodb_url"),
 }
+
+type OlderRecordHook = Callable[[type[Record], Record, Sequence[str]], Awaitable[None]]
+"""Stores a record as an older udl did, without the named indexed fields."""
 
 PLUGINS: dict[str, type[DatabasePlugin]] = {
     "memory": MemoryDatabase,
