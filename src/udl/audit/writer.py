@@ -10,12 +10,13 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 # Package Imports
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, JsonValue, ValidationError
 
 # Local Imports
 from udl.audit.context import current_correlation, current_origin
 from udl.audit.log import AuditLog
 from udl.audit.models import AuditEntry, AuditOrigin, AuditOutcome, AuditTarget, AuditVia
+from udl.audit.redact import redact
 from udl.audit.who import decided_by
 from udl.clock import Clock
 from udl.config import AuditSettings
@@ -409,7 +410,18 @@ async def audit_call(
     """Write one entry for a call after it happened; keep its result if the write still fails."""
     if op.hints.read_only and not audit.reads and not op.hints.sensitive:
         return
-    _ = (request, result)  # (kept for 33.10, which hashes what was asked and answered)
+    recorded: dict[str, JsonValue]
+    if isinstance(request, BaseModel):
+        recorded = redact(request, max_field=audit.max_field)
+    elif isinstance(request, Mapping):
+        recorded = {
+            str(key): value
+            for key, value in request.items()
+            if isinstance(value, (str, int, float, bool)) or value is None
+        }
+    else:
+        recorded = {}
+    _ = result  # (kept for 33.10, which hashes what was answered)
     via = _audit_via(who, current_caller.get())
     at = clock.now()
     retention = audit.retention
@@ -448,6 +460,7 @@ async def audit_call(
         credential=who.credential if who is not None else None,
         origin=_origin(who),
         action=op.name,
+        request=recorded,
         target=await audit_target(op, request, service=service, workspace=workspace),
         outcome=outcome,
         error=code,
