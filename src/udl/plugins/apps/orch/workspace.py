@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Literal, Protocol, runtime_checkable
 from uuid import uuid4
@@ -325,40 +326,28 @@ class GateLane:
             await self.release()
 
 
-async def push(
+@dataclass(frozen=True)
+class PushCheck:
+    """What a push has checked before its gate: the worktree, branch and the commit it is on."""
+
+    path: str
+    branch: str
+    origin_sha: str
+    """Origin's tip of the branch when we looked ("" when the branch is not there yet)."""
+    sha: str
+    """The head after any rebase: what the gate must run on and what a push sends."""
+
+
+async def check_push(
     task: Task,
     *,
     repo: RepoLike,
-    host: Host,
     shell: HostShell,
-    service: UDLService,
     records: AppRecords,
-    title: str | None,
-    body: str | None,
-    within: timedelta,
-    memory: int | None = None,
-    cleanup: Sequence[str] | None = None,
-    slots: int = 1,
-) -> PushResult:
-    """Push `task`'s work: its branch to origin, then its pull request (27.5).
-
-    Nothing uncommitted (else NotAllowed with `git status`'s summary), nothing on the branch this
-    task did not push and the worktree does not have (else NotAllowed: someone else's commits are
-    not overwritten — what the task pushed last is kept under `refs/udl/pushed/<branch>`), rebased
-    on what it is built on when that has
-    moved, the repo's gate run in its host's lane (one at a time, 27.5), and on a pass `git push
-    --force-with-lease=<branch>:<origin's tip when we looked>`, then `github_open_pull` and a
-    `pull` link on the task. A gate that fails, a rebase
-    that conflicts or a push git refuses is NotAllowed: nothing is pushed, and the agent is told
-    why.
-
-    `title` and `body` are the pull's, and None leaves them as they are on a second push: what a
-    person wrote in the description is not a push's to wipe.
-
-    `memory` caps the gate's memory and `slots` is how many gates the host runs at once (27.12):
-    a gate the kernel stops at the cap, or one udl stops at its time, pushes nothing and says
-    which it was; `cleanup` (the repo's own argv) runs in the worktree after either, and what it
-    says is added to the refusal."""
+) -> PushCheck:
+    """Check `task` is ready to push: no uncommitted work, no commits on the branch this task did
+    not push, and rebase on what it is built on when that has moved (27.5). This is the quick
+    part: it refuses with today's words before a gate is queued."""
     if not task.worktree or not task.branch:
         raise NotAllowed(
             f"{task.key!r} has no worktree yet",
@@ -390,22 +379,44 @@ async def push(
     onto = await _built_on(task, repo=repo, records=records)
     if not await _contains(shell, path, onto):
         await _rebase(shell, path, onto, key=task.key)
+    sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
+    return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha)
+
+
+async def run_gate(
+    task: Task,
+    *,
+    repo: RepoLike,
+    host: Host,
+    shell: HostShell,
+    service: UDLService,
+    within: timedelta,
+    memory: int | None = None,
+    cleanup: Sequence[str] | None = None,
+    slots: int = 1,
+    unit: str | None = None,
+    holder: str | None = None,
+) -> GateRun:
+    """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
+
+    A failing gate, a timeout or a memory cap is NotAllowed with today's words; a pass is the
+    GateRun to finish the push with."""
     lane = GateLane(
         service.db,
         host=host.name,
-        holder=f"{task.assignee or 'owner'}:{task.key}:{uuid4().hex[:8]}",
+        holder=holder or f"{task.assignee or 'owner'}:{task.key}:{uuid4().hex[:8]}",
         clock=service.clock,
         ttl=within + GATE_MARGIN,
         slots=slots,
     )
-    unit = unit_name("udl-gate", task.project, task.key, uuid4().hex[:8])
+    unit = unit or unit_name("udl-gate", task.project, task.key, uuid4().hex[:8])
     limits = ResourceLimits(memory=memory) if memory else None
     started = service.clock.now()
     async with lane.held():
         gate = await _gate(
             shell,
             repo.gate,
-            path,
+            task.worktree or "",
             within=within,
             key=task.key,
             limits=limits,
@@ -415,7 +426,7 @@ async def push(
     capped = _over_cap(gate, limits)
     output = _tails(gate.stdout, gate.stderr)
     if capped is not None and cleanup:
-        output = _said(output, await _cleanup(shell, cleanup, path))
+        output = _said(output, await _cleanup(shell, cleanup, task.worktree or ""))
     ran = GateRun(
         exit_code=gate.returncode,
         output=output,
@@ -431,7 +442,25 @@ async def push(
             f"the gate failed with exit code {gate.returncode}",
             hint=ran.output or None,
         )
-    await _git(shell, ["-C", path, "push", *_lease(branch, moved), "origin", branch])
+    return ran
+
+
+async def finish_push(
+    task: Task,
+    *,
+    check: PushCheck,
+    repo: RepoLike,
+    shell: HostShell,
+    service: UDLService,
+    records: AppRecords,
+    title: str | None,
+    body: str | None,
+    ran: GateRun,
+) -> PushResult:
+    """Finish a push after its gate passed: git push with the lease pinned to origin's tip,
+    `refs/udl/pushed`, the pull request and its link on the task (27.5)."""
+    path, branch = check.path, check.branch
+    await _git(shell, ["-C", path, "push", *_lease(branch, check.origin_sha), "origin", branch])
     await _git(shell, ["-C", path, "update-ref", _pushed(branch), "HEAD"], within=GIT_QUIET)
     first = not await _has_pull(task, records=records)
     pull = await _as_udl(
@@ -456,6 +485,63 @@ async def push(
             added_by=task.assignee or "",
         )
     return PushResult(project=task.project, key=task.key, branch=branch, gate=ran, pull=url)
+
+
+async def push(
+    task: Task,
+    *,
+    repo: RepoLike,
+    host: Host,
+    shell: HostShell,
+    service: UDLService,
+    records: AppRecords,
+    title: str | None,
+    body: str | None,
+    within: timedelta,
+    memory: int | None = None,
+    cleanup: Sequence[str] | None = None,
+    slots: int = 1,
+) -> PushResult:
+    """Push `task`'s work: its branch to origin, then its pull request (27.5).
+
+    Nothing uncommitted (else NotAllowed with `git status`'s summary), nothing on the branch this
+    task did not push and the worktree does not have (else NotAllowed: someone else's commits are
+    not overwritten — what the task pushed last is kept under `refs/udl/pushed/<branch>`), rebased
+    on what it is built on when that has moved, the repo's gate run in its host's lane (one at a
+    time, 27.5), and on a pass `git push --force-with-lease=<branch>:<origin's tip when we looked>`,
+    then `github_open_pull` and a `pull` link on the task. A gate that fails, a rebase that
+    conflicts or a push git refuses is NotAllowed: nothing is pushed, and the agent is told why.
+
+    `title` and `body` are the pull's, and None leaves them as they are on a second push: what a
+    person wrote in the description is not a push's to wipe.
+
+    `memory` caps the gate's memory and `slots` is how many gates the host runs at once (27.12):
+    a gate the kernel stops at the cap, or one udl stops at its time, pushes nothing and says
+    which it was; `cleanup` (the repo's own argv) runs in the worktree after either, and what it
+    says is added to the refusal."""
+    check = await check_push(task, repo=repo, shell=shell, records=records)
+    ran = await run_gate(
+        task,
+        repo=repo,
+        host=host,
+        shell=shell,
+        service=service,
+        within=within,
+        memory=memory,
+        cleanup=cleanup,
+        slots=slots,
+    )
+    return await finish_push(
+        task,
+        check=check,
+        repo=repo,
+        shell=shell,
+        service=service,
+        records=records,
+        title=title,
+        body=body,
+        ran=ran,
+    )
 
 
 def _pushed(branch: str) -> str:
