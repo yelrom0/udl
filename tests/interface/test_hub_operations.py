@@ -940,7 +940,7 @@ async def test_create_workspace_cleans_up_when_forget_fails_and_resume_does_not_
         monkeypatch.setattr(ops, "_drop_databases", spy_drop_databases)
         with pytest.raises(DatabaseError, match="hub write failed during forget"):
             await ops.create_workspace(CreateWorkspaceRequest(name="reused", title="Reused"))
-        assert steps == ["secrets", "databases"]
+        assert steps == []
         found = await db.list_records(Workspace, RecordQuery(where={"name": "reused"}, limit=1))
         assert found
         assert found[0].status is WorkspaceStatus.DELETING
@@ -968,7 +968,6 @@ async def test_create_workspace_cleanup_keeps_another_workspaces_shared_storage_
         service = await services.get("a")
         await service.secrets.set(SecretRef("accounts/acme/token"), SecretStr("kept-secret"))
         await service.db.upsert_site(Site(key="kept.example"))
-        await services.close("a")
         await _write_leftovers(db, hub.clock, "reused")
         real_delete = db.delete_record
 

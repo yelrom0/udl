@@ -1128,7 +1128,7 @@ class HubOperations:
             )
             return await self._workspace(request.name)
         except Exception:
-            await self._abandon_new_workspace(workspace)
+            await self._abandon_new_workspace(workspace, drop_storage=False)
             raise
 
     async def suspend_workspace(self, request: WorkspaceRequest) -> Workspace:
@@ -1360,13 +1360,17 @@ class HubOperations:
                     await source.close()
             return await self._workspace(request.name)
         except Exception:
-            await self._abandon_new_workspace(stored)
+            await self._abandon_new_workspace(stored, drop_storage=True)
             raise
 
-    async def _abandon_new_workspace(self, workspace: Workspace) -> None:
+    async def _abandon_new_workspace(self, workspace: Workspace, *, drop_storage: bool) -> None:
         """Clean up after a new workspace record was stored SUSPENDED and its operation failed.
         Every step is tried even if an earlier one fails; when one failed, the record is left
-        DELETING so `udl workspaces delete` finishes it, otherwise it is deleted."""
+        DELETING so `udl workspaces delete` finishes it, otherwise it is deleted.
+
+        `drop_storage` is true for an import (which checked the storage was empty and owns it);
+        a create has written nothing but the record, so it never drops shared databases or
+        secrets."""
         failed = False
         try:
             await self.services.close(workspace.name)
@@ -1386,24 +1390,25 @@ class HubOperations:
                 workspace.name,
                 exc_info=True,
             )
-        try:
-            await self._drop_secrets(workspace.name)
-        except Exception:
-            failed = True
-            log.warning(
-                "Could not drop workspace %r's secrets after a failed operation",
-                workspace.name,
-                exc_info=True,
-            )
-        try:
-            await self._drop_databases(workspace)
-        except Exception:
-            failed = True
-            log.warning(
-                "Could not drop workspace %r's databases after a failed operation",
-                workspace.name,
-                exc_info=True,
-            )
+        if drop_storage:
+            try:
+                await self._drop_secrets(workspace.name)
+            except Exception:
+                failed = True
+                log.warning(
+                    "Could not drop workspace %r's secrets after a failed operation",
+                    workspace.name,
+                    exc_info=True,
+                )
+            try:
+                await self._drop_databases(workspace)
+            except Exception:
+                failed = True
+                log.warning(
+                    "Could not drop workspace %r's databases after a failed operation",
+                    workspace.name,
+                    exc_info=True,
+                )
         if not failed:
             try:
                 await self.hub.delete_record(Workspace, workspace.id)
