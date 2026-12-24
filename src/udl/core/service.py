@@ -2819,13 +2819,9 @@ async def _check_permission(
     (`request` is None) and on its own resource afterwards."""
     if statements is None:
         return
-    from udl.people.grants import allowed_anywhere
+    from udl.people.grants import allowed_anywhere, permitted
     from udl.people.permissions import required_permission
     from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
-
-    def denied(resource: str) -> bool:
-        decision = evaluate(statements, permission, resource)
-        return not decision.allowed and decision.by is not None and decision.by.effect == "deny"
 
     permission = required_permission(op)
     checked: tuple[str, ...] = ()
@@ -2839,36 +2835,26 @@ async def _check_permission(
             resources = op.hints.resource(request)
         else:
             resources = WORKSPACE
-        beside: tuple[str, ...] = ()
-        if isinstance(resources, Touches):
-            checked = resources.on
-            beside = resources.beside
-        elif resources == ANYWHERE:
+        if resources == ANYWHERE:
             checked = ()
-        else:
-            checked = (resources,) if isinstance(resources, str) else tuple(resources)
-        if resources == ANYWHERE or ANYWHERE in checked:
             allowed = allowed_anywhere(statements, permission)
         else:
-            allowed = (
-                bool(checked or beside)
-                and all(evaluate(statements, permission, resource).allowed for resource in checked)
-                and not any(denied(resource) for resource in beside)
-            )
+            touches: Touches | None
+            if isinstance(resources, Touches):
+                touches = resources
+            else:
+                on = (resources,) if isinstance(resources, str) else tuple(resources)
+                touches = Touches(on=on) if on else None
+            if touches is None:
+                checked = ()
+                allowed = False
+            else:
+                checked = touches.on
+                allowed = permitted(statements, permission, touches)
     if (
         not allowed
         and request is not None
-        and op.name
-        in {
-            "orch_list_features",
-            "orch_list_tasks",
-            "orch_list_questions",
-            "orch_list_actions",
-            "orch_merge_list",
-            "orch_inbox",
-            "orch_search",
-            "orch_list_agents",
-        }
+        and op.hints.filters_itself
         and allowed_anywhere(statements, permission)
     ):
         allowed = True

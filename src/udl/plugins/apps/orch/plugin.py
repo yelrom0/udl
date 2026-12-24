@@ -1381,7 +1381,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_actions",
                 title="What is to be done",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
             ),
             cls.operation("finish_action", title="Finish a human action"),
             cls.operation(
@@ -1402,7 +1402,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_questions",
                 title="The questions waiting",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
             ),
             cls.operation(
                 "get_question",
@@ -1423,7 +1423,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "merge_list",
                 title="What is ready to merge",
-                hints=OperationHints(read_only=True, open_world=True),
+                hints=OperationHints(read_only=True, open_world=True, filters_itself=True),
             ),
             cls.operation(
                 "merge",
@@ -1509,7 +1509,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "inbox",
                 title="What waits on a person",
-                hints=OperationHints(read_only=True, open_world=True),
+                hints=OperationHints(read_only=True, open_world=True, filters_itself=True),
                 # (How the CLI draws it, and its `--watch`, are the CLI's own: udl.interfaces.cli)
                 cli=CLISpec(path=_INBOX, options={"who": "--who"}),
             ),
@@ -1566,7 +1566,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_features",
                 title="List a project's features",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=_FEATURES),
             ),
             cls.operation(
@@ -1596,13 +1596,13 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_tasks",
                 title="List a project's tasks",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=_TASKS),
             ),
             cls.operation(
                 "search",
                 title="Find tasks by a word of their key or title, or by a tag",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=("orch", "search"), arguments=("query",)),
             ),
             cls.operation(
@@ -1661,7 +1661,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_agents",
                 title="List the agents",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=_AGENTS, options={"project": "--project"}),
             ),
             cls.operation(

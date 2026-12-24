@@ -343,6 +343,8 @@ class Touches:
     def __post_init__(self) -> None:
         object.__setattr__(self, "on", tuple(self.on))
         object.__setattr__(self, "beside", tuple(self.beside))
+        if not self.on:
+            raise ValueError("Touches needs at least one resource in `on`")
 
 
 class OperationHints(BaseModel):
@@ -375,6 +377,9 @@ class OperationHints(BaseModel):
     permission: str | None = None
     """The permission it needs, when the area's own (`<area>.read`, `.write` or `.admin`) is not
     the right one (e.g. `sessions.read` for reading a transcript)."""
+    filters_itself: bool = False
+    """The operation's own answer shows only what `readable` lets through, so a caller allowed
+    somewhere in the workspace may call it (57.3)."""
     resource: Callable[[BaseModel], str | Sequence[str] | Touches] | None = Field(
         default=None, exclude=True
     )

@@ -29,7 +29,14 @@ from udl.people.permissions import (
     area_of,
     workspace_statements,
 )
-from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate, matches_permission
+from udl.people.policy import (
+    ANYWHERE,
+    EVERY,
+    WORKSPACE,
+    Statement,
+    evaluate,
+    matches_permission,
+)
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import (
     AccessRule,
@@ -51,6 +58,7 @@ __all__ = [
     "local_run_refusal",
     "manageable_areas",
     "needs_permission_check",
+    "permitted",
     "readable",
     "readable_areas",
     "readable_for",
@@ -235,6 +243,26 @@ async def statements_for(
     return tuple(statements)
 
 
+def permitted(statements: Sequence[Statement], permission: str, touches: Touches) -> bool:
+    """Whether `statements` allow `permission` on every `on` resource and deny none of
+    `beside` (the one check used by the service and by `require_permission`). `ANYWHERE` counts
+    only when it is the whole `on`, never as one of several."""
+    if not touches.on:
+        return False
+    if ANYWHERE in touches.on:
+        if touches.on != (ANYWHERE,) or touches.beside:
+            return False
+        return allowed_anywhere(statements, permission)
+
+    def denied(one: str) -> bool:
+        decision = evaluate(statements, permission, one)
+        return not decision.allowed and decision.by is not None and decision.by.effect == "deny"
+
+    return all(evaluate(statements, permission, one).allowed for one in touches.on) and not any(
+        denied(one) for one in touches.beside
+    )
+
+
 def _has_allowed(statements: Sequence[Statement], permission: str, within: str) -> bool:
     """Whether some allow for `permission` overlaps `within` and no single deny covers that
     overlap: the one helper for `allowed_anywhere` and `ResourceFilter.may_see`."""
@@ -416,22 +444,20 @@ async def require_permission(
         db=service.db,
         registry=service.registry,
     )
+    touches: Touches | None
     if isinstance(resource, Touches):
-        on, beside = resource.on, resource.beside
+        touches = resource
     elif isinstance(resource, str):
-        on, beside = (resource,), ()
+        touches = None if resource == ANYWHERE else Touches(on=(resource,))
     else:
-        on, beside = tuple(resource), ()
-
-    def denied(one: str) -> bool:
-        decision = evaluate(statements, permission, one)
-        return not decision.allowed and decision.by is not None and decision.by.effect == "deny"
-
-    if (
-        not on
-        or not all(evaluate(statements, permission, one).allowed for one in on)
-        or any(denied(one) for one in beside)
-    ):
+        values = tuple(resource)
+        touches = Touches(on=values) if values else None
+    allowed = (
+        allowed_anywhere(statements, permission)
+        if isinstance(resource, str) and resource == ANYWHERE
+        else touches is not None and permitted(statements, permission, touches)
+    )
+    if not allowed:
         raise NotAllowed(
             f"{permission} is needed here",
             hint="Ask a workspace owner or admin for access.",
