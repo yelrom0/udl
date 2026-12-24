@@ -48,6 +48,7 @@ from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_hub_routes, add_routes
+from udl.interfaces.api.docs import add_docs_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
 from udl.interfaces.body_limit import BodyLimit
 from udl.interfaces.mcp.server import create_server
@@ -238,7 +239,10 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         description=_DESCRIPTION,
         lifespan=lifespan,
         dependencies=[Security(require_api_key)],
+        docs_url=None,
+        redoc_url=None,
     )
+    add_docs_routes(app)
     app.state.settings = settings
     app.state.service = service
     app.state.workspace_services = workspace_services
