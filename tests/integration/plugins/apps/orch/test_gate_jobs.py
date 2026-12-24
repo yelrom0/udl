@@ -223,6 +223,35 @@ async def pushed(service: UDLService, **request: Any) -> Any:
     return await service.call("orch_push", request)
 
 
+async def _submitted(
+    gates: GateJobs,
+    service: UDLService,
+    *,
+    title: str = "It",
+    body: str = "",
+    sha: str | None = None,
+) -> GateJob:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None
+    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
+    assert repo is not None
+    check = await workspace.check_push(
+        found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
+    )
+    return await gates.submit(
+        project="udl",
+        task="F-1.1",
+        agent=AGENT,
+        host="local",
+        purpose=GatePurpose.PUSH,
+        check="gate",
+        sha=check.sha if sha is None else sha,
+        origin_sha=check.origin_sha,
+        title=title,
+        body=body,
+    )
+
+
 async def set_gate(service: UDLService, gate: list[str]) -> None:
     repos = RepoRecords(AppRecords(service.db))
     repo = await repos.repo("udl", "udl")
@@ -356,26 +385,7 @@ async def test_two_calls_at_once_leave_no_lock_behind(
     service: UDLService, worktree: Path, home: Path, as_agent: None
 ) -> None:
     gates = _gates(service)
-    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None
-    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
-    assert repo is not None
-    check = await workspace.check_push(
-        found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
-    )
-    kwargs: dict[str, Any] = {
-        "project": "udl",
-        "task": "F-1.1",
-        "agent": AGENT,
-        "host": "local",
-        "purpose": GatePurpose.PUSH,
-        "check": "gate",
-        "sha": check.sha,
-        "origin_sha": check.origin_sha,
-        "title": "It",
-        "body": "",
-    }
-    one, two = await asyncio.gather(gates.submit(**kwargs), gates.submit(**kwargs))
+    one, two = await asyncio.gather(_submitted(gates, service), _submitted(gates, service))
     assert one.id == two.id
     assert gates._locks == {}  # pyright: ignore[reportPrivateUsage]
     assert gates._lock_waiters == {}  # pyright: ignore[reportPrivateUsage]
@@ -385,63 +395,24 @@ async def test_submit_updates_an_existing_waiting_job_and_retries_an_ended_head(
     service: UDLService, worktree: Path, home: Path, as_agent: None
 ) -> None:
     gates = _gates(service)
-    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None
-    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
-    assert repo is not None
-    check = await workspace.check_push(
-        found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
-    )
-    kwargs: dict[str, Any] = {
-        "project": "udl",
-        "task": "F-1.1",
-        "agent": AGENT,
-        "host": "local",
-        "purpose": GatePurpose.PUSH,
-        "check": "gate",
-        "sha": check.sha,
-        "origin_sha": check.origin_sha,
-        "title": "It",
-        "body": "",
-    }
-    first = await gates.submit(**kwargs)
-    changed: dict[str, Any] = {**kwargs, "title": "New title", "body": "new body"}
-    again = await gates.submit(**changed)
+    first = await _submitted(gates, service)
+    again = await _submitted(gates, service, title="New title", body="new body")
     assert again.id == first.id
     assert again.title == "New title"
     assert again.body == "new body"
-    assert again.origin_sha == check.origin_sha
+    assert again.origin_sha == first.origin_sha
     await gates.stop(first.id, "done")
-    retried = await gates.submit(**kwargs)
+    retried = await _submitted(gates, service)
     assert retried.id != first.id
     assert retried.state is GateState.WAITING
-    assert retried.sha == check.sha
+    assert retried.sha == first.sha
 
 
 async def test_submit_returns_the_job_that_ends_while_it_is_being_swapped(
     service: UDLService, worktree: Path, home: Path, as_agent: None
 ) -> None:
     gates = _gates(service)
-    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None
-    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
-    assert repo is not None
-    check = await workspace.check_push(
-        found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
-    )
-    kwargs: dict[str, Any] = {
-        "project": "udl",
-        "task": "F-1.1",
-        "agent": AGENT,
-        "host": "local",
-        "purpose": GatePurpose.PUSH,
-        "check": "gate",
-        "sha": check.sha,
-        "origin_sha": check.origin_sha,
-        "title": "It",
-        "body": "",
-    }
-    first = await gates.submit(**kwargs)
+    first = await _submitted(gates, service)
     original = gates._records.swap  # pyright: ignore[reportPrivateUsage]
     swapped = {"n": 0}
 
@@ -455,8 +426,7 @@ async def test_submit_returns_the_job_that_ends_while_it_is_being_swapped(
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(gates._records, "swap", swap)  # pyright: ignore[reportPrivateUsage]
     try:
-        changed: dict[str, Any] = {**kwargs, "title": "New title"}
-        ended = await gates.submit(**changed)
+        ended = await _submitted(gates, service, title="New title")
     finally:
         monkeypatch.undo()
     assert ended.id == first.id
@@ -567,28 +537,8 @@ async def test_submit_stops_an_older_different_head_and_resolves_duplicates(
     service: UDLService, worktree: Path, home: Path, as_agent: None, monkeypatch: Any
 ) -> None:
     gates = _gates(service)
-    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None
-    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
-    assert repo is not None
-    check = await workspace.check_push(
-        found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
-    )
-    kwargs: dict[str, Any] = {
-        "project": "udl",
-        "task": "F-1.1",
-        "agent": AGENT,
-        "host": "local",
-        "purpose": GatePurpose.PUSH,
-        "check": "gate",
-        "sha": check.sha,
-        "origin_sha": check.origin_sha,
-        "title": "It",
-        "body": "",
-    }
-    first = await gates.submit(**kwargs)
-    changed: dict[str, Any] = {**kwargs, "sha": "c" * 40}
-    second = await gates.submit(**changed)
+    first = await _submitted(gates, service)
+    second = await _submitted(gates, service, sha="c" * 40)
     assert second.id != first.id
     old = await GateJobRecords(AppRecords(service.db)).job(first.id)
     assert old is not None
@@ -607,8 +557,7 @@ async def test_submit_stops_an_older_different_head_and_resolves_duplicates(
         return await original(project=project, task=task)
 
     monkeypatch.setattr(gates._jobs, "active_jobs", active_jobs)  # pyright: ignore[reportPrivateUsage]
-    changed: dict[str, Any] = {**kwargs, "sha": "e" * 40}
-    third = await gates.submit(**changed)
+    third = await _submitted(gates, service, sha="e" * 40)
     assert third.id == older.id
 
 
