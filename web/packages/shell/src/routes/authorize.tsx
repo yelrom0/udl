@@ -223,34 +223,28 @@ function AuthorizePage() {
 				.then(() => setCopied(true))
 				.catch(byHand);
 		};
-		const ways = (
-			<>
-				<div className="mt-4">
-					<h2 className="font-semibold">On this computer</h2>
-					{almost.address === null ? (
-						<p className="mt-1 text-sm">
-							This sign-in took too long. Start it again in {info.client_name}.
-						</p>
-					) : (
-						<>
-							<a
-								className="btn btn-primary mt-2 w-full"
-								href={almost.address}
-								target="_blank"
-								rel="noopener noreferrer"
-							>
-								Continue to {info.client_name}
-							</a>
-							{almost.allowed ? (
-								<p className="mt-2 text-sm">
-									Did the page not load? Then {info.client_name} runs on another computer: copy the
-									address below.
-								</p>
-							) : null}
-						</>
-					)}
-				</div>
-				{almost.address === null ? null : (
+		const ways =
+			almost.address === null ? (
+				<p className="mt-3">This sign-in took too long. Start it again in {info.client_name}.</p>
+			) : (
+				<>
+					<div className="mt-4">
+						<h2 className="font-semibold">On this computer</h2>
+						<a
+							className="btn btn-primary mt-2 w-full"
+							href={almost.address}
+							target="_blank"
+							rel="noopener noreferrer"
+						>
+							Continue to {info.client_name}
+						</a>
+						{almost.allowed ? (
+							<p className="mt-2 text-sm">
+								Did the page not load? Then {info.client_name} runs on another computer: copy the
+								address below.
+							</p>
+						) : null}
+					</div>
 					<div className="mt-4">
 						<h2 className="font-semibold">On another computer, for example over SSH</h2>
 						<p className="mt-1 text-sm">Copy this address and paste it into the terminal there.</p>
@@ -264,10 +258,12 @@ function AuthorizePage() {
 							readOnly
 							value={almost.address}
 						/>
-						<p className="mt-2 text-sm text-warning">
-							Whoever has this address can connect as you. Paste it only into a terminal where you
-							started this sign-in yourself, and never send it to anyone.
-						</p>
+						{almost.allowed ? (
+							<p className="mt-2 text-sm text-warning">
+								Whoever has this address can connect as you. Paste it only into a terminal where you
+								started this sign-in yourself, and never send it to anyone.
+							</p>
+						) : null}
 						{copyProblem === null ? null : (
 							<p role="alert" className="mt-2 text-sm text-error">
 								{copyProblem}
@@ -284,9 +280,8 @@ function AuthorizePage() {
 							</p>
 						)}
 					</div>
-				)}
-			</>
-		);
+				</>
+			);
 		return (
 			<div className="flex min-h-screen items-center justify-center p-4">
 				<div className="card w-full max-w-md bg-base-200 p-6 shadow">

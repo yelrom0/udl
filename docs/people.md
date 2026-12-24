@@ -156,14 +156,20 @@ the program running?**, with two equal ways to finish the sign-in:
   never send it to anyone. It works for 10 minutes (60 seconds for a program at a web address).
 
 - **Forward the callback port over SSH** so your browser can reach the program's port, and nothing
-  has to be copied:
+  has to be copied. On your own computer, open the tunnel:
 
   ```sh
   ssh -L 54109:localhost:54109 you@server.example
-  claude mcp add <name> --url https://udl.example.com/w/default/mcp --callback-port 54109
   ```
 
-  Then open the address Claude Code prints in the browser on your computer, allow it, and choose
+  Then, in the SSH session on the server, add the program and sign it in:
+
+  ```sh
+  claude mcp add --transport http --callback-port 54109 <name> https://udl.example.com/w/default/mcp
+  claude mcp login --no-browser <name>
+  ```
+
+  Open the address Claude Code prints in the browser on your computer, allow it, and choose
   **On this computer → Continue to <name>**, which opens the program's address in a new tab.
 
 The same two ways are shown after **Don't allow** ("Not allowed: the program gets no access"), so

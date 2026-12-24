@@ -3915,6 +3915,8 @@ describe("allowing a program to connect", () => {
 		expect(screen.queryByRole("button", { name: "Start again" })).toBeNull();
 		expect(screen.queryByLabelText("Address to paste into the terminal")).toBeNull();
 		expect(screen.queryByRole("link", { name: "Continue to Test app" })).toBeNull();
+		expect(screen.queryByText("On another computer, for example over SSH")).toBeNull();
+		expect(screen.queryByText("On this computer")).toBeNull();
 		expect(document.body.textContent).not.toContain("code=abc");
 		expect(assign).not.toHaveBeenCalled();
 	});
@@ -3945,6 +3947,7 @@ describe("allowing a program to connect", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
 		expect(await screen.findByRole("heading", { name: "Not allowed" })).toBeTruthy();
 		expect(screen.getByText("Test app gets no access. You can close this page.")).toBeTruthy();
+		expect(screen.queryByText(/Whoever has this address/)).toBeNull();
 		expect(screen.queryByText("Almost done")).toBeNull();
 		expect(assign).not.toHaveBeenCalled();
 		const field = screen.getByLabelText("Address to paste into the terminal") as HTMLInputElement;
