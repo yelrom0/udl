@@ -616,6 +616,8 @@ class Repo(_Model):
     checks: dict[Name, Gate] = Field(default_factory=dict)
     """Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
     `gate` is refused: it is the repo's own gate."""
+    tests: dict[Name, TestCommand] = Field(default_factory=dict)
+    """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
     """An argv run in the worktree after a gate that was stopped (by its memory cap or its time,
     27.12): what such a run leaves behind is cleared before the agent is told. None: nothing."""
@@ -2126,6 +2128,18 @@ class SetRepoRequest(_Model):
         ),
     )
     """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
+    tests: dict[Name, TestCommand] | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="Tests",
+            widget="json",
+            help=(
+                "Named test commands an agent may run: name → {argv, minutes}"
+                ' (e.g. {"unit": {"argv": ["make", "test-unit"], "minutes": 10}}).'
+            ),
+        ),
+    )
+    """Named test commands an agent may run (63.7): name → command."""
     checkouts: dict[HostName, str] | None = None
     """Host name → the main checkout's path there."""
     branch_pattern: CheckedBranchPattern | None = None
