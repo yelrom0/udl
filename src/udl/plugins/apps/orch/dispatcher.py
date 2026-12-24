@@ -1486,7 +1486,7 @@ class Dispatcher:
         elif session.turns == 0:
             prompt = first_prompt(task, answers=await self._answers(task, session, telling))
         else:
-            next_prompt, session, kind, waiting = await self.next_prompt(task, session, telling)
+            next_prompt, session, kind, waiting = await self._next_prompt(task, session, telling)
             if next_prompt is None:
                 # (its pull is only waiting on time: the event wakes it, and how long it waited
                 # is a `Wait` — 27.10's, so a checks' hour is not the agent's work.)
@@ -1545,7 +1545,7 @@ class Dispatcher:
             if nudges >= agent.max_nudges:
                 await self._stalled(agent, now, session)
                 return spoke
-            next_prompt, session, kind, waiting = await self.next_prompt(now, session, telling)
+            next_prompt, session, kind, waiting = await self._next_prompt(now, session, telling)
             if next_prompt is None:
                 # (only time stands in the way: no turn until the pull changes)
                 await stored.WaitRecords(self._records).opening(
@@ -1577,7 +1577,7 @@ class Dispatcher:
         telling.questions.extend(fresh)
         return answered(fresh)
 
-    async def next_prompt(
+    async def _next_prompt(
         self, task: stored.Task, session: stored.AgentSession, telling: Telling
     ) -> tuple[str | None, stored.AgentSession, str, WaitKind | None]:
         """What a session still on its task is told — what changed since the last turn (its pull's
@@ -1589,7 +1589,7 @@ class Dispatcher:
         running, the bot not done with this head), and a `github.pr.*` event wakes it (the card's
         5)."""
         said = await self._answers(task, session, telling)
-        what, session, waiting = await self.what_changed(task, session, telling)
+        what, session, waiting = await self._what_changed(task, session, telling)
         if said and what is not None:
             what = f"{said}\n\n{what}"
         elif said:
@@ -1622,7 +1622,7 @@ class Dispatcher:
         if now is not None and now.state is not SessionState.ENDED:
             await sessions.save_session(now.model_copy(update={"last_text": telling.last_text}))
 
-    async def what_changed(
+    async def _what_changed(
         self, task: stored.Task, session: stored.AgentSession, telling: Telling
     ) -> tuple[str | None, stored.AgentSession, WaitKind | None]:
         """What is new about `task`'s pull, as a line a session can act on (its checks and the
