@@ -448,3 +448,47 @@ async def test_a_checkpoint_is_signed_when_the_log_reaches_its_interval(tmp_path
         assert all(verify_checkpoint(key.public_key(), one) for one in checkpoints)
     finally:
         await service.close()
+
+
+async def test_a_stream_writes_one_entry_when_it_opens_and_one_when_it_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+
+    from fastapi.sse import ServerSentEvent
+
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+
+    async def authenticate(_request: object) -> None:
+        current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+
+    async def require(_service: object, _permission: str, _resource: str) -> None:
+        return None
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    request = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+
+    async def source() -> AsyncGenerator[ServerSentEvent]:
+        yield ServerSentEvent(event="event", data="one")
+        yield ServerSentEvent(event="event", data="two")
+
+    try:
+        items: list[ServerSentEvent] = [
+            one async for one in streams.guarded_stream(request, service, "events.read", source())
+        ]
+        entries = await AuditLog(service.db, "hub").entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+        opened, closed = stream_entries
+        assert opened.request["stream"] == "/events/stream"
+        assert closed.request["items"] == 2
+        assert closed.request["digest"] == streams.stream_digest(items)
+    finally:
+        await service.close()
