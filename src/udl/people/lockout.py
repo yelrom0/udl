@@ -14,13 +14,13 @@ unknown names kept are capped (the oldest goes first); accounts are never droppe
 
 # System Imports
 import asyncio
-import ipaddress
 from collections import OrderedDict
 from datetime import datetime
 from types import TracebackType
 from typing import Final, Self
 
 # Local Imports
+from udl.auth.addresses import address_key
 from udl.clock import Clock
 from udl.config import AuthSettings
 from udl.errors import RateLimited
@@ -85,19 +85,8 @@ class Lockout:
         self._in_progress: dict[Key, int] = {}
         self._names: OrderedDict[str, None] = OrderedDict()
 
-    @staticmethod
-    def _client_key(client: str) -> str:
-        """A client address as counted: an IPv6 address is counted by its /64."""
-        try:
-            address = ipaddress.ip_address(client)
-        except ValueError:
-            return client
-        if address.version == 6:
-            return str(ipaddress.IPv6Network((address, 64), strict=False))
-        return str(address)
-
     def _keys(self, user: str, client: str) -> tuple[Key, Key]:
-        return (("user", user), ("client", self._client_key(client)))
+        return (("user", user), ("client", address_key(client)))
 
     def _prune(self, now: datetime) -> None:
         """Drop failure counts and locks whose time has passed."""

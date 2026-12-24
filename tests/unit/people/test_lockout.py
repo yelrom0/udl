@@ -345,3 +345,12 @@ async def test_an_expired_name_pushed_out_of_the_cap_takes_nothing_else_with_it(
     assert ("user", "old") not in state["_failures"]
     assert lockout.is_locked("alice", "203.0.113.4")
     assert ("user", "alice") in state["_locked"]
+
+
+async def test_ipv4_and_its_mapped_form_share_a_count() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+    for _ in range(9):
+        assert await failed(lockout, "alice", "192.0.2.10") is None
+    assert await failed(lockout, "alice", "::ffff:192.0.2.10") is not None
+    assert lockout.is_locked("alice", "192.0.2.10")
