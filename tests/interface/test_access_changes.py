@@ -413,3 +413,44 @@ async def test_a_change_by_another_process_ends_the_stream_at_the_next_check(
         finally:
             await second.close()
         await end_stream(task, stream)
+
+
+async def test_an_open_mcp_get_stream_ends_at_once_when_its_token_is_revoked(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read", "write"))
+        headers = {
+            **MCP_HEADERS,
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        init = await client.post("/mcp", json=INITIALIZE, headers=headers)
+        assert init.status_code == 200, init.text
+        session_id = init.headers.get("mcp-session-id")
+        assert session_id is not None
+        session_headers = {
+            **headers,
+            "mcp-session-id": session_id,
+            "MCP-Protocol-Version": "2025-06-18",
+        }
+        await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            headers=session_headers,
+        )
+        task, stream = await open_stream(
+            app,
+            "/mcp",
+            token,
+            extra_headers={
+                "Accept": "text/event-stream",
+                "mcp-session-id": session_id,
+                "MCP-Protocol-Version": "2025-06-18",
+            },
+        )
+        await asyncio.sleep(0.1)
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await end_stream(task, stream)
