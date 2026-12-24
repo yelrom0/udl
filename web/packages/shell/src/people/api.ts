@@ -131,6 +131,7 @@ export interface OAuthRequestInfo {
 	readonly scopes: readonly string[];
 	readonly approved: boolean;
 	readonly workspace: string | null;
+	readonly refusal: string | null;
 }
 
 export interface DevicePageInfo {
@@ -631,6 +632,7 @@ export async function getOAuthRequest(id: string): Promise<OAuthRequestInfo> {
 		scopes: strings(body.scopes, "scopes"),
 		approved: flag(body.approved, "approved"),
 		workspace: optionalText(body.workspace, "workspace"),
+		refusal: optionalText(body.refusal, "refusal"),
 	};
 }
 
