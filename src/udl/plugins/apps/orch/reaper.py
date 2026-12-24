@@ -404,7 +404,7 @@ class Reaper:
                 waited_at = self._left_seen.setdefault(one.id, now) if waited else None
                 if not waited:
                     self._left_seen.pop(one.id, None)
-                cpu_ns = sum(_cpu_ns(pid) for pid in one.pids)
+                cpu_ns = sum(cpu_ns(pid) for pid in one.pids)
                 samples = self._samples.setdefault(one.id, [])
                 samples.append((now, cpu_ns))
                 keep_after = now - timedelta(minutes=quiet + 1)
@@ -677,7 +677,7 @@ def _ppid_of(pid: int, proc: Path = Path("/proc")) -> int | None:
         return None
 
 
-def _cpu_ns(pid: int, proc: Path = Path("/proc")) -> int:
+def cpu_ns(pid: int, proc: Path = Path("/proc")) -> int:
     try:
         stat = (proc / str(pid) / "stat").read_text()
         rest = stat[stat.rfind(")") + 2 :].split()
