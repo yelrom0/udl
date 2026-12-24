@@ -348,6 +348,7 @@ async def dispatcher(
     records: AppRecords | None = None,
     health: Health | None = None,
     release: Releasing | None = None,
+    real_prepare: bool = False,
 ) -> tuple[Dispatcher, AppContext]:
     """A dispatcher for `service`, with a test's own `prepare()` (a path, no git), and a test's
     own records when it needs a store that fails."""
@@ -369,7 +370,7 @@ async def dispatcher(
     found = Dispatcher(
         ctx,
         harnesses=app.harnesses,
-        prepare=fake_prepare,
+        prepare=None if real_prepare else fake_prepare,
         tick=tick if tick is not None else timedelta(seconds=30),
         health=health,
         release=release,
@@ -2039,6 +2040,212 @@ async def test_a_task_with_no_worktree_is_prepared_on_its_agent_s_host(
     assert asked == [("F-1.1", "udl", "local")]
     assert made.worktree == "/work/F-1.1"
     assert made.branch == "feat/F-1.1"
+
+
+async def test_a_stacked_tasks_base_is_the_merge_base_not_its_head(
+    service: UDLService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(A reused worktree already holds the task's own commits: the base it was made off is
+    `merge-base HEAD origin/<below's branch>`, not HEAD.)"""
+    await RepoRecords(AppRecords(service.db)).save_repo(
+        Repo(project="udl", name="udl", github="yelrom0/udl", account="github:yelrom0")
+    )
+    path = tmp_path / "worktree"
+    path.mkdir()
+    git("init", "-b", "main", cwd=path)
+    git("config", "user.name", "udl", cwd=path)
+    git("config", "user.email", "udl@example.com", cwd=path)
+    (path / "one.txt").write_text("one\n")
+    git("add", "one.txt", cwd=path)
+    git("commit", "-m", "below", cwd=path)
+    below_sha = git("rev-parse", "HEAD", cwd=path)
+    (path / "two.txt").write_text("two\n")
+    git("add", "two.txt", cwd=path)
+    git("commit", "-m", "own", cwd=path)
+    head_sha = git("rev-parse", "HEAD", cwd=path)
+    assert below_sha != head_sha
+    git("update-ref", "refs/remotes/origin/feat/F-1.1", below_sha, cwd=path)
+
+    async def prepared(
+        task: Task, *, repo: Repo, host: Host, shell: HostShell, stacked_on: str | None
+    ) -> space.Worktree:
+        return space.Worktree(
+            host=host.name, path=str(path), branch="feat/F-1.2", base=stacked_on or repo.base_branch
+        )
+
+    monkeypatch.setattr(space, "prepare", prepared)
+    found, _ = await dispatcher(service)
+    below = (await tasks_of(service))["F-1.1"].model_copy(update={"branch": "feat/F-1.1"})
+
+    async def stack_below(task: Task, tasks: TaskRecords, *, by_key: object = None) -> Task:
+        return below
+
+    monkeypatch.setattr(found, "_stack_below", stack_below)
+    task = (await tasks_of(service))["F-1.2"]
+    agent = await AgentRecords(AppRecords(service.db)).agent(AGENT)
+    assert agent is not None
+    made = await found._prepared(task, agent)  # pyright: ignore[reportPrivateUsage]  (the helper itself, tested here)
+    assert made.base_sha == below_sha
+    assert made.base_sha != head_sha
+    assert made.stacked_on == "F-1.1"
+
+
+async def test_three_stacked_tasks_get_three_worktrees_each_on_the_one_below(
+    service: UDLService, tmp_path: Path
+) -> None:
+    """(63.4's Done when: with the stack switch on, a → b → c starts three worktrees, each made
+    off the branch of the task below it.)"""
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords
+
+    bare = tmp_path / "origin.git"
+    git("init", "--bare", "-b", "main", str(bare), cwd=tmp_path)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    git("init", "-b", "main", cwd=checkout)
+    (checkout / "README.md").write_text("udl\n")
+    git("add", "README.md", cwd=checkout)
+    git("commit", "-m", "first", cwd=checkout)
+    git("remote", "add", "origin", str(bare), cwd=checkout)
+    git("push", "-u", "origin", "main", cwd=checkout)
+    records = AppRecords(service.db)
+    await RepoRecords(records).save_repo(
+        Repo(
+            project="udl",
+            name="udl",
+            github="yelrom0/udl",
+            account="github:yelrom0",
+            base_branch="main",
+            gate=["true"],
+            checkouts={"local": str(checkout)},
+        )
+    )
+    projects = ProjectRecords(records)
+    project = await projects.project("udl")
+    assert project is not None
+    await projects.save_project(project.model_copy(update={"stack": True}))
+    tasks = TaskRecords(records)
+    for key, needs in (("F-1.1", []), ("F-1.2", ["F-1.1"])):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.save_task(task.model_copy(update={"needs": needs}))
+    third = Task(
+        project="udl",
+        feature="F-1",
+        key="F-1.3",
+        title="It 3",
+        assignee=AGENT,
+        needs=["F-1.2"],
+    )
+    await tasks.save_task(third)
+    await tasks.move(third, QUEUED, by=Principal(kind="system", role="assign"))
+    await LinkRecords(records).add(
+        project="udl", owner_kind=OwnerKind.TASK, owner="F-1.3", kind="pull", url=PULL
+    )
+
+    async def run_until(key: str) -> Task:
+        async def has_worktree() -> bool:
+            found = await TaskRecords(records).task("udl", key)
+            return found is not None and found.worktree is not None
+
+        clock = FakeClock()
+        found, _ = await dispatcher(service, clock=clock, real_prepare=True)
+        running = asyncio.ensure_future(found.run())
+        try:
+            for _ in range(40):
+                if await has_worktree():
+                    task = await TaskRecords(records).task("udl", key)
+                    assert task is not None
+                    return task
+                await clock.advance(timedelta(seconds=31))
+                await asyncio.sleep(0.05)
+            raise AssertionError(f"the dispatcher never prepared {key}")
+        finally:
+            running.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await running
+
+    async def commit_and_ready(key: str) -> tuple[Task, str]:
+        task = await TaskRecords(records).task("udl", key)
+        assert task is not None
+        assert task.worktree is not None
+        path = Path(task.worktree)
+        (path / f"{key}.txt").write_text(f"{key}\n")
+        git("add", f"{key}.txt", cwd=path)
+        git("commit", "-m", f"feat: {key}", cwd=path)
+        git("push", "origin", f"{task.branch}:refs/heads/{task.branch}", cwd=path)
+        sha = git("rev-parse", "HEAD", cwd=path)
+        await TaskRecords(records).move(task, READY, by=Principal(kind="system", role="ready"))
+        at = datetime.now(UTC)
+        await GateJobRecords(records).save(
+            GateJob(
+                project="udl",
+                task=key,
+                agent=AGENT,
+                host="local",
+                purpose=GatePurpose.PUSH,
+                check="gate",
+                sha=sha,
+                state=GateState.PASSED,
+                queued_at=at,
+                started_at=at,
+                ended_at=at,
+            )
+        )
+        return task, sha
+
+    first = await run_until("F-1.1")
+    assert first.worktree is not None
+    first_task, first_sha = await commit_and_ready("F-1.1")
+    assert first_task.branch is not None
+    second = await run_until("F-1.2")
+    assert second.worktree is not None
+    assert second.branch is not None
+    assert second.stacked_on == "F-1.1"
+    assert second.base_sha == first_sha
+    assert (
+        git("merge-base", "HEAD", f"origin/{first_task.branch}", cwd=Path(second.worktree))
+        == first_sha
+    )
+    second_task, second_sha = await commit_and_ready("F-1.2")
+    third = await run_until("F-1.3")
+    assert third.worktree is not None
+    assert third.stacked_on == "F-1.2"
+    assert third.base_sha == second_sha
+    assert (
+        git("merge-base", "HEAD", f"origin/{second_task.branch}", cwd=Path(third.worktree))
+        == second_sha
+    )
+    assert len({first.worktree, second.worktree, third.worktree}) == 3
+
+
+async def test_with_the_stack_switch_off_a_task_on_an_unmerged_one_waits(
+    service: UDLService,
+) -> None:
+    """(With the switch off nothing changes: a task whose need is not merged stays queued.)"""
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    first = await tasks.task("udl", "F-1.1")
+    second = await tasks.task("udl", "F-1.2")
+    assert first is not None
+    assert second is not None
+    await tasks.save_task(second.model_copy(update={"needs": ["F-1.1"]}))
+    first = await tasks.move(first, IN_PROGRESS, by=Principal(kind="system", role="start"))
+    await tasks.move(first, READY, by=Principal(kind="system", role="ready"))
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(6):
+            await clock.advance(timedelta(seconds=31))
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+    after = await tasks.task("udl", "F-1.2")
+    assert after is not None
+    assert after.state == QUEUED
+    assert after.worktree is None
 
 
 async def test_a_session_limited_twice_publishes_both_limits(service: UDLService) -> None:
@@ -4590,9 +4797,9 @@ async def test_an_answer_on_a_set_aside_task_brings_it_back(service: UDLService)
         task = await tasks.task("udl", key)
         assert task is not None
         await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
-    await WaitRecords(records).opening(
-        (await tasks.task("udl", "F-1.1")).id, "tests", at=datetime.now(UTC)
-    )
+    waiting = await tasks.task("udl", "F-1.1")
+    assert waiting is not None
+    await WaitRecords(records).opening(waiting.id, "tests", at=datetime.now(UTC))
     await SessionRecords(records).save_session(
         AgentSession(
             agent=AGENT,

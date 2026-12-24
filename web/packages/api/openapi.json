@@ -11326,6 +11326,12 @@
             "title": "Rules",
             "type": "string"
           },
+          "stack": {
+            "default": false,
+            "description": "Whether a task may start on top of one that is not merged yet (63.4).",
+            "title": "Stack",
+            "type": "boolean"
+          },
           "title": {
             "description": "How it is shown (e.g. udl).",
             "minLength": 1,
@@ -16023,6 +16029,22 @@
             "description": "The ground rules, as markdown, given to every agent on this project.",
             "title": "Rules"
           },
+          "stack": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether a task may start on top of one that is not merged yet (63.4).",
+            "title": "Stack",
+            "x-udl-ui": {
+              "help": "Start a task on top of one that isn't merged yet. Each task above is rebased when the one below moves or merges.",
+              "label": "Stack tasks"
+            }
+          },
           "title": {
             "anyOf": [
               {
@@ -18184,6 +18206,18 @@
             "description": "An agent's name, or `user:<handle>`; None while it is nobody's.",
             "title": "Assignee"
           },
+          "base_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The commit this task's branch was made off, when it is stacked on another task (63.4).",
+            "title": "Base Sha"
+          },
           "blocked_on": {
             "anyOf": [
               {
@@ -18307,6 +18341,18 @@
             "maxLength": 100000,
             "title": "Spec",
             "type": "string"
+          },
+          "stacked_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task below this one, by key, when its branch is built on that task (63.4).",
+            "title": "Stacked On"
           },
           "state": {
             "$ref": "#/components/schemas/State",
