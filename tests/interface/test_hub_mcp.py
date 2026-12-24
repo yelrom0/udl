@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any, Final
 
 # Package Imports
+import anyio
 import httpx
+import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
 
@@ -209,3 +211,73 @@ async def test_an_mcp_call_writes_its_audit_entry(tmp_path: Path) -> None:
         assert len(entries) == before + 1
         assert entries[-1].action == "fake_do_thing"
         assert entries[-1].via is AuditVia.MCP
+
+
+@pytest.mark.parametrize("interface", ["api", "mcp"])
+@pytest.mark.parametrize("where", ["operation", "entry"])
+async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interface: str, where: str
+) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        op = service.operations.get("fake_do_thing")
+        original_op = op.method
+        started = anyio.Event()
+        release = anyio.Event()
+        written = anyio.Event()
+        original_append = AuditLog.append
+
+        async def hold(self: AuditLog, entry: object) -> object:
+            if where == "entry":
+                started.set()
+                await release.wait()
+            result = await original_append(self, entry)  # type: ignore[arg-type]
+            written.set()
+            return result
+
+        monkeypatch.setattr(AuditLog, "append", hold)
+        if where == "operation":
+
+            async def wait(_service: UDLService, request: object) -> object:
+                started.set()
+                await release.wait()
+                return await original_op(_service, request)  # type: ignore[arg-type]
+
+            object.__setattr__(op, "method", wait)
+        if interface == "api":
+
+            async def send() -> None:
+                await client.post(
+                    "/integrations/fake/do_thing",
+                    json={"account": "work", "text": "cancelled"},
+                    headers={"X-API-Key": KEY, "X-UDL-Workspace": "alpha"},
+                )
+        else:
+            session = await mcp_session(client, "/w/alpha/mcp", {"X-API-Key": KEY})
+
+            async def send() -> None:
+                await call_tool(
+                    client,
+                    "/w/alpha/mcp",
+                    session,
+                    "fake_do_thing",
+                    {"account": "work", "text": "cancelled"},
+                )
+
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(send)
+                await started.wait()
+                tg.cancel_scope.cancel()
+                release.set()
+            await written.wait()
+        object.__setattr__(op, "method", original_op)
+        log = AuditLog(service.db, str(workspace.id))
+        entries = await log.entries()
+        assert [entry.action for entry in entries] == ["fake_do_thing"]

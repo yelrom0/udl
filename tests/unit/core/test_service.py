@@ -1742,6 +1742,28 @@ async def test_two_failed_audit_writes_are_kept_in_order(
     assert state.blocked is None
 
 
+async def test_an_audit_write_that_takes_too_long_blocks_the_log(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit import writer
+    from udl.audit.log import AuditLog
+
+    service = await make()
+    original = AuditLog.append
+
+    async def slow(self: AuditLog, entry: object) -> object:
+        await asyncio.sleep(1)
+        return await original(self, entry)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(AuditLog, "append", slow)
+    monkeypatch.setattr(writer, "AUDIT_WRITE_SECONDS", 0.05)
+    started = asyncio.get_running_loop().time()
+    await service.call("download", DownloadRequest(urls=[A]))
+    assert asyncio.get_running_loop().time() - started < 0.8
+    assert [entry.action for entry in service.audit_state.pending] == ["download"]
+    assert service.audit_state.blocked is not None
+
+
 async def test_a_successful_read_keeps_an_unwritten_change(
     make: Make, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import anyio
+
 # Package Imports
 from pydantic import BaseModel, ValidationError
 
@@ -23,6 +25,8 @@ if TYPE_CHECKING:
     from udl.db.manager import DBManager
 
 log = logging.getLogger(__name__)
+
+AUDIT_WRITE_SECONDS = 30.0
 
 
 @dataclass
@@ -58,6 +62,15 @@ def _audit_via(who: Principal | None, caller: Caller | None) -> AuditVia:
         return AuditVia.SYSTEM
 
 
+async def _append_shielded(db: DBManager, log_name: str, entry: AuditEntry) -> None:
+    """Write one entry without letting a cancelled caller stop it, within a time limit."""
+    with anyio.CancelScope(shield=True):
+        with anyio.move_on_after(AUDIT_WRITE_SECONDS) as limit:
+            await AuditLog(db, log_name).append(entry)
+        if limit.cancelled_caught:
+            raise TimeoutError("the audit log write took too long")
+
+
 async def check_audit(
     state: AuditState,
     db: DBManager,
@@ -69,10 +82,9 @@ async def check_audit(
     """Refuse a change while the log cannot be written; retry the pending entry first."""
     if state.blocked is None or read_only:
         return
-    log_instance = AuditLog(db, log_name)
     try:
         while state.pending:
-            await log_instance.append(state.pending[0])
+            await _append_shielded(db, log_name, state.pending[0])
             state.pending.pop(0)
         state.blocked = None
     except Exception as audit_error:
@@ -145,7 +157,7 @@ async def audit_call(
     )
     for attempt in range(2):
         try:
-            await AuditLog(db, log_name).append(entry)
+            await _append_shielded(db, log_name, entry)
             if not state.pending:
                 state.blocked = None
             return
