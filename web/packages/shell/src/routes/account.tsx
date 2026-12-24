@@ -267,6 +267,7 @@ function PasskeysSection({
 	const [busy, setBusy] = useState<string | null>(null);
 	const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
 	const renameButtons = useRef<Record<string, HTMLButtonElement | null>>({});
+	const renameInputs = useRef<Record<string, HTMLInputElement | null>>({});
 	const onlyWayIn = account.passkeys.length === 1 && !account.has_password;
 
 	const leaveRename = (credentialId: string): void => {
@@ -371,8 +372,10 @@ function PasskeysSection({
 								{renaming?.id === passkey.credential_id ? (
 									<div className="flex flex-col gap-2 sm:flex-row sm:items-center">
 										<input
+											ref={(node) => {
+												renameInputs.current[passkey.credential_id] = node;
+											}}
 											aria-label={`New name for ${passkey.name}`}
-											autoFocus
 											className="input input-sm w-full"
 											onChange={(event) =>
 												setRenaming({ id: passkey.credential_id, value: event.target.value })
@@ -427,7 +430,12 @@ function PasskeysSection({
 										className="btn btn-sm btn-outline"
 										disabled={busy !== null}
 										aria-label={`Rename ${passkey.name}`}
-										onClick={() => setRenaming({ id: passkey.credential_id, value: passkey.name })}
+										onClick={() => {
+											setRenaming({ id: passkey.credential_id, value: passkey.name });
+											requestAnimationFrame(() => {
+												renameInputs.current[passkey.credential_id]?.focus();
+											});
+										}}
 										ref={(node) => {
 											renameButtons.current[passkey.credential_id] = node;
 										}}
