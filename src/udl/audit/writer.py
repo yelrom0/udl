@@ -12,6 +12,8 @@ from uuid import UUID
 # Package Imports
 from pydantic import BaseModel, JsonValue, ValidationError
 
+from udl.audit.contents import content_digest, store_content
+
 # Local Imports
 from udl.audit.context import current_correlation, current_origin
 from udl.audit.log import AuditLog
@@ -49,6 +51,9 @@ class AuditState:
 
     blocked: str | None = None
     pending: list[AuditEntry] = field(default_factory=list[AuditEntry])
+    pending_contents: list[tuple[str, JsonValue]] = field(
+        default_factory=list[tuple[str, JsonValue]]
+    )
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     switch_db: DBManager | None = field(default=None, repr=False, compare=False)
     last_enabled: bool | None = field(default=None, repr=False, compare=False)
@@ -574,6 +579,10 @@ async def check_audit(
             state.blocked = None
             return
         try:
+            while state.pending_contents:
+                content_log, content = state.pending_contents[0]
+                await store_content(db, content_log, content)
+                state.pending_contents.pop(0)
             while state.pending:
                 await _append_shielded(db, log_name, state.pending[0])
                 state.pending.pop(0)
@@ -638,7 +647,9 @@ async def audit_call(
             name = clean_text(str(key))
             if isinstance(value, str):
                 recorded[name] = clean_text(value)
-            elif isinstance(value, (int, float, bool)) or value is None:
+            elif isinstance(value, float):
+                recorded[name] = str(value)
+            elif isinstance(value, (int, bool)) or value is None:
                 recorded[name] = value
     else:
         recorded = {}
@@ -673,10 +684,11 @@ async def audit_call(
         code = ErrorCode.UDL_ERROR
     asked_digest = ""
     answered_digest = ""
+    asked_raw: JsonValue | None = None
+    answered_raw: JsonValue | None = None
     if by is DecidedBy.AI:
-        from udl.audit.contents import store_content
-
-        asked_digest = (await store_content(db, log_name, recorded)).digest
+        asked_raw = recorded
+        asked_digest = content_digest(asked_raw)
         answered_value: JsonValue
         if error is None and result is not None:
             answered_value = redact(result, max_field=audit.max_field)
@@ -688,7 +700,8 @@ async def audit_call(
             answered_value = error.to_info().model_dump(mode="json")
         else:
             answered_value = {"error": type(error).__name__}
-        answered_digest = (await store_content(db, log_name, answered_value)).digest
+        answered_raw = answered_value
+        answered_digest = content_digest(answered_raw)
     entry = AuditEntry(
         log=log_name,
         at=at,
@@ -710,6 +723,10 @@ async def audit_call(
     )
     for attempt in range(2):
         try:
+            if asked_raw is not None:
+                await store_content(db, log_name, asked_raw)
+            if answered_raw is not None:
+                await store_content(db, log_name, answered_raw)
             await _append_shielded(db, log_name, entry)
             if key_store is not None and await _checkpoint_due(db, log_name, clock):
                 await _checkpoint(db, log_name, key_store, clock)
@@ -742,4 +759,8 @@ async def audit_call(
                     f"The audit log cannot be written, so the answer is withheld: {audit_error}",
                     hint="Fix the audit log's database and try again.",
                 ) from audit_error
+            if asked_raw is not None:
+                state.pending_contents.append((log_name, asked_raw))
+            if answered_raw is not None:
+                state.pending_contents.append((log_name, answered_raw))
             state.pending.append(entry)

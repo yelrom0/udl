@@ -395,6 +395,7 @@ async def test_contents_and_entry_go_through_the_same_attempts_and_pending(
         return await real_store(db, log, content)
 
     monkeypatch.setattr(audit_contents, "store_content", store)
+    monkeypatch.setattr("udl.audit.writer.store_content", store)
     try:
         op = service.operations.get("connect_account")
         who = Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
