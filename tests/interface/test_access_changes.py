@@ -10,6 +10,7 @@ only grows.
 
 # System Imports
 import asyncio
+import secrets
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -41,6 +42,19 @@ from udl.people.access_changes import notify_access_changed
 from udl.people.operations import DisableUserRequest, RemoveMemberRequest, SetMembershipRequest
 from udl.people.records import AccessToken, Membership, Role, User, UserStatus
 from udl.people.tokens import AccessTokens, hash_token
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.agents import AgentRole
+from udl.plugins.apps.orch.records import (
+    Agent as AgentRecord,
+)
+from udl.plugins.apps.orch.records import (
+    AgentRecords,
+    AgentTokenRecords,
+    Chat,
+    ChatRecords,
+    ChatTokenRecords,
+)
+from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
 
@@ -525,12 +539,55 @@ async def _mcp_headers_for(
     return headers
 
 
+async def _agent_token(hub: DBManager, app: FastAPI, user: User) -> tuple[str, str]:
+    ROLE_OPERATIONS[AgentRole.IMPLEMENTER] = frozenset({"get_status"})
+    ws = await app.state.workspace_services.get("default")
+    records = AppRecords(ws.db)
+    await AgentRecords(records).save_agent(
+        AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
+    )
+    token = await issue_token(ws, "fake-a")
+    return "bearer", token
+
+
+async def _end_agent_token(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    ws = await app.state.workspace_services.get("default")
+    assert await AgentTokenRecords(AppRecords(ws.db)).delete_for("fake-a")
+
+
+async def _chat_token(hub: DBManager, app: FastAPI, user: User) -> tuple[str, str]:
+    ws = await app.state.workspace_services.get("default")
+    records = AppRecords(ws.db)
+    chat = await records.save(
+        Chat.model_validate({"owner": f"user:{user.handle}", "runner": "fake", "title": "A chat"})
+    )
+    token = f"udl_chat_{secrets.token_urlsafe(24)}"
+    await ChatTokenRecords(records).issue(chat, token)
+    return "bearer", token
+
+
+async def _end_chat_token(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    ws = await app.state.workspace_services.get("default")
+    records = AppRecords(ws.db)
+    for chat in await ChatRecords(records).of(f"user:{user.handle}"):
+        assert await ChatTokenRecords(records).delete_for(chat.id)
+
+
+MCP_ONLY_WAYS: Final[list[tuple[str, Opener, Ender]]] = [
+    ("agent token", _agent_token, _end_agent_token),
+    ("chat token", _chat_token, _end_chat_token),
+]
+
+
 MCP_GET_WAYS: Final[list[tuple[str, Opener, Ender]]] = [
-    way
-    for way in WAYS
-    if way[0] != "browser session"
-    and way[0] != "sign out everywhere"
-    and way[0] != "owner's browser"
+    *MCP_ONLY_WAYS,
+    *[
+        way
+        for way in WAYS
+        if way[0] != "browser session"
+        and way[0] != "sign out everywhere"
+        and way[0] != "owner's browser"
+    ],
 ]
 
 
@@ -544,7 +601,8 @@ async def test_every_way_of_ending_access_ends_an_mcp_get_stream_at_once(
     ender: Ender,
 ) -> None:
     async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
-        user = await add_user(hub, "alice", role=Role.MEMBER)
+        await add_user(hub, "bob", role=Role.OWNER)
+        user = await add_user(hub, "alice", role=Role.ADMIN)
         mode, credential = await opener(hub, app, user)
         if mode == "cookie":
             headers = await _mcp_headers_for(client, cookie=credential)
