@@ -75,9 +75,11 @@ describe("TestsHere", () => {
 		await waitFor(() =>
 			expect(fake.calls.some((call) => call.name === "orch_run_checks")).toBe(true),
 		);
-		expect(
-			fake.calls.find((call) => call.name === "orch_run_checks")?.request,
-		).toMatchObject({ key: "1", project: "udl", check: "gate" });
+		expect(fake.calls.find((call) => call.name === "orch_run_checks")?.request).toMatchObject({
+			key: "1",
+			project: "udl",
+			check: "gate",
+		});
 	});
 
 	it("offers only the task's own repo checks", async () => {
