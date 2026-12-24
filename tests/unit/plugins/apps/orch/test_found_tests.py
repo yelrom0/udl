@@ -129,3 +129,29 @@ async def test_end_found_kills_descendants_that_ignore_sigterm(
         if process.returncode is None:
             process.kill()
             await process.wait()
+
+
+def test_found_unit_is_never_empty_and_left_counts_from_first_seen_gone(tmp_path: Path) -> None:
+    assert not reaper.segment_in_unit("0::/user.slice/udl-session-a-1.service\n", "")
+    now = datetime.now(UTC)
+    old = _record(1, 1, tmp_path).model_copy(
+        update={"first_seen": now - timedelta(minutes=30), "minutes": 60}
+    )
+    job = reaper.FoundJob(old, waited=True, waited_at=now - timedelta(seconds=30))
+    assert reaper.due(job, reaper.Measures(cpu_ns=None, quiet_minutes=10), now) is None
+    job_late = reaper.FoundJob(old, waited=True, waited_at=now - timedelta(minutes=2))
+    assert reaper.due(job_late, reaper.Measures(cpu_ns=None, quiet_minutes=10), now) == "left"
+
+
+def test_cpu_ns_counts_ended_children(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    pid = proc / "42"
+    pid.mkdir(parents=True)
+    fields = ["0"] * 20
+    fields[11] = "2"
+    fields[12] = "3"
+    fields[13] = "5"
+    fields[14] = "7"
+    (pid / "stat").write_text("42 (sh) S " + " ".join(fields) + "\n")
+    expected = int(17 * 1_000_000_000 / os.sysconf("SC_CLK_TCK"))
+    assert reaper.cpu_ns(42, proc) == expected

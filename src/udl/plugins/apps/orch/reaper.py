@@ -404,9 +404,9 @@ class Reaper:
                 waited_at = self._left_seen.setdefault(one.id, now) if waited else None
                 if not waited:
                     self._left_seen.pop(one.id, None)
-                cpu_ns = sum(cpu_ns(pid) for pid in one.pids)
+                used = sum(cpu_ns(pid) for pid in one.pids)
                 samples = self._samples.setdefault(one.id, [])
-                samples.append((now, cpu_ns))
+                samples.append((now, used))
                 keep_after = now - timedelta(minutes=quiet + 1)
                 samples[:] = [(at, value) for at, value in samples if at >= keep_after]
                 old = next(
@@ -416,7 +416,7 @@ class Reaper:
                 window_seconds: float | None = None
                 measured: int | None = None
                 if old is not None:
-                    difference = cpu_ns - old[1]
+                    difference = used - old[1]
                     measured = difference if difference >= 0 else None
                     window_seconds = (now - old[0]).total_seconds()
                 job = FoundJob(one, waited=waited, waited_at=waited_at)
