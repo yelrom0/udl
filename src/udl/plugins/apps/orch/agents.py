@@ -461,8 +461,8 @@ class SetAgentRequest(_Model):
     """What it is told of itself, as markdown."""
     max_nudges: PositiveInt | None = None
     """How many times it may be nudged before a person is asked."""
-    max_open_tasks: PositiveInt | None = None
-    """How many tasks it may have in progress at once (63.3)."""
+    max_open_tasks: Annotated[PositiveInt, Field(le=10)] | None = None
+    """How many tasks it may have in progress at once (63.3), 1 to 10."""
     enabled: bool | None = None
     """Whether udl starts sessions for it at all."""
     paused: bool | None = None

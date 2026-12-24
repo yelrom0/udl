@@ -1271,13 +1271,13 @@ async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
 
         async def _what_changed(
             self, task: Task, session: AgentSession, telling: Telling
-        ) -> tuple[str | None, AgentSession, Any]:
+        ) -> tuple[str | None, AgentSession, Any, bool]:
             return await Dispatcher._what_changed(self, task, session, telling)
 
     fake: Any = FakeDispatcher()
     active = _job(service, state=GateState.RUNNING, started_at=datetime.now(UTC))
     active = await GateJobRecords(records).save(active)
-    said, _session, waiting = await Dispatcher._what_changed(fake, task, session, Telling())  # pyright: ignore[reportPrivateUsage]
+    said, _session, waiting, _new = await Dispatcher._what_changed(fake, task, session, Telling())  # pyright: ignore[reportPrivateUsage]
     assert said is None
     assert waiting == "tests"
     prompt, _session, kind, waiting = await Dispatcher._next_prompt(fake, task, session, Telling())  # pyright: ignore[reportPrivateUsage]
@@ -1307,7 +1307,7 @@ async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
         ),
     )
     telling = Telling()
-    said, _session, waiting = await Dispatcher._what_changed(fake, task, session, telling)  # pyright: ignore[reportPrivateUsage]
+    said, _session, waiting, _new = await Dispatcher._what_changed(fake, task, session, telling)  # pyright: ignore[reportPrivateUsage]
     assert said is not None
     assert "its gate job" in said
     assert "failed" in said

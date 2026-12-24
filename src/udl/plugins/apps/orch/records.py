@@ -2128,7 +2128,7 @@ class WaitRecords:
         closed = [one.model_copy(update={"end": at}) for one in open_ones]
         opened = Wait(task=task, wait_kind=kind, start=at)
         saved = await self._records.save_all([*closed, opened])
-        return next(one for one in saved if isinstance(one, Wait))
+        return next(one for one in saved)
 
     async def closing(self, task: UUID, *, at: datetime) -> list[Wait]:
         """Every wait of `task` that is still open, closed at `at`: what the dispatcher calls
@@ -2523,16 +2523,10 @@ class SessionRecords:
         waiting = await self.waiting(agent)
         return waiting[0] if waiting else None
 
-    async def of_task(
-        self, agent: str, task: str, project: str | None = None
-    ) -> AgentSession | None:
+    async def of_task(self, agent: str, task: str, project: str) -> AgentSession | None:
         """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3)."""
         for one in await self.sessions(agent):
-            if (
-                one.task == task
-                and (project is None or one.project == project)
-                and one.state is not SessionState.ENDED
-            ):
+            if one.task == task and one.project == project and one.state is not SessionState.ENDED:
                 return one
         return None
 

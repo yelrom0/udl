@@ -1122,15 +1122,9 @@ class Dispatcher:
 
     async def _session_on(self, agent_name: str, task: stored.Task) -> stored.AgentSession | None:
         """The agent's newest session on `task` that has not ended."""
-        sessions = stored.SessionRecords(self._records)
-        for one in await sessions.sessions(agent_name):
-            if (
-                one.project == task.project
-                and one.task == task.key
-                and one.state is not SessionState.ENDED
-            ):
-                return one
-        return None
+        return await stored.SessionRecords(self._records).of_task(
+            agent_name, task.key, task.project
+        )
 
     async def _waiting_of(
         self, task: stored.Task, session: stored.AgentSession | None
@@ -1896,7 +1890,7 @@ class Dispatcher:
                 if latest.why:
                     said += f" ({latest.why})"
                 if latest.output:
-                    said += f"\n\n{fenced('gate', latest.output)}"
+                    said += f"\n\n{fenced('gate-output', latest.output)}"
             return said, session, None, True
         links = await stored.LinkRecords(self._records).for_owner(
             task.project, OwnerKind.TASK, task.key
