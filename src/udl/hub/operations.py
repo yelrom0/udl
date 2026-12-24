@@ -763,19 +763,20 @@ class HubOperations:
         )
 
     async def reset_sign_in_lock(self, request: ResetSignInLockRequest) -> SignInLockCleared:
-        lockout = self._sign_in_lockout()
-        who = current_principal.get() or OWNER
         if (request.user is None) == (request.address is None):
             raise ConfigError("Name an account or an address, not both")
-        if request.user is not None:
-            lockout.reset_user(request.user)
-            log.info("%s cleared the sign-in lock for account %s", who.name, request.user)
-            return SignInLockCleared(user=request.user)
-        if request.address is None:
+        lockout = self._sign_in_lockout()
+        who = current_principal.get() or OWNER
+        if request.address is not None:
+            lockout.reset_address(request.address)
+            log.info("%s cleared the sign-in lock for address %s", who.name, request.address)
+            return SignInLockCleared(address=request.address)
+        user = request.user
+        if user is None:
             raise ConfigError("Name an account or an address")
-        lockout.reset_address(request.address)
-        log.info("%s cleared the sign-in lock for address %s", who.name, request.address)
-        return SignInLockCleared(address=request.address)
+        lockout.reset_user(user)
+        log.info("%s cleared the sign-in lock for account %s", who.name, user)
+        return SignInLockCleared(user=user)
 
     async def list_invites(self, request: ListInvitesRequest) -> InviteList:
         await self._workspace(request.workspace)
@@ -1982,7 +1983,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Clear one account's or one client address's sign-in failures and lock.",
             method=HubOperations.reset_sign_in_lock,
             api=APISpec("POST", "/hub/sign-in-locks/reset", status=200),
-            hints=OperationHints(admin=True, permission="hub.admin"),
+            hints=OperationHints(admin=True, permission="hub.admin", mcp=False),
             hub_rule="hub",
             ui=UISpec(hidden=True),
         ),

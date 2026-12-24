@@ -1,7 +1,7 @@
 """Client address keys (32.21): IPv6 by /64 and mapped IPv4 as IPv4."""
 
 # Local Imports
-from udl.auth.addresses import address_key
+from udl.auth.addresses import address_key, locked_address
 
 
 def test_ipv4_and_mapped_ipv4_share_a_key() -> None:
@@ -17,3 +17,14 @@ def test_ipv6_addresses_share_a_key_within_a_64() -> None:
 
 def test_an_unparseable_address_is_its_own_key() -> None:
     assert address_key("unknown") == "unknown"
+
+
+def test_locked_address_normalizes_and_refuses_bad_text() -> None:
+    import pytest
+
+    assert locked_address(" 203.0.113.1 ") == "203.0.113.1"
+    assert locked_address("2001:db8:1:2::1") == "2001:db8:1:2::/64"
+    assert locked_address("unknown") == "unknown"
+    for bad in ("", "203.0.113", "2001:db8::/48", "example.com"):
+        with pytest.raises(ValueError, match="IP address"):
+            locked_address(bad)
