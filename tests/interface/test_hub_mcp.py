@@ -247,7 +247,7 @@ async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
             async def wait(_service: UDLService, request: object) -> object:
                 started.set()
                 await release.wait()
-                return await original_op(_service, request)  # type: ignore[arg-type]
+                return await original_op(_service, request)
 
             object.__setattr__(op, "method", wait)
         if interface == "api":
@@ -281,3 +281,54 @@ async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
         log = AuditLog(service.db, str(workspace.id))
         entries = await log.entries()
         assert [entry.action for entry in entries] == ["fake_do_thing"]
+
+
+async def test_an_api_and_an_mcp_call_carry_the_request_origin_and_id(tmp_path: Path) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        log = AuditLog(service.db, str(workspace.id))
+
+        api = await client.post(
+            "/integrations/fake/do_thing",
+            json={"account": "work", "text": "from api"},
+            headers={
+                "X-API-Key": KEY,
+                "X-UDL-Workspace": "alpha",
+                "X-Request-ID": "req-api-1",
+                "User-Agent": "audit-api",
+            },
+        )
+        assert api.status_code == 200, api.text
+        assert api.headers.get("x-request-id") == "req-api-1"
+        api_entry = (await log.entries())[-1]
+        assert api_entry.origin.request_id == "req-api-1"
+        assert api_entry.origin.user_agent == "audit-api"
+        assert api_entry.origin.address is not None
+        assert api_entry.origin.interface is AuditVia.API
+
+        path = "/w/alpha/mcp"
+        session = await mcp_session(
+            client,
+            path,
+            {
+                "X-API-Key": KEY,
+                "X-Request-ID": "req-mcp-1",
+                "User-Agent": "audit-mcp",
+            },
+        )
+        changed = await call_tool(
+            client, path, session, "fake_do_thing", {"account": "work", "text": "from mcp"}
+        )
+        assert changed.status_code == 200, changed.text
+        assert changed.headers.get("x-request-id") == "req-mcp-1"
+        mcp_entry = (await log.entries())[-1]
+        assert mcp_entry.origin.request_id == "req-mcp-1"
+        assert mcp_entry.origin.user_agent == "audit-mcp"
+        assert mcp_entry.origin.address is not None
+        assert mcp_entry.origin.interface is AuditVia.MCP

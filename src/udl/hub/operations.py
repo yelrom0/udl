@@ -384,6 +384,7 @@ class HubOperations:
                 request=request,
                 result=result,
                 error=outcome_error,
+                workspace=None,
             )
 
     async def _require_hub(self, who: Principal, name: str) -> None:

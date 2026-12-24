@@ -5,7 +5,9 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import anyio
 
@@ -13,14 +15,16 @@ import anyio
 from pydantic import BaseModel, ValidationError
 
 # Local Imports
+from udl.audit.context import current_correlation, current_origin
 from udl.audit.log import AuditLog
 from udl.audit.models import AuditEntry, AuditOrigin, AuditOutcome, AuditTarget, AuditVia
 from udl.audit.who import decided_by
 from udl.clock import Clock
 from udl.config import AuditSettings
+from udl.core.contracts import PermissionService
 from udl.core.operations import Caller, Operation, current_caller
 from udl.errors import DatabaseError, ErrorCode, UDLError
-from udl.people.principals import Principal
+from udl.people.principals import Principal, PrincipalKind
 
 if TYPE_CHECKING:
     from udl.db.manager import DBManager
@@ -73,6 +77,276 @@ async def _append_shielded(db: DBManager, log_name: str, entry: AuditEntry) -> N
             raise TimeoutError("the audit log write took too long")
 
 
+_KIND_BY_OP: dict[str, str] = {
+    "create_workspace": "workspace",
+    "suspend_workspace": "workspace",
+    "resume_workspace": "workspace",
+    "delete_workspace": "workspace",
+    "export_workspace": "workspace",
+    "import_workspace": "workspace",
+    "set_project": "project",
+    "get_project": "project",
+    "delete_project": "project",
+    "set_agent": "agent",
+    "delete_agent": "agent",
+    "pause_agent": "agent",
+    "resume_agent": "agent",
+    "clear_outage": "agent",
+    "set_repo": "repo",
+    "delete_repo": "repo",
+    "set_subscription": "subscription",
+    "delete_subscription": "subscription",
+    "set_action": "action",
+    "delete_action": "action",
+    "run_action": "action",
+    "set_schedule": "schedule",
+    "run_schedule": "schedule",
+    "delete_schedule": "schedule",
+    "set_host": "host",
+    "delete_host": "host",
+    "set_plugin_settings": "plugin",
+    "set_ai_provider": "provider",
+    "delete_ai_provider": "provider",
+    "connect_account": "account",
+    "set_account": "account",
+    "disconnect_account": "account",
+    "set_site_chain": "site",
+    "set_site_strategy": "site",
+    "delete_site": "site",
+    "set_feature": "feature",
+    "get_feature": "feature",
+    "set_task": "task",
+    "import_chains": "chain",
+    "revoke_session": "session",
+    "create_token": "token",
+    "revoke_token": "token",
+    "revoke_oauth_grant": "grant",
+    "delete_oauth_client": "client",
+    "set_oauth_client": "client",
+    "cancel_run": "run",
+    "replay_event": "event",
+}
+
+_ID_KIND_BY_OP: dict[str, str] = {
+    "cancel_download": "download",
+    "cancel_run": "run",
+    "cancel_fetch": "fetch",
+    "retry_fetch": "fetch",
+    "forget_browser": "browser",
+    "replay_event": "event",
+}
+
+_FIELD_KINDS: tuple[tuple[str, str], ...] = (
+    ("host", "host"),
+    ("site", "site"),
+    ("account", "account"),
+    ("provider", "provider"),
+    ("agent", "agent"),
+    ("chat", "chat"),
+    ("session", "session"),
+    ("file", "file"),
+    ("runner", "runner"),
+)
+
+
+def _short_name(name: str) -> str:
+    for prefix in ("orch_", "plugin_", "integrations_"):
+        if name.startswith(prefix):
+            return name.removeprefix(prefix)
+    return name
+
+
+def _text(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, (UUID, int, float)):
+        return str(value)
+    if isinstance(value, Enum):
+        return str(value.value)
+    return None
+
+
+def _field(request: BaseModel | Mapping[str, object] | None, name: str) -> object:
+    if isinstance(request, Mapping):
+        return request.get(name)
+    if isinstance(request, BaseModel):
+        return getattr(request, name, None)
+    return None
+
+
+async def _resource_for(
+    op: Operation,
+    request: BaseModel | Mapping[str, object] | None,
+    service: PermissionService | None,
+) -> str:
+    if isinstance(request, BaseModel):
+        if service is not None and op.hints.resource_async is not None:
+            try:
+                return await op.hints.resource_async(service, request)
+            except Exception:  # noqa: BLE001 - (a failed resource check is recorded as a refusal)
+                return "workspace"
+        if op.hints.resource is not None:
+            try:
+                return op.hints.resource(request)
+            except Exception:  # noqa: BLE001 - (a failed resource check is recorded as a refusal)
+                return "workspace"
+    if op.hub_rule == "hub":
+        return "hub"
+    return "workspace"
+
+
+def _project_of(
+    request: BaseModel | Mapping[str, object] | None, resource: str, workspace: str | None
+) -> str | None:
+    if resource.startswith("project:"):
+        named = resource.partition(":")[2].strip()
+        if named and named not in ("workspace", "*"):
+            return named
+    named = _text(_field(request, "project"))
+    if named is not None:
+        return named
+    if resource == "workspace" and workspace is not None:
+        return workspace
+    return None
+
+
+async def audit_target(
+    op: Operation,
+    request: BaseModel | Mapping[str, object] | None,
+    *,
+    service: PermissionService | None = None,
+    workspace: str | None = None,
+) -> AuditTarget:
+    """What the operation acted on, from its resource and the request's own key."""
+    short = _short_name(op.name)
+    resource = await _resource_for(op, request, service)
+    project = _project_of(request, resource, workspace)
+
+    key = _text(_field(request, "key"))
+    if key is not None:
+        if "feature" in short:
+            kind = "feature"
+        elif short in ("finish_action", "drop_action"):
+            kind = "action"
+        elif short in ("answer", "reply", "escalate", "close_question", "get_question"):
+            kind = "question"
+        else:
+            kind = "task"
+        full = key if "/" in key else (f"{project}/{key}" if project else key)
+        url = f"udl:task/{full}" if kind == "task" else None
+        return AuditTarget(kind=kind, key=full, url=url)
+
+    task = _text(_field(request, "task"))
+    if task is not None:
+        full = task if "/" in task else (f"{project}/{task}" if project else task)
+        return AuditTarget(kind="task", key=full, url=f"udl:task/{full}")
+
+    for field_name, kind in (
+        ("user", "user"),
+        ("workspace", "workspace"),
+        ("username", "user"),
+    ):
+        value = _text(_field(request, field_name))
+        if value is not None:
+            return AuditTarget(kind=kind, key=value)
+
+    for field_name, kind in (
+        ("session_id", "session"),
+        ("token_id", "token"),
+        ("grant_id", "grant"),
+        ("client_id", "client"),
+        ("invite_id", "invite"),
+        ("reset_id", "reset"),
+    ):
+        value = _text(_field(request, field_name))
+        if value is not None:
+            return AuditTarget(kind=kind, key=value)
+
+    name = _text(_field(request, "name"))
+    if name is not None:
+        kind = _KIND_BY_OP.get(short)
+        if kind is None:
+            if resource.startswith("project:"):
+                kind = "project"
+            elif resource == "workspace":
+                kind = "workspace"
+            elif resource == "hub":
+                kind = "hub"
+            else:
+                kind = "operation"
+        return AuditTarget(kind=kind, key=name)
+
+    for field_name, kind in _FIELD_KINDS:
+        value = _text(_field(request, field_name))
+        if value is not None:
+            return AuditTarget(kind=kind, key=value)
+
+    request_id = _text(_field(request, "id"))
+    if request_id is not None:
+        return AuditTarget(kind=_ID_KIND_BY_OP.get(short, "id"), key=request_id)
+
+    if resource.startswith("project:"):
+        named = resource.partition(":")[2]
+        return AuditTarget(kind="project", key=named)
+    if resource == "workspace":
+        return AuditTarget(kind="workspace", key=workspace or "default")
+    if resource == "hub":
+        return AuditTarget(kind="hub", key="hub")
+    return AuditTarget(kind="operation", key=op.name)
+
+
+def _origin(who: Principal | None) -> AuditOrigin:
+    data = current_origin.get()
+    interface = _audit_via(who, current_caller.get())
+    device = (
+        _text(who.credential) or _text(who.name)
+        if who is not None and who.kind is PrincipalKind.DEVICE
+        else None
+    )
+    return AuditOrigin(
+        address=data.address if data is not None else None,
+        user_agent=data.user_agent if data is not None else None,
+        request_id=data.request_id if data is not None else None,
+        interface=interface,
+        device=device,
+    )
+
+
+async def _agent_session_correlation(db: DBManager, who: Principal | None) -> str | None:
+    if who is None or who.kind is not PrincipalKind.AGENT:
+        return None
+    try:
+        from udl.db.records import RecordQuery, record_kind
+        from udl.plugins.apps.orch.records import AgentSession
+
+        kind = record_kind("orch_agent_session")
+        if kind is not AgentSession:
+            return None
+        sessions = await db.list_records(AgentSession, RecordQuery(where={"agent": who.name}))
+    except Exception:  # noqa: BLE001 - (a missing plugin or table means no session to name)
+        return None
+    for session in sorted(sessions, key=lambda one: one.created_at, reverse=True):
+        if session.state.value != "ended":
+            return f"session:{session.id}"
+    return None
+
+
+async def _correlation(db: DBManager, who: Principal | None) -> str | None:
+    chosen = current_correlation.get()
+    if chosen is not None:
+        return chosen
+    from udl.automations.events import current_run
+
+    running = current_run.get()
+    if running is not None:
+        return f"run:{running.id}"
+    if who is not None and who.kind is PrincipalKind.CHAT and who.chat is not None:
+        return f"chat:{who.chat}"
+    return await _agent_session_correlation(db, who)
+
+
 async def check_audit(
     state: AuditState,
     db: DBManager,
@@ -112,6 +386,8 @@ async def audit_call(
     request: BaseModel | Mapping[str, object] | None,
     result: BaseModel | None,
     error: BaseException | None,
+    service: PermissionService | None = None,
+    workspace: str | None = None,
 ) -> None:
     """Write one entry for a call after it happened; keep its result if the write still fails."""
     if op.hints.read_only and not audit.reads and not op.hints.sensitive:
@@ -153,12 +429,13 @@ async def audit_call(
         on_behalf_of=_on_behalf_of(who),
         via=via,
         credential=who.credential if who is not None else None,
-        origin=AuditOrigin(interface=via),
+        origin=_origin(who),
         action=op.name,
-        target=AuditTarget(kind="operation", key=op.name),
+        target=await audit_target(op, request, service=service, workspace=workspace),
         outcome=outcome,
         error=code,
         by=decided_by(who, via),
+        correlation=await _correlation(db, who),
         keep_until=None if retention is None else at + retention,
     )
     for attempt in range(2):

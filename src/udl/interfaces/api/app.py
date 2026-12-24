@@ -25,6 +25,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
 from urllib.parse import quote, urlsplit
+from uuid import uuid4
 
 # Package Imports
 from fastapi import FastAPI, Request, Response, Security
@@ -32,11 +33,12 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.routing import Route
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Local Imports
+from udl.audit.context import RequestOrigin, current_origin
 from udl.automations.runtime import AutomationRuntime
 from udl.config import Settings
 from udl.core.operations import Caller, current_caller, current_workspace
@@ -524,12 +526,30 @@ class CalledThroughTheAPI:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        headers = Headers(scope=scope)
+        request_id = headers.get("x-request-id") or uuid4().hex
+        client = scope.get("client")
+        origin_data = RequestOrigin(
+            address=client[0] if client is not None else None,
+            user_agent=headers.get("user-agent"),
+            request_id=request_id,
+        )
         called = current_caller.set(Caller.API)
-        chosen = current_workspace.set(Headers(scope=scope).get(WORKSPACE_HEADER) or "default")
+        chosen = current_workspace.set(headers.get(WORKSPACE_HEADER) or "default")
         principal = current_principal.set(None)
+        origin = current_origin.set(origin_data)
+
+        async def send_with_request_id(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                outgoing = MutableHeaders(scope=message)
+                if "x-request-id" not in outgoing:
+                    outgoing["X-Request-ID"] = request_id
+            await send(message)
+
         try:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, send_with_request_id)
         finally:
+            current_origin.reset(origin)
             current_principal.reset(principal)
             current_workspace.reset(chosen)
             current_caller.reset(called)

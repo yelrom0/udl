@@ -558,6 +558,8 @@ class UDLService:
                 request=request,
                 result=result,
                 error=outcome_error,
+                service=self,
+                workspace=self.workspace or "default",
             )
 
     async def _download_ended(self, job: JobInfo) -> None:

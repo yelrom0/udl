@@ -163,3 +163,135 @@ async def test_every_hub_operation_that_changes_something_writes_one_audit_entry
                 assert after[-1].outcome is AuditOutcome.REFUSED
             finally:
                 object.__setattr__(op, "method", original)
+
+
+async def test_audit_target_is_the_operations_own_key(tmp_path: Path) -> None:
+    from udl.audit.writer import audit_target
+
+    harness = Harness(tmp_path)
+    service = harness.service()
+    await service.start()
+    try:
+        from udl.plugins.apps.orch.plugin import Orch
+
+        op = next(one for one in Orch.operations() if one.name.endswith("set_task"))
+        task = await audit_target(
+            op,
+            op.request.model_construct(project="udl", key="22.4"),
+            service=service,
+            workspace="default",
+        )
+        assert (task.kind, task.key) == ("task", "udl/22.4")
+        assert task.url == "udl:task/udl/22.4"
+    finally:
+        await service.close()
+
+    hub = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+    harness = Harness(tmp_path, hub=hub)
+    services = WorkspaceServices(
+        harness.settings,
+        registry=harness.registry,
+        clock=harness.clock,
+        make_service=harness.service,
+    )
+    async with services:
+        ops = hub_operations()
+        reset = await audit_target(
+            ops["reset_sign_in"],
+            ops["reset_sign_in"].request.model_construct(user="alice"),
+            workspace=None,
+        )
+        assert (reset.kind, reset.key) == ("user", "alice")
+        invited = await audit_target(
+            ops["invite_user"],
+            ops["invite_user"].request.model_construct(workspace="beta"),
+            workspace=None,
+        )
+        assert (invited.kind, invited.key) == ("workspace", "beta")
+
+
+_KEY_FIELDS: tuple[str, ...] = (
+    "key",
+    "task",
+    "user",
+    "workspace",
+    "name",
+    "host",
+    "site",
+    "account",
+    "provider",
+    "agent",
+    "chat",
+    "session_id",
+    "token_id",
+    "grant_id",
+    "client_id",
+    "invite_id",
+    "id",
+)
+
+
+@pytest.mark.parametrize("where", ["service", "hub"])
+async def test_every_changing_operation_that_takes_a_key_names_it(
+    tmp_path: Path, where: str
+) -> None:
+    from udl.audit.writer import audit_target
+
+    harness = Harness(tmp_path)
+    service = harness.service()
+    await service.start()
+    try:
+        if where == "service":
+            ops = [op for op in service.operations if not op.hints.read_only or op.hints.sensitive]
+            for op in ops:
+                fields = set(op.request.model_fields)
+                field_name = next((one for one in _KEY_FIELDS if one in fields), None)
+                if field_name is None:
+                    continue
+                kwargs: dict[str, object] = {field_name: "MARKER"}
+                if "project" in fields:
+                    kwargs["project"] = "udl"
+                request = op.request.model_construct(None, **kwargs)
+                target = await audit_target(op, request, service=service, workspace="default")
+                assert target.kind != "operation", (op.name, target)
+                assert "MARKER" in target.key, (op.name, target)
+        else:
+            hub = HubSettings.model_validate(
+                {
+                    "enabled": True,
+                    "db": [
+                        {"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}
+                    ],
+                    "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+                }
+            )
+            hub_harness = Harness(tmp_path, hub=hub)
+            services = WorkspaceServices(
+                hub_harness.settings,
+                registry=hub_harness.registry,
+                clock=hub_harness.clock,
+                make_service=hub_harness.service,
+            )
+            async with services:
+                for op in hub_operations().values():
+                    if op.hints.read_only and not op.hints.sensitive:
+                        continue
+                    fields = set(op.request.model_fields)
+                    field_name = next((one for one in _KEY_FIELDS if one in fields), None)
+                    if field_name is None:
+                        continue
+                    kwargs = {field_name: "MARKER"}
+                    if "project" in fields:
+                        kwargs["project"] = "udl"
+                    request = op.request.model_construct(None, **kwargs)
+                    target = await audit_target(op, request, workspace=None)
+                    assert target.kind != "operation", (op.name, target)
+                    assert "MARKER" in target.key, (op.name, target)
+    finally:
+        await service.close()
