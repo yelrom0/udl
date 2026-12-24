@@ -439,3 +439,85 @@ async def test_an_open_mcp_get_stream_ends_when_the_app_swallows_the_send_error(
     trigger.set()
     await asyncio.wait_for(serving, 2)
     assert finished.is_set()
+
+
+@pytest.mark.parametrize("where", ["before", "after", "nested", "swallowed"])
+async def test_an_mcp_get_stream_ends_once_when_the_app_lets_the_end_through(
+    where: str,
+) -> None:
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.errors import NotAllowed
+    from udl.interfaces.streams import McpAccessStream
+
+    user_id = uuid4()
+    who = Principal(kind=PrincipalKind.USER, name="alice", user_id=user_id)
+    sent: list[str] = []
+    refused: list[str] = []
+    calls = 0
+
+    async def send(message: Message) -> None:
+        sent.append(message["type"])
+
+    async def recheck(_watcher: Any) -> Principal | NotAllowed:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return who
+        return NotAllowed("ended")
+
+    async def refuse(error: Any) -> None:
+        refused.append(str(error))
+
+    async def receive() -> Message:
+        await asyncio.sleep(3600)
+        return {"type": "http.disconnect"}
+
+    start: Message = {"type": "http.response.start", "status": 200, "headers": []}
+    body: Message = {"type": "http.response.body", "body": b"x", "more_body": True}
+
+    async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+        notify_access_changed(user_id=user_id)
+        await send(start)
+        await send(body)
+
+    async def nested(_scope: Scope, _receive: Receive, send: Send) -> None:
+        async def send_start() -> None:
+            await send(start)
+
+        async def first() -> None:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(send_start())
+
+        notify_access_changed(user_id=user_id)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(first())
+
+    async def after_start(_scope: Scope, _receive: Receive, send: Send) -> None:
+        await send(start)
+        notify_access_changed(user_id=user_id)
+        await send(body)
+
+    async def swallowed(_scope: Scope, _receive: Receive, send: Send) -> None:
+        notify_access_changed(user_id=user_id)
+        with contextlib.suppress(Exception):
+            await send(start)
+
+    apps = {"before": inner, "after": after_start, "nested": nested, "swallowed": swallowed}
+    token = current_principal.set(who)
+    try:
+        stream = McpAccessStream(
+            apps[where],
+            {"type": "http", "method": "GET"},
+            receive,
+            "GET",
+            send,
+            recheck,
+            refuse,
+            lambda: None,
+        )
+        await asyncio.wait_for(stream.run(), 2)
+    finally:
+        current_principal.reset(token)
+    finishes = [one for one in sent if one == "http.response.body"]
+    assert len(refused) + len(finishes) == 1
