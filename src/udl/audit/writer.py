@@ -607,7 +607,26 @@ async def audit_call(
     if op.hints.read_only and not audit.reads and not op.hints.sensitive and by is not DecidedBy.AI:
         return
     recorded: dict[str, JsonValue]
-    if isinstance(request, BaseModel):
+    validation = error if isinstance(error, ValidationError) else None
+    error_list: list[JsonValue] = []
+    if validation is not None:
+        names: list[str] = (
+            list(request.keys())
+            if isinstance(request, Mapping)
+            else list(type(request).model_fields)
+            if isinstance(request, BaseModel)
+            else []
+        )
+        field_names: list[JsonValue] = []
+        for name in sorted(names):
+            field_names.append(str(name))
+        for one in validation.errors():
+            places: list[JsonValue] = []
+            for part in one["loc"]:
+                places.append(str(part))
+            error_list.append({"loc": places, "type": str(one["type"])})
+        recorded = {"fields": field_names, "errors": error_list}
+    elif isinstance(request, BaseModel):
         recorded = redact(request, max_field=audit.max_field)
     elif isinstance(request, Mapping):
         recorded = {
@@ -657,10 +676,12 @@ async def audit_call(
             answered_value = redact(result, max_field=audit.max_field)
         elif error is None:
             answered_value = None
+        elif validation is not None:
+            answered_value = {"validation": error_list}
         elif isinstance(error, UDLError):
             answered_value = error.to_info().model_dump(mode="json")
         else:
-            answered_value = {"error": str(error)}
+            answered_value = {"error": type(error).__name__}
         answered_digest = (await store_content(db, log_name, answered_value)).digest
     entry = AuditEntry(
         log=log_name,
