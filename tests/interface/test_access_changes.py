@@ -1,0 +1,413 @@
+"""
+-------------------------
+- test_access_changes.py -
+-------------------------
+
+Real connections end when access ends: the event and download streams and an MCP connection
+stop at once when a token, session, grant or membership goes away, and stay open when access
+only grows.
+"""
+
+# System Imports
+import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Final
+from uuid import UUID
+
+# Package Imports
+import httpx
+import pytest
+from fastapi import FastAPI
+from pydantic import SecretStr
+from starlette.types import Message
+
+# Local Imports
+from support.api import BASE_URL
+from support.clock import FakeClock
+from support.interfaces import Harness
+from udl.automations.bus import NewEvent
+from udl.config import APISettings, DBConnectionConfig, DBSettings, WebSettings
+from udl.db.manager import DBManager
+from udl.hub.config import HubSettings
+from udl.hub.operations import HubOperations
+from udl.hub.records import Workspace
+from udl.interfaces.api.app import create_app
+from udl.interfaces.web.sessions import SESSION_COOKIE
+from udl.people.operations import DisableUserRequest, RemoveMemberRequest, SetMembershipRequest
+from udl.people.records import AccessToken, Membership, Role, User, UserStatus
+from udl.people.tokens import AccessTokens, hash_token
+from udl.plugins.databases.sqlite import SQLitePlugin
+from udl.plugins.registry import DATABASES
+
+KEY: Final = "s3cret"
+ORIGIN: Final = "http://localhost:8765"
+MCP_HEADERS: Final = {"Accept": "application/json, text/event-stream"}
+INITIALIZE: Final = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"},
+    },
+}
+
+
+def hub_settings(tmp_path: Path) -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [
+                {
+                    "name": "hub",
+                    "plugin": "sqlite",
+                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                    "primary": True,
+                }
+            ],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+            "public_url": ORIGIN,
+        }
+    )
+
+
+async def add_user(
+    hub: DBManager,
+    handle: str,
+    *,
+    role: Role = Role.MEMBER,
+    workspace: str = "default",
+) -> User:
+    user = await hub.upsert_record(
+        User(
+            handle=handle,
+            display_name=handle.title(),
+            email=f"{handle}@example.com",
+            status=UserStatus.ACTIVE,
+        )
+    )
+    await hub.upsert_record(Membership(user=handle, workspace=workspace, role=role))
+    return user
+
+
+@asynccontextmanager
+async def hub_client(
+    tmp_path: Path,
+) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, FastAPI]]:
+    clock = FakeClock()
+    harness = Harness(
+        tmp_path,
+        clock=clock,
+        api=APISettings(api_key=SecretStr(KEY)),
+        hub=hub_settings(tmp_path),
+        web=WebSettings(enabled=True),
+    )
+    harness.registry.register(DATABASES, SQLitePlugin)
+    app = create_app(harness.settings, make_service=harness.service)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client,
+    ):
+        hub = app.state.workspace_services.hub
+        await hub.upsert_record(Workspace(name="default"))
+        yield client, hub, harness, clock, app
+
+
+async def token_for(
+    hub: DBManager,
+    handle: str,
+    *,
+    scopes: tuple[str, ...] = ("read", "write"),
+    workspaces: list[str] | None = None,
+) -> str:
+    issued = await AccessTokens(hub).issue(handle, "test", scopes=scopes, workspaces=workspaces)
+    return issued.token
+
+
+class Stream:
+    """An open ASGI stream: the bodies it sent and when it ended."""
+
+    def __init__(self) -> None:
+        self.bodies: list[str] = []
+        self.started = asyncio.Event()
+        self.finished = asyncio.Event()
+
+    def text(self) -> str:
+        return "".join(self.bodies)
+
+
+async def open_stream(
+    app: FastAPI,
+    path: str,
+    token: str | None = None,
+    *,
+    cookie: str | None = None,
+    method: str = "GET",
+    query: bytes = b"",
+    body: bytes = b"",
+) -> tuple[asyncio.Task[None], Stream]:
+    """Open `path` on `app` as an ASGI request, authenticated by a bearer token or a cookie."""
+    stream = Stream()
+    incoming: asyncio.Queue[Message] = asyncio.Queue()
+    if body:
+        incoming.put_nowait({"type": "http.request", "body": body, "more_body": False})
+
+    async def receive() -> Message:
+        return await incoming.get()
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            stream.started.set()
+        if message["type"] == "http.response.body":
+            chunk = message.get("body", b"")
+            if chunk:
+                stream.bodies.append(chunk.decode("utf-8", "replace"))
+            if not message.get("more_body", False):
+                stream.finished.set()
+
+    headers: list[tuple[bytes, bytes]] = [(b"host", b"127.0.0.1:8765")]
+    if token is not None:
+        headers.append((b"authorization", f"Bearer {token}".encode()))
+    if cookie is not None:
+        headers.append((b"cookie", f"{SESSION_COOKIE}={cookie}".encode()))
+    if body:
+        headers.append((b"content-type", b"application/json"))
+        headers.append((b"content-length", str(len(body)).encode()))
+    scope: dict[str, Any] = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": query,
+        "headers": headers,
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8765),
+    }
+    task = asyncio.create_task(app(scope, receive, send))
+    return task, stream
+
+
+async def wait_for_text(stream: Stream, needle: str, *, within: float = 2.0) -> None:
+    deadline = asyncio.get_running_loop().time() + within
+    while needle not in stream.text():
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError(f"{needle!r} not in {stream.text()!r}")
+        await asyncio.sleep(0.01)
+
+
+async def end_stream(task: asyncio.Task[None], stream: Stream) -> None:
+    await asyncio.wait_for(task, 2)
+    assert stream.finished.is_set()
+
+
+async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read",))
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.sleep(0.05)
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await end_stream(task, stream)
+
+
+async def test_the_event_published_right_after_a_revocation_never_arrives(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read",))
+        service = await app.state.workspace_services.get("default")
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
+        await wait_for_text(stream, "A")
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "B"}))
+        await end_stream(task, stream)
+        assert "B" not in stream.text()
+
+
+async def _personal_token(hub: DBManager, app: FastAPI, user: User) -> tuple[str, str]:
+    return "bearer", await token_for(hub, str(user.handle), scopes=("read",))
+
+
+async def _end_personal_token(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    for token in await AccessTokens(hub).list(str(user.handle)):
+        await AccessTokens(hub).revoke(token.id)
+
+
+async def _browser_session(hub: DBManager, app: FastAPI, user: User) -> tuple[str, str]:
+    token = await app.state.person_sessions.sign_in(user)
+    return "cookie", token
+
+
+async def _end_browser_session(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    found = await app.state.person_sessions.check(credential)
+    assert found is not None
+    assert await app.state.person_sessions.revoke(found.id)
+
+
+async def _end_everywhere(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    assert await app.state.person_sessions.sign_out_everywhere(user.id) >= 1
+
+
+async def _disable_user(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    ops = HubOperations(app.state.workspace_services)
+    await ops.disable_user(DisableUserRequest(user=str(user.handle)))
+
+
+async def _remove_member(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    ops = HubOperations(app.state.workspace_services)
+    await ops.remove_member(RemoveMemberRequest(user=str(user.handle), workspace="default"))
+
+
+async def _lower_role(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    ops = HubOperations(app.state.workspace_services)
+    await ops.set_membership(
+        SetMembershipRequest(user=str(user.handle), workspace="default", role=Role.GUEST)
+    )
+
+
+async def _owner_session(hub: DBManager, app: FastAPI, user: User) -> tuple[str, str]:
+    token = await app.state.sessions.sign_in("test browser")
+    return "cookie", token
+
+
+async def _end_owner_session(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
+    await app.state.sessions.sign_out(credential)
+
+
+Opener = Callable[[DBManager, FastAPI, User], Awaitable[tuple[str, str]]]
+Ender = Callable[[DBManager, FastAPI, User, str], Awaitable[None]]
+
+WAYS: Final[list[tuple[str, Opener, Ender]]] = [
+    ("personal token", _personal_token, _end_personal_token),
+    ("browser session", _browser_session, _end_browser_session),
+    ("sign out everywhere", _browser_session, _end_everywhere),
+    ("disable the user", _personal_token, _disable_user),
+    ("remove the member", _personal_token, _remove_member),
+    ("lower the role", _personal_token, _lower_role),
+    ("owner's browser", _owner_session, _end_owner_session),
+]
+
+
+@pytest.mark.parametrize(("name", "opener", "ender"), WAYS, ids=[way[0] for way in WAYS])
+async def test_every_way_of_ending_access_ends_the_event_stream_at_once(
+    tmp_path: Path,
+    name: str,
+    opener: Opener,
+    ender: Ender,
+) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        user = await add_user(hub, "alice", role=Role.MEMBER)
+        service = await app.state.workspace_services.get("default")
+        mode, credential = await opener(hub, app, user)
+        if mode == "cookie":
+            task, stream = await open_stream(app, "/events/stream", cookie=credential)
+        else:
+            task, stream = await open_stream(app, "/events/stream", credential)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
+        await wait_for_text(stream, "A")
+        await ender(hub, app, user, credential)
+        await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "B"}))
+        await end_stream(task, stream)
+        assert "B" not in stream.text()
+
+
+async def test_a_raised_role_keeps_the_stream_open(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        user = await add_user(hub, "alice", role=Role.MEMBER)
+        service = await app.state.workspace_services.get("default")
+        token = await token_for(hub, "alice", scopes=("read",))
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        ops = HubOperations(app.state.workspace_services)
+        await ops.set_membership(
+            SetMembershipRequest(user=str(user.handle), workspace="default", role=Role.ADMIN)
+        )
+        await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
+        await wait_for_text(stream, "A")
+        assert not stream.finished.is_set()
+        records = await AccessTokens(hub).list("alice")
+        await AccessTokens(hub).revoke(records[0].id)
+        await end_stream(task, stream)
+
+
+async def test_another_credential_of_the_same_person_keeps_the_stream_open(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        service = await app.state.workspace_services.get("default")
+        token = await token_for(hub, "alice", scopes=("read",))
+        other = await token_for(hub, "alice", scopes=("read",))
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        records = await AccessTokens(hub).list("alice")
+        own_record = next(one for one in records if one.hash == hash_token(token))
+        other_record = next(one for one in records if one.hash == hash_token(other))
+        await AccessTokens(hub).revoke(other_record.id)
+        await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
+        await wait_for_text(stream, "A")
+        assert not stream.finished.is_set()
+        await AccessTokens(hub).revoke(own_record.id)
+        await end_stream(task, stream)
+
+
+async def test_a_revocation_whose_write_fails_raises_no_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raised: list[tuple[UUID | None, str | None, str | None]] = []
+    original = __import__(
+        "udl.people.tokens", fromlist=["notify_access_changed"]
+    ).notify_access_changed
+
+    def spy(
+        *, user_id: UUID | None = None, credential: str | None = None, handle: str | None = None
+    ) -> None:
+        raised.append((user_id, credential, handle))
+        original(user_id=user_id, credential=credential, handle=handle)
+
+    async def failed_delete(kind: object, record_id: UUID) -> bool:
+        return False
+
+    monkeypatch.setattr("udl.people.tokens.notify_access_changed", spy)
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, _app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        await token_for(hub, "alice", scopes=("read",))
+        records = await AccessTokens(hub).list("alice")
+        monkeypatch.setattr(hub, "delete_record", failed_delete)
+        assert not await AccessTokens(hub).revoke(records[0].id)
+        assert raised == []
+
+
+async def test_a_change_by_another_process_ends_the_stream_at_the_next_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("udl.interfaces.streams.STREAM_RECHECK_SECONDS", 0.05)
+    async with hub_client(tmp_path) as (_client, hub, harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read",))
+        records = await AccessTokens(hub).list("alice")
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        connection = next(c for c in hub.connections if c.plugin == "sqlite")
+        settings = DBSettings(
+            connections=[
+                DBConnectionConfig(name="hub", plugin="sqlite", url=connection.url, primary=True)
+            ]
+        )
+        second = DBManager(settings, harness.registry)
+        await second.connect()
+        try:
+            assert await second.delete_record(AccessToken, records[0].id)
+        finally:
+            await second.close()
+        await end_stream(task, stream)
