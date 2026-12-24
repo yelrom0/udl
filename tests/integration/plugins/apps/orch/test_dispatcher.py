@@ -4683,8 +4683,14 @@ async def test_github_is_asked_once_per_waiting_task_in_one_step(service: UDLSer
     assert github.reads - before == 2
 
 
-async def test_todays_dispatcher_tests_pass_with_one_open_task(service: UDLService) -> None:
-    await one_task_at_a_time(service)
+@pytest.mark.parametrize("max_open", [1, 3])
+async def test_todays_dispatcher_tests_pass_with_one_open_task(
+    service: UDLService, max_open: int
+) -> None:
+    records = AgentRecords(AppRecords(service.db))
+    agent = await records.agent(AGENT)
+    assert agent is not None
+    await records.save_agent(agent.model_copy(update={"max_open_tasks": max_open}))
     await scripted(service, "F-1.1")
     await ran(service, clock=FakeClock())
     assert "F-1.1" in PROMPTS[0]
