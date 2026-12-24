@@ -330,6 +330,8 @@ class ResourceLimits:
 
     memory: int
     """Its cap, in bytes."""
+    runtime_max: int | None = None
+    """How long the unit may run, in seconds (None: no unit-level limit)."""
 
     def __post_init__(self) -> None:
         if self.memory <= 0:
@@ -385,13 +387,22 @@ def capped(
 ) -> tuple[str, ...]:
     """`argv` as a capped run: a transient user scope with the memory cap and no swap, named
     `unit` (or `udl-<8 hex>` when the caller has no name of its own)."""
-    return (
-        *SYSTEMD,
-        f"--unit={unit or unit_name('udl', uuid4().hex[:8])}",
+    properties = [
         "-p",
         f"MemoryMax={limits.memory}",
         "-p",
         "MemorySwapMax=0",
+        "-p",
+        "CPUAccounting=yes",
+        "-p",
+        "TimeoutStopSec=10",
+    ]
+    if limits.runtime_max is not None:
+        properties += ["-p", f"RuntimeMaxSec={limits.runtime_max}"]
+    return (
+        *SYSTEMD,
+        f"--unit={unit or unit_name('udl', uuid4().hex[:8])}",
+        *properties,
         "--",
         *argv,
     )

@@ -332,17 +332,45 @@ class GateJobs:
                 return
             repo = await self._repo_of(task)
             shell = await self._service.hosts.shell(job.host)
-            memory = self._settings.gate_memory
-            limits = ResourceLimits(memory=memory) if memory else None
             await workspace.stop_gate_unit(
                 shell,
-                unit=unit_name("udl-gate", job.project, job.task, job.id.hex[:8]),
-                limits=limits,
+                job=job,
                 cleanup=repo.gate_cleanup,
                 path=task.worktree or "",
             )
         except Exception:
             log.warning("stopping gate job %s's unit", job.id, exc_info=True)
+
+    async def _remember_invocation(self, job_id: UUID, unit: str, invocation: str) -> None:
+        """Store the unit's InvocationID on the running job (so only that run can be ended)."""
+        for _ in range(5):
+            fresh = await self._jobs.job(job_id)
+            if fresh is None or fresh.state is not GateState.RUNNING:
+                return
+            updated = fresh.model_copy(update={"unit": unit, "invocation": invocation})
+            if await self._records.swap(fresh, updated):
+                return
+
+    async def _watch_invocation(self, shell: HostShell, unit: str, job_id: UUID) -> None:
+        """Ask for a unit's InvocationID until it answers, at most five seconds."""
+        for _ in range(50):
+            shown = await shell.run(
+                [
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "--property=InvocationID",
+                    "--value",
+                    unit + ".scope",
+                ],
+                within=timedelta(seconds=10),
+                check=False,
+            )
+            invocation = (shown.stdout or "").strip()
+            if invocation:
+                await self._remember_invocation(job_id, unit, invocation)
+                return
+            await asyncio.sleep(0.1)
 
     async def run(self, stop: asyncio.Event) -> None:
         """Run queued jobs until `stop` is set (the dispatcher starts this)."""
@@ -637,6 +665,12 @@ class GateJobs:
             holder=f"gate-job:{running.id}",
             lane=lane,
             argv=argv,
+            job=running,
+            on_invocation=lambda invocation, running=running: self._remember_invocation(
+                running.id,
+                unit_name("udl-gate", running.project, running.task, running.id.hex[:8]),
+                invocation,
+            ),
         )
         problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
         if problem:
@@ -702,9 +736,12 @@ class GateJobs:
             return
         argv = [*command.argv, *running.args]
         limits = (
-            ResourceLimits(memory=self._settings.gate_memory)
+            ResourceLimits(
+                memory=self._settings.gate_memory,
+                runtime_max=running.minutes * 60,
+            )
             if self._settings.gate_memory
-            else None
+            else ResourceLimits(memory=1024**3, runtime_max=running.minutes * 60)
         )
         unit = unit_name("udl-test", running.project, running.task, running.id.hex[:8])
         run_task: asyncio.Future[ProcessResult] = asyncio.ensure_future(
@@ -718,30 +755,15 @@ class GateJobs:
                 unit=unit,
             )
         )
-        with contextlib.suppress(Exception):
-            await asyncio.sleep(0)
-            shown = await shell.run(
-                [
-                    "systemctl",
-                    "--user",
-                    "show",
-                    "--property=InvocationID",
-                    "--value",
-                    unit + ".scope",
-                ],
-                within=timedelta(seconds=10),
-                check=False,
-            )
-            invocation = (shown.stdout or "").strip()
-            if invocation:
-                fresh = await self._jobs.job(running.id)
-                if fresh is not None and fresh.state is GateState.RUNNING:
-                    await self._jobs.save(
-                        fresh.model_copy(update={"unit": unit, "invocation": invocation})
-                    )
+        watcher = asyncio.create_task(self._watch_invocation(shell, unit, running.id))
         try:
             result = await run_task
         except TimeoutError:
+            fresh = await self._jobs.job(running.id)
+            if fresh is not None:
+                from udl.plugins.apps.orch import reaper
+
+                await reaper.end_run(shell, fresh)
             await self._end(
                 running,
                 state=GateState.STOPPED,
@@ -756,6 +778,9 @@ class GateJobs:
                 why=f"{type(error).__name__}: {error}",
             )
             return
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
         current = await self._jobs.job(running.id)
         if current is not None and current.state is not GateState.RUNNING:
             return

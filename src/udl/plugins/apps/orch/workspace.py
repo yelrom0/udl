@@ -15,7 +15,7 @@ remade: an agent's uncommitted work is never thrown away by asking where it work
 # System Imports
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -44,6 +44,7 @@ from udl.plugins.apps.orch.models import (
     render_branch,
 )
 from udl.plugins.apps.orch.records import LinkRecords, Task, TaskRecords
+from udl.plugins.apps.orch.reaper import JobLike
 from udl.process import ProcessResult
 
 __all__ = [
@@ -450,13 +451,12 @@ async def worktree_problem(
 async def stop_gate_unit(
     shell: HostShell,
     *,
-    unit: str | None,
-    limits: ResourceLimits | None = None,
+    job: JobLike,
     cleanup: Sequence[str] | None = None,
     path: str = "",
 ) -> None:
-    """Stop a gate's unit (when it is one) and run the repo's clean-up (27.12, 63.1)."""
-    await _stopped_gate(shell, unit, limits=limits, cleanup=cleanup, path=path)
+    """Stop a job's own unit (when the same invocation still runs) and run the repo's clean-up."""
+    await _stopped_gate(shell, job, cleanup=cleanup, path=path)
 
 
 async def run_gate(
@@ -474,6 +474,8 @@ async def run_gate(
     holder: str | None = None,
     lane: GateLane | None = None,
     argv: Sequence[str] | None = None,
+    job: JobLike | None = None,
+    on_invocation: Callable[[str], Awaitable[None]] | None = None,
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
@@ -503,6 +505,8 @@ async def run_gate(
             limits=limits,
             unit=unit,
             cleanup=cleanup,
+            job=job,
+            on_invocation=on_invocation,
         )
 
     if lane is not None:
@@ -773,6 +777,8 @@ async def _gate(
     limits: ResourceLimits | None = None,
     unit: str | None = None,
     cleanup: Sequence[str] | None = None,
+    job: JobLike | None = None,
+    on_invocation: Callable[[str], Awaitable[None]] | None = None,
 ) -> ProcessResult:
     """Run the repo's gate in the worktree, and answer how it ended: a failing gate is an
     answer, not an error (its exit code and the end of its output are what the agent is told),
@@ -782,11 +788,22 @@ async def _gate(
     gate runs past its time (so the suite's own children go with it, rather than being left
     running on a host nobody is watching); `cleanup` runs after either kind of stop."""
     try:
-        return await shell.run(
-            gate, cwd=path, within=within, check=False, tail=True, limits=limits, unit=unit
+        running: asyncio.Future[ProcessResult] = asyncio.ensure_future(
+            shell.run(
+                gate, cwd=path, within=within, check=False, tail=True, limits=limits, unit=unit
+            )
         )
+        watcher: asyncio.Task[None] | None = None
+        if unit is not None and on_invocation is not None:
+            watcher = asyncio.create_task(_watch_invocation(shell, unit, on_invocation))
+        try:
+            return await running
+        finally:
+            if watcher is not None:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
     except TimeoutError as slow:
-        said = await _stopped_gate(shell, unit, limits=limits, cleanup=cleanup, path=path)
+        said = await _stopped_gate(shell, job, cleanup=cleanup, path=path)
         raise NotAllowed(
             f"the gate ran past the {within} it gets",
             hint=_said(
@@ -825,28 +842,48 @@ def _over_cap(gate: ProcessResult, limits: ResourceLimits | None) -> ResourceLim
     return limits
 
 
+async def _watch_invocation(
+    shell: HostShell, unit: str, on_invocation: Callable[[str], Awaitable[None]]
+) -> None:
+    """Ask for the unit's InvocationID until it answers, at most five seconds."""
+    for _ in range(50):
+        try:
+            shown = await shell.run(
+                [
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "--property=InvocationID",
+                    "--value",
+                    unit + ".scope",
+                ],
+                within=timedelta(seconds=10),
+                check=False,
+            )
+        except PluginFailed, ToolUnavailable, TimeoutError:
+            return
+        invocation = (shown.stdout or "").strip()
+        if invocation:
+            await on_invocation(invocation)
+            return
+        await asyncio.sleep(0.1)
+
+
 async def _stopped_gate(
     shell: HostShell,
-    unit: str | None,
+    job: JobLike | None,
     *,
-    limits: ResourceLimits | None,
     cleanup: Sequence[str] | None,
     path: str,
 ) -> str:
-    """Stop the gate's unit (so its children go too) and run the repo's cleanup: what a timeout
-    does before the agent is told, and what it says, when it says anything.
-
-    Only a capped run on a host that enforces its caps is a unit: anywhere else the gate was the
-    plain program, and stopping a unit that does not exist is a failure an agent would read as
-    the gate's. A stop that fails is said rather than raised, and the cleanup runs whatever the
-    stop did (it is what removes what the suite left behind)."""
+    """Stop the job's own unit (when the same invocation still runs) and run the repo's cleanup."""
     said = ""
-    if unit is not None and limits is not None and await enforces(shell):
+    if job is not None:
         try:
             from udl.plugins.apps.orch import reaper
 
-            await reaper.end_unit(shell, unit)
-        except (PluginFailed, ToolUnavailable, TimeoutError) as failed:
+            await reaper.end_run(shell, job)
+        except (PluginFailed, ToolUnavailable, TimeoutError, NotAllowed) as failed:
             said = f"stopping it: {failed}"
     if cleanup is None:
         return said

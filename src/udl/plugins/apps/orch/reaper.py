@@ -37,7 +37,7 @@ class SettingsLike(Protocol):
     test_quiet_minutes: int
 
 
-__all__ = ["JobLike", "Measures", "Reaper", "Reason", "due", "end_run", "end_unit", "unit_for"]
+__all__ = ["JobLike", "Measures", "Reaper", "Reason", "due", "end_run", "unit_for"]
 
 type Reason = Literal["time", "quiet", "left", "task", "memory"]
 
@@ -84,10 +84,12 @@ class JobLike(Protocol):
 class Measures:
     """What the reaper knows about one running job at a moment."""
 
-    cpu_ns: int = 0
-    """CPU time used by the unit, in nanoseconds."""
+    cpu_ns: int | None = None
+    """CPU time used by the unit, in nanoseconds (None: unknown, never quiet)."""
     cpu_seconds: float | None = None
     """CPU time used, when a caller has it in seconds (takes precedence over `cpu_ns`)."""
+    window_seconds: float | None = None
+    """The length of the window `cpu_ns`/`cpu_seconds` covers (None: since `started_at`)."""
     sampled_at: datetime | None = None
     """When `cpu_ns` was read (None: `now`)."""
     quiet_minutes: int = 10
@@ -131,9 +133,14 @@ def due(job: JobLike, measures: Measures, now: datetime) -> Reason | None:
         return "time"
     if elapsed >= timedelta(minutes=int(measures.quiet_minutes or 10)):
         cpu_seconds = measures.cpu_seconds
-        if cpu_seconds is None:
+        if cpu_seconds is None and measures.cpu_ns is not None:
             cpu_seconds = float(measures.cpu_ns) / 1_000_000_000
-        if cpu_seconds / max(elapsed.total_seconds(), 1e-9) < 0.01:
+        if cpu_seconds is None:
+            return None
+        window = measures.window_seconds
+        if window is None:
+            window = elapsed.total_seconds()
+        if window > 0 and cpu_seconds / max(window, 1e-9) < 0.01:
             return "quiet"
     return None
 
@@ -188,54 +195,6 @@ async def end_run(shell: HostShell, job: JobLike) -> bool:
     return True
 
 
-async def end_unit(shell: HostShell, unit: str) -> bool:
-    """End a unit udl made for a job whose record is at hand, by its unit name.
-
-    The name is checked first; the invocation is read from systemd and passed through the same
-    `end_run` check, so a unit that is not udl's or has been replaced is never stopped."""
-    suffix = unit.rsplit("-", 1)[-1]
-    if not suffix or any(char in _BAD_UNIT_CHARS for char in unit):
-        raise NotAllowed("refusing to end a run with an invalid unit name")
-    if not _UNIT_PATTERN.fullmatch(unit):
-        raise NotAllowed(f"refusing to end a run of {unit!r}: it is not a udl test or gate unit")
-    shown = await shell.run(
-        ["systemctl", "--user", "show", "--property=InvocationID", "--value", scope_of(unit)],
-        within=timedelta(seconds=30),
-        check=False,
-    )
-    invocation = (shown.stdout or "").strip()
-    if not invocation:
-        return False
-    fake_id = UUID(int=int(suffix, 16) << (128 - 4 * len(suffix)))
-    job = _UnitJob(
-        id=fake_id,
-        project="",
-        task="",
-        agent="",
-        purpose=GatePurpose.TEST if unit.startswith("udl-test-") else GatePurpose.PUSH,
-        unit=unit,
-        invocation=invocation,
-        started_at=None,
-        state=GateState.RUNNING,
-        minutes=10,
-    )
-    return await end_run(shell, job)
-
-
-@dataclass(frozen=True)
-class _UnitJob:
-    id: UUID
-    project: str
-    task: str
-    agent: str
-    purpose: GatePurpose
-    unit: str
-    invocation: str
-    started_at: datetime | None
-    state: GateState
-    minutes: int
-
-
 class Reaper:
     """Ends running gate and test jobs that are due (63.7): time, quiet, left, task or memory.
 
@@ -256,39 +215,30 @@ class Reaper:
         self._settings = settings
         self._service = service
         self._gates = gates
+        self._samples: dict[UUID, list[tuple[datetime, int]]] = {}
 
     async def recover(self) -> None:
-        """End udl units of this host whose job is no longer active after a restart."""
+        """End units from our own ended jobs of the last day, on every host, when the same
+        invocation still runs; a unit with no record of ours is left alone."""
         from udl.plugins.apps.orch import records as stored
 
-        shell = await self._service.hosts.shell("local")
-        listed = await shell.run(
-            [
-                "systemctl",
-                "--user",
-                "list-units",
-                "--type=scope",
-                "--all",
-                "--plain",
-                "--no-legend",
-                "udl-*",
-            ],
-            within=timedelta(seconds=30),
-            check=False,
-        )
-        active = {
-            (job.unit or unit_for(job))
-            for job in await stored.GateJobRecords(self._records).unfinished()
-        }
-        for line in (listed.stdout or "").splitlines():
-            name = line.strip().split(" ", 1)[0]
-            unit = name.removesuffix(".scope")
-            if not (unit.startswith("udl-test-") or unit.startswith("udl-gate-")):
-                continue
-            if unit in active:
-                continue
-            with contextlib.suppress(NotAllowed):
-                await end_unit(shell, unit)
+        now = self._clock.now()
+        cutoff = now - timedelta(days=1)
+        jobs = await stored.GateJobRecords(self._records).jobs()
+        ended = [
+            one
+            for one in jobs
+            if one.state not in (GateState.WAITING, GateState.RUNNING)
+            and one.unit
+            and one.invocation
+            and (one.ended_at or one.updated_at) >= cutoff
+        ]
+        for job in ended:
+            try:
+                shell = await self._service.hosts.shell(job.host)
+                await end_run(shell, job)
+            except Exception:
+                log.warning("ending orphaned unit of job %s", job.id, exc_info=True)
 
     async def run(self, stop: asyncio.Event) -> None:
         """Check running jobs once a minute until `stop` is set."""
@@ -309,7 +259,8 @@ class Reaper:
         job_records = stored.GateJobRecords(self._records)
         tasks = stored.TaskRecords(self._records)
         now = self._clock.now()
-        for job in await job_records.running():
+        running = await job_records.running()
+        for job in running:
             unit = unit_for(job)
             shell = await self._service.hosts.shell(job.host)
             shown = await shell.run(
@@ -324,13 +275,33 @@ class Reaper:
                 within=timedelta(seconds=30),
                 check=False,
             )
+            raw = (shown.stdout or "").strip()
+            cpu_ns: int | None
             try:
-                cpu_ns = int((shown.stdout or "0").strip() or 0)
+                cpu_ns = int(raw) if raw and raw != "[not set]" else None
             except ValueError:
-                cpu_ns = 0
+                cpu_ns = None
+            window_seconds: float | None = None
+            if cpu_ns is not None:
+                samples = self._samples.setdefault(job.id, [])
+                samples.append((now, cpu_ns))
+                keep_after = now - timedelta(minutes=self._settings.test_quiet_minutes + 1)
+                samples[:] = [(at, value) for at, value in samples if at >= keep_after]
+                old = next(
+                    (
+                        (at, value)
+                        for at, value in samples
+                        if now - at >= timedelta(minutes=self._settings.test_quiet_minutes)
+                    ),
+                    None,
+                )
+                if old is not None:
+                    cpu_ns = cpu_ns - old[1]
+                    window_seconds = (now - old[0]).total_seconds()
             task = await tasks.task(job.project, job.task)
             measures = Measures(
                 cpu_ns=cpu_ns,
+                window_seconds=window_seconds,
                 quiet_minutes=self._settings.test_quiet_minutes,
                 waited=job.waited,
                 task_state=None if task is None else str(task.state),
@@ -343,5 +314,6 @@ class Reaper:
             ended = await end_run(shell, job)
             if not ended:
                 continue
+            self._samples.pop(job.id, None)
             with contextlib.suppress(Exception):
                 await self._gates.stop(job.id, reason)
