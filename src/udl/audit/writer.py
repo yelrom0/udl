@@ -4,6 +4,7 @@
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -43,6 +44,9 @@ if TYPE_CHECKING:
     from udl.db.manager import DBManager
 
 log = logging.getLogger(__name__)
+
+SECRET_VALUES_TTL_SECONDS: float = 30.0
+"""How long the secret store's values are kept in memory for redaction."""
 
 AUDIT_WRITE_SECONDS = 30.0
 CHECKPOINT_CHECK_SECONDS = 60.0
@@ -640,6 +644,25 @@ async def check_audit(
             ) from audit_error
 
 
+async def _secret_values(secret_store: SecretStore) -> list[str]:
+    cached = secret_store.audit_secret_values
+    now = time.monotonic()
+    if cached is not None and now - cached[0] < SECRET_VALUES_TTL_SECONDS:
+        return cached[1]
+    values: list[str] = []
+    try:
+        for ref in await secret_store.list():
+            value = await secret_store.get(ref)
+            if value is not None:
+                text = value.get_secret_value()
+                if len(text) >= 4:
+                    values.append(text)
+    except Exception as store_error:  # noqa: BLE001 - redaction still applies without the store
+        log.warning("Could not read the secret store for audit redaction: %s", store_error)
+    secret_store.audit_secret_values = (now, values)
+    return values
+
+
 async def audit_call(
     *,
     state: AuditState,
@@ -669,15 +692,7 @@ async def audit_call(
         return
     secret_values: list[str] = []
     if secret_store is not None:
-        try:
-            for ref in await secret_store.list():
-                value = await secret_store.get(ref)
-                if value is not None:
-                    text = value.get_secret_value()
-                    if len(text) >= 4:
-                        secret_values.append(text)
-        except Exception as store_error:  # noqa: BLE001 - redaction still applies without the store
-            log.warning("Could not read the secret store for audit redaction: %s", store_error)
+        secret_values = await _secret_values(secret_store)
     recorded: dict[str, JsonValue]
     validation = error if isinstance(error, ValidationError) else None
     error_list: list[JsonValue] = []
@@ -704,14 +719,16 @@ async def audit_call(
         try:
             validated = op.request.model_validate(request)
         except ValidationError as invalid:
-            names = [str(name) for name in sorted(request.keys())]
+            invalid_names: list[JsonValue] = []
+            for invalid_name in sorted(request.keys()):
+                invalid_names.append(str(invalid_name))
             errors: list[JsonValue] = []
             for one in invalid.errors():
                 places: list[JsonValue] = []
                 for part in one["loc"]:
                     places.append(str(part))
                 errors.append({"loc": places, "type": str(one["type"])})
-            recorded = {"fields": names, "errors": errors}
+            recorded = {"fields": invalid_names, "errors": errors}
         else:
             recorded = redact(validated, max_field=audit.max_field, secrets=secret_values)
     else:

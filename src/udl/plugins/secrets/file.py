@@ -53,14 +53,19 @@ class FileSecretStore(SecretStore):
     async def set(self, ref: SecretRef, value: SecretStr) -> None:
         async with self._changing:
             await asyncio.to_thread(self._change, str(ref), value.get_secret_value())
+        self.forget_audit_values()
 
     async def delete(self, ref: SecretRef) -> bool:
         async with self._changing:
-            return await asyncio.to_thread(self._change, str(ref), None) > 0
+            deleted = await asyncio.to_thread(self._change, str(ref), None) > 0
+        self.forget_audit_values()
+        return deleted
 
     async def delete_prefix(self, prefix: SecretRef) -> int:
         async with self._changing:
-            return await asyncio.to_thread(self._change, str(prefix), None, under=True)
+            deleted = await asyncio.to_thread(self._change, str(prefix), None, under=True)
+        self.forget_audit_values()
+        return deleted
 
     async def list(self) -> list[SecretRef]:
         return [SecretRef(key) for key in (await asyncio.to_thread(self._read))]

@@ -66,6 +66,8 @@ class SecretStore(ABC):
     """Where secrets are kept, by reference."""
 
     name: str  # what [secrets] store names it by, e.g. "keyring"
+    audit_secret_values: tuple[float, list[str]] | None = None
+    """The values kept for audit redaction and when they were read, if any."""
     # What it needs installed (`udl plugins list` says what is missing).
     requires: ClassVar[tuple[Requirement, ...]] = ()
     ui: ClassVar[UIBundle | None] = None  # its UI plugin, if it has one (18.7)
@@ -75,6 +77,13 @@ class SecretStore(ABC):
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__}>"
+
+    def forget_audit_values(self) -> None:
+        """Forget the values the audit writer kept for redaction: called when a secret changes."""
+        self.audit_secret_values = None
+        wrapped = getattr(self, "wrapped", None)
+        if isinstance(wrapped, SecretStore):
+            wrapped.forget_audit_values()
 
     def unavailable(self) -> str | None:
         """Why the store cannot keep secrets on this machine (e.g. there is no keyring), or None

@@ -77,16 +77,19 @@ class KeyringSecretStore(SecretStore):
 
         await self._run(keyring.set_password, str(ref), value.get_secret_value())
         await self._list(add=[str(ref)])
+        self.forget_audit_values()
 
     async def delete(self, ref: SecretRef) -> bool:
         deleted = await self._delete(str(ref))
         await self._list(remove=[str(ref)])
+        self.forget_audit_values()
         return deleted
 
     async def delete_prefix(self, prefix: SecretRef) -> int:
         under = [ref for ref in await self._refs() if SecretRef(ref).within(prefix)]
         deleted = [ref for ref in under if await self._delete(ref)]
         await self._list(remove=under)
+        self.forget_audit_values()
         return len(deleted)
 
     async def list(self) -> list[SecretRef]:

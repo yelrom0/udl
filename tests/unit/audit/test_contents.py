@@ -310,7 +310,7 @@ async def test_a_lone_surrogate_is_replaced_in_the_request_and_the_origin(tmp_pa
                 clock=service.clock,
                 op=op,
                 who=who,
-                request={"note": "bad\ud800note"},
+                request={"integration": "bad\ud800note", "name": "work"},
                 result=None,
                 error=None,
             )
@@ -319,7 +319,7 @@ async def test_a_lone_surrogate_is_replaced_in_the_request_and_the_origin(tmp_pa
             current_caller.reset(token)
         entries = await AuditLog(service.db, "hub").entries()
         assert entries
-        assert entries[-1].request["note"] == "bad?note"
+        assert entries[-1].request["integration"] == "bad?note"
         assert entries[-1].origin.user_agent == "bad?agent"
     finally:
         await service.close()
@@ -466,7 +466,7 @@ async def test_an_ai_request_with_a_float_is_stored_as_a_string(tmp_path: Path) 
                 clock=service.clock,
                 op=op,
                 who=who,
-                request={"note": 1.5},
+                request={"integration": "gmail", "name": "work", "options": {"value": 1.5}},
                 result=None,
                 error=None,
             )
@@ -478,7 +478,7 @@ async def test_an_ai_request_with_a_float_is_stored_as_a_string(tmp_path: Path) 
             if entry.action == "connect_account"
         ]
         assert len(entries) == 1
-        assert entries[0].request["note"] == "1.5"
+        assert entries[0].request["options"]["value"] == "1.5"
         assert await load_content(service.db, "hub", entries[0].asked) is not None
     finally:
         await service.close()
@@ -921,4 +921,51 @@ async def test_get_audit_entry_hides_contents_the_caller_could_not_read(
         finally:
             current_principal.reset(token)
     finally:
+        await service.close()
+
+
+async def test_the_secret_store_is_read_once_for_a_short_time_and_forgotten_on_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic import SecretStr
+
+    from support.interfaces import Harness
+    from udl.core.operations import Caller
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+    from udl.plugins.secrets.base import SecretRef
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    store = harness.secrets
+    for number in range(50):
+        await store.set(SecretRef(f"test/secret-{number}"), SecretStr(f"value-{number}"))
+    calls = {"list": 0, "get": 0}
+    original_list = store.list
+    original_get = store.get
+
+    async def counting_list() -> list[SecretRef]:
+        calls["list"] += 1
+        return await original_list()
+
+    async def counting_get(ref: SecretRef) -> SecretStr | None:
+        if str(ref).startswith("test/"):
+            calls["get"] += 1
+        return await original_get(ref)
+
+    monkeypatch.setattr(store, "list", counting_list)
+    monkeypatch.setattr(store, "get", counting_get)
+    service = harness.service()
+    await service.start()
+    token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner", via=Caller.MCP))
+    try:
+        await service.call("get_config", {})
+        await service.call("get_config", {})
+        assert calls == {"list": 1, "get": 50}
+        await store.set(SecretRef("test/new"), SecretStr("new-value"))
+        await service.call("get_config", {})
+        assert calls["list"] == 2
+        await store.delete(SecretRef("test/new"))
+        await service.call("get_config", {})
+        assert calls["list"] == 3
+    finally:
+        current_principal.reset(token)
         await service.close()

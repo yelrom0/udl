@@ -241,17 +241,20 @@ class ResolvingStore(SecretStore):
         self._allowed(ref, value.get_secret_value())
         self._cache.pop(ref, None)
         self._resolved.clear()
+        self.forget_audit_values()
         await self.wrapped.set(ref, value)
 
     async def delete(self, ref: SecretRef) -> bool:
         self._cache.pop(ref, None)
         self._resolved.clear()
+        self.forget_audit_values()
         return await self.wrapped.delete(ref)
 
     async def delete_prefix(self, prefix: SecretRef) -> int:
         for ref in [ref for ref in self._cache if ref.within(prefix)]:
             del self._cache[ref]
         self._resolved.clear()
+        self.forget_audit_values()
         return await self.wrapped.delete_prefix(prefix)
 
 
