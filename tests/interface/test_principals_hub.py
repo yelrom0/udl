@@ -1625,3 +1625,70 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
                 mcp_answer = await mcp_says(op, principal)
                 assert api_answer == expected_answer, (user.handle, op.name, "API")
                 assert mcp_answer == expected_answer, (user.handle, op.name, "MCP")
+
+
+async def test_the_workspace_lock_still_allows_udl_s_own_agent_automation_and_chat_calls(
+    tmp_path: Path,
+) -> None:
+    from uuid import uuid4
+
+    from udl.core.models import ConfigInfo
+    from udl.core.operations import Caller
+    from udl.plugins.apps.orch.records import Project
+    from udl.plugins.apps.orch.workspace import _as_udl  # pyright: ignore[reportPrivateUsage]
+
+    async with hub_client(tmp_path, orch=True) as (_client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", hub_admin=False, role=Role.MEMBER)
+        service = await app.state.workspace_services.get("default")
+        await AppRecords(service.db).save(Project(name="udl", title="udl"))
+        person = Principal(
+            kind=PrincipalKind.USER,
+            name="alice",
+            role="member",
+            workspace="default",
+        )
+
+        other = current_principal.set(
+            Principal(kind=PrincipalKind.USER, name="bob", role="member", workspace="other")
+        )
+        try:
+            config = await _as_udl(service, "get_config", {})
+        finally:
+            current_principal.reset(other)
+        assert isinstance(config, ConfigInfo)
+
+        automation = Principal(
+            kind=PrincipalKind.SYSTEM,
+            name="automation",
+            via=Caller.AUTOMATION,
+            on_behalf_of=person,
+        )
+        token = current_principal.set(automation)
+        try:
+            assert isinstance(await service.call("get_config", {}), ConfigInfo)
+        finally:
+            current_principal.reset(token)
+
+        agent = Principal(
+            kind=PrincipalKind.AGENT,
+            name="fake-a",
+            role="implementer",
+            on_behalf_of=person,
+        )
+        token = current_principal.set(agent)
+        try:
+            assert await service.call("orch_list_tasks", {"project": "udl"}) is not None
+        finally:
+            current_principal.reset(token)
+
+        chat = Principal(
+            kind=PrincipalKind.CHAT,
+            name="alice",
+            chat=uuid4(),
+            on_behalf_of=person,
+        )
+        token = current_principal.set(chat)
+        try:
+            assert await service.call("orch_list_tasks", {"project": "udl"}) is not None
+        finally:
+            current_principal.reset(token)
