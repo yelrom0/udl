@@ -421,6 +421,24 @@ class Control:
             for one in found
         ]
 
+    def unconfirm_sessions(self) -> None:
+        """Clear every session's `confirmed_at`, as the clock would after ten minutes (32.27)."""
+        if self.hub_root is None:
+            raise ValueError("this control has no hub")
+        connection = sqlite3.connect(self.hub_root / "hub.db")
+        try:
+            rows = connection.execute("select id, data from record_person_session").fetchall()
+            for row_id, data in rows:
+                record = json.loads(data)
+                record["confirmed_at"] = None
+                connection.execute(
+                    "update record_person_session set data = ? where id = ?",
+                    (json.dumps(record), row_id),
+                )
+            connection.commit()
+        finally:
+            connection.close()
+
     def restart_udl(self) -> None:
         """Start udl again (a test's stand-in for a person restarting the service)."""
         if self.restart is None:
@@ -501,6 +519,8 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
                     return
                 elif path == "/restart":
                     control.restart_udl()
+                elif path == "/unconfirm":
+                    control.unconfirm_sessions()
                 elif path == "/github":
                     pushed = Push.model_validate(body)
                     control.push(pushed.sha, repo=pushed.repo, number=pushed.number)

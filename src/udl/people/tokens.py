@@ -24,6 +24,7 @@ from udl.db.manager import DBManager
 from udl.db.records import NAME_LENGTH, NAME_PATTERN, RecordQuery
 from udl.errors import NotAllowed
 from udl.hub.records import WorkspaceName
+from udl.people.access_changes import notify_access_changed
 from udl.people.records import (
     DEFAULT_TOKEN_LIFETIME,
     MAX_TOKEN_LIFETIME,
@@ -179,7 +180,13 @@ class AccessTokens:
 
     async def revoke(self, token_id: UUID) -> bool:
         """Revoke the token with this id: it stops working at once. True when it existed."""
-        return await self._hub.delete_record(AccessToken, token_id)
+        found = await self._hub.get_record(AccessToken, token_id)
+        if found is None:
+            return False
+        deleted = await self._hub.delete_record(AccessToken, token_id)
+        if deleted:
+            notify_access_changed(user_id=found.user_id, credential=found.prefix)
+        return deleted
 
     async def by_hash(self, digest: str) -> AccessToken | None:
         """The token with this SHA-256 (hex), or None."""

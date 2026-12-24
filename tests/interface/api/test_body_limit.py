@@ -838,7 +838,9 @@ async def test_a_large_body_passes_for_every_known_caller(tmp_path: Path) -> Non
         signed = await client.post("/session", json={"api_key": KEY})
         assert signed.status_code == 204
         server_cookie = _cookie_from(signed)
-        person_cookie = await PersonSessions(hub, clock=clock).sign_in(alice)
+        person_cookie = await PersonSessions(hub, clock=clock).sign_in(
+            alice, signed_in_with="password"
+        )
         body = b"x" * BODY_LIMIT_OTHER
         cases = {
             "api-key": {"X-API-Key": KEY},
@@ -869,7 +871,9 @@ async def test_a_udl_without_a_key_or_hub_knows_everybody() -> None:
 async def test_caller_known_changes_nothing(tmp_path: Path) -> None:
     async with _hub_app(tmp_path) as (app, client, hub, clock, _limit):
         alice = await _add_user(hub, "alice", hub_admin=True)
-        person_cookie = await PersonSessions(hub, clock=clock).sign_in(alice)
+        person_cookie = await PersonSessions(hub, clock=clock).sign_in(
+            alice, signed_in_with="password"
+        )
         signed = await client.post("/session", json={"api_key": KEY})
         assert signed.status_code == 204
         server_cookie = _cookie_from(signed)

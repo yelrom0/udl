@@ -10,6 +10,7 @@ import {
 	seedProject,
 	signOut,
 	totp,
+	unconfirmSessions,
 	unique,
 } from "./helpers";
 
@@ -95,7 +96,6 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	const secondFactor = page
 		.locator("section")
 		.filter({ has: page.getByRole("heading", { name: "Second factor" }) });
-	await secondFactor.getByLabel("Current code").fill(codes[1] ?? "");
 	await secondFactor.getByRole("button", { name: "Replace second factor" }).click();
 	await expect(secondFactor.getByLabel("Code from the new authenticator app")).toBeVisible();
 	const newSecret = ((await secondFactor.locator("code").first().textContent()) ?? "").trim();
@@ -309,6 +309,46 @@ test("a passkey account protects its only way in, adds another passkey and remov
 	await expect(passkeys.getByRole("button", { name: /^Remove passkey / })).toHaveCount(1);
 });
 
+test("removing the passkey this browser signed in with signs out and the other passkey signs in", async ({
+	page,
+}) => {
+	const { url } = hub();
+	const handle = unique("henry");
+	const { token } = await makeInvite(`${handle}@example.com`);
+
+	await page.goto(`${url}/ui/invite#${token}`);
+	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
+	await addVirtualAuthenticator(page);
+	await page.getByLabel("Handle").fill(handle);
+	await page.getByLabel("Name").fill("Henry");
+	await page.getByRole("button", { name: "Use a passkey (recommended)" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+
+	const passkeys = section(page, "Passkeys");
+	await addVirtualAuthenticator(page, "usb");
+	await passkeys.getByLabel("Passkey name").fill("Phone");
+	await passkeys.getByRole("button", { name: "Add a passkey" }).click();
+	await expect(page.getByText("Passkey added.")).toBeVisible();
+	await expect(passkeys.getByRole("button", { name: "Remove passkey" })).toHaveCount(2);
+
+	await passkeys
+		.locator("li")
+		.filter({ hasNotText: "Phone" })
+		.getByRole("button", { name: "Remove passkey" })
+		.click();
+	const removeDialog = page.getByRole("dialog");
+	await expect(removeDialog).toContainText("signs you out of this browser");
+	await removeDialog.getByRole("button", { name: "Remove passkey" }).click();
+	await expect(page.getByText("Sign in to this hub.")).toBeVisible();
+	await expect(
+		page.getByText("You removed the passkey you were signed in with. Sign in another way."),
+	).toBeVisible();
+
+	await page.getByLabel("Handle or email").fill(handle);
+	await page.getByRole("button", { name: "Use a passkey" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+});
+
 test("changes the password, ends other sessions, and ends all others after asking", async ({
 	page,
 	playwright,
@@ -333,7 +373,6 @@ test("changes the password, ends other sessions, and ends all others after askin
 		await expect(sessions.locator("li")).toHaveCount(2);
 
 		const passwordCard = section(page, "Password");
-		await passwordCard.getByLabel("Current password").fill(password);
 		await passwordCard.getByLabel("New password").fill(newPassword);
 		await passwordCard.getByRole("button", { name: "Change password" }).click();
 		await expect(page.getByText("Password changed. 1 other session ended.")).toBeVisible();
@@ -360,6 +399,33 @@ test("changes the password, ends other sessions, and ends all others after askin
 	} finally {
 		await second.dispose();
 	}
+});
+
+test("asks to confirm it's you before changing the password, wrong then right", async ({
+	page,
+}, testInfo) => {
+	const handle = unique("iris");
+	const password = "correct horse battery";
+	const newPassword = "another correct horse battery";
+	const codes = await acceptPasswordInvite(page, handle, password, { name: "Iris" });
+	await unconfirmSessions();
+
+	const passwordCard = section(page, "Password");
+	await passwordCard.getByLabel("New password").fill(newPassword);
+	await passwordCard.getByRole("button", { name: "Change password" }).click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toContainText("Confirm it's you");
+	await dialog.getByLabel("Password").fill("not the password");
+	await dialog.getByLabel("Second-factor code").fill(codes[0] ?? "");
+	await dialog.getByRole("button", { name: "Confirm" }).click();
+	await expect(dialog.getByRole("alert")).toContainText("is not right");
+	await page.screenshot({ path: testInfo.outputPath("confirm-wrong-password.png") });
+
+	await dialog.getByLabel("Password").fill(password);
+	await dialog.getByLabel("Second-factor code").fill(codes[0] ?? "");
+	await dialog.getByRole("button", { name: "Confirm" }).click();
+	await expect(page.getByText("Password changed.")).toBeVisible();
+	await page.screenshot({ path: testInfo.outputPath("password-changed.png") });
 });
 
 test("makes a personal token, shows it once, and revokes it after asking", async ({ page }) => {
@@ -464,7 +530,8 @@ test("an admin invites a person and makes a token from the hub's generated pages
 test("a member opens Members and sees their workspace's people without a refusal", async ({
 	page,
 }) => {
-	const handle = unique("miles");
+	// The members table shows 25 a page, sorted by handle; this handle sorts first.
+	const handle = unique("aamiles");
 	await acceptPasswordInvite(page, handle, "correct horse battery", { name: "Miles" });
 	await page.getByRole("link", { name: "Members", exact: true }).click();
 	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();

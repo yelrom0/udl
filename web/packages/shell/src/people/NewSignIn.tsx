@@ -236,9 +236,11 @@ export function NewSignIn<T>({
 			<div className="flex min-h-screen items-center justify-center p-4">
 				<div className="card w-full max-w-md bg-base-200 p-6 shadow">
 					<h1 className="card-title text-xl">{words.errorTitle}</h1>
-					<p role="alert" className="mt-3 text-error">
-						{problem}
-					</p>
+					{problem === null ? null : (
+						<p role="alert" className="mt-3 text-error">
+							{problem}
+						</p>
+					)}
 				</div>
 			</div>
 		);

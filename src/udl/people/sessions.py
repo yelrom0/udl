@@ -22,6 +22,7 @@ from udl.clock import Clock, SystemClock
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
+from udl.people.access_changes import notify_access_changed
 from udl.people.records import PersonSession, User, UserStatus
 
 PERSON_SESSION_IDLE: Final = timedelta(hours=12)
@@ -32,6 +33,14 @@ PERSON_SESSION_MAX: Final = timedelta(days=30)
 
 PERSON_SESSION_SLIDE_INTERVAL: Final = timedelta(hours=1)
 """How often a used session is written again and its cookie renewed."""
+
+CONFIRMED_FOR: Final = timedelta(minutes=10)
+"""How long a confirmation lasts before a sensitive change asks again."""
+
+
+def is_confirmed(session: PersonSession, now: datetime) -> bool:
+    """Whether `session` has a confirmation recent enough at `now`."""
+    return session.confirmed_at is not None and now - session.confirmed_at <= CONFIRMED_FOR
 
 
 def hash_session_token(token: str) -> str:
@@ -49,7 +58,14 @@ class PersonSessions:
     def _now(self) -> datetime:
         return self._clock.now()
 
-    async def sign_in(self, user: User, *, ip: str = "", user_agent: str = "") -> str:
+    async def sign_in(
+        self,
+        user: User,
+        *,
+        ip: str = "",
+        user_agent: str = "",
+        signed_in_with: str,
+    ) -> str:
         """A new session token for `user` (who must be active)."""
         if user.status is not UserStatus.ACTIVE:
             raise NotAllowed(
@@ -68,6 +84,8 @@ class PersonSessions:
                 last_seen_at=now,
                 ip=ip[:64],
                 user_agent=user_agent[:80],
+                signed_in_with=signed_in_with,
+                confirmed_at=now,
             )
         )
         return token
@@ -131,11 +149,20 @@ class PersonSessions:
         record = await self._find(token)
         if record is None:
             return False
-        return await self._hub.delete_record(PersonSession, record.id)
+        return await self._revoke_record(record)
 
     async def revoke(self, session_id: UUID) -> bool:
         """End the session with this id: True when there was one."""
-        return await self._hub.delete_record(PersonSession, session_id)
+        record = await self._hub.get_record(PersonSession, session_id)
+        if record is None:
+            return False
+        return await self._revoke_record(record)
+
+    async def _revoke_record(self, record: PersonSession) -> bool:
+        deleted = await self._hub.delete_record(PersonSession, record.id)
+        if deleted:
+            notify_access_changed(user_id=record.user_id, credential=str(record.id))
+        return deleted
 
     async def for_user(self, user_id: UUID) -> list[PersonSession]:
         """The user's sessions, newest first."""
@@ -148,7 +175,17 @@ class PersonSessions:
         for record in await self.for_user(user_id):
             if keep is not None and record.id == keep:
                 continue
-            if await self._hub.delete_record(PersonSession, record.id):
+            if await self._revoke_record(record):
+                ended += 1
+        return ended
+
+    async def sign_out_with(self, user_id: UUID, signed_in_with: str) -> int:
+        """End every session of `user_id` that was signed in with `signed_in_with`."""
+        ended = 0
+        for record in await self.for_user(user_id):
+            if record.signed_in_with != signed_in_with:
+                continue
+            if await self._revoke_record(record):
                 ended += 1
         return ended
 

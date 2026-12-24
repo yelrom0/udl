@@ -9,6 +9,7 @@ import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/sh
 import { BASE } from "../router";
 import { safeNext } from "../routes/login";
 import { routeTree } from "../routeTree.gen";
+import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { setGenerated } from "../stores/generated";
 import { clear } from "../stores/live";
 import { plugins, setPlugins, type UIPluginInfo } from "../stores/plugins";
@@ -118,6 +119,7 @@ function account(overrides: Partial<Account> = {}): Account {
 			"orch",
 		],
 		manages: [],
+		signed_in_with: null,
 		...overrides,
 	};
 }
@@ -149,6 +151,7 @@ function noPasskeys() {
 }
 
 beforeEach(() => {
+	confirmations.setState({ asked: [] });
 	startFakingMatchMedia();
 	window.history.replaceState({}, "", "/");
 	session.setState({ state: "unknown" });
@@ -607,6 +610,34 @@ describe("signing in to a hub", () => {
 		expect(session.getState().state).toBe("signed-out");
 	});
 
+	it("shows no alert when a sign-in confirmation is cancelled", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/login");
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "000000" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	});
+
 	it("signs in with a passkey", async () => {
 		const keys = fakePasskeys();
 		let signedIn = false;
@@ -737,6 +768,27 @@ describe("accepting an invitation", () => {
 			token: "bad-token",
 		});
 		expect(screen.queryByLabelText("Handle")).toBeNull();
+	});
+
+	it("shows no alert when an invitation lookup's confirmation is cancelled", async () => {
+		window.history.replaceState({}, "", "/ui/invite#good-token");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/invite/lookup") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/invite");
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 	});
 
 	it("says a link has no token and asks nothing", async () => {
@@ -1888,6 +1940,82 @@ describe("the account page", () => {
 		});
 	});
 
+	it("says in the passkey question that removing the one signed in with signs you out", async () => {
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Laptop",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		let current = account({
+			passkeys: [passkey],
+			has_password: true,
+			signed_in_with: "passkey:cred-1",
+		});
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, current);
+			}
+			if (call.method === "DELETE" && call.path === "/auth/account/passkeys/cred-1") {
+				current = account({ passkeys: [], has_password: true, signed_in_with: "passkey:cred-1" });
+				return answer(200, { signed_out: true });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey Laptop" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("signs you out of this browser");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+	});
+
+	it("cancelling the confirmation leaves the account page as it was and shows no error", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/password") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		const passwordCard = (await screen.findByRole("heading", { name: "Password" })).closest(
+			"section",
+		) as HTMLElement;
+		fireEvent.change(within(passwordCard).getByLabelText("New password"), {
+			target: { value: "a new password" },
+		});
+		fireEvent.click(within(passwordCard).getByRole("button", { name: "Change password" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("Confirm it's you");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.queryByText(/Confirm it's you before/)).toBeNull();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect((within(passwordCard).getByLabelText("New password") as HTMLInputElement).value).toBe(
+			"a new password",
+		);
+	});
+
 	it("adds a passkey, and says when adding one was cancelled", async () => {
 		fakePasskeys();
 		const calls = serve((call) => {
@@ -1946,16 +2074,12 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		fireEvent.change(await screen.findByLabelText("Current password"), {
-			target: { value: "old password" },
-		});
-		fireEvent.change(screen.getByLabelText("New password"), {
+		fireEvent.change(await screen.findByLabelText("New password"), {
 			target: { value: "new password" },
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Change password" }));
 		expect(await screen.findByText("Password changed. 2 other sessions ended.")).toBeTruthy();
 		expect(calls.find((call) => call.path === "/auth/account/password")?.body).toEqual({
-			current_password: "old password",
 			new_password: "new password",
 		});
 	});
@@ -2004,7 +2128,7 @@ describe("the account page", () => {
 		});
 	});
 
-	it("replaces a confirmed second factor only with its current code", async () => {
+	it("replaces a confirmed second factor after confirmation", async () => {
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -2022,15 +2146,10 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		const replace = await screen.findByRole("button", { name: "Replace second factor" });
-		expect((replace as HTMLButtonElement).disabled).toBe(true);
-		fireEvent.change(screen.getByLabelText("Current code"), { target: { value: "654321" } });
-		fireEvent.click(screen.getByRole("button", { name: "Replace second factor" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Replace second factor" }));
 		expect(await screen.findByText("NEWSECRET")).toBeTruthy();
 		expect(screen.queryByText("NEW-CODE-1")).toBeNull();
-		expect(calls.find((call) => call.path === "/auth/account/totp/setup")?.body).toEqual({
-			code: "654321",
-		});
+		expect(calls.find((call) => call.path === "/auth/account/totp/setup")?.body).toEqual({});
 	});
 
 	it("ends one session and all others, and signing out this session goes to login", async () => {
@@ -2309,10 +2428,9 @@ describe("the account page", () => {
 		draw("/ui/account");
 		await screen.findByText("Alice");
 		fireEvent.click(screen.getByRole("button", { name: "Change password" }));
-		expect(await screen.findByText("Enter your current password and a new password.")).toBeTruthy();
+		expect(await screen.findByText("Enter a new password.")).toBeTruthy();
 		expect(calls.some((call) => call.path === "/auth/account/password")).toBe(false);
 
-		fireEvent.change(screen.getByLabelText("Current password"), { target: { value: "old" } });
 		fireEvent.change(screen.getByLabelText("New password"), { target: { value: "new" } });
 		fireEvent.click(screen.getByRole("button", { name: "Change password" }));
 		expect(await screen.findByText("Password changed. 1 other session ended.")).toBeTruthy();
@@ -2667,6 +2785,8 @@ describe("the hub's generated pages (32.10)", () => {
 					op("disable_user", "Disable a user"),
 					op("enable_user", "Enable a user"),
 					op("set_hub_admin", "Make a hub admin"),
+					op("list_sign_in_locks", "Sign-in locks", "list"),
+					op("reset_sign_in_lock", "Reset a sign-in lock"),
 					op("list_oauth_clients", "List OAuth programs", "list"),
 					op("set_oauth_client", "Approve or refuse a program"),
 					op("delete_oauth_client", "Delete a program"),
@@ -3195,6 +3315,195 @@ describe("the hub's generated pages (32.10)", () => {
 		expect(body).toEqual({ name: "laptop-cli" });
 		expect("workspaces" in body).toBe(false);
 	});
+
+	it("shows locked accounts and addresses with a button to unlock each", async () => {
+		const until = new Date(Date.now() + 12 * 60 * 1000).toISOString();
+		let accounts = [{ user: "alice", until }];
+		let addresses = [{ address: "203.0.113.1", until }];
+		const ui: GeneratedUI = {
+			plugins: [
+				page("hub-admin", "Hub", "hub", "admin", [
+					op("list_sign_in_locks", "Sign-in locks", "list", {
+						method: "GET",
+						path: "/hub/sign-in-locks",
+					}),
+					op("reset_sign_in_lock", "Reset a sign-in lock", "form", {
+						method: "POST",
+						path: "/hub/sign-in-locks/reset",
+						ui: {
+							group: null,
+							order: 0,
+							view: "form",
+							icon: null,
+							hidden: true,
+							confirm_field: null,
+						},
+					}),
+				]),
+			],
+		};
+		setGenerated(ui, null);
+		registerGenerated(ui);
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: ["hub"] }));
+			}
+			if (call.path === "/hub/sign-in-locks" && call.method === "GET") {
+				return answer(200, { accounts, addresses });
+			}
+			if (call.path === "/hub/sign-in-locks/reset" && call.method === "POST") {
+				const body = call.body as Record<string, unknown>;
+				if (typeof body.user === "string") {
+					accounts = [];
+					return answer(200, { user: body.user, address: null });
+				}
+				if (typeof body.address === "string") {
+					addresses = [];
+					return answer(200, { user: null, address: body.address });
+				}
+				return answer(200, { user: null, address: null });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-admin/");
+		expect(await screen.findByText("Locked accounts")).toBeTruthy();
+		expect(screen.getByText("Locked addresses")).toBeTruthy();
+		expect(await screen.findByRole("button", { name: "Unlock alice" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Unlock 203.0.113.1" })).toBeTruthy();
+		expect(screen.getAllByText("in 12 minutes")).toHaveLength(2);
+		expect(screen.queryByText("Reset a sign-in lock")).toBeNull();
+		const card = screen.getByText("Locked accounts").closest("article");
+		expect(card?.querySelectorAll("article")).toHaveLength(0);
+
+		fireEvent.click(screen.getByRole("button", { name: "Unlock alice" }));
+		await waitFor(() =>
+			expect(calls.some((call) => call.path === "/hub/sign-in-locks/reset")).toBe(true),
+		);
+		expect(calls.find((call) => call.path === "/hub/sign-in-locks/reset")?.body).toEqual({
+			user: "alice",
+		});
+		await waitFor(() => expect(screen.queryByRole("button", { name: "Unlock alice" })).toBeNull());
+		expect(screen.getByRole("button", { name: "Unlock 203.0.113.1" })).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "Unlock 203.0.113.1" }));
+		await waitFor(() =>
+			expect(screen.queryByRole("button", { name: "Unlock 203.0.113.1" })).toBeNull(),
+		);
+		expect(
+			calls.filter((call) => call.path === "/hub/sign-in-locks/reset").map((call) => call.body),
+		).toEqual([{ user: "alice" }, { address: "203.0.113.1" }]);
+	});
+
+	it("does not ask for sign-in locks for a person who is not a hub admin", async () => {
+		installHubUI();
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: [] }));
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-members/");
+		await waitFor(() => expect(calls.some((call) => call.path === "/auth/account")).toBe(true));
+		expect(calls.some((call) => call.path === "/hub/sign-in-locks")).toBe(false);
+	});
+
+	it("shows an alert when the list of sign-in locks cannot be read", async () => {
+		const ui: GeneratedUI = {
+			plugins: [
+				page("hub-admin", "Hub", "hub", "admin", [
+					op("list_sign_in_locks", "Sign-in locks", "list", {
+						method: "GET",
+						path: "/hub/sign-in-locks",
+					}),
+				]),
+			],
+		};
+		setGenerated(ui, null);
+		registerGenerated(ui);
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: ["hub"] }));
+			}
+			if (call.path === "/hub/sign-in-locks" && call.method === "GET") {
+				return answer(500, {
+					code: "error",
+					message: "The list is unavailable",
+					hint: "Try again",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-admin/");
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"The list is unavailableTry again",
+		);
+	});
+
+	it("keeps the row and its button when an unlock fails, and clears the alert on a later success", async () => {
+		const until = new Date(Date.now() + 12 * 60 * 1000).toISOString();
+		let fail = true;
+		const ui: GeneratedUI = {
+			plugins: [
+				page("hub-admin", "Hub", "hub", "admin", [
+					op("list_sign_in_locks", "Sign-in locks", "list", {
+						method: "GET",
+						path: "/hub/sign-in-locks",
+					}),
+					op("reset_sign_in_lock", "Reset a sign-in lock", "form", {
+						method: "POST",
+						path: "/hub/sign-in-locks/reset",
+						ui: {
+							group: null,
+							order: 0,
+							view: "form",
+							icon: null,
+							hidden: true,
+							confirm_field: null,
+						},
+					}),
+				]),
+			],
+		};
+		setGenerated(ui, null);
+		registerGenerated(ui);
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: false });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["people"], manages: ["hub"] }));
+			}
+			if (call.path === "/hub/sign-in-locks" && call.method === "GET") {
+				return answer(200, { accounts: [{ user: "alice", until }], addresses: [] });
+			}
+			if (call.path === "/hub/sign-in-locks/reset" && call.method === "POST") {
+				if (fail) {
+					return answer(500, { code: "error", message: "Could not unlock", hint: null });
+				}
+				return answer(200, { user: "alice", address: null });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/p/hub-admin/");
+		const button = await screen.findByRole("button", { name: "Unlock alice" });
+		fireEvent.click(button);
+		expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Could not unlock");
+		expect(screen.getByRole("button", { name: "Unlock alice" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Unlock alice" })).toHaveProperty("disabled", false);
+		fail = false;
+		fireEvent.click(screen.getByRole("button", { name: "Unlock alice" }));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	});
 });
 function fakeAssign() {
 	const assign = vi.fn();
@@ -3264,6 +3573,35 @@ describe("allowing a program to connect", () => {
 			workspace: "default",
 			scopes: ["read"],
 		});
+	});
+
+	it("shows no alert when an allow confirmation is cancelled", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-cancel");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-cancel" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-cancel" && call.method === "POST") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 	});
 
 	it("sends both scopes when Read and change is chosen", async () => {
@@ -3719,6 +4057,36 @@ describe("the device sign-in page", () => {
 			workspace: "acme",
 			scopes: ["read"],
 		});
+	});
+
+	it("shows no alert when a device allow confirmation is cancelled", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "GET") {
+				return answer(200, device());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "POST") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+		fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "CODE-1" } });
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		await screen.findByRole("heading", { name: "Allow laptop to sign in?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 	});
 
 	it("shows an empty code field and asks nothing when opened with #CODE", async () => {

@@ -31,6 +31,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.session import ServerSession
 from pydantic import BaseModel, SecretStr
 from starlette.requests import Request as StarletteRequest
+from starlette.types import Message
 
 # Local Imports
 from support.api import BASE_URL
@@ -285,6 +286,7 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("PATCH", "/hub/oauth/clients"): {"json": {"client_id": "x", "approved": True}},
     ("GET", "/hub/invites"): {"params": {"workspace": "default"}},
     ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
+    ("POST", "/hub/sign-in-locks/reset"): {"json": {"user": "alice"}},
     ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
     ("POST", "/hub/workspaces"): {"json": {"name": "x"}},
     ("POST", "/hub/workspaces/import"): {"json": {"file": "/work/x.sqlite", "name": "x"}},
@@ -474,7 +476,7 @@ async def test_two_credentials_that_disagree_are_refused(tmp_path: Path) -> None
         await add_user(hub, "bob", hub_admin=True, role=Role.OWNER)
         alice_token = await token_for(hub, "alice")
         bob_token = await token_for(hub, "bob")
-        alice_session = await PersonSessions(hub).sign_in(alice)
+        alice_session = await PersonSessions(hub).sign_in(alice, signed_in_with="password")
         cookie = {"Cookie": f"{SESSION_COOKIE}={alice_session}"}
         assert (
             await client.get("/status", headers={**cookie, "Authorization": f"Bearer {bob_token}"})
@@ -526,7 +528,9 @@ async def test_revoked_expired_unknown_malformed_and_disabled_are_refused(
             {"X-API-Key": "wrong"},
         ):
             assert (await client.get("/status", headers=bad)).status_code == 401, bad
-        session_token = await PersonSessions(hub, clock=clock).sign_in(user)
+        session_token = await PersonSessions(hub, clock=clock).sign_in(
+            user, signed_in_with="password"
+        )
         token = await AccessTokens(hub, clock=clock).issue("alice", "disabled", scopes=["read"])
         cookie = {"Cookie": f"{SESSION_COOKIE}={session_token}"}
         assert (await client.get("/_whoami", headers=cookie)).status_code == 200
@@ -731,7 +735,9 @@ async def test_a_hub_admin_read_token_is_refused_every_mcp_write_tool(
         headers = {"Authorization": f"Bearer {token}"}
         session = await mcp_session(client, headers)
         tools = [
-            op for op in [*app.state.service.operations, *hub_operations().values()] if op.hints.mcp
+            op
+            for op in [*app.state.service.operations, *hub_operations().values()]
+            if op.hints.mcp and not op.hints.browser_only
         ]
         assert len(tools) > 50
         for op in tools:
@@ -762,7 +768,7 @@ async def test_local_run_on_a_hub_limits_local_work_to_owners_and_admins(
         url = "https://example.com/a"
 
         async def both(user: User) -> list[dict[str, str]]:
-            session = await PersonSessions(hub).sign_in(user)
+            session = await PersonSessions(hub).sign_in(user, signed_in_with="password")
             token = await token_for(hub, user.handle, scopes=("read", "write"))
             return [
                 {"Cookie": f"{SESSION_COOKIE}={session}", "X-UDL-CSRF": "1", "Origin": ORIGIN},
@@ -833,7 +839,7 @@ async def test_each_role_reaches_what_its_permissions_allow_over_http(tmp_path: 
         await records.save(ProjectMember(project="udl", user="guestproj", role=ProjectRole.GUEST))
 
         async def both(user: User) -> tuple[dict[str, str], dict[str, str]]:
-            session = await PersonSessions(hub).sign_in(user)
+            session = await PersonSessions(hub).sign_in(user, signed_in_with="password")
             token = await token_for(hub, user.handle, scopes=("read", "write", "admin"))
             return (
                 {"Cookie": f"{SESSION_COOKIE}={session}", "X-UDL-CSRF": "1", "Origin": ORIGIN},
@@ -877,16 +883,15 @@ async def test_each_role_reaches_what_its_permissions_allow_over_http(tmp_path: 
             refused = await client.post("/plugins/orch/list_projects", json={}, headers=headers)
             assert refused.status_code == 403, (refused.status_code, refused.text)
 
-        # (A person without a membership may use their account page, never an operation; their
-        # personal token is refused at authentication.)
+        # (A person without a membership may use their account page and read the shell's
+        # metadata, never an operation: the workspace they ask for does not exist for them.)
         cookie, token = await both(nomem)
         assert (await client.get("/auth/account", headers=cookie)).status_code == 200
         refused = await client.post("/plugins/orch/list_projects", json={}, headers=cookie)
-        assert refused.status_code == 403, (refused.status_code, refused.text)
-        refused = await client.get("/ui/generated.json", headers=token)
-        assert refused.status_code == 403, (refused.status_code, refused.text)
+        assert refused.status_code == 404, (refused.status_code, refused.text)
+        assert (await client.get("/ui/generated.json", headers=token)).status_code == 200
         refused = await client.post("/plugins/orch/list_projects", json={}, headers=token)
-        assert refused.status_code == 403, (refused.status_code, refused.text)
+        assert refused.status_code == 404, (refused.status_code, refused.text)
 
 
 async def test_two_users_each_see_only_their_own_inbox_over_http_and_mcp(
@@ -989,7 +994,7 @@ async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
         )
 
         async def reads_of(user: User) -> list[str]:
-            session = await PersonSessions(hub).sign_in(user)
+            session = await PersonSessions(hub).sign_in(user, signed_in_with="password")
             answer = await client.get(
                 "/auth/account", headers={"Cookie": f"{SESSION_COOKIE}={session}"}
             )
@@ -997,7 +1002,7 @@ async def test_account_lists_the_areas_each_role_reads(tmp_path: Path) -> None:
             return answer.json()["reads"]
 
         async def manages_of(user: User) -> list[str]:
-            session = await PersonSessions(hub).sign_in(user)
+            session = await PersonSessions(hub).sign_in(user, signed_in_with="password")
             answer = await client.get(
                 "/auth/account", headers={"Cookie": f"{SESSION_COOKIE}={session}"}
             )
@@ -1032,7 +1037,7 @@ async def test_a_removed_members_session_is_refused_at_the_next_request(
 ) -> None:
     async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, _app):
         member = await add_user(hub, "mem", hub_admin=False, role=Role.MEMBER)
-        session = await PersonSessions(hub).sign_in(member)
+        session = await PersonSessions(hub).sign_in(member, signed_in_with="password")
         cookie = {"Cookie": f"{SESSION_COOKIE}={session}", "X-UDL-CSRF": "1", "Origin": ORIGIN}
         assert (
             await client.post("/plugins/orch/list_projects", json={}, headers=cookie)
@@ -1042,7 +1047,7 @@ async def test_a_removed_members_session_is_refused_at_the_next_request(
         )
         await hub.delete_record(Membership, membership.id)
         refused = await client.post("/plugins/orch/list_projects", json={}, headers=cookie)
-        assert refused.status_code == 403, (refused.status_code, refused.text)
+        assert refused.status_code == 404, (refused.status_code, refused.text)
         assert (await client.get("/auth/account", headers=cookie)).status_code == 200
 
 
@@ -1184,7 +1189,7 @@ async def test_a_hub_admin_without_a_membership_is_still_a_hub_admin(tmp_path: P
                 hub_admin=True,
             )
         )
-        session_token = await PersonSessions(hub).sign_in(admin)
+        session_token = await PersonSessions(hub).sign_in(admin, signed_in_with="password")
         cookie = {"Cookie": f"{SESSION_COOKIE}={session_token}"}
         assert (await client.get("/hub/workspaces", headers=cookie)).status_code == 200
         unlimited = await token_for(hub, "admin", scopes=("read", "write", "admin"))
@@ -1206,10 +1211,11 @@ async def test_a_hub_admin_without_a_membership_is_still_a_hub_admin(tmp_path: P
                 hub_admin=False,
             )
         )
+        member_session = await PersonSessions(hub).sign_in(member, signed_in_with="password")
         assert (
             await client.get(
                 "/hub/workspaces",
-                headers={"Cookie": f"{SESSION_COOKIE}={await PersonSessions(hub).sign_in(member)}"},
+                headers={"Cookie": f"{SESSION_COOKIE}={member_session}"},
             )
         ).status_code == 403
         member_token = await token_for(hub, "member", scopes=("read", "write", "admin"))
@@ -1770,7 +1776,9 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
                 assert op.hints.mcp, (caller, name)
                 assert await expected(op, principal) is False, (caller, name)
             for op in operations.values():
-                if not op.hints.mcp:
+                if op.hints.browser_only:
+                    assert server._tool_manager.get_tool(op.name) is None, op.name  # pyright: ignore[reportPrivateUsage]
+                if not op.hints.mcp or op.hints.browser_only:
                     continue
                 expected_answer = await expected(op, principal)
                 api_answer = await api_says(op, principal)
@@ -1844,3 +1852,49 @@ async def test_the_workspace_lock_still_allows_udl_s_own_agent_automation_and_ch
             assert await service.call("orch_list_tasks", {"project": "udl"}) is not None
         finally:
             current_principal.reset(token)
+
+
+async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read",))
+        started = asyncio.Event()
+        finished = asyncio.Event()
+        gone = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                started.set()
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                finished.set()
+
+        scope: dict[str, Any] = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/events/stream",
+            "raw_path": b"/events/stream",
+            "query_string": b"",
+            "headers": [
+                (b"host", b"127.0.0.1:8765"),
+                (b"authorization", f"Bearer {token}".encode()),
+            ],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 8765),
+        }
+        serving = asyncio.create_task(app(scope, receive, send))
+        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.sleep(0.05)
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await asyncio.wait_for(serving, 2)
+        gone.set()
+        assert finished.is_set()
