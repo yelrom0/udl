@@ -2152,7 +2152,7 @@ class WaitRecords:
         closed = [one.model_copy(update={"end": at}) for one in open_ones]
         opened = Wait(task=task, wait_kind=kind, start=at)
         saved = await self._records.save_all([*closed, opened])
-        return next(one for one in saved)
+        return saved[-1]
 
     async def closing(self, task: UUID, *, at: datetime) -> list[Wait]:
         """Every wait of `task` that is still open, closed at `at`: what the dispatcher calls
