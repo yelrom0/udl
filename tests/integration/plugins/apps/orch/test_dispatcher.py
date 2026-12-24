@@ -4393,52 +4393,141 @@ class _Refusing:
 async def test_a_failed_gate_while_the_second_task_turns_is_told_after_it(
     service: UDLService,
 ) -> None:
-    """A gate that fails while another task's turn runs is news for the next turn."""
-    from udl.plugins.apps.orch.choosing import OpenTask, choose
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords
 
-    now = datetime.now(UTC)
-    picked = choose(
-        [
-            OpenTask(project="udl", key="F-1.1", waiting=True, news_at=now),
-            OpenTask(project="udl", key="F-1.2", waiting=False),
-        ],
-        [],
-        max_open=3,
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    first = await tasks.task("udl", "F-1.1")
+    assert first is not None
+    await tasks.move(first, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    await WaitRecords(records).opening(first.id, "tests", at=datetime.now(UTC))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-first", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+            turns=1,
+        )
     )
-    assert picked.key == "F-1.1"
-    assert picked.reason == "news"
+
+    async def second(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        await GateJobRecords(records).save(
+            GateJob(
+                project="udl",
+                task="F-1.1",
+                agent=AGENT,
+                host="local",
+                purpose=GatePurpose.PUSH,
+                check="gate",
+                sha="abc",
+                state=GateState.FAILED,
+                queued_at=datetime.now(UTC),
+                started_at=datetime.now(UTC),
+                ended_at=datetime.now(UTC),
+                why="gate failed",
+            )
+        )
+        yield TextDelta(text="working on F-1.2")
+
+    SCRIPT["task:F-1.1"] = silent_turn
+    SCRIPT["task:F-1.2"] = second
+    await ran(service, clock=FakeClock(), turns=2)
+    assert "F-1.1" in PROMPTS[1]
+    assert "gate" in PROMPTS[1]
 
 
 async def test_github_ci_failing_on_the_first_picks_it_next(service: UDLService) -> None:
-    """CI's failure on a waiting task is news, so that task is picked before a free one."""
-    from udl.plugins.apps.orch.choosing import OpenTask, choose
-
-    now = datetime.now(UTC)
-    picked = choose(
-        [
-            OpenTask(project="udl", key="F-1.1", waiting=True, news_at=now),
-            OpenTask(project="udl", key="F-1.2", waiting=False),
-        ],
-        [],
-        max_open=3,
+    github = await service.apps.get("github")
+    assert isinstance(github, FakeGitHub)
+    github.pull = FakePull(
+        checks=[{"name": "check", "status": "in_progress", "conclusion": None}], comments=[]
     )
-    assert (picked.key, picked.reason) == ("F-1.1", "news")
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    first = await tasks.task("udl", "F-1.1")
+    assert first is not None
+    await tasks.move(first, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    await WaitRecords(records).opening(first.id, "ci", at=datetime.now(UTC))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-first", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+            turns=1,
+        )
+    )
+
+    async def second(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        github.pull = FakePull(
+            checks=[{"name": "check", "status": "completed", "conclusion": "failure"}],
+            comments=[],
+        )
+        yield TextDelta(text="working on F-1.2")
+
+    SCRIPT["task:F-1.1"] = silent_turn
+    SCRIPT["task:F-1.2"] = second
+    await ran(service, clock=FakeClock(), turns=2)
+    assert "F-1.1" in PROMPTS[1]
+    assert "check" in PROMPTS[1]
 
 
 async def test_two_results_in_one_turn_are_told_oldest_first(service: UDLService) -> None:
-    from udl.plugins.apps.orch.choosing import OpenTask, choose
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords
 
-    old = datetime(2026, 1, 1, tzinfo=UTC)
-    new = datetime(2026, 1, 2, tzinfo=UTC)
-    picked = choose(
-        [
-            OpenTask(project="udl", key="F-1.1", waiting=True, news_at=new),
-            OpenTask(project="udl", key="F-1.2", waiting=True, news_at=old),
-        ],
-        [],
-        max_open=3,
-    )
-    assert picked.key == "F-1.2"
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+        await WaitRecords(records).opening(task.id, "tests", at=datetime.now(UTC))
+        await SessionRecords(records).save_session(
+            AgentSession(
+                agent=AGENT,
+                project="udl",
+                task=key,
+                ref=SessionRef(runner="fake", id=f"s-{key}", cwd=f"/work/{key}", host="local"),
+                state=SessionState.WAITING,
+                turns=1,
+            )
+        )
+    third = Task(project="udl", feature="F-1", key="F-1.3", title="It 3", assignee=AGENT)
+    await tasks.save_task(third)
+    await tasks.move(third, QUEUED, by=Principal(kind="system", role="assign"))
+
+    async def second(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        old = datetime.now(UTC) - timedelta(minutes=2)
+        new = datetime.now(UTC)
+        for key, at in (("F-1.2", old), ("F-1.1", new)):
+            await GateJobRecords(records).save(
+                GateJob(
+                    project="udl",
+                    task=key,
+                    agent=AGENT,
+                    host="local",
+                    purpose=GatePurpose.PUSH,
+                    check="gate",
+                    sha="abc",
+                    state=GateState.FAILED,
+                    queued_at=at,
+                    started_at=at,
+                    ended_at=at,
+                    why="gate failed",
+                )
+            )
+        yield TextDelta(text="working")
+
+    SCRIPT["task:F-1.1"] = silent_turn
+    SCRIPT["task:F-1.2"] = silent_turn
+    SCRIPT["task:F-1.3"] = second
+    await ran(service, clock=FakeClock(), turns=2)
+    assert "F-1.2" in PROMPTS[1]
 
 
 async def test_an_answer_on_a_set_aside_task_brings_it_back(service: UDLService) -> None:
