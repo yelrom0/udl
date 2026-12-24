@@ -17,7 +17,12 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict
 
 # Local Imports
-from udl.core.operations import Operation, OperationRegistry
+from udl.core.operations import (
+    Operation,
+    OperationRegistry,
+    account_resource,
+    host_resource,
+)
 from udl.errors import ConfigError, NotAllowed, PluginError
 from udl.people.policy import EVERY, NAMED_AREAS, WORKSPACE, Statement, evaluate, matches_permission
 
@@ -399,6 +404,10 @@ def role_table_lines(registry: OperationRegistry) -> list[str]:
                 resources = ["workspace"]
             elif op.hub_rule == "own":
                 resources = ["own"]
+            elif op.hints.resource is account_resource:
+                resources = ["account:github:work"]
+            elif op.hints.resource is host_resource:
+                resources = ["host:local"]
             elif op.hints.resource is not None:
                 resources = ["project:demo", "project:other"]
             else:

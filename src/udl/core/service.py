@@ -137,7 +137,9 @@ from udl.core.operations import (
     OperationHints,
     OperationRegistry,
     UISpec,
+    account_resource,
     current_caller,
+    host_resource,
     needs_local_run,
     operation,
     refuse_scopes,
@@ -1298,7 +1300,7 @@ class UDLService:
     @operation(
         "list_events",
         title="List the events",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, resource=account_resource),
         cli=CLISpec(path=("events", "list")),
         api=APISpec(method="GET", path="/events"),
     )
@@ -1675,7 +1677,7 @@ class UDLService:
     @operation(
         "get_account",
         title="Show an account",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, resource=account_resource),
         cli=CLISpec(path=("accounts", "show"), arguments=("account",)),
         api=APISpec(method="GET", path="/accounts/{account}"),
     )
@@ -1708,7 +1710,7 @@ class UDLService:
     @operation(
         "set_account",
         title="Change an account",
-        hints=OperationHints(idempotent=True, admin=True),
+        hints=OperationHints(idempotent=True, admin=True, resource=account_resource),
         cli=CLISpec(
             path=("accounts", "set"),
             arguments=("account",),
@@ -1727,7 +1729,7 @@ class UDLService:
     @operation(
         "check_account",
         title="Check an account",
-        hints=OperationHints(read_only=True, open_world=True),
+        hints=OperationHints(read_only=True, open_world=True, resource=account_resource),
         cli=CLISpec(path=("accounts", "check"), arguments=("account",)),
         api=APISpec(method="POST", path="/accounts/{account}/check"),
     )
@@ -1739,7 +1741,9 @@ class UDLService:
     @operation(
         "disconnect_account",
         title="Disconnect an account",
-        hints=OperationHints(destructive=True, idempotent=True, admin=True),
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, resource=account_resource
+        ),
         cli=CLISpec(path=("accounts", "rm"), arguments=("account",)),
         api=APISpec(method="DELETE", path="/accounts/{account}"),
     )
@@ -1767,7 +1771,7 @@ class UDLService:
     @operation(
         "set_host",
         title="Add or change a host",
-        hints=OperationHints(idempotent=True, admin=True, local=True),
+        hints=OperationHints(idempotent=True, admin=True, local=True, resource=host_resource),
         cli=CLISpec(path=("hosts", "set")),
         api=APISpec(method="PUT", path="/hosts"),
         ui=UISpec(group="Hosts", order=1),
@@ -1781,7 +1785,9 @@ class UDLService:
     @operation(
         "delete_host",
         title="Delete a host",
-        hints=OperationHints(destructive=True, idempotent=True, admin=True, local=True),
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, local=True, resource=host_resource
+        ),
         cli=CLISpec(path=("hosts", "rm"), arguments=("host",)),
         api=APISpec(method="DELETE", path="/hosts/{host}"),
         ui=UISpec(group="Hosts", order=3),
@@ -1794,7 +1800,7 @@ class UDLService:
     @operation(
         "check_host",
         title="Check a host",
-        hints=OperationHints(read_only=True, open_world=True, local=True),
+        hints=OperationHints(read_only=True, open_world=True, local=True, resource=host_resource),
         cli=CLISpec(path=("hosts", "check"), arguments=("host",)),
         api=APISpec(method="POST", path="/hosts/{host}/check"),
         ui=UISpec(group="Hosts", order=2),

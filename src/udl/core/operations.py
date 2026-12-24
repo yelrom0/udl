@@ -299,6 +299,23 @@ def project_resource(request: BaseModel) -> str:
     return f"project:{project}" if isinstance(project, str) and project else "workspace"
 
 
+def account_resource(request: BaseModel) -> str:
+    """What a request with an `account` field touches: `account:<integration:name>` when it
+    names one, else `workspace`."""
+    account = getattr(request, "account", None)
+    return f"account:{account}" if isinstance(account, str) and account else "workspace"
+
+
+def host_resource(request: BaseModel) -> str:
+    """What a request with a `host` field touches: `host:<name>` when it names one (a host's
+    name or the host record itself), else `workspace`."""
+    host = getattr(request, "host", None)
+    if isinstance(host, str) and host:
+        return f"host:{host}"
+    name = getattr(host, "name", None)
+    return f"host:{name}" if isinstance(name, str) and name else "workspace"
+
+
 class OperationHints(BaseModel):
     """What an operation does to the world, for an agent (its MCP tool's annotations) and its
     user to decide when to call it, and for udl to keep it from where it does not belong."""
