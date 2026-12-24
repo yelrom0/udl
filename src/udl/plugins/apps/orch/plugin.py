@@ -4695,7 +4695,28 @@ class Orch(AppPlugin[OrchSettings]):
         told to go on."""
         tasks = stored.TaskRecords(self.records)
         project = await self._project(request.project)
-        found = await queues.next_task(tasks, project=project, agent=request.agent)
+        found = None
+        sessions = stored.SessionRecords(self.records)
+        current = await sessions.current(request.agent)
+        if current is not None and current.task:
+            open_task = await tasks.task(project, current.task)
+            if open_task is not None and open_task.state == IN_PROGRESS:
+                jobs = stored.GateJobRecords(self.records)
+                waits = await stored.WaitRecords(self.records).open_for(open_task.id)
+                if not waits and await jobs.active(project, open_task.key) is None:
+                    found = open_task
+        if found is None:
+            working = await tasks.tasks(project, assignee=request.agent, state=IN_PROGRESS)
+            for one in sorted(
+                working, key=lambda task: (task.position is None, task.position or 0, task.key)
+            ):
+                waits = await stored.WaitRecords(self.records).open_for(one.id)
+                jobs = stored.GateJobRecords(self.records)
+                if not waits and await jobs.active(project, one.key) is None:
+                    found = one
+                    break
+        if found is None:
+            found = await queues.next_task(tasks, project=project, agent=request.agent)
         if found is None:
             return MyTaskResponse()
         feature = await stored.FeatureRecords(self.records).feature(project, found.feature)
