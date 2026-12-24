@@ -44,6 +44,7 @@ from udl.people.records import (
     User,
     UserStatus,
 )
+from udl.people.tokens import AccessTokens
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES
 
@@ -1135,6 +1136,34 @@ async def test_a_person_with_workspaces_but_no_mcp_connect_is_told_the_permissio
         assert "mcp.connect" in refusal
         assert "any workspace" in refusal
         assert "admin" in refusal.lower()
+
+
+async def test_a_hub_admin_who_is_a_guest_in_a_workspace_may_connect(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "bob", role=Role.GUEST, hub_admin=True)
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        start = await _authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/mcp",
+        )
+        assert start.status_code == 302, start.text
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await _cookie_for(app, user)
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.status_code == 200, page.text
+        assert page.json()["workspaces"] == ["acme"]
+        issued = await AccessTokens(hub, clock=clock).issue("bob", "bob-token", scopes=["read"])
+        answer = await client.post(
+            "/w/acme/mcp",
+            json=INITIALIZE,
+            headers={**MCP_HEADERS, "Authorization": f"Bearer {issued.token}"},
+        )
+        assert answer.status_code == 200, answer.text
 
 
 async def test_a_person_with_mcp_connect_in_one_of_two_workspaces_is_offered_that_one(
