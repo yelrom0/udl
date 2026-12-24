@@ -66,7 +66,7 @@ from udl.errors import (
 )
 from udl.people.access_changes import notify_access_changed
 from udl.people.records import ProjectRole, UserHandle
-from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.base import AppRecords, watch_records
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import (
     AgentRole,
@@ -198,6 +198,16 @@ class ProjectMember(Record):
     @classmethod
     def example(cls) -> Self:
         return cls(project="udl", user="alice", role=ProjectRole.CONTRIBUTOR)
+
+
+def _project_member_changed(record: object) -> None:
+    """Tell waiting streams when a project member's role changes or the member is removed."""
+    user = getattr(record, "user", None)
+    if isinstance(user, str):
+        notify_access_changed(handle=user)
+
+
+watch_records(ProjectMember, _project_member_changed)
 
 
 class Repo(Record):
