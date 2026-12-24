@@ -42,7 +42,7 @@ from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.records import HostIssue
-from udl.plugins.integrations.github.models import GhRepo
+from udl.plugins.integrations.github.models import GhPull, GhRepo
 from udl.plugins.registry import PluginRegistry
 
 PLAN_FOUR: Final[str] = """\
@@ -593,17 +593,18 @@ def test_three_pulls_wait_on_checks_then_a_failed_check_is_fixed_before_the_four
         tasks = _tasks(served)
         return {key: _head(origin, key, tasks) for key in ("1.1", "1.2", "1.3")}
 
+    def pull_of(key: str) -> GhPull:
+        branch = str(_tasks(served)[key].get("branch") or "")
+        return next(pull for pull in fake.pulls.get("yelrom0/udl") or [] if pull.head.ref == branch)
+
     def three_pulls() -> bool:
         return len(fake.pulls.get("yelrom0/udl") or []) >= 3 and all(heads().values())
 
     served.wait_for("three pulls open", three_pulls)
-    for head in heads().values():
+    found = heads()
+    for key, head in found.items():
         fake.set_checks(head, check_run_body("ci", None), repo="yelrom0/udl")
-    for head in heads().values():
-        for pull in fake.pulls["yelrom0/udl"]:
-            if pull.head.sha != head:
-                fake.push(head, repo="yelrom0/udl", number=pull.number)
-                break
+        fake.push(head, repo="yelrom0/udl", number=pull_of(key).number)
 
     def three_wait_on_checks() -> bool:
         info = _agent(served)
