@@ -681,7 +681,8 @@ def cpu_ns(pid: int, proc: Path = Path("/proc")) -> int:
     try:
         stat = (proc / str(pid) / "stat").read_text()
         rest = stat[stat.rfind(")") + 2 :].split()
-        return (int(rest[11]) + int(rest[12])) * 10_000_000
+        ticks = sum(int(rest[index]) for index in (11, 12, 13, 14))
+        return int(ticks * 1_000_000_000 / os.sysconf("SC_CLK_TCK"))
     except OSError, ValueError, IndexError:
         return 0
 
