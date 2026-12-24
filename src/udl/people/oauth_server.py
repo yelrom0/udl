@@ -442,6 +442,8 @@ def redirect_matches(registered: str, requested: str) -> bool:
         req = urlsplit(requested)
     except ValueError:
         return False
+    if req.username or req.password:
+        return False
     if not (reg.scheme == "http" and req.scheme == "http"):
         return False
     if not is_loopback_host(reg.hostname or "") or not is_loopback_host(req.hostname or ""):

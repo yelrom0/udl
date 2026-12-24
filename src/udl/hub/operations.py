@@ -516,7 +516,10 @@ class HubOperations:
         from udl.people.grants import statements_for
         from udl.people.policy import evaluate
 
-        record = await self._workspace(workspace)
+        try:
+            record = await self._workspace(workspace)
+        except DoesNotExist:
+            return False
         async with self.services.read_database(record) as db:
             statements = await statements_for(
                 who,
