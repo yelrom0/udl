@@ -636,3 +636,98 @@ async def test_a_stream_item_jcs_cannot_encode_never_ends_the_stream(
         ]
     finally:
         await service.close()
+
+
+async def test_an_mcp_stream_whose_access_ends_writes_what_was_sent_until_then(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    from typing import Any
+
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.errors import Unauthorized
+    from udl.interfaces import streams
+    from udl.interfaces.streams import McpAccessStream
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    started = asyncio.Event()
+    trigger = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"one", "more_body": True})
+        started.set()
+        await trigger.wait()
+        await send({"type": "http.response.body", "body": b"two", "more_body": True})
+
+    calls = 0
+
+    async def recheck(_watcher: Any) -> Principal | Unauthorized:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+        return Unauthorized("This credential is no longer valid")
+
+    async def refuse(_error: Unauthorized) -> None:
+        return None
+
+    async def receive() -> Message:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.body" and not message.get("more_body", False):
+            finished.set()
+
+    async def service_for() -> UDLService:
+        return service
+
+    scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/mcp",
+        "raw_path": b"/mcp",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8765),
+    }
+    who = Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+    token = current_principal.set(who)
+    try:
+        stream = McpAccessStream(
+            inner,
+            scope,
+            receive,
+            "GET",
+            send,
+            recheck,
+            refuse,
+            lambda: None,
+            service_for=service_for,
+        )
+        serving = asyncio.create_task(stream.run())
+        await asyncio.wait_for(started.wait(), 2)
+        stream.watcher.changed = True
+        trigger.set()
+        await asyncio.wait_for(serving, 2)
+    finally:
+        current_principal.reset(token)
+    assert finished.is_set()
+    entries = await AuditLog(service.db, service.audit_log).entries()
+    stream_entries = [one for one in entries if one.action.startswith("stream.")]
+    assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+    _opened, closed = stream_entries
+    assert closed.request["stream"] == "/mcp"
+    assert closed.request["items"] == 1
+    assert closed.request["digest"] == streams.stream_digest(["one"])
+    await service.close()

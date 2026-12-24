@@ -324,7 +324,13 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         route = _McpRoute(
             path,
             McpWorkspace(
-                KeyRequired(McpConnect(mcp_endpoint, mcp_service), settings, tokens, people=people)
+                KeyRequired(
+                    McpConnect(mcp_endpoint, mcp_service),
+                    settings,
+                    tokens,
+                    people=people,
+                    service_for=mcp_service,
+                )
             ),
         )
         app.router.routes.append(route)
@@ -549,11 +555,13 @@ class KeyRequired:
         tokens: AgentTokens | None = None,
         *,
         people: PeopleAuth | None = None,
+        service_for: Callable[[], Awaitable[UDLService]] | None = None,
     ) -> None:
         self.app = app
         self.settings = settings
         self.tokens = tokens
         self.people = people
+        self.service_for = service_for
         """The hub's people stores, so a personal token reaches /mcp as it does the API."""
 
     def _challenge(self, scope: Scope, *, invalid_token: bool = False) -> str:
@@ -650,6 +658,7 @@ class KeyRequired:
             recheck,
             refuse,
             lambda: current_principal.reset(called),
+            service_for=self.service_for,
         )
         await stream.run()
 

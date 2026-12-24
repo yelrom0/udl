@@ -121,15 +121,17 @@ async def add_user(
 
 @asynccontextmanager
 async def hub_client(
-    tmp_path: Path,
+    tmp_path: Path, *, audit: dict[str, object] | None = None
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, FastAPI]]:
     clock = FakeClock()
+    extra: dict[str, object] = {} if audit is None else {"audit": audit}
     harness = Harness(
         tmp_path,
         clock=clock,
         api=APISettings(api_key=SecretStr(KEY)),
         hub=hub_settings(tmp_path),
         web=WebSettings(enabled=True),
+        **extra,
     )
     harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)
@@ -246,6 +248,39 @@ async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(tmp_pat
         records = await AccessTokens(hub).list("alice")
         assert await AccessTokens(hub).revoke(records[0].id)
         await end_stream(task, stream)
+
+
+async def test_an_event_stream_whose_access_ends_still_writes_its_closing_entry(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from udl.audit.log import AuditLog
+
+    async with hub_client(tmp_path, audit={"enabled": True}) as (
+        _client,
+        hub,
+        _harness,
+        _clock,
+        app,
+    ):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read",))
+        service = await app.state.workspace_services.get("default")
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
+        await wait_for_text(stream, "A")
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await end_stream(task, stream)
+        entries = await AuditLog(service.db, service.audit_log).entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+        _opened, closed = stream_entries
+        assert closed.request["stream"] == "/events/stream"
+        assert closed.request["items"] == 1
+        assert closed.request["digest"] != hashlib.sha256().hexdigest()
 
 
 async def test_the_event_published_right_after_a_revocation_never_arrives(tmp_path: Path) -> None:
@@ -521,6 +556,65 @@ async def test_an_open_mcp_get_stream_ends_at_once_when_its_token_is_revoked(
         records = await AccessTokens(hub).list("alice")
         assert await AccessTokens(hub).revoke(records[0].id)
         await end_stream(task, stream)
+
+
+async def test_an_mcp_stream_whose_access_ends_still_writes_its_closing_entry(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from udl.audit.log import AuditLog
+
+    async with hub_client(tmp_path, audit={"enabled": True}) as (
+        client,
+        hub,
+        _harness,
+        _clock,
+        app,
+    ):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read", "write"))
+        headers = {
+            **MCP_HEADERS,
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        init = await client.post("/mcp", json=INITIALIZE, headers=headers)
+        assert init.status_code == 200, init.text
+        session_id = init.headers.get("mcp-session-id")
+        assert session_id is not None
+        session_headers = {
+            **headers,
+            "mcp-session-id": session_id,
+            "MCP-Protocol-Version": "2025-06-18",
+        }
+        await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            headers=session_headers,
+        )
+        service = await app.state.workspace_services.get("default")
+        task, stream = await open_stream(
+            app,
+            "/mcp",
+            token,
+            extra_headers={
+                "Accept": "text/event-stream",
+                "mcp-session-id": session_id,
+                "MCP-Protocol-Version": "2025-06-18",
+            },
+        )
+        await asyncio.sleep(0.1)
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await end_stream(task, stream)
+        entries = await AuditLog(service.db, service.audit_log).entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+        _opened, closed = stream_entries
+        assert closed.request["stream"] == "/mcp"
+        assert closed.request["items"] == 0
+        assert closed.request["digest"] == hashlib.sha256().hexdigest()
 
 
 async def _mcp_headers_for(

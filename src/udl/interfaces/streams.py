@@ -250,6 +250,7 @@ class McpAccessStream:
         recheck: Callable[[AccessWatcher], Awaitable[Principal | Unauthorized | NotAllowed]],
         refuse: Callable[[Unauthorized | NotAllowed], Awaitable[None]],
         restore: Callable[[], None],
+        service_for: Callable[[], Awaitable[UDLService]] | None = None,
     ) -> None:
         self.app = app
         self.scope = scope
@@ -259,6 +260,11 @@ class McpAccessStream:
         self.recheck = recheck
         self.refuse = refuse
         self.restore = restore
+        self.service_for = service_for
+        self.audit_name = str(scope.get("path") or "mcp")
+        self.logging_on = False
+        self.items = 0
+        self.digest = hashlib.sha256()
         self.started = False
         self.finished = False
         self.ended = False
@@ -298,6 +304,22 @@ class McpAccessStream:
         elif message["type"] == "http.response.body" and not message.get("more_body", False):
             self.finished = True
         await self.send(message)
+        if self.logging_on and message["type"] == "http.response.body":
+            chunk = message.get("body", b"")
+            if chunk:
+                self.items += 1
+                try:
+                    self.digest.update(jcs(_jsonable(chunk.decode("utf-8", "replace"))))
+                except Exception as error:  # noqa: BLE001 - a digest failure never ends the stream
+                    log.warning("Could not digest an MCP stream item for the audit log: %s", error)
+
+    async def _audit(self, opened: bool, *, items: int = 0, digest: str = "") -> bool:
+        if self.service_for is None:
+            return False
+        service = await self.service_for()
+        return await _audit_stream(
+            service, opened, self.audit_name, "mcp.connect", items=items, digest=digest
+        )
 
     async def _run_app(self) -> None:
         await self.app(self.scope, self.receive, self._tracked_send)
@@ -326,6 +348,7 @@ class McpAccessStream:
                     return
                 current_principal.set(fresh)
                 self.deadline = self.loop.time() + STREAM_RECHECK_SECONDS
+                self.logging_on = await self._audit(True)
             app_task = asyncio.create_task(self._run_app())
             while True:
                 other_done, changed = await wait_for_access(self.watcher, self.deadline, app_task)
@@ -356,5 +379,12 @@ class McpAccessStream:
                 app_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await app_task
+            if self.logging_on:
+                try:
+                    await self._audit(False, items=self.items, digest=self.digest.hexdigest())
+                except Exception as error:  # noqa: BLE001 - a close entry failure must not break
+                    log.warning(
+                        "Could not write the audit entry for closing %s: %s", self.audit_name, error
+                    )
             self.watcher.close()
             self.restore()
