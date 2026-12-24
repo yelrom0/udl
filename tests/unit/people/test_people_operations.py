@@ -31,7 +31,7 @@ from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
-from udl.errors import AlreadyExists, ConfigError, DoesNotExist, NotAllowed
+from udl.errors import AlreadyExists, ConfigError, ConfirmationRequired, DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.operations import DeleteWorkspaceRequest, HubOperations
 from udl.hub.records import Workspace
@@ -739,6 +739,19 @@ async def test_browser_only_operations_allow_only_a_session_or_the_server_key(hu
         "server_key": (OWNER, True),
     }
     names = BROWSER_ONLY_OPERATIONS
+    now = hub.clock.now()
+    unconfirmed = await hub.db.upsert_record(
+        PersonSession(
+            user="alice",
+            user_id=alice.id,
+            token_hash=hashlib.sha256(b"unconfirmed-session").hexdigest(),
+            expires_at=now + timedelta(hours=12),
+            last_seen_at=now,
+            confirmed_at=None,
+            signed_in_with="password",
+        )
+    )
+    unconfirmed_who = session.model_copy(update={"credential": str(unconfirmed.id)})
     await hub.db.upsert_record(
         OAuthClient(
             client_id="https://app.example/client.json",
@@ -772,6 +785,9 @@ async def test_browser_only_operations_allow_only_a_session_or_the_server_key(hu
                 request = SetHubAdminRequest(user="bob", hub_admin=False)
             else:
                 request = EnableUserRequest(user="bob")
+            if caller == "session":
+                with pytest.raises(ConfirmationRequired):
+                    await call(hub, name, request, unconfirmed_who)
             if allowed and name == "revoke_oauth_grant" and caller == "server_key":
                 with pytest.raises(DoesNotExist):
                     await call(hub, name, request, who)
