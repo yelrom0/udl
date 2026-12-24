@@ -73,6 +73,13 @@ owners, admins and members have it, guests do not, and the consent page offers o
 where the person has it. A person can see and disconnect connected programs under **Account →
 Connected programs**. Set `[hub.oauth] enabled = false` to turn the server off.
 
+## People, roles and signing in
+
+People sign in to the hub's web UI with a passkey or a password and authenticator app; the first
+hub admin is invited on the hub's machine with `udl users invite you@example.com --hub-admin`.
+Inviting people, workspace roles, sign-in resets and lockouts, personal tokens and connected
+programs are in [docs/people.md](people.md).
+
 ## The image
 
 The image is built, checked and published after every merge into `main`, on every `v*` version

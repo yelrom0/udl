@@ -633,6 +633,29 @@ describe("a plugin's generated page", () => {
 		expect(alert.textContent).toContain("Ask an admin.");
 	});
 
+	it("shows nothing and stays as it was when the confirmation is cancelled", async () => {
+		const fake = draw(
+			plugin({
+				operations: [
+					operation("probe_url", {
+						ui: { ...UI, view: "action" },
+					}),
+				],
+			}),
+		);
+		fake.handle("probe_url", () => {
+			throw new UdlError({ code: "confirmation_required", message: "Confirm it's you" }, 403);
+		});
+
+		fireEvent.click(screen.getByRole("button", { name: "Run" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("Confirm it's you");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(fake.calls.filter((call) => call.id === "probe_url")).toHaveLength(1);
+	});
+
 	it("changes a setting, and does not draw a secret back", async () => {
 		const fake = draw(
 			plugin({

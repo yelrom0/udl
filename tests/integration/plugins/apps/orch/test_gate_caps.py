@@ -347,7 +347,7 @@ async def test_a_gate_stopped_at_its_memory_cap_pushes_nothing_and_says_so(
     hint = refused.value.hint or ""
     assert hint.startswith("stopped: memory")
     assert "containers removed" in hint
-    assert shell.limits[0] == ResourceLimits(memory=4 * 1024**3)
+    assert shell.limits[0] == ResourceLimits(memory=4 * 1024**3, runtime_max=1800)
     assert (
         git("for-each-ref", "--format=%(refname:short)", "refs/heads", cwd=home / "origin.git")
         == "main"
@@ -458,7 +458,7 @@ async def test_no_cap_is_a_plain_run(service: UDLService) -> None:
 
     await pushed(service, shell, memory=None)
 
-    assert shell.limits == []
+    assert shell.limits == [ResourceLimits(memory=None, runtime_max=1800)]
 
 
 # ---------------------------------------------------------------------------------------------

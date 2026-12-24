@@ -19,6 +19,7 @@ from uuid import UUID
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
 from udl.errors import DuplicateKey, PluginError, UDLError
+from udl.people.access_changes import notify_access_changed
 from udl.people.records import Membership, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import names
@@ -74,6 +75,7 @@ async def _end_chat(
         )
     for token in await records.list(ChatToken, RecordQuery(where={"chat": chat.id})):
         await records.delete(ChatToken, token.id)
+        notify_access_changed(credential=str(token.id))
     if secrets is not None:
         with contextlib.suppress(UDLError, PluginError):
             await secrets.delete(chat_secret_ref(chat.id))

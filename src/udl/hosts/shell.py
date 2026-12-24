@@ -24,6 +24,7 @@ import contextlib
 import os
 import re
 import shlex
+import signal
 import socket
 import tempfile
 from collections.abc import (
@@ -328,16 +329,20 @@ class ResourceLimits:
     """What a program may use: its memory, and no swap at all (a cap that spills to swap is not
     a cap: the point is that a runaway ends, not that the machine starts thrashing)."""
 
-    memory: int
-    """Its cap, in bytes."""
+    memory: int | None
+    """Its cap, in bytes (None: no memory cap)."""
+    runtime_max: int | None = None
+    """How long the unit may run, in seconds (None: no unit-level limit)."""
 
     def __post_init__(self) -> None:
-        if self.memory <= 0:
+        if self.memory is not None and self.memory <= 0:
             raise ValueError(f"{self.memory!r} is not more than nothing")
 
     @property
     def words(self) -> str:
         """The cap as a person reads it (`4 GiB`)."""
+        if self.memory is None:
+            return "no cap"
         return size_words(self.memory)
 
 
@@ -385,13 +390,21 @@ def capped(
 ) -> tuple[str, ...]:
     """`argv` as a capped run: a transient user scope with the memory cap and no swap, named
     `unit` (or `udl-<8 hex>` when the caller has no name of its own)."""
+    properties: list[str] = []
+    if limits.memory is not None:
+        properties += ["-p", f"MemoryMax={limits.memory}", "-p", "MemorySwapMax=0"]
+    properties += [
+        "-p",
+        "CPUAccounting=yes",
+        "-p",
+        "TimeoutStopSec=10",
+    ]
+    if limits.runtime_max is not None:
+        properties += ["-p", f"RuntimeMaxSec={limits.runtime_max}"]
     return (
         *SYSTEMD,
         f"--unit={unit or unit_name('udl', uuid4().hex[:8])}",
-        "-p",
-        f"MemoryMax={limits.memory}",
-        "-p",
-        "MemorySwapMax=0",
+        *properties,
         "--",
         *argv,
     )
@@ -882,6 +895,22 @@ class LocalShell:
             raise ValueError(f"{host.name!r} is not this machine")
         self.host = host
         self.probe = Probe(self, seen)
+        self._groups: dict[str, asyncio.subprocess.Process] = {}
+
+    async def stop_group(self, unit: str) -> bool:
+        """End the process group udl started for `unit`; False when udl has lost its handle."""
+        process = self._groups.pop(unit, None)
+        if process is None or process.returncode is not None:
+            return False
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(process.wait(), 10)
+            return True
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        await process.wait()
+        return True
 
     def run(
         self,
@@ -922,19 +951,33 @@ class LocalShell:
         _check_cwd(command)
         program = command.argv[0]
         command, state = await _limited(self.probe, command, limits, unit)
-        result = await _timed(
-            run_process(
-                command.argv,
-                cancel=cancel or CancelToken(),
-                stdin=command.stdin,
-                env=_environment(command, self.host),
-                cwd=None if command.cwd is None else Path(command.cwd),
-                max_output=KEPT,
-                cancelled=STOPPED,
-                tail=tail,
-            ),
-            within,
-        )
+        grouped = limits is not None and state == "unenforced" and unit is not None
+        started: list[asyncio.subprocess.Process] = []
+
+        def remember(process: asyncio.subprocess.Process) -> None:
+            if unit is not None:
+                self._groups[unit] = process
+                started.append(process)
+
+        try:
+            result = await _timed(
+                run_process(
+                    command.argv,
+                    cancel=cancel or CancelToken(),
+                    stdin=command.stdin,
+                    env=_environment(command, self.host),
+                    cwd=None if command.cwd is None else Path(command.cwd),
+                    max_output=KEPT,
+                    cancelled=STOPPED,
+                    tail=tail,
+                    new_group=grouped,
+                    on_started=remember if grouped else None,
+                ),
+                within,
+            )
+        finally:
+            if unit is not None and started and self._groups.get(unit) is started[0]:
+                self._groups.pop(unit, None)
         result = _stateful(result, state)
         if check:
             _over_cap(result, limits)

@@ -16,9 +16,10 @@ from uuid import UUID
 # Package Imports
 from udl.clock import Clock
 from udl.core.service import UDLService
-from udl.errors import NotAllowed, UDLError
-from udl.hosts.shell import ResourceLimits, unit_name
+from udl.errors import NotAllowed, PluginFailed, ToolUnavailable, UDLError
+from udl.hosts.shell import HostShell, ResourceLimits, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
+from udl.plugins.apps.orch import reaper as reaper_module
 from udl.plugins.apps.orch import workspace
 from udl.plugins.apps.orch.events import GATE_ENDED, GATE_STARTED, GateEnded, GateStarted
 from udl.plugins.apps.orch.models import (
@@ -38,6 +39,7 @@ from udl.plugins.apps.orch.records import (
     Task,
     TaskRecords,
 )
+from udl.process import ProcessResult
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +57,8 @@ class _GateSettings(Protocol):
     gate_minutes: int
     gate_memory: int | None
     gates_per_host: int
+    tests_per_agent: int
+    test_quiet_minutes: int
 
 
 class GateJobs:
@@ -84,8 +88,12 @@ class GateJobs:
         self._waiters: dict[UUID, int] = {}
         self._tasks: dict[UUID, asyncio.Task[None]] = {}
         self._task_hosts: dict[UUID, str] = {}
+        self._task_purposes: dict[UUID, GatePurpose] = {}
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._lock_waiters: dict[tuple[str, str], int] = {}
+        self._reaper = reaper_module.Reaper(
+            records=records, clock=clock, settings=settings, service=service, gates=self
+        )
 
     def wake(self) -> None:
         """Tell the worker to look for queued jobs now."""
@@ -105,6 +113,9 @@ class GateJobs:
         base: str = "",
         title: str,
         body: str,
+        args: list[str] | None = None,
+        minutes: int = 10,
+        waited: bool = True,
     ) -> GateJob:
         """Queue a gate job, or take the slot of the task's waiting one (63.1)."""
 
@@ -127,7 +138,9 @@ class GateJobs:
         self._lock_waiters[key] = self._lock_waiters.get(key, 0) + 1
         try:
             async with lock:
-                existing = await self._jobs.active(project, task)
+                existing = (
+                    None if purpose is GatePurpose.TEST else await self._jobs.active(project, task)
+                )
                 now = self._clock.now()
                 if existing is not None:
                     if existing.sha == sha:
@@ -183,6 +196,9 @@ class GateJobs:
                     title=title,
                     body=body,
                     queued_at=now,
+                    args=list(args or []),
+                    minutes=minutes,
+                    waited=waited,
                 )
                 saved = await self._jobs.save(job)
                 active = await self._jobs.active_jobs(project=project, task=task)
@@ -217,7 +233,12 @@ class GateJobs:
             state=GateState.PASSED,
         )
         for one in found:
-            if one.check == "gate" and one.sha == sha and one.base == base:
+            if (
+                one.purpose is not GatePurpose.TEST
+                and one.check == "gate"
+                and one.sha == sha
+                and one.base == base
+            ):
                 return one
         return None
 
@@ -247,6 +268,7 @@ class GateJobs:
         from this call; once it is running, from its `started_at`. Answer its newest record."""
         waiting_deadline = self._clock.now() + within
         deadline: datetime | None = None
+        last_touch: datetime | None = None
         self._waiters[job_id] = self._waiters.get(job_id, 0) + 1
         try:
             while True:
@@ -255,13 +277,17 @@ class GateJobs:
                     return None
                 if found.state not in (GateState.WAITING, GateState.RUNNING):
                     return found
-                if found.state is GateState.WAITING and self._clock.now() >= waiting_deadline:
-                    return found
+                now = self._clock.now()
+                if last_touch is None or now - last_touch >= timedelta(seconds=20):
+                    await self._mark_waited(found, now)
+                    last_touch = now
+                if found.state is GateState.WAITING and now >= waiting_deadline:
+                    return await self._mark_unwaited(found)
                 if found.state is GateState.RUNNING:
                     if deadline is None:
                         deadline = (found.started_at or self._clock.now()) + within
                     if self._clock.now() >= deadline:
-                        return found
+                        return await self._mark_unwaited(found)
                 event = self._events_by_job.setdefault(job_id, asyncio.Event())
                 remaining = (
                     waiting_deadline - self._clock.now()
@@ -283,6 +309,37 @@ class GateJobs:
                 self._events_by_job.pop(job_id, None)
             else:
                 self._waiters[job_id] = remaining
+
+    async def _mark_waited(self, job: GateJob, at: datetime) -> None:
+        """Write `waited_at` on a job another process may have changed, retrying the swap."""
+        current = job
+        for _ in range(5):
+            if current.state not in (GateState.WAITING, GateState.RUNNING):
+                return
+            candidate = current.model_copy(update={"waited_at": at})
+            if await self._records.swap(current, candidate):
+                return
+            fresh = await self._jobs.job(current.id)
+            if fresh is None:
+                return
+            current = fresh
+
+    async def _mark_unwaited(self, job: GateJob) -> GateJob:
+        """Write `waited=False` when this call stops waiting because its own time is over."""
+        current = job
+        for _ in range(5):
+            if current.state not in (GateState.WAITING, GateState.RUNNING):
+                return current
+            if not current.waited:
+                return current
+            candidate = current.model_copy(update={"waited": False})
+            if await self._records.swap(current, candidate):
+                return candidate
+            fresh = await self._jobs.job(current.id)
+            if fresh is None:
+                return current
+            current = fresh
+        return current
 
     def _finished(self, job_id: UUID) -> None:
         event = self._events_by_job.get(job_id)
@@ -310,35 +367,63 @@ class GateJobs:
             with contextlib.suppress(asyncio.CancelledError):
                 await running
         self._finished(job_id)
-        return stopped
+        fresh = await self._jobs.job(job_id)
+        return fresh if fresh is not None else stopped
 
-    async def _stop_unit_for(self, job: GateJob) -> None:
+    async def _stop_unit_for(self, job: GateJob) -> str:
         """Stop the unit of a running job and run its repo's clean-up (best effort)."""
         if job.started_at is None:
-            return
+            return ""
         try:
             task = await TaskRecords(self._records).task(job.project, job.task)
             if task is None:
-                return
+                return ""
             repo = await self._repo_of(task)
             shell = await self._service.hosts.shell(job.host)
-            memory = self._settings.gate_memory
-            limits = ResourceLimits(memory=memory) if memory else None
-            await workspace.stop_gate_unit(
+            said = await workspace.stop_gate_unit(
                 shell,
-                unit=unit_name("udl-gate", job.project, job.task, job.id.hex[:8]),
-                limits=limits,
+                job=job,
                 cleanup=repo.gate_cleanup,
                 path=task.worktree or "",
             )
+            if said.strip():
+                await self._note_output(job.id, said)
+            return said
         except Exception:
             log.warning("stopping gate job %s's unit", job.id, exc_info=True)
+            return ""
+
+    async def _note_output(self, job_id: UUID, said: str) -> None:
+        """Add what a stop found to the job's output, once."""
+        for _ in range(5):
+            fresh = await self._jobs.job(job_id)
+            if fresh is None or said in fresh.output:
+                return
+            text = f"{fresh.output}\n{said}" if fresh.output.strip() else said
+            updated = fresh.model_copy(update={"output": self._service.mask_secrets(text)})
+            if await self._records.swap(fresh, updated):
+                return
+
+    async def _remember_invocation(self, job_id: UUID, unit: str, invocation: str) -> None:
+        """Store the unit's InvocationID on the running job (so only that run can be ended)."""
+        for _ in range(5):
+            fresh = await self._jobs.job(job_id)
+            if fresh is None or fresh.state is not GateState.RUNNING:
+                return
+            updated = fresh.model_copy(update={"unit": unit, "invocation": invocation})
+            if await self._records.swap(fresh, updated):
+                return
+
+    def has_waiter(self, job_id: UUID) -> bool:
+        """Whether a call is still waiting for `job_id`."""
+        return self._waiters.get(job_id, 0) > 0
 
     async def run(self, stop: asyncio.Event) -> None:
         """Run queued jobs until `stop` is set (the dispatcher starts this)."""
         watcher: asyncio.Task[None] | None = None
         if self._events is not None:
             watcher = asyncio.create_task(self._watch_tasks())
+        reaper_task = asyncio.create_task(self._reaper.run(stop))
         recovered = False
         try:
             while not stop.is_set():
@@ -378,6 +463,8 @@ class GateJobs:
             if watcher is not None:
                 watcher.cancel()
                 await asyncio.gather(watcher, return_exceptions=True)
+            reaper_task.cancel()
+            await asyncio.gather(reaper_task, return_exceptions=True)
             for task in list(self._tasks.values()):
                 task.cancel()
             if self._tasks:
@@ -399,6 +486,8 @@ class GateJobs:
 
     async def recover(self) -> None:
         """Give back jobs that were running when udl stopped; fail one stopped twice."""
+        with contextlib.suppress(Exception):
+            await self._reaper.recover()
         for found in await self._jobs.running():
             await self._stop_unit_for(found)
             if found.attempts >= 2:
@@ -455,19 +544,35 @@ class GateJobs:
                         continue
                 except Exception:
                     log.warning("checking whether %s is held", job.host, exc_info=True)
-            running_here = sum(
-                1
-                for job_id, task in self._tasks.items()
-                if not task.done() and self._task_hosts.get(job_id) == job.host
-            )
-            db_running = sum(
-                1 for one in await self._jobs.running(host=job.host) if one.id not in self._tasks
-            )
-            if running_here + db_running >= slots:
-                continue
+            if job.purpose is GatePurpose.TEST:
+                running_tests = [
+                    one
+                    for one in await self._jobs.unfinished()
+                    if one.purpose is GatePurpose.TEST
+                    and one.agent == job.agent
+                    and (one.state is GateState.RUNNING or one.id in self._tasks)
+                ]
+                if len(running_tests) >= self._settings.tests_per_agent:
+                    continue
+            else:
+                running_here = sum(
+                    1
+                    for job_id, task in self._tasks.items()
+                    if not task.done()
+                    and self._task_hosts.get(job_id) == job.host
+                    and self._task_purposes.get(job_id) is not GatePurpose.TEST
+                )
+                db_running = sum(
+                    1
+                    for one in await self._jobs.running(host=job.host)
+                    if one.id not in self._tasks and one.purpose is not GatePurpose.TEST
+                )
+                if running_here + db_running >= slots:
+                    continue
             task = asyncio.create_task(self._execute(job))
             self._tasks[job.id] = task
             self._task_hosts[job.id] = job.host
+            self._task_purposes[job.id] = job.purpose
             task.add_done_callback(lambda _, job_id=job.id, task=task: self._forget(job_id, task))
 
     def _forget(self, job_id: UUID, task: asyncio.Task[None]) -> None:
@@ -476,6 +581,7 @@ class GateJobs:
             return
         self._tasks.pop(job_id, None)
         self._task_hosts.pop(job_id, None)
+        self._task_purposes.pop(job_id, None)
         self.wake()
 
     async def _execute(self, queued: GateJob) -> None:
@@ -489,8 +595,9 @@ class GateJobs:
             ttl=within + workspace.GATE_MARGIN,
             slots=self._settings.gates_per_host,
         )
+        holding = contextlib.nullcontext() if queued.purpose is GatePurpose.TEST else lane.held()
         try:
-            async with lane.held():
+            async with holding:
                 running: GateJob | None = None
                 for _ in range(5):
                     fresh = await self._jobs.job(queued.id)
@@ -571,6 +678,9 @@ class GateJobs:
         repo = await self._repo_of(task)
         host = await self._service.hosts.get(running.host)
         shell = await self._service.hosts.shell(running.host)
+        if running.purpose is GatePurpose.TEST:
+            await self._run_test(running, task, repo=repo, shell=shell)
+            return
         problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
         if problem:
             await self._end(running, state=GateState.VOID, why=problem)
@@ -602,6 +712,13 @@ class GateJobs:
             holder=f"gate-job:{running.id}",
             lane=lane,
             argv=argv,
+            job=running,
+            job_provider=lambda running=running: self._jobs.job(running.id),
+            on_invocation=lambda invocation, running=running: self._remember_invocation(
+                running.id,
+                unit_name("udl-gate", running.project, running.task, running.id.hex[:8]),
+                invocation,
+            ),
         )
         problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
         if problem:
@@ -649,6 +766,98 @@ class GateJobs:
             output=ran.output,
             pull=result.pull or "",
         )
+
+    async def _run_test(
+        self, running: GateJob, task: Task, *, repo: Repo, shell: HostShell
+    ) -> None:
+        """Run a test command in the worktree (63.7): uncommitted work is allowed."""
+        command = repo.tests.get(running.check)
+        if command is None:
+            await self._end(
+                running,
+                state=GateState.VOID,
+                why=f"the repo has no test {running.check!r}",
+            )
+            return
+        if not task.worktree:
+            await self._end(running, state=GateState.VOID, why="the task has no worktree")
+            return
+        argv = [*command.argv, *running.args]
+        limits = ResourceLimits(
+            memory=self._settings.gate_memory,
+            runtime_max=running.minutes * 60,
+        )
+        unit = unit_name("udl-test", running.project, running.task, running.id.hex[:8])
+        run_task: asyncio.Future[ProcessResult] = asyncio.ensure_future(
+            shell.run(
+                argv,
+                cwd=task.worktree,
+                within=timedelta(minutes=running.minutes),
+                check=False,
+                tail=True,
+                limits=limits,
+                unit=unit,
+            )
+        )
+        watcher = asyncio.create_task(
+            workspace.watch_invocation(
+                shell,
+                unit,
+                lambda invocation, job_id=running.id, unit=unit: self._remember_invocation(
+                    job_id, unit, invocation
+                ),
+            )
+        )
+        try:
+            result = await run_task
+        except TimeoutError:
+            fresh = await self._jobs.job(running.id)
+            said = ""
+            if fresh is not None:
+                from udl.plugins.apps.orch import reaper
+
+                if not await reaper.end_run(shell, fresh):
+                    said = "the run was not ended: its unit is no longer the same"
+            await self._end(
+                running,
+                state=GateState.STOPPED,
+                why="time",
+                output=said,
+            )
+            return
+        except (PluginFailed, ToolUnavailable) as error:
+            await self._end(
+                running,
+                state=GateState.FAILED,
+                why=f"{type(error).__name__}: {error}",
+            )
+            return
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+        current = await self._jobs.job(running.id)
+        if current is not None and current.state is not GateState.RUNNING:
+            return
+        output = (result.stdout or "") + (result.stderr or "")
+        capped = workspace.over_cap(result, limits)
+        if capped is not None:
+            await self._end(
+                running,
+                state=GateState.STOPPED,
+                why="memory",
+                exit_code=result.returncode,
+                output=f"stopped: memory\n{output}",
+            )
+        elif result.returncode == 0:
+            await self._end(running, state=GateState.PASSED, exit_code=0, output=output)
+        else:
+            await self._end(
+                running,
+                state=GateState.FAILED,
+                why=f"the test failed with exit code {result.returncode}",
+                exit_code=result.returncode,
+                output=output,
+            )
 
     async def _end(
         self,

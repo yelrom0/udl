@@ -64,8 +64,9 @@ from udl.errors import (
     InUse,
     NotAllowed,
 )
+from udl.people.access_changes import notify_access_changed
 from udl.people.records import ProjectRole, UserHandle
-from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.base import AppRecords, watch_records
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import (
     AgentRole,
@@ -117,6 +118,7 @@ from udl.plugins.apps.orch.models import (
     State,
     Tag,
     TaskKind,
+    TestCommand,
     Text,
     Title,
     URLText,
@@ -205,6 +207,14 @@ class ProjectMember(Record):
         return cls(project="udl", user="alice", role=ProjectRole.CONTRIBUTOR)
 
 
+def _project_member_changed(record: ProjectMember) -> None:
+    """Tell waiting streams when a project member's role changes or the member is removed."""
+    notify_access_changed(handle=record.user)
+
+
+watch_records(ProjectMember, _project_member_changed)
+
+
 class Repo(Record):
     """A repo of a project: its GitHub repository, its account, its base branch, its gate argv,
     its main checkout on each host, and how its task branches are named."""
@@ -225,6 +235,8 @@ class Repo(Record):
     """The argv that is its gate, run before a push (e.g. ["make", "check"])."""
     checks: dict[Name, Gate] = Field(default_factory=dict)
     """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
+    tests: dict[Name, TestCommand] = Field(default_factory=dict)
+    """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
     """An argv run in the worktree after a gate that was stopped (27.12)."""
     checkouts: dict[HostName, str] = Field(default_factory=dict)
@@ -921,6 +933,18 @@ class GateJob(Record):
     """How many times it has started (a restart while running gives it back once)."""
     told: bool = False
     """Whether its result has been told to the agent's session."""
+    unit: str = ""
+    """The unit udl made for it (empty: made from the record)."""
+    invocation: str = ""
+    """The unit's InvocationID when it started (another or none means the run is over)."""
+    args: list[str] = Field(default_factory=list[str])
+    """The arguments of a test run (63.7)."""
+    minutes: int = 10
+    """How long it may run before the reaper ends it (63.7)."""
+    waited: bool = True
+    """Whether the call that waited for it is still there (63.7)."""
+    waited_at: AwareDatetime | None = None
+    """When its waiter last said it was still waiting (63.7)."""
 
     @classmethod
     def example(cls) -> Self:
@@ -2175,6 +2199,81 @@ class WaitRecords:
         )
 
 
+class FoundTest(Record):
+    """A test an agent of udl started in its own terminal and that udl found (63.8)."""
+
+    kind = "orch_found_test"
+    indexed = ("host", "agent", "project", "task")
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    host: HostName
+    """The host it runs on."""
+    agent: Name
+    """The agent whose session started it."""
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose worktree it runs in."""
+    name: str
+    """The name of the repo test it runs."""
+    command: str
+    """The command, as an argv joined for showing."""
+    argv: list[str] = Field(default_factory=list[str])
+    """The repo test's argv."""
+    first_seen: AwareDatetime
+    """When udl first saw it."""
+    pids: list[int] = Field(default_factory=list[int])
+    """The processes of the run (the topmost and its descendants)."""
+    starts: list[int] = Field(default_factory=list[int])
+    """The start ticks of those processes, to refuse a reused pid."""
+    worktree: str = ""
+    """The worktree it runs in."""
+    unit: str = ""
+    """The unit whose cgroup holds it."""
+    uid: int = 0
+    """The user it runs as."""
+    minutes: int = 10
+    """The test's time limit, in minutes."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            host="local",
+            agent="deepseek-b",
+            project="udl",
+            task="63.8",
+            name="unit",
+            command="pytest -q",
+            argv=["pytest", "-q"],
+            first_seen=datetime.now(UTC),
+            pids=[1234],
+            starts=[100],
+            worktree="/work/tree",
+            unit="udl-session-deepseek-b-1",
+            uid=1000,
+        )
+
+
+class FoundTestRecords:
+    """Where found tests are kept (runtime only)."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def save(self, found: FoundTest) -> FoundTest:
+        return await self._records.save(found)
+
+    async def all(self) -> list[FoundTest]:
+        return await self._records.list(FoundTest)
+
+    async def by_id(self, found_id: UUID) -> FoundTest | None:
+        return await self._records.get(FoundTest, found_id)
+
+    async def delete(self, found_id: UUID) -> bool:
+        return await self._records.delete(FoundTest, found_id)
+
+
 class GateJobRecords:
     """Where orch keeps its gate jobs (63.1): one job of a task that has not ended at a time,
     waiting jobs per host oldest first, and the history newest first."""
@@ -2411,6 +2510,7 @@ class AgentTokenRecords:
         digest = hash_token(token)
         for old in await self.for_agent(agent):
             await self._records.delete(AgentToken, old.id)
+            notify_access_changed(credential=str(old.id))
         return await self._records.save(AgentToken(agent=agent, hash=digest, created_at=utcnow()))
 
     async def for_agent(self, agent: str) -> list[AgentToken]:
@@ -2434,6 +2534,7 @@ class AgentTokenRecords:
         found = await self.for_agent(agent)
         for token in found:
             await self._records.delete(AgentToken, token.id)
+            notify_access_changed(credential=str(token.id))
         return bool(found)
 
 
@@ -2496,6 +2597,7 @@ class ChatTokenRecords:
         working at once)."""
         for old in await self.for_chat(chat.id):
             await self._records.delete(ChatToken, old.id)
+            notify_access_changed(credential=str(old.id))
         return await self._records.save(
             ChatToken(chat=chat.id, owner=chat.owner, hash=hash_token(token), created_at=utcnow())
         )
@@ -2514,6 +2616,7 @@ class ChatTokenRecords:
         found = await self.for_chat(chat)
         for token in found:
             await self._records.delete(ChatToken, token.id)
+            notify_access_changed(credential=str(token.id))
         return bool(found)
 
 
@@ -2558,9 +2661,14 @@ class SessionRecords:
         return waiting[0] if waiting else None
 
     async def of_task(self, agent: str, task: str, project: str) -> AgentSession | None:
-        """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3)."""
+        """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3).
+        A session recorded before projects were kept (empty `project`) belongs to any."""
         for one in await self.sessions(agent):
-            if one.task == task and one.project == project and one.state is not SessionState.ENDED:
+            if (
+                one.task == task
+                and one.project in ("", project)
+                and one.state is not SessionState.ENDED
+            ):
                 return one
         return None
 

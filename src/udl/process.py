@@ -13,6 +13,8 @@ awaits on.
 import asyncio
 import contextlib
 import logging
+import os
+import signal
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
@@ -140,7 +142,11 @@ async def wait_ended(process: asyncio.subprocess.Process, limit: float | None = 
 
 
 async def stop_process(
-    process: asyncio.subprocess.Process, grace: float, *, terminate: bool = True
+    process: asyncio.subprocess.Process,
+    grace: float,
+    *,
+    terminate: bool = True,
+    group: bool = False,
 ) -> None:
     """End the program: ask it to exit (SIGTERM) when `terminate` is set, wait up to `grace`
     seconds, kill it if it has not ended, and wait again; warn when even a killed program does
@@ -149,21 +155,27 @@ async def stop_process(
         return
     if terminate:
         with contextlib.suppress(ProcessLookupError):
-            process.terminate()
+            if group:
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
     if await wait_ended(process, grace) is not None:
         return
     with contextlib.suppress(ProcessLookupError):
-        process.kill()
+        if group:
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
     # (SIGKILL ends it at once; the limit is only a guard against a stuck process, so the wait
     # cannot hang on a transport whose waiters are not woken.)
     if await wait_ended(process, grace) is None:
         log.warning("The program (pid %d) did not end after being killed", process.pid)
 
 
-async def _stop(process: asyncio.subprocess.Process, grace: float) -> None:
+async def _stop(process: asyncio.subprocess.Process, grace: float, *, group: bool = False) -> None:
     """Ask the program to exit (SIGTERM), then kill it if it has not within `grace` seconds, and
     close its pipes once it has ended (see close_pipes)."""
-    await stop_process(process, grace)
+    await stop_process(process, grace, group=group)
     close_pipes(process)
 
 
@@ -217,6 +229,8 @@ async def run_process(
     max_output: int | None = None,
     cancelled: str = _DOWNLOAD_CANCELLED,
     tail: bool = False,
+    new_group: bool = False,
+    on_started: Callable[[asyncio.subprocess.Process], None] | None = None,
 ) -> ProcessResult:
     """Run a program to completion, calling `on_tick` every `interval` seconds while it runs.
 
@@ -238,9 +252,12 @@ async def run_process(
             stderr=asyncio.subprocess.PIPE,
             env=None if env is None else dict(env),
             cwd=cwd,
+            start_new_session=new_group,
         )
     except FileNotFoundError as e:
         raise ToolUnavailable(f"{args[0]} is not installed") from e
+    if on_started is not None:
+        on_started(process)
     output = asyncio.ensure_future(
         asyncio.gather(
             _feed(process, stdin),
@@ -256,7 +273,7 @@ async def run_process(
     ended = asyncio.ensure_future(asyncio.gather(output, process.wait()))
 
     async def stop() -> None:
-        await _stop(process, grace)
+        await _stop(process, grace, group=new_group)
         await ended  # its pipes close as it exits
 
     try:
