@@ -407,7 +407,9 @@ async def test_a_push_from_the_cli_while_a_udl_serves_stores_the_job(
     script.write_text("sleep 0.2\n")
     await set_gate(service, ["sh", str(script)])
     # Another udl (the CLI) has no worker, but a live lease says a udl serves.
-    other = Orch(OrchSettings(), clock=service.clock, records=AppRecords(service.db))
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    other = Orch(app.settings, clock=service.clock, records=AppRecords(service.db))
     other.service = service
     await service.db.upsert_record(
         LeaseRecord(
