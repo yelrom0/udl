@@ -110,6 +110,7 @@ from udl.plugins.apps.orch.records import (
     WaitRecords,
 )
 from udl.plugins.apps.orch.settings import HealthSettings, OrchSettings
+from udl.plugins.apps.orch.timing import working_time
 from udl.plugins.apps.orch.tokens import secret_ref
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import APPS, RUNNERS, PluginRegistry
@@ -4627,45 +4628,96 @@ async def test_a_deleted_agent_with_three_open_tasks_is_not_dispatched(
 
 
 async def test_a_manager_and_a_merger_still_take_their_own_work(service: UDLService) -> None:
-    """The choice for managers and mergers is unchanged: their own turns still run."""
-    from udl.plugins.apps.orch.choosing import choose
+    """A manager's standing task still gets its turn through the dispatcher."""
+    await a_manager_and_its_reports(service)
+    SCRIPT["manager"] = the_manager_s_turn()
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(20):
+            if await session_of(service, "ernie-c") is not None:
+                break
+            await clock.advance(timedelta(seconds=31))
+        else:
+            raise AssertionError(f"the manager never had a session: {PROMPTS[-4:]}")
+        for _ in range(3):
+            await clock.advance(timedelta(seconds=31))
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+    assert any(prompt.startswith(MANAGER_KEY) for prompt in PROMPTS)
 
-    picked = choose([], [QueuedTaskLike("udl", "F-1.1")], max_open=1)
-    assert picked.key == "F-1.1"
 
-
-class QueuedTaskLike:
-    def __init__(self, project: str, key: str) -> None:
-        from udl.plugins.apps.orch.choosing import QueuedTask
-
-        self._one = QueuedTask(project=project, key=key)
-        self.project = self._one.project
-        self.key = self._one.key
-        self.position = self._one.position
-        self.allowed = self._one.allowed
+async def test_a_merger_still_takes_its_own_work_through_the_dispatcher(
+    service: UDLService,
+) -> None:
+    """A merger's turn still merges a ready pull through the dispatcher."""
+    await a_merger_and_a_ready_pull(service)
+    SCRIPT["manager"] = the_merger_s_turn()
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(40):
+            one = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+            assert one is not None
+            if one.state in (MERGED, DONE):
+                break
+            await clock.advance(timedelta(seconds=31))
+        else:
+            now = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+            raise AssertionError(f"never merged: {now} sent: {PROMPTS[-4:]}")
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+    assert MERGER_PROMPT[0].startswith(MERGED_KEY)
 
 
 async def test_working_time_of_two_overlapping_tasks_is_not_counted_twice(
     service: UDLService,
 ) -> None:
-
+    """Two tasks in progress at once: the task set aside waits (`other`), so the stretches they
+    were worked add up to the time the agent was there, not twice it."""
     records = AppRecords(service.db)
     tasks = TaskRecords(records)
-    waits = WaitRecords(records)
     now = datetime.now(UTC)
-    for key in ("F-1.1", "F-1.2"):
-        task = await tasks.task("udl", key)
-        assert task is not None
-        await waits.opening(task.id, "tests", at=now)
-    for key in ("F-1.1", "F-1.2"):
-        task = await tasks.task("udl", key)
-        assert task is not None
-        await waits.closing(task.id, at=now + timedelta(seconds=10))
-    for key in ("F-1.1", "F-1.2"):
-        task = await tasks.task("udl", key)
-        assert task is not None
-        found = await records.list(Wait, RecordQuery(where={"task": task.id}))
-        assert len(found) == 1
+    one = await tasks.task("udl", "F-1.1")
+    two = await tasks.task("udl", "F-1.2")
+    assert one is not None
+    assert two is not None
+    for task in (one, two):
+        await records.save(
+            StateChange(task=task.id, from_state=QUEUED, to_state=IN_PROGRESS, at=now, by=AGENT)
+        )
+    await records.save(
+        Wait(
+            task=one.id,
+            wait_kind="tests",
+            start=now + timedelta(seconds=10),
+            end=now + timedelta(seconds=50),
+        )
+    )
+    await records.save(
+        Wait(
+            task=two.id,
+            wait_kind="other",
+            start=now + timedelta(seconds=10),
+            end=now + timedelta(seconds=50),
+        )
+    )
+    end = now + timedelta(seconds=60)
+    changes_one = await records.list(StateChange, RecordQuery(where={"task": one.id}))
+    changes_two = await records.list(StateChange, RecordQuery(where={"task": two.id}))
+    waits_one = await records.list(Wait, RecordQuery(where={"task": one.id}))
+    waits_two = await records.list(Wait, RecordQuery(where={"task": two.id}))
+    worked_one = working_time(changes_one, waits_one, now=end)
+    worked_two = working_time(changes_two, waits_two, now=end)
+    assert worked_one == timedelta(seconds=20)
+    assert worked_two == timedelta(seconds=20)
+    assert worked_one + worked_two == timedelta(seconds=40)
 
 
 async def test_a_restart_with_one_running_and_two_waiting_starts_the_running_one(
