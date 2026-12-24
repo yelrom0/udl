@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from udl.clock import Clock, SystemClock
 from udl.db.records import Name
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError, Unauthorized
-from udl.interfaces.security import AGENT_PREFIX
+from udl.interfaces.security import AGENT_PREFIX, credentialless_is_owner
 from udl.people.access_changes import notify_access_changed
 from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.people.records import UserStatus
@@ -396,11 +396,11 @@ async def issue_token(service: UDLService, agent: str) -> str:
     """Issue a new token for the agent called `agent`, rotating the one it had: the token is
     kept in udl's secret store, and given out here, once.
 
-    Raises DoesNotExist for an agent that is not there, and NotAllowed when the server has no
+    Raises DoesNotExist for an agent that is not there, and NotAllowed on a standalone udl with no
     `api.api_key`: a token only means something on a server that needs a key, since without one
     every request is the owner's — an agent could drop its token and be the owner, with every
     operation and no limit."""
-    if service.settings.api.api_key is None:
+    if credentialless_is_owner(service.settings):
         raise NotAllowed(
             f"This udl has no api.api_key, so a {AGENT_PREFIX}… token would limit nothing",
             hint="Set api.api_key in the server's config (and give it to the agents' clients): "
