@@ -112,6 +112,33 @@ describe("the header point", () => {
 		await screen.findByRole("button", { name: "orch/bell" });
 	});
 
+	it("shows the count of unseen changes by others until they are seen", async () => {
+		const calls: string[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				calls.push(String(input));
+				return new Response(JSON.stringify({ notices: [], unseen: 2 }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}),
+		);
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 0 });
+
+		render(<HeaderPoint registry={new Registry()} />);
+
+		const link = await screen.findByRole("link", { name: /Changes/ });
+		expect(link.getAttribute("href")).toBe("/ui/account");
+		expect(link.textContent).toContain("2 unseen");
+		expect(link.querySelector(".badge")?.textContent).toBe("2");
+		expect(calls).toContain("/hub/notices");
+		act(() => {
+			usePeople.setState({ unseenNotices: 0 });
+		});
+		expect(screen.queryByRole("link", { name: /Changes/ })).toBeNull();
+	});
+
 	it("draws it for a hub admin, and for a UI-only plugin without a read area", async () => {
 		setPlugins([{ ...ORCH_INFO, name: "templar", plugin: null }], []);
 		usePeople.setState({ viewer: "person", hubAdmin: true, reads: [] });

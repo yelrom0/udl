@@ -321,6 +321,9 @@ class OperationHints(BaseModel):
     mcp: bool = True
     """It is an MCP tool (False: a merge, or a power command, is the person's own: no tool, and
     it refuses an MCP or automation caller itself)."""
+    browser_only: bool = False
+    """Only a signed-in browser session (a user whose scopes are None) or the server's own key
+    may call it: it makes an account, a credential or a hub admin."""
     owner_only: bool = False
     """Only the server's owner (the API key, or a request with no key set) may call it."""
     permission: str | None = None

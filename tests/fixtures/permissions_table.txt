@@ -52,6 +52,7 @@ owner	import_chains	downloads.write	workspace	True
 owner	import_cookies	downloads.admin	workspace	True
 owner	import_workspace	hub.admin	hub	False
 owner	invite_user	people.admin	workspace	True
+owner	list_access_notices	people.read	own	True
 owner	list_accounts	accounts.read	workspace	True
 owner	list_actions	automations.read	workspace	True
 owner	list_ai_models	ai.read	workspace	True
@@ -73,11 +74,13 @@ owner	list_plugins	settings.read	workspace	True
 owner	list_runs	automations.read	workspace	True
 owner	list_schedules	automations.read	workspace	True
 owner	list_scripts	automations.read	workspace	True
+owner	list_sign_in_locks	hub.admin	hub	False
 owner	list_sites	downloads.read	workspace	True
 owner	list_subscriptions	automations.read	workspace	True
 owner	list_tokens	people.read	own	True
 owner	list_users	people.read	workspace	True
 owner	list_workspaces	hub.admin	hub	False
+owner	mark_access_notices_seen	people.write	own	True
 owner	orch_add_link	orch.write	project:demo	True
 owner	orch_add_link	orch.write	project:other	True
 owner	orch_add_note	orch.write	project:demo	True
@@ -216,6 +219,7 @@ owner	probe_url	downloads.read	workspace	True
 owner	remove_member	people.admin	workspace	True
 owner	replay_event	events.admin	workspace	True
 owner	reset_sign_in	hub.admin	hub	False
+owner	reset_sign_in_lock	hub.admin	hub	False
 owner	resume_workspace	hub.admin	hub	False
 owner	retry_fetch	downloads.write	workspace	True
 owner	revoke_invite	people.admin	workspace	True
@@ -298,6 +302,7 @@ admin	import_chains	downloads.write	workspace	True
 admin	import_cookies	downloads.admin	workspace	True
 admin	import_workspace	hub.admin	hub	False
 admin	invite_user	people.admin	workspace	True
+admin	list_access_notices	people.read	own	True
 admin	list_accounts	accounts.read	workspace	True
 admin	list_actions	automations.read	workspace	True
 admin	list_ai_models	ai.read	workspace	True
@@ -319,11 +324,13 @@ admin	list_plugins	settings.read	workspace	True
 admin	list_runs	automations.read	workspace	True
 admin	list_schedules	automations.read	workspace	True
 admin	list_scripts	automations.read	workspace	True
+admin	list_sign_in_locks	hub.admin	hub	False
 admin	list_sites	downloads.read	workspace	True
 admin	list_subscriptions	automations.read	workspace	True
 admin	list_tokens	people.read	own	True
 admin	list_users	people.read	workspace	True
 admin	list_workspaces	hub.admin	hub	False
+admin	mark_access_notices_seen	people.write	own	True
 admin	orch_add_link	orch.write	project:demo	True
 admin	orch_add_link	orch.write	project:other	True
 admin	orch_add_note	orch.write	project:demo	True
@@ -462,6 +469,7 @@ admin	probe_url	downloads.read	workspace	True
 admin	remove_member	people.admin	workspace	True
 admin	replay_event	events.admin	workspace	True
 admin	reset_sign_in	hub.admin	hub	False
+admin	reset_sign_in_lock	hub.admin	hub	False
 admin	resume_workspace	hub.admin	hub	False
 admin	retry_fetch	downloads.write	workspace	True
 admin	revoke_invite	people.admin	workspace	True
@@ -544,6 +552,7 @@ member	import_chains	downloads.write	workspace	True
 member	import_cookies	downloads.admin	workspace	False
 member	import_workspace	hub.admin	hub	False
 member	invite_user	people.admin	workspace	False
+member	list_access_notices	people.read	own	True
 member	list_accounts	accounts.read	workspace	True
 member	list_actions	automations.read	workspace	True
 member	list_ai_models	ai.read	workspace	True
@@ -565,11 +574,13 @@ member	list_plugins	settings.read	workspace	True
 member	list_runs	automations.read	workspace	True
 member	list_schedules	automations.read	workspace	True
 member	list_scripts	automations.read	workspace	True
+member	list_sign_in_locks	hub.admin	hub	False
 member	list_sites	downloads.read	workspace	True
 member	list_subscriptions	automations.read	workspace	True
 member	list_tokens	people.read	own	True
 member	list_users	people.read	workspace	True
 member	list_workspaces	hub.admin	hub	False
+member	mark_access_notices_seen	people.write	own	True
 member	orch_add_link	orch.write	project:demo	True
 member	orch_add_link	orch.write	project:other	True
 member	orch_add_note	orch.write	project:demo	True
@@ -708,6 +719,7 @@ member	probe_url	downloads.read	workspace	True
 member	remove_member	people.admin	workspace	False
 member	replay_event	events.admin	workspace	False
 member	reset_sign_in	hub.admin	hub	False
+member	reset_sign_in_lock	hub.admin	hub	False
 member	resume_workspace	hub.admin	hub	False
 member	retry_fetch	downloads.write	workspace	True
 member	revoke_invite	people.admin	workspace	False
@@ -790,6 +802,7 @@ guest	import_chains	downloads.write	workspace	False
 guest	import_cookies	downloads.admin	workspace	False
 guest	import_workspace	hub.admin	hub	False
 guest	invite_user	people.admin	workspace	False
+guest	list_access_notices	people.read	own	True
 guest	list_accounts	accounts.read	workspace	False
 guest	list_actions	automations.read	workspace	False
 guest	list_ai_models	ai.read	workspace	False
@@ -811,11 +824,13 @@ guest	list_plugins	settings.read	workspace	False
 guest	list_runs	automations.read	workspace	False
 guest	list_schedules	automations.read	workspace	False
 guest	list_scripts	automations.read	workspace	False
+guest	list_sign_in_locks	hub.admin	hub	False
 guest	list_sites	downloads.read	workspace	False
 guest	list_subscriptions	automations.read	workspace	False
 guest	list_tokens	people.read	own	True
 guest	list_users	people.read	workspace	False
 guest	list_workspaces	hub.admin	hub	False
+guest	mark_access_notices_seen	people.write	own	True
 guest	orch_add_link	orch.write	project:demo	False
 guest	orch_add_link	orch.write	project:other	False
 guest	orch_add_note	orch.write	project:demo	False
@@ -954,6 +969,7 @@ guest	probe_url	downloads.read	workspace	False
 guest	remove_member	people.admin	workspace	False
 guest	replay_event	events.admin	workspace	False
 guest	reset_sign_in	hub.admin	hub	False
+guest	reset_sign_in_lock	hub.admin	hub	False
 guest	resume_workspace	hub.admin	hub	False
 guest	retry_fetch	downloads.write	workspace	False
 guest	revoke_invite	people.admin	workspace	False
@@ -1036,6 +1052,7 @@ guest (project demo)	import_chains	downloads.write	workspace	False
 guest (project demo)	import_cookies	downloads.admin	workspace	False
 guest (project demo)	import_workspace	hub.admin	hub	False
 guest (project demo)	invite_user	people.admin	workspace	False
+guest (project demo)	list_access_notices	people.read	own	True
 guest (project demo)	list_accounts	accounts.read	workspace	False
 guest (project demo)	list_actions	automations.read	workspace	False
 guest (project demo)	list_ai_models	ai.read	workspace	False
@@ -1057,11 +1074,13 @@ guest (project demo)	list_plugins	settings.read	workspace	False
 guest (project demo)	list_runs	automations.read	workspace	False
 guest (project demo)	list_schedules	automations.read	workspace	False
 guest (project demo)	list_scripts	automations.read	workspace	False
+guest (project demo)	list_sign_in_locks	hub.admin	hub	False
 guest (project demo)	list_sites	downloads.read	workspace	False
 guest (project demo)	list_subscriptions	automations.read	workspace	False
 guest (project demo)	list_tokens	people.read	own	True
 guest (project demo)	list_users	people.read	workspace	False
 guest (project demo)	list_workspaces	hub.admin	hub	False
+guest (project demo)	mark_access_notices_seen	people.write	own	True
 guest (project demo)	orch_add_link	orch.write	project:demo	False
 guest (project demo)	orch_add_link	orch.write	project:other	False
 guest (project demo)	orch_add_note	orch.write	project:demo	False
@@ -1200,6 +1219,7 @@ guest (project demo)	probe_url	downloads.read	workspace	False
 guest (project demo)	remove_member	people.admin	workspace	False
 guest (project demo)	replay_event	events.admin	workspace	False
 guest (project demo)	reset_sign_in	hub.admin	hub	False
+guest (project demo)	reset_sign_in_lock	hub.admin	hub	False
 guest (project demo)	resume_workspace	hub.admin	hub	False
 guest (project demo)	retry_fetch	downloads.write	workspace	False
 guest (project demo)	revoke_invite	people.admin	workspace	False
@@ -1282,6 +1302,7 @@ maintainer (project demo)	import_chains	downloads.write	workspace	False
 maintainer (project demo)	import_cookies	downloads.admin	workspace	False
 maintainer (project demo)	import_workspace	hub.admin	hub	False
 maintainer (project demo)	invite_user	people.admin	workspace	False
+maintainer (project demo)	list_access_notices	people.read	own	True
 maintainer (project demo)	list_accounts	accounts.read	workspace	False
 maintainer (project demo)	list_actions	automations.read	workspace	False
 maintainer (project demo)	list_ai_models	ai.read	workspace	False
@@ -1303,11 +1324,13 @@ maintainer (project demo)	list_plugins	settings.read	workspace	False
 maintainer (project demo)	list_runs	automations.read	workspace	False
 maintainer (project demo)	list_schedules	automations.read	workspace	False
 maintainer (project demo)	list_scripts	automations.read	workspace	False
+maintainer (project demo)	list_sign_in_locks	hub.admin	hub	False
 maintainer (project demo)	list_sites	downloads.read	workspace	False
 maintainer (project demo)	list_subscriptions	automations.read	workspace	False
 maintainer (project demo)	list_tokens	people.read	own	True
 maintainer (project demo)	list_users	people.read	workspace	False
 maintainer (project demo)	list_workspaces	hub.admin	hub	False
+maintainer (project demo)	mark_access_notices_seen	people.write	own	True
 maintainer (project demo)	orch_add_link	orch.write	project:demo	True
 maintainer (project demo)	orch_add_link	orch.write	project:other	False
 maintainer (project demo)	orch_add_note	orch.write	project:demo	True
@@ -1446,6 +1469,7 @@ maintainer (project demo)	probe_url	downloads.read	workspace	False
 maintainer (project demo)	remove_member	people.admin	workspace	False
 maintainer (project demo)	replay_event	events.admin	workspace	False
 maintainer (project demo)	reset_sign_in	hub.admin	hub	False
+maintainer (project demo)	reset_sign_in_lock	hub.admin	hub	False
 maintainer (project demo)	resume_workspace	hub.admin	hub	False
 maintainer (project demo)	retry_fetch	downloads.write	workspace	False
 maintainer (project demo)	revoke_invite	people.admin	workspace	False
@@ -1528,6 +1552,7 @@ contributor (project demo)	import_chains	downloads.write	workspace	False
 contributor (project demo)	import_cookies	downloads.admin	workspace	False
 contributor (project demo)	import_workspace	hub.admin	hub	False
 contributor (project demo)	invite_user	people.admin	workspace	False
+contributor (project demo)	list_access_notices	people.read	own	True
 contributor (project demo)	list_accounts	accounts.read	workspace	False
 contributor (project demo)	list_actions	automations.read	workspace	False
 contributor (project demo)	list_ai_models	ai.read	workspace	False
@@ -1549,11 +1574,13 @@ contributor (project demo)	list_plugins	settings.read	workspace	False
 contributor (project demo)	list_runs	automations.read	workspace	False
 contributor (project demo)	list_schedules	automations.read	workspace	False
 contributor (project demo)	list_scripts	automations.read	workspace	False
+contributor (project demo)	list_sign_in_locks	hub.admin	hub	False
 contributor (project demo)	list_sites	downloads.read	workspace	False
 contributor (project demo)	list_subscriptions	automations.read	workspace	False
 contributor (project demo)	list_tokens	people.read	own	True
 contributor (project demo)	list_users	people.read	workspace	False
 contributor (project demo)	list_workspaces	hub.admin	hub	False
+contributor (project demo)	mark_access_notices_seen	people.write	own	True
 contributor (project demo)	orch_add_link	orch.write	project:demo	True
 contributor (project demo)	orch_add_link	orch.write	project:other	False
 contributor (project demo)	orch_add_note	orch.write	project:demo	True
@@ -1692,6 +1719,7 @@ contributor (project demo)	probe_url	downloads.read	workspace	False
 contributor (project demo)	remove_member	people.admin	workspace	False
 contributor (project demo)	replay_event	events.admin	workspace	False
 contributor (project demo)	reset_sign_in	hub.admin	hub	False
+contributor (project demo)	reset_sign_in_lock	hub.admin	hub	False
 contributor (project demo)	resume_workspace	hub.admin	hub	False
 contributor (project demo)	retry_fetch	downloads.write	workspace	False
 contributor (project demo)	revoke_invite	people.admin	workspace	False
@@ -1774,6 +1802,7 @@ viewer (project demo)	import_chains	downloads.write	workspace	False
 viewer (project demo)	import_cookies	downloads.admin	workspace	False
 viewer (project demo)	import_workspace	hub.admin	hub	False
 viewer (project demo)	invite_user	people.admin	workspace	False
+viewer (project demo)	list_access_notices	people.read	own	True
 viewer (project demo)	list_accounts	accounts.read	workspace	False
 viewer (project demo)	list_actions	automations.read	workspace	False
 viewer (project demo)	list_ai_models	ai.read	workspace	False
@@ -1795,11 +1824,13 @@ viewer (project demo)	list_plugins	settings.read	workspace	False
 viewer (project demo)	list_runs	automations.read	workspace	False
 viewer (project demo)	list_schedules	automations.read	workspace	False
 viewer (project demo)	list_scripts	automations.read	workspace	False
+viewer (project demo)	list_sign_in_locks	hub.admin	hub	False
 viewer (project demo)	list_sites	downloads.read	workspace	False
 viewer (project demo)	list_subscriptions	automations.read	workspace	False
 viewer (project demo)	list_tokens	people.read	own	True
 viewer (project demo)	list_users	people.read	workspace	False
 viewer (project demo)	list_workspaces	hub.admin	hub	False
+viewer (project demo)	mark_access_notices_seen	people.write	own	True
 viewer (project demo)	orch_add_link	orch.write	project:demo	False
 viewer (project demo)	orch_add_link	orch.write	project:other	False
 viewer (project demo)	orch_add_note	orch.write	project:demo	False
@@ -1938,6 +1969,7 @@ viewer (project demo)	probe_url	downloads.read	workspace	False
 viewer (project demo)	remove_member	people.admin	workspace	False
 viewer (project demo)	replay_event	events.admin	workspace	False
 viewer (project demo)	reset_sign_in	hub.admin	hub	False
+viewer (project demo)	reset_sign_in_lock	hub.admin	hub	False
 viewer (project demo)	resume_workspace	hub.admin	hub	False
 viewer (project demo)	retry_fetch	downloads.write	workspace	False
 viewer (project demo)	revoke_invite	people.admin	workspace	False

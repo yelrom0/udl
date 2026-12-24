@@ -345,16 +345,14 @@ async def test_no_password_code_or_token_is_logged_or_stored(
         remember("new password", new_password)
         changed = await client.post(
             "/auth/account/password",
-            json={"current_password": accept_password, "new_password": new_password},
+            json={"new_password": new_password},
             headers=write_headers(sign_in_cookie),
         )
         assert changed.status_code == 200, changed.text
         await clock.advance(timedelta(seconds=30))
-        current_totp_code = totp(invite_secret, at=clock.now())
-        remember("TOTP setup current code", current_totp_code)
         setup = await client.post(
             "/auth/account/totp/setup",
-            json={"code": current_totp_code},
+            json={},
             headers=write_headers(sign_in_cookie),
         )
         assert setup.status_code == 200, setup.text
@@ -659,26 +657,8 @@ async def test_no_password_code_or_token_is_logged_or_stored(
                 {"token": too_long_token, "credential": {}, "name": "Passkey"},
             ),
             # account
-            ("/auth/account/password", {"new_password": invalid_password}),
-            (
-                "/auth/account/password",
-                {"current_password": invalid_password, "new_password": "short"},
-            ),
-            (
-                "/auth/account/password",
-                {
-                    "current_password": invalid_password,
-                    "new_password": too_long_password,
-                },
-            ),
-            (
-                "/auth/account/password",
-                {
-                    "current_password": too_long_password,
-                    "new_password": invalid_password,
-                },
-            ),
-            ("/auth/account/totp/setup", {"code": too_long_code}),
+            ("/auth/account/password", {"new_password": "short"}),
+            ("/auth/account/password", {"new_password": too_long_password}),
             ("/auth/account/totp/confirm", {}),
             ("/auth/account/totp/confirm", {"code": ""}),
             ("/auth/account/totp/confirm", {"code": too_long_code}),

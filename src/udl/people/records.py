@@ -234,6 +234,8 @@ class PersonSession(Record):
     last_seen_at: AwareDatetime
     ip: str = Field(default="", max_length=64)
     user_agent: str = Field(default="", max_length=80)
+    signed_in_with: str | None = None
+    confirmed_at: AwareDatetime | None = None
 
     @classmethod
     def example(cls) -> Self:
@@ -480,4 +482,41 @@ class OAuthGrant(Record):
             refresh_hash=hashlib.sha256(b"example-refresh").hexdigest(),
             refresh_expires_at=now + timedelta(days=30),
             family_hash=hashlib.sha256(b"example-family").hexdigest(),
+        )
+
+
+class AccessNoticeKind(StrEnum):
+    """What kind of change to a person's access a notice is about."""
+
+    PASSKEY_ADDED = "passkey_added"
+    PASSKEY_REMOVED = "passkey_removed"
+    SIGN_IN_RESET = "sign_in_reset"
+    MEMBER_ADDED = "member_added"
+    ROLE_CHANGED = "role_changed"
+    MEMBER_REMOVED = "member_removed"
+    HUB_ADMIN_GIVEN = "hub_admin_given"
+    HUB_ADMIN_TAKEN = "hub_admin_taken"
+
+
+class AccessNotice(Record):
+    """A change somebody else made to a person's access, for them to see in udl (32.28)."""
+
+    kind = "access_notice"
+    indexed = ("user_id", "what", "workspace", "seen_at", "at")
+    scope = RecordScope.HUB
+
+    user_id: UUID
+    what: AccessNoticeKind
+    workspace: WorkspaceName | None = None
+    by: str
+    at: AwareDatetime = Field(default_factory=utcnow)
+    seen_at: AwareDatetime | None = None
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            what=AccessNoticeKind.MEMBER_ADDED,
+            workspace="acme",
+            by="admin",
         )

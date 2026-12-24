@@ -414,3 +414,15 @@ async def test_the_real_fetcher_gives_up_on_a_slow_document(
     finally:
         server.close()
         await server.wait_closed()
+
+
+def test_a_loopback_redirect_with_a_user_name_or_password_does_not_match() -> None:
+    registered = "http://localhost:3000/cb"
+    assert redirect_matches(registered, "http://localhost:4000/cb")
+    assert not redirect_matches(registered, "http://user@localhost:4000/cb")
+    assert not redirect_matches(registered, "http://user:password@localhost:4000/cb")
+    assert not redirect_matches(registered, "http://localhost:3000/cb?user=a")
+
+
+def test_redirect_matches_refuses_a_requested_address_with_an_empty_user_name() -> None:
+    assert not redirect_matches("http://localhost:8000/", "http://@localhost:1/")

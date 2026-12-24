@@ -967,6 +967,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List changes to your access
+         * @description Changes somebody else made to the caller's access: memberships, roles, hub admin rights, sign-in resets and passkeys, newest first.
+         */
+        get: operations["list_access_notices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/notices/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark changes to your access as seen
+         * @description Mark every unseen notice on the caller's own account as seen.
+         */
+        post: operations["mark_access_notices_seen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/oauth/clients": {
         parameters: {
             query?: never;
@@ -1070,6 +1110,46 @@ export interface paths {
          * @description End one of the caller's own browser sessions.
          */
         delete: operations["revoke_session"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/sign-in-locks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show locked sign-ins
+         * @description The accounts and client addresses whose sign-in is locked now.
+         */
+        get: operations["list_sign_in_locks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/sign-in-locks/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset a sign-in lock
+         * @description Clear one account's or one client address's sign-in failures and lock.
+         */
+        post: operations["reset_sign_in_lock"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2365,7 +2445,7 @@ export interface paths {
          *     working at once). The token is given here, once, and kept in udl's secret store, so the
          *     dispatcher can hand it to the agent's runner.
          *
-         *     Raises NotAllowed while the server has no `api.api_key`: without one every request is
+         *     Raises NotAllowed on a standalone udl with no `api.api_key`: without one every request is
          *     the owner's, so a token would limit nothing.
          */
         post: operations["orch_issue_token"];
@@ -4074,6 +4154,81 @@ export interface components {
             thread?: components["schemas"]["Message"][];
         };
         /**
+         * AccessNoticeKind
+         * @description What kind of change to a person's access a notice is about.
+         * @enum {string}
+         */
+        AccessNoticeKind: "passkey_added" | "passkey_removed" | "sign_in_reset" | "member_added" | "role_changed" | "member_removed" | "hub_admin_given" | "hub_admin_taken";
+        /**
+         * AccessNoticeList
+         * @description The caller's access notices and how many are unseen.
+         */
+        AccessNoticeList: {
+            /**
+             * Notices
+             * @description The notices, newest first.
+             */
+            notices: components["schemas"]["AccessNoticeSummary"][];
+            /**
+             * Unseen
+             * @description How many notices have not been seen yet.
+             */
+            unseen: number;
+        };
+        /**
+         * AccessNoticeSummary
+         * @description One change somebody else made to the caller's access.
+         */
+        AccessNoticeSummary: {
+            /**
+             * At
+             * Format: date-time
+             * @description When the change was made.
+             */
+            at: string;
+            /**
+             * By
+             * @description Who made the change.
+             */
+            by: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The notice's id.
+             */
+            id: string;
+            /**
+             * Seen
+             * @description Whether the caller has seen it.
+             * @default false
+             */
+            seen: boolean;
+            /** @description What changed. */
+            what: components["schemas"]["AccessNoticeKind"];
+            /**
+             * Workspace
+             * @description The workspace, when it was one.
+             */
+            workspace?: string | null;
+        };
+        /**
+         * AccessNoticesSeen
+         * @description How many access notices were marked seen.
+         */
+        AccessNoticesSeen: {
+            /**
+             * Marked
+             * @description How many notices were marked seen.
+             */
+            marked: number;
+            /**
+             * Unseen
+             * @description How many are still unseen.
+             * @default 0
+             */
+            unseen: number;
+        };
+        /**
          * AccountFailure
          * @description An account an operation failed in.
          */
@@ -5074,11 +5229,16 @@ export interface components {
         AttrName: string;
         /**
          * AuthSettings
-         * @description The [hub.auth] table: failed sign-in lockout (32.2).
+         * @description The [hub.auth] table: failed sign-in lockout (32.2, 32.25).
          */
         AuthSettings: {
             /** @default 15m */
             lockout: components["schemas"]["Duration-Output"];
+            /**
+             * Max Address Failures
+             * @default 100
+             */
+            max_address_failures: number;
             /**
              * Max Failures
              * @default 10
@@ -6212,7 +6372,7 @@ export interface components {
          * @description A stable, machine-readable code for each error type.
          * @enum {string}
          */
-        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy";
+        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy" | "confirmation_required";
         /**
          * ErrorInfo
          * @description A UDLError as data, for API / MCP responses and --json output.
@@ -8889,6 +9049,37 @@ export interface components {
             text?: string | null;
         };
         /**
+         * LockedAccount
+         * @description An account whose sign-in is locked now.
+         */
+        LockedAccount: {
+            /**
+             * Until
+             * Format: date-time
+             * @description When its lock ends.
+             */
+            until: string;
+            /** @description The account's handle. */
+            user: components["schemas"]["UserHandle"];
+        };
+        /**
+         * LockedAddress
+         * @description A client address whose sign-in is locked now.
+         */
+        LockedAddress: {
+            /**
+             * Address
+             * @description The address, as the lockout counts it.
+             */
+            address: string;
+            /**
+             * Until
+             * Format: date-time
+             * @description When its lock ends.
+             */
+            until: string;
+        };
+        /**
          * LoginAttempt
          * @description A sign-in that is running, and what it asks for.
          */
@@ -11113,6 +11304,19 @@ export interface components {
             runs: number[];
         };
         /**
+         * ResetSignInLockRequest
+         * @description Clear one account's or one address's sign-in failures and lock.
+         */
+        ResetSignInLockRequest: {
+            /**
+             * Address
+             * @description The client address to clear.
+             */
+            address?: string | null;
+            /** @description The account to clear. */
+            user?: components["schemas"]["UserHandle"] | null;
+        };
+        /**
          * ResolverStatus
          * @description One resolver: whether udl reads references through it, and what checking it found.
          */
@@ -13135,6 +13339,35 @@ export interface components {
              * @description The runner's name.
              */
             runner: string;
+        };
+        /**
+         * SignInLockCleared
+         * @description Which account or address was cleared.
+         */
+        SignInLockCleared: {
+            /**
+             * Address
+             * @description The address cleared, if one was.
+             */
+            address?: string | null;
+            /** @description The account cleared, if one was. */
+            user?: components["schemas"]["UserHandle"] | null;
+        };
+        /**
+         * SignInLocks
+         * @description The accounts and addresses whose sign-in is locked now.
+         */
+        SignInLocks: {
+            /**
+             * Accounts
+             * @description Locked accounts, by handle.
+             */
+            accounts: components["schemas"]["LockedAccount"][];
+            /**
+             * Addresses
+             * @description Locked client addresses.
+             */
+            addresses: components["schemas"]["LockedAddress"][];
         };
         /**
          * SignInResetLink
@@ -18532,6 +18765,136 @@ export interface operations {
             };
         };
     };
+    list_access_notices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessNoticeList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    mark_access_notices_seen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessNoticesSeen"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     list_oauth_clients: {
         parameters: {
             query?: never;
@@ -18978,6 +19341,149 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionRevoked"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_sign_in_locks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInLocks"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    reset_sign_in_lock: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetSignInLockRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInLockCleared"];
                 };
             };
             /** @description Bad Request */

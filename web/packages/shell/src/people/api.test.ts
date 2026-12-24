@@ -300,12 +300,10 @@ describe("reading what udl answers", () => {
 		expect(await api.registerPasskeyOptions("alice")).toEqual({ challenge: "x" });
 
 		serve(200, { ended_sessions: "1" });
-		await expect(api.changePassword("a", "b")).rejects.toThrow(
-			"unexpected answer (ended_sessions)",
-		);
+		await expect(api.changePassword("b")).rejects.toThrow("unexpected answer (ended_sessions)");
 
 		serve(200, { secret: "s", recovery_codes: [1] });
-		await expect(api.startTotpSetup(null)).rejects.toThrow("unexpected answer (recovery codes)");
+		await expect(api.startTotpSetup()).rejects.toThrow("unexpected answer (recovery codes)");
 
 		serve(200, { ended_sessions: 2 });
 		expect(await api.endOtherSessions()).toBe(2);
