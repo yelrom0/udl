@@ -4581,14 +4581,16 @@ async def test_a_deleted_agent_with_three_open_tasks_is_not_dispatched(
 ) -> None:
     records = AppRecords(service.db)
     gone = await AgentRecords(records).save_agent(
-        Agent(name="gone", title="gone", runner="fake", host="local", enabled=False)
+        Agent(name="gone", title="gone", runner="fake", host="local")
     )
-    assert gone.enabled is False
     tasks = TaskRecords(records)
-    for key in ("F-1.1", "F-1.2"):
+    for key in ("F-1.1", "F-1.2", "F-1.3"):
         task = await tasks.task("udl", key)
-        assert task is not None
+        if task is None:
+            task = await tasks.save_task(Task(project="udl", feature="F-1", key=key, title=key))
         await tasks.save_task(task.model_copy(update={"assignee": "gone"}))
+    assert await records.delete(Agent, gone.id) is True
+    assert "gone" not in {one.name for one in await AgentRecords(records).agents()}
     await a_while(service)
     assert PROMPTS == []
 
