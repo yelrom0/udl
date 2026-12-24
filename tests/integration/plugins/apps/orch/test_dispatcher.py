@@ -75,6 +75,7 @@ from udl.plugins.apps.orch.models import (
     MERGED,
     QUEUED,
     READY,
+    AnswerRequest,
     HostHealth,
     MergeList,
     MergePolicy,
@@ -4531,17 +4532,47 @@ async def test_two_results_in_one_turn_are_told_oldest_first(service: UDLService
 
 
 async def test_an_answer_on_a_set_aside_task_brings_it_back(service: UDLService) -> None:
-    from udl.plugins.apps.orch.choosing import OpenTask, choose
-
-    picked = choose(
-        [
-            OpenTask(project="udl", key="F-1.1", waiting=True, news_at=datetime.now(UTC)),
-            OpenTask(project="udl", key="F-1.2", waiting=False),
-        ],
-        [],
-        max_open=3,
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    await WaitRecords(records).opening(
+        (await tasks.task("udl", "F-1.1")).id, "tests", at=datetime.now(UTC)
     )
-    assert picked.key == "F-1.1"
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-first", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+            turns=1,
+        )
+    )
+    await QuestionRecords(records).save_question(
+        Question(
+            project="udl",
+            key="Q-1",
+            asked_by=AGENT,
+            to="humans",
+            title="Which way?",
+            task="F-1.1",
+        )
+    )
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+
+    async def second(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        await app.answer(AnswerRequest(key="Q-1", answer="that way", project="udl"))
+        yield TextDelta(text="working on F-1.2")
+
+    SCRIPT["task:F-1.1"] = silent_turn
+    SCRIPT["task:F-1.2"] = second
+    await ran(service, clock=FakeClock(), turns=2)
+    assert "F-1.1" in PROMPTS[1]
+    assert "that way" in PROMPTS[1]
 
 
 async def test_a_cancelled_set_aside_task_ends_its_session(service: UDLService) -> None:
